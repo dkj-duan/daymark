@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AutoComplete, Button, Input, Segmented, Select, TimePicker } from 'antd';
+import { Button, Segmented, Select, TimePicker } from 'antd';
 import { FundProjectionScreenOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { WEEKDAY_OPTIONS } from '../settingsMeta.js';
@@ -7,13 +7,8 @@ import {
   FieldSwitch, GroupHead, PanelHead, SettingRow, SettingRows, TemplateBlock,
 } from '../fields.jsx';
 import {
-  ANNUAL_TEMPLATES, MONTHLY_TEMPLATES, QUARTERLY_TEMPLATES,
-  REPORT_FOCUS_PRESETS, WEEKLY_TEMPLATES,
+  ANNUAL_TEMPLATES, MONTHLY_TEMPLATES, QUARTERLY_TEMPLATES, WEEKLY_TEMPLATES,
 } from '../reportPresets.js';
-import { REPORT_EXAMPLE_PRESETS } from '../reportExamplePresets.js';
-
-const ROLE_SUGGESTIONS = ['软件工程师', '后端工程师', '前端工程师', '全栈工程师', '产品经理', '设计师', '运维工程师'];
-const AUDIENCE_SUGGESTIONS = ['直属领导', '技术负责人', '项目团队', '产品与研发团队', '自己复盘'];
 
 const KINDS = [
   {
@@ -45,22 +40,12 @@ const TEMPLATE_PRESETS = {
   annual: ANNUAL_TEMPLATES,
 };
 
-export default function ReportsPanel({ report, setReport, connections }) {
+export default function ReportsPanel({ report, setReport }) {
   const [kind, setKind] = useState('weekly');
   const row = KINDS.find((k) => k.key === kind) || KINDS[0];
   const tplKey = `${kind}_template`;
   const enabledKey = `${kind}_enabled`;
   const timeKey = `${kind}_time`;
-  const byKind = report.llm_by_kind || {};
-  const kindCfg = byKind[kind] || {};
-  const legacy = report.llm || {};
-  const aiEnabled = 'enabled' in kindCfg ? !!kindCfg.enabled : !!legacy.enabled;
-  const setKindCfg = (patch) => setReport({
-    llm_by_kind: {
-      ...byKind,
-      [kind]: { ...(byKind[kind] || {}), ...patch },
-    },
-  });
   const tplPresets = TEMPLATE_PRESETS[kind] || [];
 
   return (
@@ -130,97 +115,6 @@ export default function ReportsPanel({ report, setReport, connections }) {
                 清空
               </Button>
             </>
-          )}
-        />
-      </div>
-
-      <GroupHead title="AI 生成要求" desc={`只影响${row.label}；连接、提示词、样例都可以和别的报告不同`} />
-      <SettingRows>
-        <SettingRow label="启用 AI" hint="关掉只出模板；调用失败自动回落模板">
-          <FieldSwitch checked={aiEnabled} onChange={(v) => setKindCfg({ enabled: v })} />
-        </SettingRow>
-        <SettingRow label="使用连接" hint="留空 = 跟随「AI 设置」里的默认连接">
-          <Select
-            allowClear
-            className="w-lg"
-            value={kindCfg.connection_id || undefined}
-            placeholder="跟随默认（AI 设置）"
-            options={(connections || []).map((c) => ({
-              value: c.id,
-              label: `${c.name || c.provider}${c.model ? ` · ${c.model}` : ''}${c.has_key || (c.api_key || '').trim() ? '' : '（未配 Key）'}`,
-            }))}
-            onChange={(v) => setKindCfg({ connection_id: v || '' })}
-          />
-        </SettingRow>
-        <SettingRow label="模型覆盖" hint="留空则用连接自带模型；只影响当前类型">
-          <Input
-            className="w-lg"
-            placeholder="留空则用连接自带模型"
-            value={kindCfg.model ?? ''}
-            maxLength={100}
-            onChange={(e) => setKindCfg({ model: e.target.value })}
-          />
-        </SettingRow>
-      </SettingRows>
-
-      <div className="set-grid set-grid-stack">
-        <TemplateBlock
-          title="附加写作要求"
-          hint="追加到当前类型的系统提示词；内置要求仍然生效"
-          items={REPORT_FOCUS_PRESETS[kind]}
-          onPick={(p) => setKindCfg({ system_extra: p.body })}
-          value={kindCfg.system_extra ?? ''}
-          onChange={(v) => setKindCfg({ system_extra: v })}
-          rows={4}
-          maxLength={2000}
-          placeholder="例如：突出本周期成果与风险，不要按天罗列"
-          actions={(
-            <Button size="small" danger onClick={() => setKindCfg({ system_extra: '' })}>
-              清空
-            </Button>
-          )}
-        />
-      </div>
-
-      <GroupHead title="文风与参考样例" desc="高级选项；只作用于当前类型" />
-      <SettingRows>
-        <SettingRow label="角色">
-          <AutoComplete className="w-lg" options={ROLE_SUGGESTIONS.map((value) => ({ value }))}
-                 placeholder="选择或输入角色" maxLength={80}
-                 value={kindCfg.persona_role ?? ''}
-                 onChange={(value) => setKindCfg({ persona_role: value })} />
-        </SettingRow>
-        <SettingRow label="汇报对象">
-          <AutoComplete className="w-lg" options={AUDIENCE_SUGGESTIONS.map((value) => ({ value }))}
-                 placeholder="选择或输入汇报对象" maxLength={80}
-                 value={kindCfg.persona_audience ?? ''}
-                 onChange={(value) => setKindCfg({ persona_audience: value })} />
-        </SettingRow>
-        <SettingRow label="文风">
-          <Input placeholder="例如 结论先行、少形容词、每条带结果" maxLength={200}
-                 value={kindCfg.persona_style ?? ''}
-                 onChange={(e) => setKindCfg({ persona_style: e.target.value })} />
-        </SettingRow>
-        <SettingRow label="分段润色" hint="按 ## 分块润色；单段失败保留原文">
-          <FieldSwitch checked={!!kindCfg.segmented}
-                       onChange={(v) => setKindCfg({ segmented: v })} />
-        </SettingRow>
-      </SettingRows>
-      <div className="set-grid set-grid-stack">
-        <TemplateBlock
-          title="参考样例"
-          hint={`留空则使用内置${row.label}样例；填写后只学结构与语气`}
-          items={REPORT_EXAMPLE_PRESETS[kind]}
-          onPick={(p) => setKindCfg({ examples: p.body })}
-          value={kindCfg.examples ?? ''}
-          onChange={(v) => setKindCfg({ examples: v })}
-          rows={7}
-          maxLength={8000}
-          placeholder={`留空则使用内置${row.label}样例`}
-          actions={(
-            <Button size="small" danger onClick={() => setKindCfg({ examples: '' })}>
-              清空
-            </Button>
           )}
         />
       </div>

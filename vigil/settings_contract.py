@@ -78,17 +78,17 @@ DEFAULTS: dict[str, Any] = {
     },
     # report.llm 的提示词侧形状见 REPORT_LLM_DEFAULTS（报告域不是顶层 domain）。
     "ai": {
-        # 场景级 AI 设置（区别于 llm 域的连接注册表）：连接/模型选择 +
+        # 场景级 AI 设置（区别于 llm 域的连接注册表）：连接/模型选择、思考开关/强度 +
         # 人设追加 / 温度 / 输出上限。temperature < 0（默认 -1）= 跟随各动作
         # 内置值（notes 各动作 0.2~0.6，ssh 0.4）。ssh 场景另多个 screen_kb：
         # 「附终端输出」的上限（KB，默认 32，4~256）——一轮跑很多命令时 4KB 只剩尾巴。
-        "ssh": {"connection_id": "", "model": "",
+        "ssh": {"connection_id": "", "model": "", "thinking": "auto",
                 "system_extra": "", "temperature": -1, "max_tokens": 4000,
                 "screen_kb": 32},
-        "notes": {"connection_id": "", "model": "",
+        "notes": {"connection_id": "", "model": "", "thinking": "auto",
                   "system_extra": "", "temperature": -1, "max_tokens": 4000},
         # github 场景：GitHub 热榜的 LLM 中文总结（trending.summarize）。
-        "github": {"connection_id": "", "model": "",
+        "github": {"connection_id": "", "model": "", "thinking": "auto",
                    "system_extra": "", "temperature": -1, "max_tokens": 4000},
         # translate 场景：AI 翻译（vigil/translate.py，截图识字「翻译」按钮等）。
         # target_lang: auto = 中英互译（原文是中文翻英文，否则翻中文）/
@@ -106,7 +106,7 @@ DEFAULTS: dict[str, Any] = {
         #   tool_turns   AI 查证的模型↔工具轮次上限（内置 6）
         #   flow_turns   对话编排一次请求里的往复轮次（内置 5）
         #   max_repairs  单次运行的 AI 自愈次数（内置 3）
-        "auto": {"connection_id": "", "model": "",
+        "auto": {"connection_id": "", "model": "", "thinking": "auto",
                  "system_extra": "", "temperature": -1, "max_tokens": 4000,
                  "timeout_sec": 0, "tool_calls": 0, "tool_turns": 0,
                  "flow_turns": 0, "max_repairs": 0,
@@ -324,11 +324,43 @@ def _conn_view(c: dict) -> dict:
         "provider": str(c.get("provider") or "custom")[:40],
         "base_url": str(c.get("base_url") or "")[:300],
         "model": str(c.get("model") or "")[:100],
+        "models": model_catalog(c.get("models")),
         "thinking": _thinking_val(c.get("thinking")),
         "enabled": bool(c.get("enabled", True)),
         "has_key": bool(str(c.get("api_key") or "").strip()),
         "api_key": "",
     }
+
+
+def model_catalog(value) -> list[dict]:
+    """归一化连接内模型目录，限制元数据形状和大小，避免配置无限膨胀。"""
+    if not isinstance(value, list):
+        return []
+    allowed_inputs = {"text", "image", "audio", "video", "pdf"}
+    allowed_efforts = {"low", "medium", "high", "xhigh", "max"}
+    models, seen = [], set()
+    for raw in value[:100]:
+        if not isinstance(raw, dict):
+            continue
+        model_id = str(raw.get("id") or "").strip()[:100]
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        raw_inputs = raw.get("input_types") if isinstance(raw.get("input_types"), list) else []
+        raw_efforts = raw.get("reasoning_levels") if isinstance(raw.get("reasoning_levels"), list) else []
+        inputs = [v for v in raw_inputs
+                  if isinstance(v, str) and v in allowed_inputs]
+        efforts = [v for v in raw_efforts
+                   if isinstance(v, str) and v in allowed_efforts]
+        models.append({
+            "id": model_id,
+            "name": str(raw.get("name") or model_id).strip()[:100],
+            "context_tokens": _clamp_int(raw.get("context_tokens"), 0, 10 ** 9, 0),
+            "max_output_tokens": _clamp_int(raw.get("max_output_tokens"), 0, 10 ** 9, 0),
+            "input_types": ["text", *[v for v in inputs if v != "text"]],
+            "reasoning_levels": list(dict.fromkeys(efforts)),
+        })
+    return models
 
 
 def llm_registry_view(stored: dict | None) -> dict:
@@ -494,8 +526,8 @@ def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) ->
     = 注册表里选中的连接（厂商/接口/密钥/默认模型）+ 场景的模型覆盖
     + 思考开关（场景→连接→模型默认）+ 全局调用参数 + 报告侧提示词字段。
     scene_cfg 传入时用它代替从存储读场景。
-    场景的 temperature / max_tokens 由调用方再用 ai_scene_settings 覆盖
-    （场景只抬高、不压低全局）。
+    temperature / max_tokens 默认使用全局兼容参数；报告与开发日志可用各自页面
+    配置覆盖。其它 AI 场景仍由各自调用链通过 ai_scene_settings 处理专属参数。
     """
     legacy = _legacy_llm(storage)
     reg = llm_registry(storage)
@@ -515,6 +547,9 @@ def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) ->
     model = str(s_cfg.get("model") or "").strip()
     model = model or str(conn.get("model") or "").strip()
 
+    catalog = model_catalog(conn.get("models"))
+    model_meta = next((item for item in catalog if item["id"] == model), {})
+
     # 思考开关：场景显式值 → 连接 → 模型默认
     t_src = s_cfg.get("thinking")
     think = _thinking_val(t_src)
@@ -522,6 +557,13 @@ def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) ->
         think = _thinking_val(conn.get("thinking"))
 
     params = _global_llm_params(storage, legacy)
+    temperature = params["temperature"]
+    max_tokens = params["max_tokens"]
+    if key in ("report", "devlog"):
+        if s_cfg.get("temperature") is not None:
+            temperature = _clamp_float(s_cfg.get("temperature"), 0.0, 1.5, temperature)
+        if s_cfg.get("max_tokens") is not None:
+            max_tokens = _clamp_int(s_cfg.get("max_tokens"), 256, 10 ** 9, max_tokens)
     cfg = {
         # 报告/日志各类型自己的 enabled；老配置未存 = 关（保持旧语义）
         "enabled": (bool(s_cfg.get("enabled", base_cfg.get("enabled")))
@@ -530,9 +572,13 @@ def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) ->
         "base_url": str(conn.get("base_url") or ""),
         "api_key": str(conn.get("api_key") or ""),
         "model": model,
+        "model_context_tokens": model_meta.get("context_tokens", 0),
+        "model_max_output_tokens": model_meta.get("max_output_tokens", 0),
+        "model_reasoning_levels": model_meta.get("reasoning_levels", []),
+        "reasoning_effort": str(s_cfg.get("reasoning_effort") or ""),
         "thinking": _thinking_flag(think),
-        "temperature": params["temperature"],
-        "max_tokens": params["max_tokens"],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
         "timeout_sec": params["timeout_sec"],
     }
     if key in ("report", "devlog"):
@@ -894,6 +940,11 @@ def _thinking_val(raw) -> str:
     return s if s in THINKING_VALUES else "auto"
 
 
+def _reasoning_effort(raw) -> str:
+    value = str(raw or "").strip().lower()
+    return value if value in {"low", "medium", "high", "xhigh", "max"} else ""
+
+
 def _thinking_flag(raw):
     """映射到 reports 的 cfg["thinking"]：off → False，on → True，auto → None。"""
     v = _thinking_val(raw)
@@ -907,8 +958,10 @@ def _target_lang_val(v) -> str:
 
 
 def _translate_thinking_val(raw) -> str:
-    """翻译只提供开启/关闭，旧设置和非法值回落契约默认值。"""
-    return "on" if _thinking_val(raw) == "on" else DEFAULTS["ai"]["translate"]["thinking"]
+    """翻译场景默认关闭，也允许自动跟随连接的思考模式。"""
+    value = _thinking_val(raw)
+    return value if value != "auto" or str(raw or "").strip().lower() == "auto" \
+        else DEFAULTS["ai"]["translate"]["thinking"]
 
 
 def ai_view(stored: dict | None) -> dict:
@@ -916,13 +969,16 @@ def ai_view(stored: dict | None) -> dict:
     输出形状：类型归一 + 区间钳制。
 
     每个场景可选连接（connection_id，空 = 默认连接）与模型覆盖（model，
-    空 = 连接自带模型）。"""
+    空 = 连接自带模型），并有场景级思考开关与推理强度。"""
     raw = stored or {}
 
     def scene(s_raw: dict, key: str) -> dict:
         return {
             "connection_id": str(s_raw.get("connection_id") or "")[:40],
             "model": str(s_raw.get("model") or "")[:100],
+            "thinking": _thinking_val(s_raw.get(
+                "thinking", DEFAULTS["ai"][key].get("thinking", "auto"))),
+            "reasoning_effort": _reasoning_effort(s_raw.get("reasoning_effort")),
             "system_extra": str(s_raw.get("system_extra") or "")[:4000],
             "temperature": _ai_temperature(s_raw.get("temperature")),
             # 默认值单源：未设时回落 DEFAULTS，别在 clamp 里另写魔法默认值。

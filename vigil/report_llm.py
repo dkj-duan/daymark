@@ -3,12 +3,13 @@
 从 settings_contract 拆出，避免设置契约继续膨胀。连接注册表、全局参数与
 llm_config 仍在 settings_contract；这里只负责按类型合并 legacy / devlog 覆盖。
 """
-from .settings_contract import _thinking_val
+from .settings_contract import _reasoning_effort, _thinking_val
 
 
 REPORT_LLM_KINDS = ("weekly", "monthly", "quarterly", "annual")
 REPORT_LLM_FIELDS = (
-    "enabled", "connection_id", "model", "thinking",
+    "enabled", "connection_id", "model", "thinking", "reasoning_effort",
+    "temperature", "max_tokens",
     "persona_role", "persona_audience", "persona_style",
     "system_extra", "examples", "segmented",
 )
@@ -35,6 +36,18 @@ def normalize_llm_overlay(value) -> dict:
             out[key] = str(raw or "").strip()[:40]
         elif key == "model":
             out[key] = str(raw or "").strip()[:100]
+        elif key == "reasoning_effort":
+            out[key] = _reasoning_effort(raw)
+        elif key == "temperature":
+            try:
+                out[key] = max(0.0, min(1.5, float(raw)))
+            except (TypeError, ValueError):
+                continue
+        elif key == "max_tokens":
+            try:
+                out[key] = max(256, min(10 ** 9, int(float(raw))))
+            except (TypeError, ValueError):
+                continue
         elif key in ("persona_role", "persona_audience"):
             out[key] = str(raw or "").strip()[:80]
         elif key == "persona_style":

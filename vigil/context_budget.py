@@ -100,8 +100,8 @@ def msg_tokens(msg: dict) -> int:
             + MSG_OVERHEAD)
 
 
-def budget_for(storage) -> dict:
-    """会话上下文预算（设置 → AI 设置 → 全局调用参数）。
+def budget_for(storage, cfg: dict | None = None) -> dict:
+    """会话上下文预算（显式设置优先，否则用所选模型登记的窗口）。
 
     两个值都是 0 = 不压缩，行为与没有这个设置时完全一致；只填窗口不填临界时，
     临界按窗口的 `AUTO_RATIO` 取。`storage` 为 None（调用方手里没有设置，如
@@ -112,6 +112,11 @@ def budget_for(storage) -> dict:
     from .settings_contract import context_settings
     raw = context_settings(storage)
     window = int(raw.get("max_context") or 0)
+    if not window:
+        try:
+            window = max(0, int((cfg or {}).get("model_context_tokens") or 0))
+        except (TypeError, ValueError):
+            log.warning("模型上下文窗口元数据无效，按未设置处理")
     at = int(raw.get("compress_at") or 0)
     if not at and window:
         at = int(window * AUTO_RATIO)
@@ -170,7 +175,7 @@ def fit_history(history, *, cfg: dict, storage=None, overhead_tokens: int = 0,
     msgs = [m for m in (history or []) if isinstance(m, dict)]
     if not msgs:
         return msgs, ""
-    budget = budget_for(storage)
+    budget = budget_for(storage, cfg)
     limit = int(budget.get("compress_at") or 0)
     window = int(budget.get("max_context") or 0)
     head = max(0, int(overhead_tokens or 0))

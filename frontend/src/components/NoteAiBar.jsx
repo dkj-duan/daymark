@@ -15,6 +15,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import AiText from './AiText.jsx';
+import AiModelControl from './AiModelControl.jsx';
 
 const POLL_MS = 250;   // 与 SSH AI 面板同节奏
 
@@ -403,6 +404,7 @@ const NoteAiBar = forwardRef(function NoteAiBar({
             >
             <div className="nai-inputrow">
               {spark}
+              <AiModelControl scene="notes" />
               <input
                 className="nai-input" autoFocus
                 placeholder="告诉 AI 写什么…"

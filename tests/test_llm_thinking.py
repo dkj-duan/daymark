@@ -37,7 +37,7 @@ class ThinkSpecTest(unittest.TestCase):
     def test_spec_matched_by_provider_or_host(self):
         self.assertEqual(reports.think_spec(MIMO).get("echo_scope"), "calls")
         self.assertEqual(reports.think_spec(DEEPSEEK).get("echo_scope"), "tools")
-        # DeepSeek 的强度等级（先只做能力表，UI 后面再上）
+        # DeepSeek 的强度等级由功能页选择并传给请求。
         self.assertEqual(reports.think_spec(DEEPSEEK).get("effort_levels"),
                          ("low", "high", "max"))
         # 自定义连接但填了厂家地址：也要按那家的规矩来
@@ -63,9 +63,10 @@ class ThinkSpecTest(unittest.TestCase):
     def test_thinking_block_explicit_enable(self):
         for cfg in (MIMO, DEEPSEEK):
             with self.subTest(provider=cfg["provider"]):
-                self.assertEqual(
-                    reports._thinking_block({**cfg, "thinking": True}),
-                    {"thinking": {"type": "enabled"}})
+                expected = {"thinking": {"type": "enabled"}}
+                if cfg["provider"] == "deepseek":
+                    expected["reasoning_effort"] = "high"
+                self.assertEqual(reports._thinking_block({**cfg, "thinking": True}), expected)
                 self.assertEqual(
                     reports._thinking_block({**cfg, "thinking": False}),
                     {"thinking": {"type": "disabled"}})
@@ -75,6 +76,17 @@ class ThinkSpecTest(unittest.TestCase):
         self.assertEqual(reports._thinking_block({**OTHER, "thinking": True}), {})
         self.assertEqual(reports._thinking_block({**OTHER, "thinking": False}),
                          {"thinking": {"type": "disabled"}})
+
+    def test_selected_reasoning_effort_is_sent(self):
+        self.assertEqual(
+            reports._thinking_block({**DEEPSEEK, "thinking": True,
+                                     "reasoning_effort": "low"}),
+            {"thinking": {"type": "enabled"}, "reasoning_effort": "low"})
+        self.assertEqual(
+            reports._thinking_block({**OTHER, "thinking": True,
+                                     "model_reasoning_levels": ["low", "high"],
+                                     "reasoning_effort": "low"}),
+            {"reasoning_effort": "low"})
 
 
 class ReasoningEchoTest(unittest.TestCase):

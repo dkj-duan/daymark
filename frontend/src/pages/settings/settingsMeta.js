@@ -3,8 +3,8 @@ import {
   ApiOutlined, BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, DatabaseOutlined,
   CameraOutlined, EditOutlined, FileTextOutlined, GithubOutlined,
   FundProjectionScreenOutlined, HistoryOutlined, LockOutlined,
-  MailOutlined, ReadOutlined, RobotOutlined, SnippetsOutlined, ThunderboltOutlined,
-  TranslationOutlined, UserOutlined, ShareAltOutlined,
+  MailOutlined, RobotOutlined, SnippetsOutlined, ThunderboltOutlined,
+  UserOutlined, ShareAltOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -27,7 +27,7 @@ const WEEKDAY_OPTIONS = [
 /* 设置分类：先分大组，组内再细分小类；左侧导航按组渲染。
  *
  * 设置分三段心智：通用 / 记录与报告（日报、开发日志、周期报告）/
- * AI 设置（连接与各场景面板）/ 内容与工具 / 通知 / 数据。
+ * AI 设置（厂商连接与模型目录）/ 内容与工具 / 通知 / 数据。
  * 周期报告与开发日志各自成页，避免四类报告和日志挤在一个长面板里。 */
 
 const SECTION_GROUPS = [
@@ -38,16 +38,12 @@ const SECTION_GROUPS = [
   ]},
   { label: '记录与报告', items: [
     { key: 'daily', label: '日报', icon: ico(EditOutlined), desc: '每天汇总入库（结构固定）' },
-    { key: 'devlog', label: '开发日志', icon: ico(BookOutlined), desc: '提醒、草稿与日志自己的 AI 成文' },
-    { key: 'reports', label: '周期报告', icon: ico(FundProjectionScreenOutlined), desc: '周/月/季/年报各自的时刻、模板与 AI 要求' },
+    { key: 'devlog', label: '开发日志', icon: ico(BookOutlined), desc: '提醒与草稿骨架' },
+    { key: 'reports', label: '周期报告', icon: ico(FundProjectionScreenOutlined), desc: '周/月/季/年报的时刻与模板' },
+    { key: 'github', label: 'GitHub 热榜', icon: ico(GithubOutlined), desc: '访问授权与榜单每日快照' },
   ]},
   { label: 'AI 设置', items: [
-    { key: 'llm', label: 'AI 设置', icon: ico(RobotOutlined), desc: '多厂商模型连接、密钥与全局参数' },
-    { key: 'ai-ssh', label: 'SSH AI', icon: ico(ApiOutlined), desc: 'SSH 运维助手的提示词与参数' },
-    { key: 'ai-notes', label: '笔记 AI', icon: ico(ReadOutlined), desc: '笔记写作助手的提示词与参数' },
-    { key: 'ai-github', label: 'GitHub 热榜 AI', icon: ico(GithubOutlined), desc: '热门项目榜单的中文总结参数' },
-    { key: 'ai-translate', label: '翻译 AI', icon: ico(TranslationOutlined), desc: '识别文字的 AI 翻译语种与参数' },
-    { key: 'ai-auto', label: '自动化 AI', icon: ico(ThunderboltOutlined), desc: '自动化任务的编排与节点生成参数' },
+    { key: 'llm', label: 'AI 设置', icon: ico(RobotOutlined), desc: '添加厂商连接与管理模型目录' },
   ]},
   { label: '内容', items: [
     { key: 'clipboard', label: '剪贴板', icon: ico(SnippetsOutlined), desc: '监听与历史保留' },

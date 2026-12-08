@@ -13,6 +13,7 @@ import AiProgress from '../../components/AiProgress.jsx';
 import { BackToTop, PageLoadingDeferred } from '../../lib/ui.jsx';
 import RefinePanel from './RefinePanel.jsx';
 import ProjectScopePicker from './ProjectScopePicker.jsx';
+import AiModelControl from '../../components/AiModelControl.jsx';
 import SegTabs from '../../components/SegTabs.jsx';
 import {
   KIND_META, REPORT_KINDS, currentPeriod, kindLabel, nextPeriod, periodAnchor,
@@ -344,6 +345,7 @@ export default function ReportWorkbench({
 
         <div className="gen-head-actions">
           <div className="gen-action-bar primary" role="toolbar" aria-label="报告主操作">
+            <AiModelControl scene="report" kind={kind} />
             <Tooltip title={llmCfg ? `生成${kindLabel(kind)}时用大模型润色（当前类型独立开关）` : '未配置模型或密钥，请到设置 → AI 设置填写'}>
               <button
                 type="button"

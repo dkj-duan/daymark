@@ -19,6 +19,7 @@ from .common import (
 )
 from ..settings_contract import (
     _ai_temperature,
+    _reasoning_effort,
     _target_lang_val,
     _translate_thinking_val,
     _thinking_val,
@@ -33,6 +34,7 @@ from ..settings_contract import (
     lan_view,
     llm_registry,
     llm_registry_view,
+    model_catalog,
     pdfs_view,
     qr_view,
     images_view,
@@ -612,6 +614,7 @@ class SettingsApiMixin:
                     "provider": provider,
                     "base_url": str(item.get("base_url") or "").strip()[:300],
                     "model": str(item.get("model") or "").strip()[:100],
+                    "models": model_catalog(item.get("models", old_conn.get("models"))),
                     "thinking": _thinking_val(item.get("thinking")),
                     "enabled": bool(item.get("enabled", True)),
                     "api_key": api_key,
@@ -708,7 +711,7 @@ class SettingsApiMixin:
         self.storage.set_setting("report", new)
 
     def _save_ai_settings(self, a_in):
-        """各 AI 场景的设置：连接 / 模型 / 人设追加 / 温度 / 输出上限。"""
+        """各 AI 场景的设置：连接 / 模型 / 思考 / 人设追加 / 温度 / 输出上限。"""
         if not isinstance(a_in, dict):
             return
         old = ai_view(self.storage.get_setting("ai", {}))
@@ -724,6 +727,10 @@ class SettingsApiMixin:
                 cur["connection_id"] = self._valid_conn_id(s_in.get("connection_id"))
             if "model" in s_in:           # 模型覆盖；空 = 连接自带模型
                 cur["model"] = str(s_in.get("model") or "").strip()[:100]
+            if "reasoning_effort" in s_in:
+                cur["reasoning_effort"] = _reasoning_effort(s_in.get("reasoning_effort"))
+            if "thinking" in s_in:
+                cur["thinking"] = _thinking_val(s_in.get("thinking"))
             if "system_extra" in s_in:
                 cur["system_extra"] = str(s_in.get("system_extra") or "").strip()[:4000]
             if "temperature" in s_in and s_in["temperature"] is not None:

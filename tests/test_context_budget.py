@@ -77,6 +77,11 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(b["compress_at"], int(10_000_000 * cb.AUTO_RATIO))
         self.assertTrue(b["enabled"])
 
+    def test_model_catalog_window_is_used_when_no_override_exists(self):
+        b = cb.budget_for(_storage(0, 0), {"model_context_tokens": 80000})
+        self.assertEqual(b["max_context"], 80000)
+        self.assertEqual(b["compress_at"], int(80000 * cb.AUTO_RATIO))
+
     def test_explicit_threshold_wins(self):
         self.assertEqual(cb.budget_for(_storage(10_000_000, 1_000_000))["compress_at"],
                          1_000_000)

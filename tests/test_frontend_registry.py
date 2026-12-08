@@ -113,20 +113,26 @@ class ReportsMenuRegistryTest(unittest.TestCase):
         self.assertIn('"sub": "日报 / 开发日志"', launcher)
         settings = read("frontend", "src", "pages", "SettingsPage.jsx")
         for token in ("weekly_enabled:", "monthly_time:", "monthly_template:",
-                      "quarterly_time:", "annual_template:", "llm_by_kind:"):
+                      "quarterly_time:", "annual_template:"):
             self.assertIn(token, settings, token)
         meta = read("frontend", "src", "pages", "settings", "settingsMeta.js")
         for token in ("key: 'devlog'", "key: 'reports'", "'report-ai': 'reports'"):
             self.assertIn(token, meta, token)
         panel = read("frontend", "src", "pages", "settings", "panels",
                      "ReportsPanel.jsx")
-        for token in ("周期报告", "llm_by_kind", "月报", "季报", "年报",
-                      "REPORT_FOCUS_PRESETS"):
+        for token in ("周期报告", "月报", "季报", "年报"):
             self.assertIn(token, panel, token)
+        workbench = read("frontend", "src", "features", "reports",
+                         "ReportWorkbench.jsx")
+        self.assertIn("AiModelControl", workbench)
+        self.assertIn('scene="report"', workbench)
         devlog = read("frontend", "src", "pages", "settings", "panels",
                       "DevlogPanel.jsx")
-        for token in ("开发日志", "const llm = devlog.llm", "AI 成文"):
+        for token in ("开发日志", "提醒与草稿", "草稿骨架"):
             self.assertIn(token, devlog, token)
+        devlog_page = read("frontend", "src", "pages", "DevlogPage.jsx")
+        self.assertIn("AiModelControl", devlog_page)
+        self.assertIn('scene="devlog"', devlog_page)
         self.assertFalse(os.path.exists(os.path.join(
             ROOT, "frontend", "src", "pages", "settings", "panels",
             "ReportAiPanel.jsx")),

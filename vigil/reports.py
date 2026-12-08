@@ -517,11 +517,18 @@ def _thinking_block(cfg: dict) -> dict:
     关：一律发 `thinking.type=disabled`（实测 MiMo 只认这一种关法，
     enable_thinking / reasoning_effort 都被忽略）。
     开：命中能力表的厂商显式发 enabled；其余厂商沿用「什么都不发」（吃各自默认）。"""
-    if (cfg or {}).get("thinking") is False:
+    cfg = cfg or {}
+    if cfg.get("thinking") is False:
         return {"thinking": {"type": "disabled"}}
-    if think_spec(cfg).get("explicit_enable"):
-        return {"thinking": {"type": "enabled"}}
-    return {}
+    spec = think_spec(cfg)
+    block = {"thinking": {"type": "enabled"}} if spec.get("explicit_enable") else {}
+    levels = (spec.get("effort_levels") or () if spec.get("explicit_enable")
+              else tuple(cfg.get("model_reasoning_levels") or []))
+    if levels:
+        default_effort = "high" if "high" in levels else levels[0]
+        effort = str(cfg.get("reasoning_effort") or default_effort).lower()
+        block["reasoning_effort"] = effort if effort in levels else default_effort
+    return block
 
 
 def _echo_reasoning_once(body: dict) -> bool:

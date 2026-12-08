@@ -31,6 +31,7 @@ import { api } from '../lib/api.js';
 import { fmtAgo, fmtDuration } from '../lib/util.js';
 import { PageError, PageLoadingDeferred } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
+import AiModelControl from '../components/AiModelControl.jsx';
 import AutoCanvas from '../components/AutoCanvas.jsx';
 import AiText from '../components/AiText.jsx';
 import AutoNodePanel from '../components/AutoNodePanel.jsx';
@@ -1040,6 +1041,7 @@ export default function AutoPage({ route }) {
         />
         <span className="auto-work-meta">{lastText}</span>
         <span className="auto-work-gap" />
+        <AiModelControl scene="auto" />
         <span className={`auto-work-save${saveState === 'error' ? ' is-err' : ''}`}
           title={saveState === 'error' ? (saveErr || '保存失败，点击重试') : undefined}
           onClick={saveState === 'error' ? () => doSaveRef.current?.() : undefined}

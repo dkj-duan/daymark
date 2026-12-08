@@ -1,0 +1,40 @@
+.llm-model-list {
+  display: grid;
+  gap: 9px;
+  margin: 0 0 18px;
+}
+
+.llm-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-1);
+}
+
+.llm-model-info { display: grid; gap: 4px; min-width: 0; }
+.llm-model-info code { color: var(--text2); overflow-wrap: anywhere; }
+.llm-model-info span { color: var(--text3); font-size: 12px; }
+
+.ai-model-control-overlay .ant-popover-inner {
+  width: min(360px, calc(100vw - 32px));
+  max-height: min(76vh, 720px);
+  overflow-y: auto;
+}
+.ai-model-control-popover { display: grid; gap: 12px; }
+.ai-model-control-heading { color: var(--text2); font-size: 12px; font-weight: 600; }
+.ai-model-control-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.ai-model-control-row > span { color: var(--text2); font-size: 13px; }
+.ai-model-control-row .ant-select { width: 150px; }
+.ai-model-control-row .ant-input-number { width: 150px; }
+.ai-model-control-switch,
+.ai-model-control-prompt { display: grid; gap: 6px; color: var(--text2); font-size: 13px; }
+.ai-model-control-empty { margin: 0; color: var(--text3); font-size: 12px; }
+.ai-model-control-hint { color: var(--text3); font-size: 11px; }
+
+@media (max-width: 640px) {
+  .llm-model-row { align-items: flex-start; flex-direction: column; }
+}

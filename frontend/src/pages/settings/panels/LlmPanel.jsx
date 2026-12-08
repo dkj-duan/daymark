@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
-  App as AntApp, AutoComplete, Button, Dropdown, Empty, Input, InputNumber,
-  Radio, Select, Space, Tag,
+  App as AntApp, AutoComplete, Button, Checkbox, Dropdown, Empty, Input, InputNumber,
+  Modal, Radio, Select, Space, Tag,
 } from 'antd';
 import {
   CloudDownloadOutlined, PlusOutlined, RobotOutlined,
@@ -12,39 +12,12 @@ import { api } from '../../../lib/api.js';
 /** 新连接的客户端 id：保存前就能被场景选中；后端保留传入 id。 */
 const newId = () => `c${Math.random().toString(16).slice(2, 10)}`;
 
-/** 思考模式那一行的说明（按厂商口径，官方文档）：
-    MiMo 与 DeepSeek 在思考开启时都会忽略温度一类采样参数——不说清，用户会
-    以为 0.2 / 0.65 的温度还在起作用。 */
-function thinkingHint(conn) {
-  const prov = conn?.provider || '';
-  const base = String(conn?.base_url || '').toLowerCase();
-  const on = (conn?.thinking || 'auto') !== 'off';
-  const isMimo = prov === 'mimo' || base.includes('xiaomimimo.com');
-  const isDeepseek = prov === 'deepseek' || base.includes('api.deepseek.com');
-  if (isMimo && on) {
-    return 'MiMo：思考开启时会忽略温度与 top_p（强制 1.0 / 0.95）'
-      + '——评审这类靠低温稳定的动作建议关掉思考';
-  }
-  if (isDeepseek && on) {
-    return 'DeepSeek：思考开启时会忽略 temperature（top_p 只在思考下生效，'
-      + '低于 0.95 按 0.95 算）；强度默认 high';
-  }
-  return '关闭＝禁用思考，推理模型提速省额度';
-}
-
-/** 思考模式（连接级默认值）：off 按接口约定发 thinking.type=disabled。 */
-const THINKING_OPTIONS = [
-  { value: 'auto', label: '自动（跟随模型）' },
-  { value: 'on', label: '开启' },
-  { value: 'off', label: '关闭' },
-];
-
 /**
- * AI 设置：多厂商多 key 的模型连接注册表 + 全局调用参数。
+ * AI 设置：多厂商连接注册表与可复用模型目录；各功能自己的生成参数在对应页面配置。
  *
  * 布局对齐主流 AI 客户端（Cherry Studio / Chatbox 一类）：左侧厂商连接
  * 列表（已配 Key 带标记），右侧只编辑选中那条——厂商 / Key / 接口 /
- * 模型（预设 + 拉取的模型列表）/ 思考模式。api_key 走掩码约定：
+ * 模型（预设 + 拉取的模型列表）。api_key 走掩码约定：
  * 留空不改、「清除」删除、填了覆盖。
  */
 export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
@@ -53,6 +26,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
   const [testing, setTesting] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [modelOpts, setModelOpts] = useState({});   // {连接id: [拉取到的模型名]}
+  const [modelDraft, setModelDraft] = useState(null);
 
   const conns = llm.connections ?? [];
   const sel = conns.find((c) => c.id === selId) || conns[0] || null;
@@ -98,7 +72,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
   const pickProvider = (conn, id) => {
     const p = providerOf(id);
     // 切厂商按预设填接口与模型名（同旧「厂商」下拉行为）
-    patchConn(conn.id, { provider: p.id, base_url: p.base_url, model: p.model });
+    patchConn(conn.id, { provider: p.id, base_url: p.base_url, model: p.model, models: [] });
   };
 
   const testConn = async () => {
@@ -145,8 +119,29 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
   const modelOptions = (c) => {
     const preset = providerOf(c.provider).models || [];
     const fetched = modelOpts[c.id] || [];
-    return [...new Set([...(c.model ? [c.model] : []), ...fetched, ...preset])]
+    return [...new Set([...(c.models || []).map((m) => m.id), ...(c.model ? [c.model] : []), ...fetched, ...preset])]
       .map((m) => ({ value: m }));
+  };
+
+  const saveModel = () => {
+    if (!modelDraft?.id?.trim()) {
+      message.warning('请填写模型 ID');
+      return;
+    }
+    const model = {
+      id: modelDraft.id.trim(),
+      name: modelDraft.name?.trim() || modelDraft.id.trim(),
+      context_tokens: Number(modelDraft.context_tokens) || 0,
+      max_output_tokens: Number(modelDraft.max_output_tokens) || 0,
+      input_types: [...new Set(['text', ...(modelDraft.input_types || [])])],
+      reasoning_levels: modelDraft.reasoning_mode === 'low_high'
+        ? ['low', 'medium', 'high']
+        : modelDraft.reasoning_mode === 'low_max'
+          ? ['low', 'medium', 'high', 'xhigh', 'max'] : [],
+    };
+    const models = [...(sel.models || []).filter((item) => item.id !== model.id), model];
+    patchConn(sel.id, { models, ...(!sel.model ? { model: model.id } : {}) });
+    setModelDraft(null);
   };
 
   return (
@@ -155,7 +150,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
         icon={<RobotOutlined />}
         color="ico-purple"
         title="AI 设置"
-        desc="模型连接与密钥（多厂商多 key）· 周报/开发日志 · SSH · 笔记等场景任选一条连接"
+        desc="添加模型厂商连接，登记可用模型与能力；各功能页自行选择模型和推理参数"
       />
 
       <GroupHead
@@ -278,9 +273,8 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
                     value={sel.base_url ?? ''}
                     onChange={(e) => patchConn(sel.id, { base_url: e.target.value })} />
                 </SettingRow>
-                {/* 模型名/思考模式各占一整行：模型 ID 很长（mimo-v2.6-pro-ultraspeed），
-                    挤在两列里会被压到只剩几个字母 */}
-                <SettingRow label="模型名" hint="可手填，或「拉取模型」读接口列表">
+                {/* 模型 ID 很长，独占一行可避免两列布局把输入框挤窄。 */}
+                <SettingRow label="默认模型" hint="此连接未在场景页单独选择模型时使用">
                   {/* 不用 Space：它的子项 flex:none，配 width:100% 会把输入框压成 0 宽 */}
                   <div className="llm-inline">
                     <AutoComplete
@@ -297,55 +291,98 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
                     </Button>
                   </div>
                 </SettingRow>
-                <SettingRow label="思考模式" hint={thinkingHint(sel)}>
-                  <Select
-                    value={sel.thinking || 'auto'}
-                    options={THINKING_OPTIONS}
-                    onChange={(v) => patchConn(sel.id, { thinking: v })} />
-                </SettingRow>
               </SettingRows>
+              <GroupHead title="模型目录" desc="模型能力和上下文信息会显示在各功能页的模型选择器中" />
+              <div className="llm-model-list">
+                {(sel.models || []).map((model) => (
+                  <div className="llm-model-row" key={model.id}>
+                    <div className="llm-model-info">
+                      <b>{model.name || model.id}</b><code>{model.id}</code>
+                      <span>{model.context_tokens ? `${model.context_tokens.toLocaleString()} 上下文` : '上下文未填写'}
+                        {' · '}{model.max_output_tokens ? `${model.max_output_tokens.toLocaleString()} 输出` : '输出上限未填写'}
+                        {' · '}{(model.input_types || ['text']).join(' / ')}
+                      </span>
+                    </div>
+                    <Space>
+                      {sel.model === model.id && <Tag color="blue">默认</Tag>}
+                      <Button size="small" onClick={() => setModelDraft({
+                        ...model,
+                        reasoning_mode: model.reasoning_levels?.includes('max') ? 'low_max'
+                          : model.reasoning_levels?.length ? 'low_high' : 'none',
+                      })}>编辑</Button>
+                      <Button size="small" danger onClick={() => patchConn(sel.id, {
+                        models: (sel.models || []).filter((item) => item.id !== model.id),
+                      })}>删除</Button>
+                    </Space>
+                  </div>
+                ))}
+                {!sel.models?.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有登记模型，可手动添加或从接口拉取模型 ID" />}
+                <Space wrap>
+                  <Button icon={<PlusOutlined />} onClick={() => setModelDraft({
+                    id: '', name: '', context_tokens: 0, max_output_tokens: 0,
+                    input_types: ['text'], reasoning_mode: 'none',
+                  })}>添加模型</Button>
+                  {(modelOpts[sel.id] || []).length > 0 && (
+                    <Button icon={<PlusOutlined />} onClick={() => setModelDraft({
+                      id: modelOpts[sel.id][0], name: '', context_tokens: 0, max_output_tokens: 0,
+                      input_types: ['text'], reasoning_mode: 'none',
+                    })}>从已拉取模型添加</Button>
+                  )}
+                </Space>
+              </div>
             </>
           )}
         </div>
       </div>
 
-      <GroupHead title="全局调用参数" desc="所有 AI 调用的默认值；各场景可覆盖温度/输出上限（只抬高不压低）" />
-      <SettingRows>
-        <SettingRow label="默认温度" hint="0 更稳定，越高越发散">
-          <InputNumber min={0} max={1.5} step={0.1}
-                       value={llm.temperature ?? 0.3}
-                       onChange={(v) => setLlm({ temperature: v ?? 0.3 })} />
-        </SettingRow>
-        <SettingRow label="输出上限" hint="全局输出上限（Max Tokens）；场景填更高则以更高者为准">
-          <InputNumber min={256} step={256}
-                       value={llm.max_tokens ?? 4096}
-                       onChange={(v) => setLlm({ max_tokens: v ?? 4096 })} />
-        </SettingRow>
-        <SettingRow label="超时" hint="超时自动重试/回落；大输出会自动抬高">
-          <InputNumber min={5}
-                       value={llm.timeout_sec ?? 60}
-                       onChange={(v) => setLlm({ timeout_sec: v ?? 60 })} />
-          <span className="sf-unit">秒</span>
-        </SettingRow>
-        <SettingRow
-          label="会话上下文"
-          hint="模型上下文窗口（token），例如 10000000；填 0 则长会话不压缩，可能撞上限报错"
-        >
-          <InputNumber min={0} step={100000} className="w-md"
-                       value={llm.max_context ?? 0}
-                       onChange={(v) => setLlm({ max_context: v ?? 0 })} />
-          <span className="sf-unit">token</span>
-        </SettingRow>
-        <SettingRow
-          label="压缩临界"
-          hint="会话历史累计到多少 token 就把最早几轮压成摘要（摘要继续带着走）；填 0 = 按上面的窗口取八成"
-        >
-          <InputNumber min={0} step={100000} className="w-md"
-                       value={llm.compress_at ?? 0}
-                       onChange={(v) => setLlm({ compress_at: v ?? 0 })} />
-          <span className="sf-unit">token</span>
-        </SettingRow>
-      </SettingRows>
+      <Modal
+        title={modelDraft?.id && (sel.models || []).some((item) => item.id === modelDraft.id)
+          ? '编辑模型' : '添加模型'}
+        open={!!modelDraft}
+        onCancel={() => setModelDraft(null)}
+        onOk={saveModel}
+        okText="保存模型"
+        destroyOnClose
+      >
+        {modelDraft && <SettingRows>
+          <SettingRow label="模型 ID" hint="与厂商 API 中的模型 ID 保持一致">
+            <AutoComplete
+              className="w-full" allowClear
+              value={modelDraft.id}
+              options={(modelOpts[sel?.id] || []).map((value) => ({ value }))}
+              onChange={(id) => setModelDraft((old) => ({ ...old, id }))}
+              onSelect={(id) => setModelDraft((old) => ({ ...old, id }))}
+              placeholder="例如 deepseek-chat"
+            />
+          </SettingRow>
+          <SettingRow label="显示名称"><Input maxLength={100} value={modelDraft.name}
+            onChange={(e) => setModelDraft((old) => ({ ...old, name: e.target.value }))} /></SettingRow>
+          <SettingRow label="上下文窗口" hint="token；未填写时使用 AI 的默认预算">
+            <InputNumber min={0} max={1000000000} step={1000} className="w-full"
+              value={modelDraft.context_tokens}
+              onChange={(value) => setModelDraft((old) => ({ ...old, context_tokens: value || 0 }))} />
+          </SettingRow>
+          <SettingRow label="最大输出" hint="token；未填写时沿用场景设置">
+            <InputNumber min={0} max={1000000000} step={256} className="w-full"
+              value={modelDraft.max_output_tokens}
+              onChange={(value) => setModelDraft((old) => ({ ...old, max_output_tokens: value || 0 }))} />
+          </SettingRow>
+          <SettingRow label="输入类型">
+            <Checkbox.Group value={modelDraft.input_types || ['text']} options={[
+              { label: '文本（必需）', value: 'text', disabled: true },
+              { label: '图片', value: 'image' }, { label: '音频', value: 'audio' },
+              { label: '视频', value: 'video' }, { label: 'PDF', value: 'pdf' },
+            ]} onChange={(values) => setModelDraft((old) => ({ ...old, input_types: values }))} />
+          </SettingRow>
+          <SettingRow label="思考强度">
+            <Select value={modelDraft.reasoning_mode || 'none'} options={[
+              { value: 'none', label: '不支持思考强度' },
+              { value: 'low_high', label: 'low – high' },
+              { value: 'low_max', label: 'low – max' },
+            ]} onChange={(value) => setModelDraft((old) => ({ ...old, reasoning_mode: value }))} />
+          </SettingRow>
+        </SettingRows>}
+      </Modal>
     </div>
   );
 }

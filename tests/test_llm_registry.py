@@ -113,6 +113,17 @@ class LlmRegistryTest(unittest.TestCase):
         self.assertEqual(cfg["api_key"], "key-a")
         self.assertEqual(cfg["model"], "model-a")
 
+    def test_scene_thinking_mode_is_saved_and_overrides_connection(self):
+        self._thinking_conns()
+        self.call("POST", "/api/settings", {"ai": {"notes": {
+            "connection_id": "c2", "thinking": "off"},
+            "translate": {"connection_id": "c2", "thinking": "auto"}}})
+        self.assertIs(llm_config(self.storage, "notes")["thinking"], False)
+        self.assertIs(llm_config(self.storage, "translate")["thinking"], True)
+        _, view = self.call("GET", "/api/settings")
+        self.assertEqual(view["ai"]["notes"]["thinking"], "off")
+        self.assertEqual(view["ai"]["translate"]["thinking"], "auto")
+
     def test_report_scene_prompt_side(self):
         self._two_conns()
         self.call("POST", "/api/settings", {"report": {"llm": {
@@ -174,6 +185,35 @@ class LlmRegistryTest(unittest.TestCase):
             self.assertEqual(c["api_key"], "")
         self.assertEqual(data["llm"]["default_id"], "c1")
         self.assertNotIn("sk-", repr(data["llm"]))
+
+    def test_model_catalog_is_sanitized_and_drives_scene_config(self):
+        self.call("POST", "/api/settings", {"llm": {
+            "default_id": "catalog",
+            "connections": [{
+                "id": "catalog", "provider": "custom", "base_url": "https://models.test/v1",
+                "model": "reasoner", "api_key": "secret",
+                "models": [{
+                    "id": "reasoner", "name": "Reasoner", "context_tokens": 64000,
+                    "max_output_tokens": 8192, "input_types": ["text", "image", "bogus"],
+                    "reasoning_levels": ["low", "medium", "invalid"],
+                }],
+            }],
+        }})
+        _, data = self.call("GET", "/api/settings")
+        model = data["llm"]["connections"][0]["models"][0]
+        self.assertEqual(model["input_types"], ["text", "image"])
+        self.assertEqual(model["reasoning_levels"], ["low", "medium"])
+        self.assertEqual(model["context_tokens"], 64000)
+        self.assertEqual(data["llm"]["connections"][0]["api_key"], "")
+
+        self.call("POST", "/api/settings", {"ai": {
+            "notes": {"reasoning_effort": "low", "model": "reasoner"},
+        }})
+        cfg = llm_config(self.storage, "notes")
+        self.assertEqual(cfg["model_context_tokens"], 64000)
+        self.assertEqual(cfg["model_max_output_tokens"], 8192)
+        self.assertEqual(cfg["model_reasoning_levels"], ["low", "medium"])
+        self.assertEqual(cfg["reasoning_effort"], "low")
 
     def test_ai_status_gate_reads_registry_not_legacy(self):
         """AI 门禁只看连接注册表：只配连接、没碰旧版字段，也算「已配置」。

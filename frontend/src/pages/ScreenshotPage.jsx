@@ -6,6 +6,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
+import AiModelControl from '../components/AiModelControl.jsx';
 import { ocrNotePayload } from '../features/notes/ocrNote.js';
 import '../styles/screenshot.css';
 
@@ -297,7 +298,7 @@ export default function ScreenshotPage({ go }) {
           /* 首进未知态：中性占位，不先闪「不可用」再翻蓝 */
           <Tag className="ocr-engine-tag" color="default">检测中…</Tag>
         )}
-        acts={<Space wrap size={8}>{snipActions('middle')}</Space>}
+        acts={<Space wrap size={8}><AiModelControl scene="translate" />{snipActions('middle')}</Space>}
       />
 
       <input ref={fileRef} type="file" accept="image/*" hidden onChange={onFile} />

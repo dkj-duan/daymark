@@ -185,7 +185,7 @@ frontend/
 | | `#/sites` | 站点 | HTTP / TCP / Ping 监听与告警 |
 | | `#/toolbox` | 工具 | 工具箱首页（卡片由 `TOOLBOX_GROUPS` 派生） |
 | 工具箱内页 | `#/images` `#/videos` `#/audio` `#/compare` `#/pdftools` `#/pdf2cad` `#/qr` `#/files` `#/json` `#/passwords` `#/ip` `#/mshare` `#/clipboard` `#/countdown` `#/life` `#/decision` `#/upload` `#/screenshot` `#/record` `#/memory` | — | 低频工具页（统一在工具箱内，不进侧栏） |
-| 底部 | `#/settings?section=` | 设置 | 分组设置页（通用 / 记录与报告 / AI 设置 / 内容 / 通知 / 数据） |
+| 底部 | `#/settings?section=` | 设置 | 分组设置页（AI 设置只登记厂商连接与模型目录；功能页配置自己的模型和生成参数） |
 | | `#/about` | 关于 | 版本与开源信息 |
 
 小窗与启动器是**独立 HTML 入口**（不在这张表里）：`#/` 之外由 `frontend/src/entries/*.jsx` 各自挂载，后端由 `vigil/web_pages.py` 提供兜底 HTML。

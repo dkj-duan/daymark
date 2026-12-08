@@ -8,6 +8,7 @@ import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
 import SshAiComposer from '../features/ssh/SshAiComposer.jsx';
 import SshCommandCards from '../components/SshCommandCards.jsx';
+import AiModelControl from '../components/AiModelControl.jsx';
 
 const SshAiMessage = React.memo(function SshAiMessage({
   item, sendToTerminal, terminalReady, onRunAnalyze, onAskImpact, onRemember,
@@ -547,6 +548,7 @@ export default function SshAiPanel({
           <b>AI 运维助手</b>
           <span title={sessionLabel || '未连接终端'}>{sessionLabel || '未连接终端'}</span>
         </div>
+        <AiModelControl scene="ssh" />
         <Popover trigger="click" placement="bottomRight" content={memPopover}
           onOpenChange={(visible) => { if (visible) loadMemory(); }}>
           <Button size="small" type="text" icon={<BookOutlined />} title="主机画像和全局偏好" aria-label="主机画像和全局偏好" />

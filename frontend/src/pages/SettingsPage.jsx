@@ -17,7 +17,7 @@ import DailyPanel from './settings/panels/DailyPanel.jsx';
 import DevlogPanel from './settings/panels/DevlogPanel.jsx';
 import ReportsPanel from './settings/panels/ReportsPanel.jsx';
 import LlmPanel from './settings/panels/LlmPanel.jsx';
-import { SshAiPanel, NotesAiPanel, GithubAiPanel, TranslateAiPanel, AutoAiPanel } from './settings/panels/AiScenePanel.jsx';
+import GithubSettingsPanel from './settings/panels/GithubSettingsPanel.jsx';
 import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
@@ -196,10 +196,9 @@ export default function SettingsPage({
   const setMail = (patch) => setS((old) => ({ ...old, notify: { ...old.notify, email: { ...old.notify.email, ...patch } } }));
   const setReport = (patch) => setS((old) => ({ ...old, report: { ...old.report, ...patch } }));
   /** 报告提示词侧（report.llm） */
-  /** LLM 连接注册表（llm 域）：多厂商多 key + 全局调用参数 */
+  /** LLM 连接注册表（llm 域）：多厂商连接与模型目录 */
   const setLlmReg = (patch) => setS((old) => ({ ...old, llm: { ...(old.llm ?? {}), ...patch } }));
-  /** 删除模型连接后联动清空各场景对它的引用（ai.<scene>.connection_id /
-      review_connection_id 与 report.llm.connection_id）：不清的话保存时后端
+  /** 删除模型连接后联动清空各场景对它的引用：不清的话保存时后端
       会按「连接不存在」拦下——整单回滚，用户改什么设置都保存不了（死锁）。 */
   const clearConnRefs = (connId) => setS((old) => {
     if (!old || !connId) return old;
@@ -207,20 +206,29 @@ export default function SettingsPage({
     for (const [key, sc] of Object.entries(old.ai ?? {})) {
       if (!sc || typeof sc !== 'object') { ai[key] = sc; continue; }
       const next = { ...sc };
-      if (next.connection_id === connId) next.connection_id = '';
+      if (next.connection_id === connId) {
+        next.connection_id = '';
+        next.model = '';
+        next.reasoning_effort = '';
+      }
       if (next.review_connection_id === connId) next.review_connection_id = '';
       ai[key] = next;
     }
-    const rl = old.report?.llm;
-    const report = rl && typeof rl === 'object' && rl.connection_id === connId
-      ? { ...old.report, llm: { ...rl, connection_id: '' } }
-      : old.report;
-    return { ...old, ai, report };
+    const report = old.report || {};
+    const llmByKind = Object.fromEntries(Object.entries(report.llm_by_kind || {}).map(
+      ([kind, value]) => [kind, value?.connection_id === connId
+        ? { ...value, connection_id: '', model: '', reasoning_effort: '' } : value],
+    ));
+    const devlog = old.devlog || {};
+    const devlogLlm = devlog.llm?.connection_id === connId
+      ? { ...devlog.llm, connection_id: '', model: '', reasoning_effort: '' } : devlog.llm;
+    return {
+      ...old,
+      ai,
+      report: { ...report, llm_by_kind: llmByKind },
+      devlog: { ...devlog, llm: devlogLlm },
+    };
   });
-  const setScene = (scene) => (patch) => setS((old) => ({
-    ...old,
-    ai: { ...(old.ai ?? {}), [scene]: { ...(old.ai?.[scene] ?? {}), ...patch } },
-  }));
   const setClip = (patch) => setS((old) => ({ ...old, clipboard: { ...old.clipboard, ...patch } }));
   const setMem = (patch) => setS((old) => ({ ...old, memory: { ...(old.memory ?? {}), ...patch } }));
   const setTodoCfg = (patch) => setS((old) => ({ ...old, todo: { ...old.todo, ...patch } }));
@@ -229,7 +237,6 @@ export default function SettingsPage({
   const setNotify = (patch) => set({ notify: { ...s.notify, ...patch } });
   const mail = s.notify.email ?? {};
   const report = s.report ?? {};
-  const reportLlm = report.llm ?? {};
   const llmReg = s.llm ?? {};
   const clip = s.clipboard ?? {};
   const mem = s.memory ?? {};
@@ -585,9 +592,6 @@ export default function SettingsPage({
           time: devlog.time || '18:00:00',
           auto_generate: !!devlog.auto_generate,
           draft_template: devlog.draft_template || '',
-          prompt: devlog.prompt || '',
-          examples: devlog.examples || '',
-          llm: devlog.llm || {},
         },
         sync: buildSyncPayload(),
         llm: {
@@ -597,6 +601,7 @@ export default function SettingsPage({
             provider: c.provider || 'custom',
             base_url: c.base_url || '',
             model: c.model || '',
+            models: c.models || [],
             thinking: c.thinking || 'auto',
             enabled: c.enabled !== false,
             // api_key 掩码约定：不传 = 保持已存 Key，null = 清除，非空 = 覆盖
@@ -604,12 +609,6 @@ export default function SettingsPage({
               : (c.api_key || '').trim() ? { api_key: c.api_key } : {}),
           })),
           default_id: llmReg.default_id || '',
-          temperature: llmReg.temperature ?? 0.3,
-          max_tokens: llmReg.max_tokens ?? 4096,
-          timeout_sec: llmReg.timeout_sec ?? 60,
-          // 会话上下文预算：0 = 不压缩（带会话记忆的 AI 链都读这两个值）
-          max_context: llmReg.max_context ?? 0,
-          compress_at: llmReg.compress_at ?? 0,
         },
         report: {
           hotkey_enabled: report.hotkey_enabled !== false,
@@ -629,17 +628,6 @@ export default function SettingsPage({
           annual_enabled: report.annual_enabled !== false,
           annual_time: report.annual_time || '09:00',
           annual_template: report.annual_template || '',
-          llm_by_kind: report.llm_by_kind || {},
-          llm: {
-            enabled: !!reportLlm.enabled,
-            connection_id: reportLlm.connection_id || '',
-            persona_role: reportLlm.persona_role || '',
-            persona_audience: reportLlm.persona_audience || '',
-            persona_style: reportLlm.persona_style || '',
-            system_extra: reportLlm.system_extra || '',
-            examples: reportLlm.examples || '',
-            segmented: !!reportLlm.segmented,
-          },
         },
         // GitHub 抓取提额 Token：掩码约定（不传 = 保持 / null = 清除 / 非空 = 覆盖）
         // auto_fetch / fetch_time 必须显式列出——这一段是手写清单，不在清单里的字段
@@ -649,62 +637,6 @@ export default function SettingsPage({
           token: ghTokenClear ? null : (ghToken.trim() || undefined),
           auto_fetch: s.github?.auto_fetch !== false,
           fetch_time: s.github?.fetch_time || '09:00',
-        },
-        ai: {
-          /* 注意：这里是手写字段清单，**新增场景字段必须同时加进来**，
-             否则前端根本不发给后端（保存后一看还是旧值/0）。
-             所以每层都先 ...spread 已加载的设置，再把需要收敛默认值的字段显式写出
-             ——以后新增字段即使忘了写，也会随 spread 一起带上。 */
-          ssh: {
-            ...(s.ai?.ssh ?? {}),
-            connection_id: s.ai?.ssh?.connection_id || '',
-            model: s.ai?.ssh?.model || '',
-            system_extra: s.ai?.ssh?.system_extra || '',
-            temperature: s.ai?.ssh?.temperature ?? -1,
-            max_tokens: s.ai?.ssh?.max_tokens ?? 4000,
-            screen_kb: s.ai?.ssh?.screen_kb ?? 32,
-          },
-          notes: {
-            ...(s.ai?.notes ?? {}),
-            connection_id: s.ai?.notes?.connection_id || '',
-            model: s.ai?.notes?.model || '',
-            system_extra: s.ai?.notes?.system_extra || '',
-            temperature: s.ai?.notes?.temperature ?? -1,
-            max_tokens: s.ai?.notes?.max_tokens ?? 4000,
-          },
-          github: {
-            ...(s.ai?.github ?? {}),
-            connection_id: s.ai?.github?.connection_id || '',
-            model: s.ai?.github?.model || '',
-            system_extra: s.ai?.github?.system_extra || '',
-            temperature: s.ai?.github?.temperature ?? -1,
-            max_tokens: s.ai?.github?.max_tokens ?? 4000,
-          },
-          translate: {
-            ...(s.ai?.translate ?? {}),
-            connection_id: s.ai?.translate?.connection_id || '',
-            model: s.ai?.translate?.model || '',
-            system_extra: s.ai?.translate?.system_extra || '',
-            temperature: s.ai?.translate?.temperature ?? -1,
-            max_tokens: s.ai?.translate?.max_tokens ?? 4000,
-            target_lang: s.ai?.translate?.target_lang || 'auto',
-          },
-          auto: {
-            ...(s.ai?.auto ?? {}),
-            connection_id: s.ai?.auto?.connection_id || '',
-            model: s.ai?.auto?.model || '',
-            system_extra: s.ai?.auto?.system_extra || '',
-            temperature: s.ai?.auto?.temperature ?? -1,
-            max_tokens: s.ai?.auto?.max_tokens ?? 4000,
-            // 超时与各道上限：0 = 引擎内置值
-            timeout_sec: s.ai?.auto?.timeout_sec ?? 0,
-            tool_calls: s.ai?.auto?.tool_calls ?? 0,
-            tool_turns: s.ai?.auto?.tool_turns ?? 0,
-            flow_turns: s.ai?.auto?.flow_turns ?? 0,
-            max_repairs: s.ai?.auto?.max_repairs ?? 0,
-            max_nodes: s.ai?.auto?.max_nodes ?? 0,
-            max_edges: s.ai?.auto?.max_edges ?? 0,
-          },
         },
         ...(uiPass ? { ui_password: uiPass } : {}),
       });
@@ -863,15 +795,31 @@ export default function SettingsPage({
       <DevlogPanel
         devlog={devlog}
         setDevlog={setDevlog}
-        legacyLlm={reportLlm}
-        connections={llmReg.connections ?? []}
       />
     ),
     reports: () => (
       <ReportsPanel
         report={report}
         setReport={setReport}
-        connections={llmReg.connections ?? []}
+      />
+    ),
+    github: () => (
+      <GithubSettingsPanel
+        hasToken={!!s.github?.has_token}
+        token={ghToken}
+        onTokenChange={(value) => { setGhToken(value); setGhTokenClear(false); }}
+        onTokenClear={() => { setGhToken(''); setGhTokenClear(true); }}
+        onAuthorized={() => setS((prev) => (prev
+          ? { ...prev, github: { ...(prev.github || {}), has_token: true } }
+          : prev))}
+        autoFetch={s.github?.auto_fetch}
+        setAutoFetch={(value) => setS((prev) => (prev
+          ? { ...prev, github: { ...(prev.github || {}), auto_fetch: value } }
+          : prev))}
+        fetchTime={s.github?.fetch_time}
+        setFetchTime={(value) => setS((prev) => (prev
+          ? { ...prev, github: { ...(prev.github || {}), fetch_time: value } }
+          : prev))}
       />
     ),
     llm: () => (
@@ -880,56 +828,6 @@ export default function SettingsPage({
         setLlm={setLlmReg}
         providers={providers}
         onConnRemoved={clearConnRefs}
-      />
-    ),
-    'ai-ssh': () => (
-      <SshAiPanel
-        scene={s.ai?.ssh ?? {}}
-        setScene={setScene('ssh')}
-        connections={llmReg.connections ?? []}
-      />
-    ),
-    'ai-notes': () => (
-      <NotesAiPanel
-        scene={s.ai?.notes ?? {}}
-        setScene={setScene('notes')}
-        connections={llmReg.connections ?? []}
-      />
-    ),
-    'ai-github': () => (
-      <GithubAiPanel
-        scene={s.ai?.github ?? {}}
-        setScene={setScene('github')}
-        connections={llmReg.connections ?? []}
-        hasToken={!!s.github?.has_token}
-        token={ghToken}
-        onTokenChange={(v) => { setGhToken(v); setGhTokenClear(false); }}
-        onTokenClear={() => { setGhToken(''); setGhTokenClear(true); }}
-        autoFetch={s.github?.auto_fetch}
-        setAutoFetch={(v) => setS((prev) => (prev
-          ? { ...prev, github: { ...(prev.github || {}), auto_fetch: v } }
-          : prev))}
-        fetchTime={s.github?.fetch_time}
-        setFetchTime={(v) => setS((prev) => (prev
-          ? { ...prev, github: { ...(prev.github || {}), fetch_time: v } }
-          : prev))}
-        onAuthorized={() => setS((prev) => (prev
-          ? { ...prev, github: { ...(prev.github || {}), has_token: true } }
-          : prev))}
-      />
-    ),
-    'ai-translate': () => (
-      <TranslateAiPanel
-        scene={s.ai?.translate ?? {}}
-        setScene={setScene('translate')}
-        connections={llmReg.connections ?? []}
-      />
-    ),
-    'ai-auto': () => (
-      <AutoAiPanel
-        scene={s.ai?.auto ?? {}}
-        setScene={setScene('auto')}
-        connections={llmReg.connections ?? []}
       />
     ),
     notify: () => (
