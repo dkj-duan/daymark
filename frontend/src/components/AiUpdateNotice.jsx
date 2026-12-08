@@ -10,7 +10,7 @@ import { RightOutlined } from '@ant-design/icons';
 
 const KIND_TAG = {
   chapter: '正文', match: '匹配度', review: '审查', bible: '设定',
-  fb: '伏笔', foreshadows: '伏笔', novel: '作品', plan: '计划',
+  plan: '计划',
   archive: '存档', fix: '修复', gen_chapter: '正文', volumes: '卷纲',
   truncated: '截断', concurrent_edit: '冲突',
 };

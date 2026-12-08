@@ -25,7 +25,7 @@ ROUTES_JS = (pathlib.Path(__file__).resolve().parent.parent
 def route_page_hashes():
     """页面直达契约的期望集合，从 routes.js 的 hash 字段派生（PAGES + 底部导航）。
 
-    别再手写第二份清单：手写的那份落后了（缺 #/novel / #/auto / #/ssh 等）
+    别再手写第二份清单：手写的那份落后了（缺 #/auto / #/ssh 等）
     一直没人发现，契约就形同虚设。routes.js 是路由唯一真源——加新页面忘了
     补启动器动作时，这条派生出来的集合会让测试先红。"""
     src = ROUTES_JS.read_text(encoding="utf-8")

@@ -37,7 +37,7 @@ export const SAMPLE_CONFIG = `{
   "name": "daymark",
   "version": "1.0.0",
   "server": { "host": "127.0.0.1", "port": 8686 },
-  "features": ["records", "todo", "novel", "files"],
+  "features": ["records", "todo", "files"],
   "debug": false,
 }`;
 

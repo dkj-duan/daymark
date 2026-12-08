@@ -1,10 +1,9 @@
 # 日迹 Daymark — 本地优先的日报周报与个人效率工具箱
 
-留下每天的轨迹。日迹（Daymark）是一个跑在你自己电脑上的「日报/周报 + 笔记 + 待办 + 小说创作 + SSH 运维 + 工具箱 + 网站监听」工具：
+留下每天的轨迹。日迹（Daymark）是一个跑在你自己电脑上的「日报/周报 + 笔记 + 待办 + SSH 运维 + 工具箱 + 网站监听」工具：
 
 - **写日报不用回忆**：工作内容随手记、Git 仓库提交自动收集，到点自动汇总成日报、周报、月报、季报与年报，可选用大模型润色，一键复制或邮件发送；
 - **笔记跨设备**：TipTap 所见即所得 Markdown（代码块语法高亮、Mermaid 流程图预览），图片/视频附件内容寻址去重，经你自己的阿里云 OSS 桶同步到所有设备；
-- **AI 小说工作台**：书架进三栏写作台，总纲/设定/伏笔/卷纲细纲四阶段生成向导，对话式命令驱动「写整章 → 审查 → 存档」闭环，参考风格库统一全书文风；
 - **SSH 一台管到底**：主机库与多会话终端（**同一台服务器可开多个窗口**）、SFTP（文件双击在线编辑、保存即写回；右键可用系统编辑器打开并自动回传）、端口转发（-L/-R 隧道），AI 运维助手拿终端输出与整机诊断当上下文、命令卡一键发到终端，热键呼出无边框快捷终端；**未连接时直接铺已保存服务器列表**（分组 / 搜索 / 最近连接 / 在线状态，点主机即连），不再是一屏欢迎语；
 - **低频工具收进工具箱**：截图 OCR（微信式框选 + 标注 + 离线识字 + 钉桌面）、图片批量处理与 AI 增强、视频/音频处理、屏幕录制、文本/文档/图片对比、**JSON 处理（格式化 / 查询 / 转换 / 结构对比）**、PDF 工具集与 PDF 转 CAD、文件管理（任意目录浏览、空格快速预览、索引搜索、回收站删除、批量重命名与空间分析）、密码管理（主密码 + AES-256-GCM 本地加密）、二维码、端口占用排查、大文件直传文件库、手机传文件、屏幕记忆（截存可搜 + 时间追踪）、决策器（抛硬币 / 掷骰子 / 转盘）、倒数日（纪念日 / 倒计时卡片墙）、人生进度（一年一格的点阵轴 + 今天/本周/本月/本年）——一张卡片一个工具；
 - **顺手盯服务**：把你关心的网站、端口、域名盯起来，挂了弹桌面提醒、发 Webhook，恢复后自动告诉你；证书和域名快到期也会提前催（30 天 / 7 天两档），配了续期命令就能在面板里一键续；
@@ -12,7 +11,7 @@
 
 后端主路径只用 **Python 标准库**（JSON 校验、黄历、SSH、PDF/二维码等是可选能力，按需装包、缺包自动降级），前端 **React 18 + Ant Design 5**（路由级代码分割，主包 gzip 约 50KB），数据 **SQLite 单文件全在本地**，不经过任何第三方。
 
-> **English (brief):** Daymark is a local-first daily/weekly report & personal productivity toolbox for Windows — work log + notes + todos + Git commit collection + AI novel writing workspace + SSH terminal with AI ops assistant + screenshot OCR + image/video/audio tools + file library + clipboard history + service monitoring. Standard-library Python core (optional deps degrade gracefully), React UI, SQLite storage on your machine. Contributions welcome via [CONTRIBUTING.md](CONTRIBUTING.md).
+> **English (brief):** Daymark is a local-first daily/weekly report & personal productivity toolbox for Windows — work log + notes + todos + Git commit collection + SSH terminal with AI ops assistant + screenshot OCR + image/video/audio tools + file library + clipboard history + service monitoring. Standard-library Python core (optional deps degrade gracefully), React UI, SQLite storage on your machine. Contributions welcome via [CONTRIBUTING.md](CONTRIBUTING.md).
 
 > 代码包名与数据目录仍为 `vigil`（兼容已部署数据）；对外展示名为 **日迹 Daymark**。
 
@@ -86,15 +85,6 @@ python vigil.py --desktop  # 桌面模式：原生窗口 + 托盘常驻 + 全局
 - **剪贴板历史**：桌面模式自动记录复制过的文字 / 图片 / 文件（含视频，只记路径）；热键（默认 `Ctrl+Alt+V` 或双击 Ctrl）呼出小窗，点击即再复制并关窗后自动粘回原输入处；可置顶收藏，默认保留 7 天自动清理。全量历史页从**工具箱首卡**进入（主侧栏不再直挂，顶栏搜索/命令面板/启动器直达不受影响）。
   - 小窗按需加载紧凑缩略图，右键「查看大图」可切换到原始尺寸。点击「多选」或按住 `Ctrl` 单击，按选择顺序「合并粘贴」或「合并存笔记」。保存笔记时，剪贴板里的位图会随笔记保存为附件。小窗被遮住时，再按热键可重新提到顶层。
 - **命令面板**：`Ctrl+K` 或顶栏闪电按钮（组合键可配），全局搜索待办/日报/笔记/剪贴板/Git/网站/端口/文件，直达页面与操作。
-
-### 小说创作
-
-- **书架**：题材色书脊封面（可上传换封面）、状态/风格/篇幅标签、目标字数进度、搜索 / 排序 / 题材过滤；
-- **三栏写作台**：左＝作品章节与「作品总览」（健康 / 总纲 / 人设 / 剧情 / 时间线 / 章纲 / 细纲 / 存档 / 偏好，可就地编辑），中＝纸面正文（自动保存、改动历史、可一键还原上一版），右＝AI 助手对话；
-- **生成向导**：总纲 → 设定 → 伏笔 → 卷纲细纲四阶段搭骨架，缺字段自动补齐、进度可视；
-- **对话式写作**：输入框打 `/` 唤出快捷命令表，驱动「写整章 / 续写 / 审查 / 存档 / 起草细纲」闭环；生成可停止（断点续写、部分结果保留），AI 写正文时视野自动跟写；
-- **参考风格库**：上传范文让 AI 总结成「风格说明书」（也可手写），总纲/细纲/正文/评审全动作统一套用，改说明书立刻影响已引用的书；
-- **质量机制**：细纲匹配度（清单核算 + 改动后自动重评）、反 AI 套话与重复哨兵扫描、健康体检与伏笔账本——放行只拦「时间断裂 / 违反硬规则 / 名册外人物 / 重大转折缺失」这类硬伤。
 
 ### SSH 运维
 
@@ -543,16 +533,8 @@ POST   /api/ssh/ai · GET /api/ssh/ai/result|sessions|memory|context|session/mes
 POST   /api/ssh/ai/session/save|delete · /api/ssh/ai/memory/save|memory/delete
 POST   /api/ssh/check-command|run-capture
 
-# AI 任务流（小说 / 笔记等场景共用的 job 模型；SSH AI 走 /api/ssh/ai）
+# AI 任务流（笔记等场景共用的 job 模型；SSH AI 走 /api/ssh/ai）
 GET    /api/ai/status · POST /api/ai/chat|chat/stop · GET /api/ai/chat/result
-
-# 小说创作
-GET|POST /api/novels · GET|PUT|DELETE /api/novels/{uid} · GET .../health|bible|prefs|sessions|gen-status|batch-status|run
-POST   /api/novels/{uid}/chapters|bible|cover|generate-all|plan-volume|bible-fill|generate-batch|book-review|export
-PUT|DELETE /api/novels/chapters/{id} · POST /api/novels/chapters/{id}/move|rewrite|restore-prev · POST /api/novels/{uid}/batch-stop|run/start|run/stop
-POST   /api/novels/ai · GET /api/novels/ai/active · POST /api/novels/ai/archive · POST /api/novels/feedback
-GET|POST /api/novels/{uid}/sessions · GET|POST /api/novels/sessions/{id}/messages
-GET|POST /api/novel-styles · POST /api/novel-styles/digest · PUT|DELETE /api/novel-styles/{uid}
 
 # 工具箱新增（音频 / PDF / 二维码 / 手机传文件）
 POST   /api/audio/probe|process|save|extract · GET /api/audio/progress
@@ -605,7 +587,7 @@ POST   /api/login                            # 访问密码登录（PBKDF2 + Coo
 ## 项目结构
 
 > 分层、依赖方向、关键数据流与「加个功能该改哪」的落点表，见 **[技术文档（架构与目录）](docs/ARCHITECTURE.md)**；
-> 每个子系统（SSH、自动化、笔记、小说、录屏、OCR、文件索引…）的实现细节见 **[子系统技术详解](docs/SUBSYSTEMS.md)**。
+> 每个子系统（SSH、自动化、笔记、录屏、OCR、文件索引…）的实现细节见 **[子系统技术详解](docs/SUBSYSTEMS.md)**。
 
 ```
 vigil.py                # CLI 入口（--desktop 进入桌面模式）
@@ -658,7 +640,7 @@ vigil/
 │   ├── common.py       #   ApiError / MONITOR_TYPES / RANGES 等共享件
 │   └── *.py            #   monitor/report/todo/notes/clipboard/compare/video/upload/
 │                       #   sync/app/settings/images/ocr/auth/ssh/calendar/record/
-│                       #   memory/audio/novels/ai/pdfs/pdf2cad/qr/lan/trending/ip/
+│                       #   memory/audio/ai/pdfs/pdf2cad/qr/lan/trending/ip/
 │                       #   home/launcher/devlog —— 每域一个 Mixin
 │
 ├── storage/            # ② SQLite 持久层（WAL）
@@ -666,7 +648,7 @@ vigil/
 │   ├── schema.py       #   DDL（含 FTS 触发器）    ├── util.py  # 时间/过滤/分词基础件
 │   ├── core.py         #   连接、迁移、RLock、_execute
 │   └── *.py            #   monitor/report/clipboard/todo/stats/notes/blobs/sync/upload/
-│                       #   novels/ssh/cal/memory/capture/launcher/trending 域 Mixin
+│                       #   ssh/cal/memory/capture/launcher/trending 域 Mixin
 │
 ├── tools/              # ③ 重依赖工具（缺包即降级，主路径不受影响）
 │   ├── image_tools.py  #   图片处理管线（Pillow）+ 去水印修补（OpenCV/LaMa 可选）
@@ -685,15 +667,7 @@ vigil/
 │   └── *.py            #   colorizer/restorer/face_restorer/lama/cutout/perler/pixelate
 │                       #   —— 可选 ONNX AI 引擎族
 │
-├── novels/             # ④ 小说创作域
-│   ├── __init__.py     #   数据模型与提示词（原 novels.py）
-│   ├── flow.py         #   生成闭环（原 novels_flow.py）
-│   ├── agent.py        #   会话工具循环（原 novels_agent.py）
-│   ├── session.py      #   会话上下文与历史重建
-│   ├── run.py          #   批量续写
-│   └── quality.py      #   质检（原 novel_quality.py）
-│
-├── desktop/            # ⑤ 桌面壳（pywebview）
+├── desktop/            # ④ 桌面壳（pywebview）
 │   ├── __init__.py     #   run_desktop 主流程 + 托盘 + re-export（原 desktop.py）
 │   ├── runtime.py      #   数据目录定位、单实例锁、端口挑选（无 GUI 依赖）
 │   ├── win32.py        #   Win32 辅助：句柄、前台抢焦点、置顶居中、关窗自动粘贴
@@ -713,7 +687,7 @@ frontend/               # 前端源码（Vite + React 18 + Ant Design 5，路由
     ├── lib/            # api.js · routes.js · reportPeriod.js · ui.jsx · util.js · charts.js · markdown.jsx · search.jsx
     ├── components/     # 通用组件（55 个）
     ├── pages/          # 页面组件（56 个，按域分子目录）
-    ├── features/       # 域内逻辑：ssh/（终端主题·命令守卫·片段）· novel/（封面·预设·规则）· reports/（报告库·工作台·范围选择）· changelog/（全量版本更新日志数据，页面唯一来源）
+    ├── features/       # 域内逻辑：ssh/（终端主题·命令守卫·片段）· reports/（报告库·工作台·范围选择）· changelog/（全量版本更新日志数据，页面唯一来源）
     ├── hooks/          # 复用 hooks
     └── styles/         # 样式与设计令牌（54 个）
 installer/vigil.iss     # Inno Setup 安装包脚本（含 WebView2 引导安装）
@@ -735,7 +709,7 @@ tools/
 - **OCR 引擎链**：rapidocr（模型随包，离线）→ winocr → pytesseract → Windows.Media.OCR 兜底。系统 OCR 在部分机器上"引擎可建但识别恒空"，所以主引擎必须是自带模型的 RapidOCR；引擎按可用性动态探测，页内一键安装走镜像链。
 - **截图遮罩（tkinter + PIL）**：全屏截图打底 + 暗化图层 + 选区亮块双图层叠加；取色吸管从原始截图（未压暗）取像素，浮标跟随鼠标显示 HEX / RGB；工具条视觉（双行：主条 + 上下文色板 / 文字小中大；浅色圆角、阴影、抗锯齿图标、hover/选中态、DPI 缩放）由 `snip_toolbar.py` 用 PIL 超采样渲染，Tk 只负责贴图与命中盒接线——别再退回 Tk 原语硬画。tkinter 颜色不支持 8 位 alpha、PhotoImage 必须显式绑 master（跨线程 `_default_root` 陷阱）、工具条重画要全量登记删除——这三条都有源码级测试锁定。框选经 API 发起时是长轮询，用户点「确认」后截图与文字一并回传页面。标注几何判定（命中/包围盒/位移/文字收尾策略）收在 `snip_annot.py` 纯函数里，遮罩只做事件接线——文字输入失焦即提交（点别处/确认/保存前都先落盘，只有 Esc 丢弃）。
 - **设置契约**：`settings_contract.py` 是设置项默认值/前端形状/敏感字段脱敏的唯一来源；读写副作用（热键热重载等）仍留在 `vigil/api/settings.py`。
-- **长会话自动压缩**：小说会话、SSH AI、自动化编排、报告精修四条带记忆的链每轮都要把历史一起发出去，越聊越长迟早撞模型上下文上限。`context_budget.py` 是唯一实现：按 UTF-8 字节粗估 token，越过「设置 → AI 设置 → 压缩临界」就把**最早**的若干轮压成一段中文摘要拼进 system（近期原文保底留住），滚动 memo 只压新滑出去的那几轮；摘要失败退回直接截断并写日志。窗口与临界都留 0 = 完全不压，行为与没有这个设置时一致。
+- **长会话自动压缩**：SSH AI、自动化编排、报告精修三条带记忆的链每轮都要把历史一起发出去，越聊越长迟早撞模型上下文上限。`context_budget.py` 是唯一实现：按 UTF-8 字节粗估 token，越过「设置 → AI 设置 → 压缩临界」就把**最早**的若干轮压成一段中文摘要拼进 system（近期原文保底留住），滚动 memo 只压新滑出去的那几轮；摘要失败退回直接截断并写日志。窗口与临界都留 0 = 完全不压，行为与没有这个设置时一致。
 - **图表降采样**：7 天原始心跳可能上万点，接口按 300 桶聚合（延迟取均值、状态取最坏）；图表为手写 SVG（平滑贝塞尔 + 渐变面积），不引图表库。
 - **日历数据两级来源**：节假日/调休走年度接口且**成功即永久缓存**（`cal_days`/`cal_meta`），之后只读本地、失败退避 30 分钟、不预取明年——不会每次都调 API；黄历（农历/干支/宜忌/节气）由 `lunar_python` 纯本地算，缺包只降级为「公历 + 节假日」。
 - **通知隔离**：通知失败永不影响监控主流程，逐渠道返回结果（设置里的"发送测试通知"能直接看每个渠道的成败）。

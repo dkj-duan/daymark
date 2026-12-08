@@ -965,7 +965,7 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #1f1f1f; }
   from { opacity: 0; transform: translate(-50%, 10px) scale(.94); }
   to { opacity: 1; transform: translate(-50%, 0) scale(1); }
 }
-/* 忙：顶部一条细进度带 + 脉冲点，与小说右上通知卡同一套语言（实色，不做 AI 紫渐变） */
+/* 忙：顶部一条细进度带 + 脉冲点，与其他右上通知卡同一套语言（实色，不做 AI 紫渐变） */
 .nai-chip.is-busy::after {
   content: ''; position: absolute; top: 0; left: -40%; width: 38%; height: 2px;
   background: var(--primary); opacity: .55; border-radius: 0 2px 2px 0;

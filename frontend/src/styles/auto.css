@@ -863,7 +863,7 @@
 }
 
 /* AI 回复走全站共用 Markdown 渲染（AiText）——气泡内自包含一份 md 样式
-   （.ai-text 基础样式在 novel.css，自动化页不引它，这里按需补全） */
+   （.ai-text 基础样式在 shared styles，自动化页不引它，这里按需补全） */
 .auto-chat-msg .ai-text {
   font-size: 12.5px; line-height: 1.65;
   word-break: break-word; white-space: normal;
@@ -886,7 +886,7 @@
   font-size: 11.5px; background: var(--surface-3, #f0f2f5);
   padding: 0 4px; border-radius: 4px;
 }
-/* 底与字必须成对走令牌，别让代码块出现「浅底浅字」（novel.css 踩过的坑） */
+/* 底与字必须成对走令牌，别让代码块出现「浅底浅字」（曾经踩过的样式坑） */
 .auto-chat-msg .ai-text pre code { background: none; padding: 0; color: var(--text); }
 .auto-chat-msg .ai-text table {
   border-collapse: collapse; margin: 4px 0; font-size: 11.5px;

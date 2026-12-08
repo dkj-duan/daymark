@@ -1,6 +1,6 @@
 /* AI 输出正文的统一渲染：项目 Markdown（粗体/列表/标题/代码/表格/引用）
    + 流式光标 + 超长折叠。
-   小说对话气泡、生成过程窗、SSH 助手共用这一份——否则会出现
+   生成过程窗与 SSH 助手共用这一份——否则会出现
    「报告页渲染 Markdown，对话里 `**结论**` 原样显示」这种不一致。 */
 import React, { useState } from 'react';
 import { Markdown } from '../lib/markdown.jsx';

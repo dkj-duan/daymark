@@ -462,7 +462,7 @@ def _parse_html_with_llm(html: str, since: str, storage) -> list[dict]:
         log.info("Trending 页解析异常且未配置 AI：跳过 AI 解析兜底")
         return []
     from . import reports
-    from .novels import parse_json_block    # 全仓唯一的「从 LLM 输出抠 JSON」实现
+    from .json_utils import parse_json_object
     text, err = reports.llm_call(
         [{"role": "system", "content": _HTML_PARSE_SYSTEM},
          {"role": "user", "content": f"时间窗：{since}\nHTML 片段：\n{blob}"}],
@@ -470,7 +470,7 @@ def _parse_html_with_llm(html: str, since: str, storage) -> list[dict]:
     if err:
         log.warning("AI 解析 Trending 页失败（降级）：%s", err)
         return []
-    data = parse_json_block(text or "")
+    data = parse_json_object(text or "")
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         log.warning("AI 解析 Trending 页返回的不是预期 JSON（降级）")
         return []

@@ -62,15 +62,6 @@ class SettingsSaveTest(unittest.TestCase):
         self.assertEqual(view["report"]["llm"]["connection_id"], "")
         self.assertEqual(self.storage.get_setting("retention_days"), 45)
 
-    def test_existing_connection_id_still_stored(self):
-        """没被删的连接 id 照常保存（别把正常路径也清了）。"""
-        self._one_conn()
-        self.call("POST", "/api/settings", {
-            "ai": {"novel": {"connection_id": "c1", "review_connection_id": "c1"}}})
-        _, view = self.call("GET", "/api/settings")
-        self.assertEqual(view["ai"]["novel"]["connection_id"], "c1")
-        self.assertEqual(view["ai"]["novel"]["review_connection_id"], "c1")
-
     # ---------- SMTP 密码三态（修复：没有「清除」通道） ----------
 
     def test_mail_password_three_states(self):

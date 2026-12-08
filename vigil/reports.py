@@ -178,7 +178,7 @@ def _clamp_cfg_num(value, lo, hi, default):
 def llm_params(cfg: dict) -> dict:
     """从设置里取可调调用参数（带默认与钳制）。
 
-    timeout 不按设置一刀切：max_tokens 很大时（如小说 gen_bible/写章 131072）
+    timeout 不按设置一刀切：max_tokens 很大时（如长文本生成场景）
     30s 读超时会在输出中途掐断，整批作废——按输出额度抬高，上限 300s。"""
     cfg = cfg or {}
     mt = int(_clamp_cfg_num(cfg.get("max_tokens"), 256, 10 ** 9, 4096))

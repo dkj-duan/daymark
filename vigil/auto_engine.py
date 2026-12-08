@@ -128,7 +128,7 @@ def _llm_cfg(storage) -> tuple:
 
 
 def limit_of(scene: dict | None, key: str, default: int) -> int:
-    """自动化 AI 的一个可调上限；**0 = 用内置 default**（与小说 AI 同一口径，
+    """自动化 AI 的一个可调上限；**0 = 用内置 default**（与自动化引擎默认值同一口径，
     真源在 `settings_contract.int_limit`）：默认行为要和没有这些设置时完全一致。
     """
     from .settings_contract import int_limit
@@ -250,7 +250,7 @@ def _compile_system_prompt(schema_digest: str, project_digest: str,
         "5. ai_generate 的 prompt 要写清楚「产出什么、什么结构、什么口吻」——"
         "这段文字每次执行都会用到，用户之后也只会改这里，所以要写得自足；\n"
         # 上限来自设置（graph_limits），别写死数字：模型照着旧数字自我限制，
-        # 用户调到 200 也只会交 5 个节点（AGENTS 里小说那条同坑）
+        # 用户调到 200 也只会交 5 个节点（AGENTS 里的上限说明同样适用）
         f"6. 节点数按需求来：简单流程 2~5 个就够，别为了凑数拆分；"
         f"用户明确要长链路、多分支就照做——**这张图最多 {limit} 个节点**，"
         f"超出会被校验拒绝；edges 把数据流串起来；\n"

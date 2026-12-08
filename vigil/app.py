@@ -240,10 +240,6 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
             return self._memory_frame(int(m.group(1)))
         if path == "/api/profile/avatar.png" and method == "GET":
             return self._profile_avatar()
-        # 小说封面（文件名带 token，URL 也带 v=；可按 token 长期缓存）
-        m = re.match(r"^/api/novels/([\w\-]{8,64})/cover$", path)
-        if m and method == "GET":
-            return self._novel_cover(m.group(1))
         # 倒数日封面（blob 内容寻址，URL 带 v=sha 片段 → 可按 sha 长缓存）
         m = re.match(r"^/api/countdowns/([\w\-]{8,64})/cover$", path)
         if m and method == "GET":

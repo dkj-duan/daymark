@@ -15,7 +15,7 @@ import { createElement } from 'react';
 import {
   HomeOutlined, FileTextOutlined, EditOutlined, CheckSquareOutlined, SnippetsOutlined,
   PictureOutlined, VideoCameraOutlined, DiffOutlined, ToolOutlined, GithubOutlined,
-  GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined, BookOutlined,
+  GlobalOutlined, ApiOutlined, CloudUploadOutlined, CameraOutlined, SettingOutlined, InfoCircleOutlined,
   VideoCameraAddOutlined, HistoryOutlined, PartitionOutlined, FireOutlined, CalendarOutlined,
   FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined, WifiOutlined,
   ThunderboltOutlined, FolderOpenOutlined, AimOutlined, HourglassOutlined,
@@ -34,7 +34,6 @@ export const PAGES = {
   notes: { hash: '#/notes', label: '笔记', icon: ico(EditOutlined) },
   inbox: { hash: '#/inbox', label: '收件', tip: '统一收件箱', icon: ico(InboxOutlined) },
   mediaTasks: { hash: '#/media-tasks', label: '任务', tip: '后台任务中心', icon: ico(ProfileOutlined) },
-  novel: { hash: '#/novel', label: '小说', icon: ico(BookOutlined) },
   todo: { hash: '#/todo', label: '待办', icon: ico(CheckSquareOutlined) },
   clipboard: { hash: '#/clipboard', label: '剪贴板', icon: ico(SnippetsOutlined) },
   images: { hash: '#/images', label: '图片处理', icon: ico(PictureOutlined) },
@@ -67,13 +66,12 @@ export const PAGES = {
   changelog: { hash: '#/changelog', label: '更新日志', icon: ico(HistoryOutlined) },
 };
 
-/* 主导航分三段心智：日常（首页/记录/待办/笔记）→ 创作（小说）→
+/* 主导航分两段心智：日常（首页/记录/待办/笔记）→
    工作台（仓库/热榜/自动/终端/站点/工具）。
    剪贴板已收进工具箱：热键小窗 + 顶栏搜索是主入口，全量历史页低频。
    分组只在这里定义一次——侧栏渲染、AGENTS 的落点表都读它，别再手写第二份顺序。 */
 export const NAV_GROUPS = [
   { title: '日常', keys: ['home', 'inbox', 'records', 'reports', 'todo', 'notes'] },
-  { title: '创作', keys: ['novel'] },
   { title: '工作台', keys: ['git', 'trending', 'auto', 'mediaTasks', 'ssh', 'sites', 'toolbox'] },
 ];
 /* 兼容旧引用：顺序与分组一一对应（面板/测试仍可按扁平列表取） */
@@ -255,10 +253,6 @@ export function parseHashRoute() {
     return { page: 'records', tab: sp.get('tab') || null, day: sp.get('day') || null,
              q: sp.get('q') || null, focus: sp.get('focus') || null, hl: sp.get('hl') || null };
   }
-  /* 小说（独立菜单页）：#/novel 书架 · #/novel/<uid> 工作台 */
-  const nvm = h.match(/^#\/novel\/([\w\-]{8,64})$/);
-  if (nvm) return { page: 'novel', uid: nvm[1] };
-  if (h.startsWith('#/novel')) return { page: 'novel' };
   /* 笔记（独立菜单页）：#/notes 列表页 · #/notes/<uid> 全屏编辑页 */
   const nm = h.match(/^#\/notes\/([\w\-]{8,64})(?:\?(.*))?$/);
   if (nm) {

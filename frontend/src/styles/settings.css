@@ -619,7 +619,7 @@ html[data-theme="dark"] .hotkey-row {
   overflow: hidden; text-overflow: ellipsis;
 }
 /* ===== AI 面板：控件统一宽度（右边缘对齐，不再长短不一） =====
-   `.ai-panel` 加在 AI 设置各面板根节点上（连接 / SSH / 笔记 / 小说 / 记录与报告 / AI 场景）。
+   `.ai-panel` 加在 AI 设置各面板根节点上（连接 / SSH / 笔记 / 记录与报告 / AI 场景）。
    文本类控件一律占满控制列、数字类统一 180px——比「各自 min/max-width」整齐得多。
    同样用 :where() 归零优先级：宽度词表（.w-*）与面板内个别控件要能覆盖它。 */
 :where(.ai-panel .sr-control) > :where(.ant-input, .ant-input-affix-wrapper, .ant-input-password,

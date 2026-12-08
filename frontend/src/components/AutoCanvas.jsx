@@ -187,7 +187,7 @@ export default function AutoCanvas({
   const [hint, setHint] = useState('');
   /* 焦点跟随：执行时把正在跑的节点平移到视野正中（缩放不动）。
      开关持久化在 localStorage，默认开。三条例外让画布不乱跳：
-     ① 节点整个已经在视野里 → 不动（同小说「跟写」只在需要时才动的口径）；
+     ① 节点整个已经在视野里 → 不动；
      ② 用户正在拖（平移 / 拖节点）→ 暂停跟随，手动的优先；
      ③ 只有程序化移动才挂 transition——手动平移时若带着过渡，画布会跟在
         鼠标后面（所以 startPan / startNodeDrag 里要把 glide 立刻摘掉）。 */

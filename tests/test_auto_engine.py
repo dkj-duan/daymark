@@ -1532,7 +1532,7 @@ class CompileSelfHealTest(EngineTestBase):
 
 
 class AutoLimitsTest(EngineTestBase):
-    """自动化 AI 的超时与各道上限走「设置里调、0 = 引擎内置」（对齐小说 AI 口径）。"""
+    """自动化 AI 的超时与各道上限走「设置里调、0 = 引擎内置」（0 回落到内置值）。"""
 
     _CONN = {"id": "c1", "name": "t", "provider": "deepseek",
              "base_url": "https://api.deepseek.com", "model": "deepseek-chat",

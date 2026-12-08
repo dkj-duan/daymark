@@ -301,8 +301,8 @@ class FilesApiMixin:
         if err or not text:
             raise ApiError(400, f"AI 起名失败：{err or '空回复'}")
         try:
-            from ..novels import parse_json_block   # JSON 抠取唯一实现（reports 没有它，
-            parsed = parse_json_block(text)         # 旧引用 AttributeError 被吞成「回包不是 JSON」）
+            from ..json_utils import parse_json_object
+            parsed = parse_json_object(text)
         except Exception:
             log.warning("AI 起名回包不是 JSON：%s", str(text)[:200])
             parsed = None
@@ -495,7 +495,7 @@ class FilesApiMixin:
             state = dict(_index_state)
             thread = _index_thread["t"]
         if state["running"] and (thread is None or not thread.is_alive()):
-            # 线程没了却标着运行中：按收尾处理（僵尸判定口径同 novels 的 job）
+            # 线程已退出却标着运行中：按收尾处理，避免遗留无法完成的任务。
             with _index_lock:
                 _index_state.update(running=False, phase=state.get("phase") or "done")
             state["running"] = False

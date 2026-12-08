@@ -2,7 +2,7 @@
 
 ## 职责
 
-带会话记忆的 AI 链（小说会话 / SSH AI / 自动化编排 / 报告精修）每轮都要把之前的对话
+带会话记忆的 AI 链（SSH AI / 自动化编排 / 报告精修）每轮都要把之前的对话
 一起发过去。对话一长，两件事同时发生：请求撞模型的上下文上限报 400，以及账单上躺着
 一份没人再看的重复历史。本模块做四件事：
 
@@ -164,7 +164,7 @@ def fit_history(history, *, cfg: dict, storage=None, overhead_tokens: int = 0,
     - 压完仍超「上下文窗口」→ `_trim_to_window` 再从最早端丢到装得下；
     - `overhead_tokens` 是本轮固定开销（system 头、终端屏幕输出、报告全文等），
       算进来才真能挡住「历史没到临界但整包已经超限」。
-    - `cache_key` 给了才做滚动 memo（小说用 `novel:<会话id>`、SSH 用主机+会话、
+    - `cache_key` 给了才做滚动 memo（SSH 用主机+会话、
       编排用 `auto:<会话id>`、报告精修用 `report:<类型>:<日期>`）。
     """
     msgs = [m for m in (history or []) if isinstance(m, dict)]

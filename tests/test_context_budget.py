@@ -1,6 +1,6 @@
 """会话上下文预算与自动压缩（`vigil/context_budget.py`）。
 
-带会话记忆的 AI 链（小说会话 / SSH AI / 自动化编排 / 报告精修）每轮都要把之前的
+带会话记忆的 AI 链（SSH AI / 自动化编排 / 报告精修）每轮都要把之前的
 对话一起发过去。这里锁住四件事：
 1. **默认零行为变化**——两个设置都留 0 时一律不压缩，与没有这个设置时完全一致；
 2. 越过临界只压**最早**的几轮，最近原文保底留住；
@@ -132,7 +132,7 @@ class FitHistoryTest(unittest.TestCase):
         msgs = _msgs(10)                 # 约 40k token > 临界 20k
         with mock.patch.object(reports, "llm_call", _summarizer(self._calls)):
             kept, summary = cb.fit_history(msgs, cfg=CFG, storage=_storage(*TIGHT),
-                                           cache_key="novel:1")
+                                           cache_key="ssh:1")
         self.assertTrue(summary)
         self.assertLess(len(kept), len(msgs))
         self.assertEqual(kept, msgs[len(msgs) - len(kept):])   # 留住的是最近那几条
@@ -182,7 +182,7 @@ class FitHistoryTest(unittest.TestCase):
         self.assertTrue(any("退回直接截断" in line for line in cap.output), cap.output)
 
     def test_rolling_memo_only_compresses_newly_dropped(self):
-        key = "novel:7"
+        key = "ssh:7"
         msgs = _msgs(10)
         with mock.patch.object(reports, "llm_call", _summarizer(self._calls)):
             cb.fit_history(msgs, cfg=CFG, storage=_storage(*TIGHT), cache_key=key)
@@ -215,7 +215,7 @@ class FitHistoryTest(unittest.TestCase):
 
     def test_summary_failure_keeps_previous_summary(self):
         """这一轮摘要失败，但旧摘要还在（已压好的不能丢，也不许退回「无历史」）。"""
-        key = "novel:9"
+        key = "ssh:9"
         with mock.patch.object(reports, "llm_call", _summarizer(self._calls)):
             cb.fit_history(_msgs(10), cfg=CFG, storage=_storage(*TIGHT),
                            cache_key=key)
@@ -271,7 +271,7 @@ class ChainsContractTest(unittest.TestCase):
     ROOT = pathlib.Path(__file__).resolve().parent.parent
 
     def test_every_memory_chain_uses_fit_history(self):
-        for rel in ("vigil/novels/session.py", "vigil/api/ssh.py",
+        for rel in ("vigil/api/ssh.py",
                     "vigil/auto_engine.py", "vigil/reports.py"):
             with self.subTest(chain=rel):
                 src = (self.ROOT / rel).read_text(encoding="utf-8")
@@ -281,7 +281,7 @@ class ChainsContractTest(unittest.TestCase):
 
     def test_budget_read_only_from_context_budget(self):
         """临界值只有 `context_budget.budget_for` 一个读者，别在各域里各读一份设置。"""
-        for rel in ("vigil/novels/session.py", "vigil/api/ssh.py",
+        for rel in ("vigil/api/ssh.py",
                     "vigil/auto_engine.py", "vigil/reports.py"):
             with self.subTest(chain=rel):
                 src = (self.ROOT / rel).read_text(encoding="utf-8")
@@ -405,73 +405,3 @@ class SshChainEndToEndTest(unittest.TestCase):
         self.assertNotIn("【此前对话摘要】", msgs[0]["content"])
         sent = [m for m in msgs if m["role"] in ("user", "assistant")]
         self.assertEqual(len(sent), 3)
-
-
-class NovelChainEndToEndTest(unittest.TestCase):
-    """小说会话这条链：整轮跑下来，打给模型的第一条 system 里要挂着摘要。
-
-    这条历史最长（200 条 × 2 万字），也是最容易「聊着聊着把前面定的忘了」的一条。
-    """
-
-    def setUp(self):
-        cb.memo_clear()
-        self.tmp = tempfile.mkdtemp()
-        self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
-        self.storage = Storage(os.path.join(self.tmp, "t.db"))
-        self.addCleanup(self.storage.close)
-        self.storage.set_setting("llm", {
-            "connections": [{"id": "c1", "name": "t", "provider": "custom",
-                             "base_url": "https://gw.local/v1", "model": "m",
-                             "api_key": "k", "enabled": True}],
-            "default_id": "c1",
-            "max_context": TIGHT[0], "compress_at": TIGHT[1]})
-        self.uid = self.storage.add_novel(title="测试书")["uid"]
-        self.sess = self.storage.add_session(self.uid, "主会话")
-        for i in range(10):
-            self.storage.add_session_msg(
-                self.sess["id"], "user" if i % 2 == 0 else "assistant",
-                f"{i}｜" + "汉" * 6000)
-
-    def _run(self, captured):
-        from vigil.novels import session as novels_session
-
-        def turn(messages, cfg, *, tools, temperature=None, max_tokens=None,
-                 on_content=None, **kw):
-            captured.append(list(messages))
-            return ({"role": "assistant",
-                     "content": json.dumps({"reply": "收到。", "actions": []},
-                                           ensure_ascii=False),
-                     "tool_calls": [], "reasoning": ""}, None)
-
-        with mock.patch.object(reports, "llm_tool_turn", side_effect=turn), \
-                mock.patch.object(reports, "llm_call",
-                                  lambda m, c, **kw: ("此前定了主角叫林深。", None)):
-            novels_session.run_session_turn(self.storage, self.uid,
-                                            self.sess["id"], "接着写第三章",
-                                            {"provider": "custom", "api_key": "k"},
-                                            {})
-        return captured[0]
-
-    def test_history_folded_before_model(self):
-        msgs = self._run([])
-        self.assertIn("【此前对话摘要】", msgs[0]["content"])
-        self.assertIn("此前定了主角叫林深", msgs[0]["content"])
-        hist = [m for m in msgs[1:] if m["role"] in ("user", "assistant")]
-        self.assertLess(len(hist), 11)          # 10 条历史 + 本轮，压过就一定变少
-        self.assertEqual(hist[-1]["content"], "接着写第三章")
-        self.assertNotIn("0｜", msgs[1]["content"])   # 最早那条已进摘要
-
-    def test_budget_off_keeps_full_history(self):
-        """两个值留 0 = 老行为：整段历史原样带上，一条不少。"""
-        self.storage.set_setting("llm", {"connections": [
-            {"id": "c1", "name": "t", "provider": "custom",
-             "base_url": "https://gw.local/v1", "model": "m",
-             "api_key": "k", "enabled": True}], "default_id": "c1"})
-        msgs = self._run([])
-        self.assertNotIn("【此前对话摘要】", msgs[0]["content"])
-        hist = [m for m in msgs[1:] if m["role"] in ("user", "assistant")]
-        self.assertEqual(len(hist), 11)
-
-
-if __name__ == "__main__":
-    unittest.main()

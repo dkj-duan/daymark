@@ -155,7 +155,7 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
         icon={<RobotOutlined />}
         color="ico-purple"
         title="AI 设置"
-        desc="模型连接与密钥（多厂商多 key）· 周报/开发日志 · SSH · 笔记 · 小说各场景任选一条连接"
+        desc="模型连接与密钥（多厂商多 key）· 周报/开发日志 · SSH · 笔记等场景任选一条连接"
       />
 
       <GroupHead

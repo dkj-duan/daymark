@@ -216,7 +216,7 @@ export default function RecordPage() {
     return () => clearInterval(t);
   }, [state.state, message, loadLibrary]);
 
-  /* 首屏骨架防闪（同 NovelWorkspace）：/api/record/config 首次要探测 ffmpeg +
+  /* 首屏骨架防闪：/api/record/config 首次要探测 ffmpeg +
      枚举显示器截图，几百毫秒很正常；一旦铺出来至少停 460ms，不再眨眼 */
   const cfgSkel = useSkeleton(!cfg, { minShow: 460 });
 

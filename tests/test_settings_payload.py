@@ -1,7 +1,7 @@
 """设置保存的前端 payload 契约：新增场景字段必须真的发给后端。
 
 背景：`SettingsPage.doSave` 是**手写字段清单**，不在清单里的字段前端根本不发
-——后端测试全绿也照样出现「保存后还是 0」（`ai.novel.tool_calls` 就这么丢过一次）。
+——漏字段会让用户看到旧值，后端测试仍可能全绿。
 所以这里用文本契约锁住：每个场景要么整体 `...spread` 已加载设置，
 要么字段必须逐个列出来。
 """
@@ -28,11 +28,11 @@ def _ai_block() -> str:
 class SettingsPayloadContractTest(unittest.TestCase):
     def test_scene_payload_covers_all_contract_fields(self):
         # 按场景切段：\n          ssh: { ... \n          },
-        parts = re.split(r"\n          (ssh|notes|novel|github|files|translate|auto): \{",
+        parts = re.split(r"\n          (ssh|notes|github|files|translate|auto): \{",
                          _ai_block())
         bodies = {parts[i]: parts[i + 1]
                   for i in range(1, len(parts) - 1, 2)}
-        for scene in ("ssh", "notes", "novel", "github", "files", "translate", "auto"):
+        for scene in ("ssh", "notes", "github", "files", "translate", "auto"):
             with self.subTest(scene=scene):
                 self.assertIn(scene, bodies, f"payload 里找不到 {scene} 段")
                 body = bodies[scene]
@@ -56,21 +56,9 @@ class SettingsPayloadContractTest(unittest.TestCase):
         self.assertIn("llm: devlog.llm || {}", src,
                       "devlog payload 漏了 llm（日志独立 AI 配置不会保存）")
 
-    def test_new_agent_limits_are_sent(self):
-        """四个智能体上限必须显式在 payload 里（这次踩过的坑）。"""
-        parts = re.split(r"\n          (ssh|notes|novel|github|files|translate|auto): \{",
-                         _ai_block())
-        bodies = {parts[i]: parts[i + 1]
-                  for i in range(1, len(parts) - 1, 2)}
-        body = bodies["novel"]
-        for key in ("tool_calls", "tool_turns", "max_actions",
-                    "max_cheap_actions", "stage_per_turn"):
-            with self.subTest(key=key):
-                self.assertIn(f"{key}:", body)
-
     def test_auto_scene_limits_are_sent(self):
         """自动化 AI 的超时与几道上限同样要显式在 payload 里。"""
-        parts = re.split(r"\n          (ssh|notes|novel|github|files|translate|auto): \{",
+        parts = re.split(r"\n          (ssh|notes|github|files|translate|auto): \{",
                          _ai_block())
         bodies = {parts[i]: parts[i + 1]
                   for i in range(1, len(parts) - 1, 2)}

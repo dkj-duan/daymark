@@ -51,9 +51,9 @@ HTTP 分发       vigil/app.py（静态 / 流式 / JSON / 访问密码 / 跨站�
   │
   ▼
 API 门面        vigil/api/__init__.py（路由表 + Api 组装）
-  │             vigil/api/<域>.py（每域一个 Mixin：report / notes / novels / ssh / …）
+  │             vigil/api/<域>.py（每域一个 Mixin：report / notes / ssh / …）
   ▼
-领域模块        reports / report_period / report_llm / notes / novels / sync / checker / scheduler / …
+领域模块        reports / report_period / report_llm / notes / sync / checker / scheduler / …
   │
   ▼
 持久化 / 工具    vigil/storage/<域>.py（每域一个 Mixin）· vigil/tools/*（重依赖工具）
@@ -62,7 +62,7 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 硬规矩（违反即架构腐烂）：
 
 1. **依赖单向**：领域层不得 import `api/` 或 `desktop/`；同包内用 `.`，跨包用绝对导入或 `..`。
-2. **门面不改名**：`vigil.api` / `vigil.novels` / `vigil.desktop` / `vigil.storage` 必须继续可导入（测试与 `mock.patch("vigil.x.y")` 依赖字符串目标）。
+2. **门面不改名**：`vigil.api` / `vigil.desktop` / `vigil.storage` 必须继续可导入（测试与 `mock.patch("vigil.x.y")` 依赖字符串目标）。
 3. **可选依赖不提到模块顶层**：否则「缺包即整链挂」。
 4. **路径推算单源**：一律走 `vigil/paths.py`（`repo_root()` / `app_dir()` / `static_dir()` / `models_dir()`），禁止自己数 `__file__` 层数。
 5. **同一件事只允许一种实现**：新概念先全仓 `grep`，发现第二处就合并到第一处。
@@ -91,7 +91,7 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 - `__init__.py`：**路由表**（`self.routes`，每项是「方法 + 正则 + handler」，约 370 条），`Api.handle(method, path, query, body) -> (status, dict)`。
 - `common.py`：`ApiError`、HTTP 方法与区间常量、通用钳制函数。
 - `auth.py`：访问密码（PBKDF2 + Cookie 会话），`/api/passwords` 只允许回环访问。
-- 其余按域一个文件一个 Mixin：`report.py` / `devlog.py` / `notes.py` / `novels.py` / `ssh.py` / `files.py` / `auto.py` / `trending.py` / `life.py` / `countdowns.py` / `passwords.py` / `json_tools.py` / `ai.py` / `settings.py` …
+- 其余按域一个文件一个 Mixin：`report.py` / `devlog.py` / `notes.py` / `ssh.py` / `files.py` / `auto.py` / `trending.py` / `life.py` / `countdowns.py` / `passwords.py` / `json_tools.py` / `ai.py` / `settings.py` …
 
 ### 4.3 报告域（本次改造重点，单独说明）
 
@@ -108,7 +108,7 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 
 ### 4.4 其它领域模块
 
-`notes.py`（笔记）、`novels/`（小说创作链：`agent` / `flow` / `quality` / `run` / `session`）、
+`notes.py`（笔记）、
 `sync.py`（OSS 云同步）、`checker.py`（站点/端口探测）、`scheduler.py`（定时循环）、
 `notify.py`（通知渠道）、`auto_engine.py` + `auto_graph.py`（自动化节点图）、
 `file_index.py`（本地文件索引）、`passwords.py`（加密密码库）、`launcher.py` + `launcher_content.py`（全局启动器）、
@@ -125,7 +125,7 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 | `schema.py` | 主库全部表与 FTS 虚表定义（唯一真源） |
 | `index_store.py` | **文件索引独立库** `file_index.db`：百万行索引不占主库全局锁 |
 | `util.py` | 通用工具：作者过滤归一、时间戳、FTS 匹配、条件拼接 |
-| `<域>.py` | 每域一个 Mixin：`report.py` / `notes.py` / `novels.py` / `todo.py` / `ssh.py` / `trending.py` / `auto.py` / `files.py` / `passwords.py` / `countdowns.py` / `clipboard.py` / `upload.py` / `memory.py` / `monitor.py` / `cal.py` / `blobs.py` / `capture.py` / `launcher.py` / `sync.py` / `stats.py` |
+| `<域>.py` | 每域一个 Mixin：`report.py` / `notes.py` / `todo.py` / `ssh.py` / `trending.py` / `auto.py` / `files.py` / `passwords.py` / `countdowns.py` / `clipboard.py` / `upload.py` / `memory.py` / `monitor.py` / `cal.py` / `blobs.py` / `capture.py` / `launcher.py` / `sync.py` / `stats.py` |
 
 ### 4.6 桌面壳（`vigil/desktop/`）
 
@@ -160,7 +160,7 @@ frontend/
     │   ├── search.jsx    搜索高亮组件
     │   └── ui.jsx        通用 UI（骨架屏 / 空态 / 返回顶部 / 加载占位）
     ├── pages/            页面组件（每个页面自持状态，重要状态同步到 hash）
-    ├── features/         域内逻辑与组件：notes / novels / ssh / files / json / life / reports / …
+    ├── features/         域内逻辑与组件：notes / ssh / files / json / life / reports / …
     ├── components/       跨页复用组件（PageHead / SideNav / TopBar / TiptapEditor / SegTabs …）
     ├── styles/           样式与设计令牌：base.css（令牌）/ dark.css（暗色）/ 各域 css
     ├── hooks/            自定义 hook
@@ -178,7 +178,6 @@ frontend/
 | | `#/reports?kind=&period=` | 报告 | 周/月/季/年报：左报告库 + 中工作台 + 右 AI 精修 |
 | | `#/notes` | 笔记 | 三段式 Markdown 笔记工作台 |
 | | `#/todo` | 待办 | 优先级 / 标签 / 重复 / 提醒 |
-| 创作 | `#/novel` | 小说 | 书架 + 三栏写作台 + AI 会话 |
 | 工作台 | `#/git` | 仓库 | Git 项目（工作/个人分类）与提交流 |
 | | `#/trending` | 热榜 | GitHub Trending 五口径 + AI 解读 |
 | | `#/auto` | 自动 | 自动化节点图与运行历史 |
@@ -270,10 +269,9 @@ Scheduler._loop（TICK 0.5s）
 | 监控 | `monitors`、`heartbeats`、`incidents`、`cal_days`、`cal_meta` |
 | 工具箱 | `clipboard_items`、`todos`、`uploads`、`share_links`、`captures`、`screen_frames`、`activity_events`、`file_usage`、`launcher_usage` |
 | 远程与热榜 | `ssh_hosts`、`ssh_snips`、`ssh_ai_sessions`、`ssh_ai_messages`、`ssh_ai_memory`、`ssh_forwards`、`gh_trending`、`gh_favs` |
-| 小说 | `novels`、`novel_styles`、`novel_runs`、`novel_chapters`、`novel_bibles`、`novel_tool_writes`、`novel_sessions`、`novel_session_msgs` |
 | 其它 | `settings`、`sync_state`、`countdowns`、`password_vault`、`password_entries` |
 
-全文检索：`search_index`（日报条目 / 笔记 / 待办 / 剪贴板 / 开发日志 / 报告归档六类内容）、`memory_fts`、`novel_fts`。
+全文检索：`search_index`（日报条目 / 笔记 / 待办 / 剪贴板 / 开发日志 / 报告归档六类内容）、`memory_fts`。
 
 ### 7.2 独立索引库
 

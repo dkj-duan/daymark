@@ -113,22 +113,6 @@ class LlmRegistryTest(unittest.TestCase):
         self.assertEqual(cfg["api_key"], "key-a")
         self.assertEqual(cfg["model"], "model-a")
 
-    def test_scene_model_override_and_review(self):
-        self._two_conns()
-        self.call("POST", "/api/settings", {"ai": {"novel": {
-            "connection_id": "c1", "model": "writer-x",
-            "review_connection_id": "c2", "review_model": "review-y"}}})
-        self.assertEqual(llm_config(self.storage, "novel")["model"], "writer-x")
-        rev = llm_config(self.storage, "novel_review")
-        self.assertEqual(rev["api_key"], "key-b")      # 评审整条连接异源
-        self.assertEqual(rev["model"], "review-y")     # review_model 优先
-        # 评审只换连接不填模型 → 用评审连接自己的模型
-        self.call("POST", "/api/settings", {"ai": {"novel": {"review_model": ""}}})
-        self.assertEqual(llm_config(self.storage, "novel_review")["model"], "model-b")
-        # 评审连接也留空 → 同写手（场景 model 优先于连接默认）
-        self.call("POST", "/api/settings", {"ai": {"novel": {"review_connection_id": ""}}})
-        self.assertEqual(llm_config(self.storage, "novel_review")["model"], "writer-x")
-
     def test_report_scene_prompt_side(self):
         self._two_conns()
         self.call("POST", "/api/settings", {"report": {"llm": {
@@ -143,10 +127,10 @@ class LlmRegistryTest(unittest.TestCase):
     def test_explicit_global_max_tokens_raises_scene(self):
         self._two_conns()
         self.call("POST", "/api/settings", {"llm": {"max_tokens": 131072}})
-        self.storage.set_setting("ai", {"novel": {"max_tokens": 16000}})
-        self.assertEqual(ai_scene_settings(self.storage, "novel")["max_tokens"], 131072)
+        self.storage.set_setting("ai", {"notes": {"max_tokens": 4000}})
+        self.assertEqual(ai_scene_settings(self.storage, "notes")["max_tokens"], 131072)
 
-    # ---------- 思考开关（连接默认 + 小说写手/评审覆盖） ----------
+    # ---------- 思考开关（连接默认 + 场景覆盖） ----------
 
     def _thinking_conns(self):
         self.call("POST", "/api/settings", {"llm": {
@@ -166,23 +150,6 @@ class LlmRegistryTest(unittest.TestCase):
         self.assertIs(llm_config(self.storage, "notes")["thinking"], False)
         self.call("POST", "/api/settings", {"ai": {"notes": {"connection_id": "c2"}}})
         self.assertIs(llm_config(self.storage, "notes")["thinking"], True)
-        # 小说写手显式开、评审 auto：评审跟随评审连接（c1=off），不吃写手设置
-        self.call("POST", "/api/settings", {"ai": {"novel": {
-            "connection_id": "c1", "thinking": "on",
-            "review_connection_id": "c2", "review_thinking": "auto"}}})
-        self.assertIs(llm_config(self.storage, "novel")["thinking"], True)
-        self.assertIs(llm_config(self.storage, "novel_review")["thinking"], True)
-        self.call("POST", "/api/settings", {"ai": {"novel": {"review_connection_id": ""}}})
-        self.assertIs(llm_config(self.storage, "novel_review")["thinking"], False)
-        # 评审显式强制关闭
-        self.call("POST", "/api/settings", {"ai": {"novel": {"review_thinking": "off"}}})
-        self.assertIs(llm_config(self.storage, "novel_review")["thinking"], False)
-        # 全 auto 时不动 cfg 的 thinking（留给动作内置值/模型默认）
-        self.call("POST", "/api/settings", {"llm": {"connections": [
-            {"id": "c1", "provider": "mimo", "api_key": "k1", "thinking": "auto"}]}})
-        self.call("POST", "/api/settings", {"ai": {"novel": {
-            "thinking": "auto", "review_thinking": "auto"}}})
-        self.assertIsNone(llm_config(self.storage, "novel")["thinking"])
 
     def test_thinking_save_normalization(self):
         """布尔/脏值都归一：True→on、False→off、其余→auto。"""
@@ -195,35 +162,6 @@ class LlmRegistryTest(unittest.TestCase):
         by_id = {c["id"]: c for c in data["llm"]["connections"]}
         self.assertEqual(by_id["c1"]["thinking"], "off")
         self.assertEqual(by_id["c2"]["thinking"], "auto")
-
-    def test_user_thinking_wins_over_action_flag(self):
-        """用户显式配置优先于动作内置思考开关；auto 时动作内置值仍兜底。"""
-        from vigil import novels as nm
-        nm._ACTIONS["gen_chapter"]["thinking"] = False
-        try:
-            self.assertIs(nm.llm_cfg({"thinking": True}, "gen_chapter")["thinking"], True)
-            self.assertIs(nm.llm_cfg({"thinking": None}, "gen_chapter")["thinking"], False)
-        finally:
-            nm._ACTIONS["gen_chapter"].pop("thinking", None)
-
-    def test_review_role_thinking_recalc_in_flow(self):
-        """novels_flow 按评审角色重算连接与思考（写手的显式开关不带进评审）。"""
-        from vigil.novels import flow as novels_flow
-        self._thinking_conns()
-        self.call("POST", "/api/settings", {"ai": {"novel": {
-            "connection_id": "c2", "thinking": "on", "review_thinking": "auto"}}})
-        scene = ai_scene_settings(self.storage, "novel")
-        cfg = llm_config(self.storage, "novel")
-        self.assertIs(cfg["thinking"], True)
-        acfg = novels_flow.resolve_cfg(cfg, "review", scene, self.storage)
-        self.assertEqual(acfg["api_key"], "k2")        # 评审连接同写手（c2）
-        self.assertIs(acfg["thinking"], True)          # c2 思考=on
-        self.call("POST", "/api/settings", {"ai": {"novel": {
-            "review_connection_id": "c1", "review_thinking": "auto"}}})
-        scene = ai_scene_settings(self.storage, "novel")
-        acfg = novels_flow.resolve_cfg(cfg, "verify_chapter", scene, self.storage)
-        self.assertEqual(acfg["api_key"], "k1")        # 评审换异源连接
-        self.assertIs(acfg["thinking"], False)         # 跟随 c1 的 off，不继承写手的 on
 
     # ---------- API 契约：脱敏与保存 ----------
 

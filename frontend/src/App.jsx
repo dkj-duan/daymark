@@ -25,7 +25,6 @@ const ReportsPage = lazy(() => import('./pages/ReportsPage.jsx'));
 const NotesPage = lazy(() => import('./pages/NotesPage.jsx'));
 const InboxPage = lazy(() => import('./pages/InboxPage.jsx'));
 const MediaTasksPage = lazy(() => import('./pages/MediaTasksPage.jsx'));
-const NovelPage = lazy(() => import('./pages/NovelPage.jsx'));
 const TodoPage = lazy(() => import('./pages/TodoPage.jsx'));
 const GitPage = lazy(() => import('./pages/GitPage.jsx'));
 const SitesPage = lazy(() => import('./pages/SitesPage.jsx'));
@@ -190,7 +189,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
 
   const page = route.page;
   const fit = page === 'home' || page === 'git' || page === 'records' || page === 'reports'
-    || page === 'notes' || page === 'novel' || page === 'mediaTasks' || page === 'inbox'
+    || page === 'notes' || page === 'mediaTasks' || page === 'inbox'
     || page === 'sites' || page === 'monitor' || page === 'ports'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo' || page === 'settings'
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
@@ -241,7 +240,6 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
                              current={!!route.current} refine={!!route.refine}
                              q={route.q} hl={route.hl} />
               )}
-              {page === 'novel' && <NovelPage uid={route.uid} go={go} />}
               {page === 'notes' && (
                 <NotesPage uid={route.uid} focus={route.focus} hl={route.hl} isNew={route.isNew}
                            themeMode={themeMode} setPageGuard={setPageGuard} go={go} />

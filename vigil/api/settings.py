@@ -713,10 +713,10 @@ class SettingsApiMixin:
             return
         old = ai_view(self.storage.get_setting("ai", {}))
         new = {"ssh": dict(old["ssh"]), "notes": dict(old["notes"]),
-               "novel": dict(old["novel"]), "github": dict(old["github"]),
+               "github": dict(old["github"]),
                "files": dict(old["files"]), "translate": dict(old["translate"]),
                "auto": dict(old["auto"])}
-        for scene in ("ssh", "notes", "novel", "github", "files", "translate", "auto"):
+        for scene in ("ssh", "notes", "github", "files", "translate", "auto"):
             s_in = a_in.get(scene)
             if not isinstance(s_in, dict):
                 continue
@@ -754,38 +754,6 @@ class SettingsApiMixin:
                                 ("max_nodes", 200), ("max_edges", 400)):
                     if key in s_in and s_in[key] is not None:
                         cur[key] = _clamp_int(s_in[key], 0, hi, 0)
-            if scene == "novel":
-                # 智能体字段：评审连接/模型 / 思考开关 / 循环轮次 / 评审附加 / 润色与工具开关
-                if "review_connection_id" in s_in:
-                    cur["review_connection_id"] = self._valid_conn_id(
-                        s_in.get("review_connection_id"))
-                if "review_model" in s_in:
-                    cur["review_model"] = str(s_in.get("review_model") or "").strip()[:100]
-                if "thinking" in s_in:
-                    cur["thinking"] = _thinking_val(s_in.get("thinking"))
-                if "review_thinking" in s_in:
-                    cur["review_thinking"] = _thinking_val(s_in.get("review_thinking"))
-                if "loop_rounds" in s_in and s_in["loop_rounds"] is not None:
-                    cur["loop_rounds"] = _clamp_int(s_in["loop_rounds"], 1, 10, 3)
-                if "review_extra" in s_in:
-                    cur["review_extra"] = str(s_in.get("review_extra") or "").strip()[:4000]
-                if "auto_polish" in s_in:
-                    cur["auto_polish"] = bool(s_in["auto_polish"])
-                if "tools_enabled" in s_in:
-                    cur["tools_enabled"] = bool(s_in["tools_enabled"])
-                # 智能体调用上限（0 = 用内置值）
-                if "tool_calls" in s_in and s_in["tool_calls"] is not None:
-                    cur["tool_calls"] = _clamp_int(s_in["tool_calls"], 0, 60, 0)
-                if "tool_turns" in s_in and s_in["tool_turns"] is not None:
-                    cur["tool_turns"] = _clamp_int(s_in["tool_turns"], 0, 40, 0)
-                if "max_actions" in s_in and s_in["max_actions"] is not None:
-                    cur["max_actions"] = _clamp_int(s_in["max_actions"], 0, 40, 0)
-                if "max_cheap_actions" in s_in and s_in["max_cheap_actions"] is not None:
-                    cur["max_cheap_actions"] = _clamp_int(
-                        s_in["max_cheap_actions"], 0, 200, 0)
-                if "stage_per_turn" in s_in and s_in["stage_per_turn"] is not None:
-                    cur["stage_per_turn"] = _clamp_int(
-                        s_in["stage_per_turn"], 0, 8, 0)
         self.storage.set_setting("ai", new)
 
     def _save_clipboard_settings(self, c_in):

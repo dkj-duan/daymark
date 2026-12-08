@@ -45,7 +45,6 @@ const SECTION_GROUPS = [
     { key: 'llm', label: 'AI 设置', icon: ico(RobotOutlined), desc: '多厂商模型连接、密钥与全局参数' },
     { key: 'ai-ssh', label: 'SSH AI', icon: ico(ApiOutlined), desc: 'SSH 运维助手的提示词与参数' },
     { key: 'ai-notes', label: '笔记 AI', icon: ico(ReadOutlined), desc: '笔记写作助手的提示词与参数' },
-    { key: 'ai-novel', label: '小说 AI', icon: ico(FileTextOutlined), desc: '写手/评审模型、润色与工具开关' },
     { key: 'ai-github', label: 'GitHub 热榜 AI', icon: ico(GithubOutlined), desc: '热门项目榜单的中文总结参数' },
     { key: 'ai-files', label: '文件命名 AI', icon: ico(FolderOpenOutlined), desc: 'AI 批量起名的提示词与参数' },
     { key: 'ai-translate', label: '翻译 AI', icon: ico(TranslationOutlined), desc: '识别文字的 AI 翻译语种与参数' },

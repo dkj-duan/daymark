@@ -209,8 +209,6 @@ ACTIONS = [
      "href": "#/inbox"},
     {"id": "go-media-tasks", "kind": "page", "title": "后台任务中心", "sub": "音频、视频与 PDF 的进度和结果",
      "href": "#/media-tasks"},
-    {"id": "act-novel", "kind": "page", "title": "打开小说", "sub": "书架 / 写作台 / AI 搭子",
-     "href": "#/novel"},
     {"id": "act-todo", "kind": "page", "title": "打开待办", "sub": "任务管理",
      "href": "#/todo"},
     {"id": "act-clipboard", "kind": "page", "title": "打开剪贴板", "sub": "历史与置顶",

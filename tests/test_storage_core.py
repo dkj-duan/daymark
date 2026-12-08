@@ -205,8 +205,7 @@ class ShareLinksNoFtsTest(unittest.TestCase):
             # FTS_SCHEMA 只留虚拟表与触发器：其余普通表不陪葬
             names = {r["name"] for r in st._db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
-            self.assertTrue({"share_links", "novel_chapters",
-                             "novel_sessions", "countdowns"} <= names, names)
+            self.assertTrue({"share_links", "countdowns"} <= names, names)
         finally:
             st.close()
 

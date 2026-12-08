@@ -17,7 +17,7 @@ import DailyPanel from './settings/panels/DailyPanel.jsx';
 import DevlogPanel from './settings/panels/DevlogPanel.jsx';
 import ReportsPanel from './settings/panels/ReportsPanel.jsx';
 import LlmPanel from './settings/panels/LlmPanel.jsx';
-import { SshAiPanel, NotesAiPanel, NovelAiPanel, GithubAiPanel, FilesAiPanel, TranslateAiPanel, AutoAiPanel } from './settings/panels/AiScenePanel.jsx';
+import { SshAiPanel, NotesAiPanel, GithubAiPanel, FilesAiPanel, TranslateAiPanel, AutoAiPanel } from './settings/panels/AiScenePanel.jsx';
 import NotifyPanel from './settings/panels/NotifyPanel.jsx';
 import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
@@ -672,28 +672,6 @@ export default function SettingsPage({
             temperature: s.ai?.notes?.temperature ?? -1,
             max_tokens: s.ai?.notes?.max_tokens ?? 4000,
           },
-          novel: {
-            ...(s.ai?.novel ?? {}),
-            connection_id: s.ai?.novel?.connection_id || '',
-            model: s.ai?.novel?.model || '',
-            system_extra: s.ai?.novel?.system_extra || '',
-            temperature: s.ai?.novel?.temperature ?? -1,
-            max_tokens: s.ai?.novel?.max_tokens ?? 16000,
-            review_connection_id: s.ai?.novel?.review_connection_id || '',
-            review_model: s.ai?.novel?.review_model || '',
-            thinking: s.ai?.novel?.thinking || 'auto',
-            review_thinking: s.ai?.novel?.review_thinking || 'auto',
-            loop_rounds: s.ai?.novel?.loop_rounds ?? 3,
-            review_extra: s.ai?.novel?.review_extra || '',
-            auto_polish: s.ai?.novel?.auto_polish !== false,
-            tools_enabled: s.ai?.novel?.tools_enabled !== false,
-            // 智能体调用上限（0 = 用内置值）
-            tool_calls: s.ai?.novel?.tool_calls ?? 0,
-            tool_turns: s.ai?.novel?.tool_turns ?? 0,
-            max_actions: s.ai?.novel?.max_actions ?? 0,
-            max_cheap_actions: s.ai?.novel?.max_cheap_actions ?? 0,
-            stage_per_turn: s.ai?.novel?.stage_per_turn ?? 0,
-          },
           github: {
             ...(s.ai?.github ?? {}),
             connection_id: s.ai?.github?.connection_id || '',
@@ -923,13 +901,6 @@ export default function SettingsPage({
       <NotesAiPanel
         scene={s.ai?.notes ?? {}}
         setScene={setScene('notes')}
-        connections={llmReg.connections ?? []}
-      />
-    ),
-    'ai-novel': () => (
-      <NovelAiPanel
-        scene={s.ai?.novel ?? {}}
-        setScene={setScene('novel')}
         connections={llmReg.connections ?? []}
       />
     ),

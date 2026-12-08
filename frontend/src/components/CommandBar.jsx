@@ -68,7 +68,7 @@ export default function CommandBar({
   disabled = false,
   placeholder = "Ask anything...",
   inputRef,
-  /* 上层可以先吃按键（小说对话框的「/」指令表要 Arrow/Enter/Esc）：
+  /* 上层可以先吃按键（指令列表要处理 Arrow/Enter/Esc）：
      返回 true = 已处理，命令条不再把它当发送。 */
   onKeyDown,
   /* How far apart the bar and the button still bridge, px, and

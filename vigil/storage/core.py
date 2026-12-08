@@ -22,7 +22,6 @@ from .launcher import LauncherStorageMixin
 from .memory import MemoryStorageMixin
 from .media_tasks import MediaTaskStorageMixin
 from .monitor import MonitorStorageMixin
-from .novels import NovelStorageMixin
 from .notes import NotesStorageMixin
 from .passwords import PasswordsStorageMixin
 from .report import ReportStorageMixin
@@ -61,7 +60,6 @@ class Storage(
     MemoryStorageMixin,
     MediaTaskStorageMixin,
     SshStorageMixin,
-    NovelStorageMixin,
     CalStorageMixin,
     LauncherStorageMixin,
     TrendingStorageMixin,
@@ -202,25 +200,6 @@ class Storage(
             logging.getLogger("vigil.storage").warning("后台任务重试索引创建失败", exc_info=True)
         # 旧历史没有分组快照，NULL 表示恢复时保留当前分组。
         self._add_column("note_revisions", "folder", "TEXT")
-        for col in ("style", "length_type", "agent_note", "pov"):
-            self._add_column("novels", col, "TEXT NOT NULL DEFAULT ''")
-        # 倒数日：循环与农历（老库补列后默认不循环、公历，行为与之前一致）
-        self._add_column("countdowns", "repeat", "TEXT NOT NULL DEFAULT 'none'")
-        for col in ("lunar", "lunar_m", "lunar_d"):
-            self._add_column("countdowns", col, "INTEGER NOT NULL DEFAULT 0")
-        # 参考风格库引用（老库补列；表本身由 SCHEMA 的 IF NOT EXISTS 建）
-        self._add_column("novels", "style_ref", "TEXT NOT NULL DEFAULT ''")
-        # 封面文件名（老库补列；图片本体在数据目录 novels/covers/）
-        self._add_column("novels", "cover", "TEXT NOT NULL DEFAULT ''")
-        # 智能体任务计划（JSON 数组）：老库补列
-        self._add_column("novels", "agent_plan", "TEXT NOT NULL DEFAULT '[]'")
-        # 用户偏好沉淀 / 全书审读报告：老库补列
-        self._add_column("novels", "agent_prefs", "TEXT NOT NULL DEFAULT '[]'")
-        self._add_column("novels", "book_review", "TEXT NOT NULL DEFAULT ''")
-        # 章节的一致性审查结果（持久化；正文一变就地失效）
-        self._add_column("novel_chapters", "issues", "TEXT NOT NULL DEFAULT ''")
-        # 存档写回回滚日志（重写正文前据此撤销侧效应）
-        self._add_column("novel_chapters", "archive_log", "TEXT NOT NULL DEFAULT ''")
         for col, ddl in (("title", "TEXT NOT NULL DEFAULT ''"),
                          ("tags", "TEXT NOT NULL DEFAULT ''"),
                          ("author", "TEXT NOT NULL DEFAULT ''"),
@@ -240,14 +219,11 @@ class Storage(
                          # 文件库同步：远端拉来的行不能被 is_dirty 当成本机待上传
                          ("device_id", "TEXT NOT NULL DEFAULT ''")):
             self._add_column("uploads", col, ddl)
-        self._add_column("novel_chapters", "facts", "TEXT NOT NULL DEFAULT ''")
         # 局域网配对凭据版本：凭据推导方式变了就 +1，老行 key_ver=0
         # 表示「按旧规则配的」，前端据此提示需要重新配对一次
         self._add_column("lan_peers", "key_ver", "INTEGER NOT NULL DEFAULT 0")
         # 生成中会把半截正文写进 body：覆盖前先留一份上一版，可还原
-        self._add_column("novel_chapters", "body_prev", "TEXT NOT NULL DEFAULT ''")
         # 会话历史存思考：跨轮回传 reasoning_content（DeepSeek tools 口径）
-        self._add_column("novel_session_msgs", "reasoning", "TEXT NOT NULL DEFAULT ''")
         # 心跳存结构化探测结果（证书/域名到期等）：老库补列，历史心跳没有 info，
         # 读取端一律按 '{}' 处理，不能假设每条都有
         self._add_column("heartbeats", "info", "TEXT NOT NULL DEFAULT '{}'")
@@ -288,10 +264,6 @@ class Storage(
         if self._fts_ok and not self.get_setting("memory_fts_v1"):
             self._rebuild_memory_fts()
             self.set_setting("memory_fts_v1", True)
-        # 小说章节 FTS 首次启用：novel_fts 之前的存量章要补索引（之后靠触发器）
-        if self._fts_ok and not self.get_setting("novel_fts_v1"):
-            self._rebuild_novel_fts()
-            self.set_setting("novel_fts_v1", True)
         # 文件索引已迁独立库（file_index.db）：清掉主库里的三张旧表
         self._drop_legacy_file_index()
 
@@ -372,16 +344,6 @@ class Storage(
                 "FROM notes",
             ):
                 self._db.execute(sql)
-            self._db.commit()
-
-    def _rebuild_novel_fts(self):
-        """小说章节全文索引全量重建（首次启用）。"""
-        with self._lock:
-            self._db.execute("DELETE FROM novel_fts")
-            self._db.execute(
-                "INSERT INTO novel_fts (ref, title, body) "
-                "SELECT CAST(id AS TEXT), fts_seg(title || ' ' || outline), "
-                "fts_seg(summary || char(10) || body) FROM novel_chapters")
             self._db.commit()
 
     def _drop_legacy_file_index(self):

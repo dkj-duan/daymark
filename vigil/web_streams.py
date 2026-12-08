@@ -71,6 +71,19 @@ def _static_cache_policy(rel: str, ext: str) -> tuple:
     return "no-cache", True
 
 
+def _image_content_type(data: bytes) -> str:
+    """Return a safe image MIME type from its file signature."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return "application/octet-stream"
+
+
 class FileStreamsMixin:
     """文件与二进制响应路由；依赖 Handler 提供的 send_response/end_headers/wfile/_send_html 等。"""
 
@@ -1123,12 +1136,11 @@ class FileStreamsMixin:
         self.end_headers()
         self.wfile.write(data)
 
-    # ---------- 小说封面 ----------
+    # ---------- 倒数日封面 ----------
 
     def _countdown_cover(self, uid: str):
         """倒数日封面：blob 内容寻址，sha 变了 URL 就变 → 可按 sha 长缓存。"""
         from . import notes as notes_mod
-        from .api.novels import cover_ctype_of
         row = self.app.storage.get_countdown(uid)
         blob = self.app.storage.get_blob(row["cover_sha"]) if row and row.get("cover_sha") else None
         if not blob or not blob.get("rel_path"):
@@ -1139,28 +1151,10 @@ class FileStreamsMixin:
         with open(path, "rb") as f:
             data = f.read()
         self.send_response(200)
-        ctype = cover_ctype_of(data)
+        ctype = _image_content_type(data)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "private, max-age=31536000, immutable")
-        self._user_content_headers(ctype)   # 用户上传封面
-        self.end_headers()
-        self.wfile.write(data)
-
-    def _novel_cover(self, uid: str):
-        """封面图：文件名带 token（cover-<token>.<ext>），URL 带 v= → 可按 token 缓存。"""
-        from .api.novels import cover_ctype_of
-        novel = self.app.storage.get_novel(uid)
-        path = self.app.api.novel_cover_file(novel) if novel else ""
-        if not path or not os.path.isfile(path):
-            return self._send_html(404, "no cover")
-        with open(path, "rb") as f:
-            data = f.read()
-        self.send_response(200)
-        ctype = cover_ctype_of(data)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "private, max-age=86400")
         self._user_content_headers(ctype)   # 用户上传封面
         self.end_headers()
         self.wfile.write(data)

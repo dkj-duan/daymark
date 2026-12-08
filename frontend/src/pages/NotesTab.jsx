@@ -694,7 +694,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   /* ---------- TipTap AI 桥（面板与 chip 状态都在 NoteAiBar 内部） ---------- */
 
   /* AI 流式「跟写」：刚插入的那一块贴着容器底边时，把视野往下带一格。
-     用户往上翻阅就停手（别拽人），滚回生成位置自动恢复——与小说工作台同一口径。
+     用户往上翻阅就停手（别拽人），滚回生成位置自动恢复——保持阅读位置稳定的同一口径。
      用时间戳区分「自己滚出来的 scroll 事件」和用户意图：scroll 不冒泡，绑在容器上。 */
   const anchorNodeRef = useRef(null);
 

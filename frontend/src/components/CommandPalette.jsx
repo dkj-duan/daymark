@@ -27,7 +27,6 @@ const ACTIONS = [
   { id: 'go-notes', title: '打开笔记', sub: '图文记录 · 跨设备同步', icon: <FileTextOutlined />, href: '#/notes' },
   { id: 'go-inbox', title: '打开统一收件箱', sub: '整理截图、剪贴板与速记', icon: <InboxOutlined />, href: '#/inbox' },
   { id: 'go-media-tasks', title: '打开后台任务中心', sub: '音频、视频和 PDF 的进度与结果', icon: <ProfileOutlined />, href: '#/media-tasks' },
-  { id: 'go-novel', title: '打开小说', sub: '书架 · 写作台 · AI 搭子', icon: <BookOutlined />, href: '#/novel' },
   { id: 'go-devlog', title: '打开开发日志', sub: '按天写长文与自动总结', icon: <BookOutlined />, href: '#/devlog' },
   { id: 'go-generate', title: '打开报告', sub: '周报 / 月报 / 季报 / 年报', icon: <FundProjectionScreenOutlined />, href: '#/reports' },
   { id: 'go-todo', title: '打开待办', sub: '任务管理', icon: <CheckSquareOutlined />, href: '#/todo' },

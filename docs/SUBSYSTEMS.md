@@ -15,7 +15,6 @@
 | 开发日志 | `#/records?tab=devlog` | `api/devlog.py`、`devlog.py` | `devlogs` | 标准库 |
 | 周期报告 | `#/reports` | `api/report.py`、`reports*.py` | `reports`、`report_projects` | 标准库 / LLM 可选 |
 | 笔记 | `#/notes` | `api/notes.py`、`notes.py` | `notes`、`note_groups`、`blobs`、`attachments` | 标准库 |
-| 小说 | `#/novel` | `api/novels.py`、`novels/*` | `novels*` 8 张表 | 标准库 / LLM 可选 |
 | 待办 | `#/todo` | `api/todo.py` | `todos` | 标准库 |
 | 自动化 | `#/auto` | `api/auto.py`、`auto_engine.py`、`auto_graph.py`、`auto_sql.py` | `auto_tasks`、`auto_runs`、`auto_chat_*` | 标准库 / LLM 可选 |
 | Git 仓库 | `#/git` | `api/report.py` | `report_projects` | git 命令 |
@@ -61,7 +60,6 @@
 
 - `vigil/storage/core.py`：`Storage` 组合类 —— **单连接 + `RLock`**、WAL、`SCHEMA` 建表、`_migrate()` 幂等补列、`_migrate_secrets()` 迁移旧明文密钥、`_migrate_report_llm_split()` 拆分旧报告 AI 配置。
 - `vigil/storage/schema.py`：**主库全部表与 FTS 触发器的唯一真源**。
-- 全文检索：`search_index`（日报条目 / 笔记 / 待办 / 剪贴板 / 开发日志 / 报告归档六类）、`memory_fts`、`novel_fts`。
 - 独立索引库：`file_index.db`（`storage/index_store.py`）—— 百万行文件索引不占主库锁；索引可重建，不进备份。
 - 加密边界：`Storage.get_setting/set_setting` 调 `vigil/secrets.py`（Windows DPAPI，密文带 `dpapi:v1:` 前缀），调用方拿到的仍是明文。
 
@@ -151,14 +149,6 @@
 - 同步：随云同步走（见 G1）。
 - 冲突提醒：与远端笔记及历史快照同事务写入 `sync_state`，普通拉取不会清除；用户可按版本 ID 确认处理，历史仍受每篇 20 条上限约束。
 - 收件箱：`vigil/inbox.py` 接收速记、截图 OCR 与剪贴板内容，使用笔记附件存储保留原图。转换到笔记、待办或日报和收件标记在同一事务内提交，收件箱条目留在本机。
-
-## C2. 小说创作域
-
-- `vigil/novels/`：`__init__.py`（数据模型与提示词）、`flow.py`（生成闭环）、`agent.py`（会话工具循环 + 角色卡）、`session.py`（会话上下文与历史重建）、`run.py`（批量续写）、`quality.py`（质检）。
-- 关键约束：只输出四种 JSON 动作；正文上限 2000 字；`apply_archive` 只接受动作白名单里的字段；重名/摘要等未支持动作原样丢弃。
-- 前端：`features/novel/`（封面、预设、规则）+ `components/NovelWorkspace.jsx`（三栏写作台）。
-- 数据：`novels` `novel_styles` `novel_runs` `novel_chapters` `novel_bibles` `novel_tool_writes` `novel_sessions` `novel_session_msgs`。
-- 停止语义：停止只置标志，生成在轮次边界收尾；被停止的半截 JSON 用 `_partial_reply()` 抠正文再存。
 
 ## C3. 待办与提醒
 
@@ -334,13 +324,13 @@
 ## G2. LLM 连接注册表与场景配置
 
 - `llm` 域是多厂商多 key 的连接注册表（每条连接 = 厂商 + 接口 + 密钥 + 默认模型）。
-- 场景配置：`ai` 域（ssh / notes / novel / github / files / translate / auto）+ 报告与日志各自域。
+- 场景配置：`ai` 域（ssh / notes / github / files / translate / auto）+ 报告与日志各自域。
 - 取配置的**唯一入口**：`settings_contract.llm_config(storage, scene, scene_cfg=None)`；连接选择、思考开关、全局参数（温度 / 输出上限 / 超时 / 上下文预算）都在这里合并。
 - 思考开关三级：`auto/on/off`（连接默认 → 场景覆盖 → `off` 才显式发 `thinking.type=disabled`）。
 
 ## G3. 上下文预算与自动压缩
 
-- `vigil/context_budget.py` 是全仓唯一实现，服务四条带记忆的链：小说会话、SSH AI、自动化编排、报告精修。
+- `vigil/context_budget.py` 是全仓唯一实现，服务四条带记忆的链：SSH AI、自动化编排、报告精修。
 - `estimate_tokens()` 按 UTF-8 字节粗估（汉字 1 字 ≈ 1 token），宁可估保守。
 - 摘要一律拼进 **system**（各家对「消息序列中间的 system」支持不一致）；近期原文保底留住若干条；压完仍超限再从最早端丢弃并记 WARNING。
 
@@ -436,7 +426,7 @@
 
 ## 附录 A · 子系统索引（按字母）
 
-automation 自动化任务（D1）· ai 引擎族（F1）· clipboard 剪贴板（E5）· cloud 云存储（G1）· compare 对比（F4）· context budget 上下文预算（G3）· countdown 倒数日（D4）· devlog 开发日志（B2）· files 文件管理与索引（F6）· Git 提交收集（B1）· hotkey 全局热键（A5/E1）· ip 工具（D4）· JSON 工作台（F5）· launcher 启动器（E5）· life 人生进度（D4）· memory 屏幕记忆（E4）· notes 笔记（C1）· novels 小说（C2）· notify 通知（E7）· OCR 截图识字（E2）· passwords 密码库（F7）· ports 端口监听（D3）· record 屏幕录制（E3）· reports 周期报告（B3/B4）· secrets 凭据加密（A5）· sites 站点监听（D3）· ssh SSH（E1）· sync 云同步（G1）· todo 待办（C3）· trending 热榜（D2）· updater 自更新（A5）· video/audio 视频音频（F2）· PDF 与 CAD（F3）
+automation 自动化任务（D1）· ai 引擎族（F1）· clipboard 剪贴板（E5）· cloud 云存储（G1）· compare 对比（F4）· context budget 上下文预算（G3）· countdown 倒数日（D4）· devlog 开发日志（B2）· files 文件管理与索引（F6）· Git 提交收集（B1）· hotkey 全局热键（A5/E1）· ip 工具（D4）· JSON 工作台（F5）· launcher 启动器（E5）· life 人生进度（D4）· memory 屏幕记忆（E4）· notes 笔记（C1）· notify 通知（E7）· OCR 截图识字（E2）· passwords 密码库（F7）· ports 端口监听（D3）· record 屏幕录制（E3）· reports 周期报告（B3/B4）· secrets 凭据加密（A5）· sites 站点监听（D3）· ssh SSH（E1）· sync 云同步（G1）· todo 待办（C3）· trending 热榜（D2）· updater 自更新（A5）· video/audio 视频音频（F2）· PDF 与 CAD（F3）
 
 ## 附录 B · 术语
 

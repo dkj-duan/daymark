@@ -72,7 +72,7 @@ DEFAULTS: dict[str, Any] = {
         # 会话上下文预算（实际压缩逻辑唯一实现在 context_budget）：
         #   max_context  模型上下文窗口（token），例如 10000000
         #   compress_at  会话历史累计到多少 token 就压成摘要；0 = 按窗口取八成
-        # 两个都留 0 = 不压缩（带会话记忆的链：小说会话 / SSH AI / 自动化编排 / 报告精修）。
+        # 两个都留 0 = 不压缩（带会话记忆的链：SSH AI / 自动化编排 / 报告精修）。
         "max_context": 0,
         "compress_at": 0,
     },
@@ -87,20 +87,6 @@ DEFAULTS: dict[str, Any] = {
                 "screen_kb": 32},
         "notes": {"connection_id": "", "model": "",
                   "system_extra": "", "temperature": -1, "max_tokens": 4000},
-        # novel 场景：写手/评审分连接分模型、评审轮次、工具与润色开关（智能体）。
-        # thinking / review_thinking 是写手与评审各自的思考开关（auto = 跟随连接）。
-        # tool_calls / tool_turns / max_actions / max_cheap_actions：智能体的调用
-        # 上限，**0 = 用内置值**（规划 6/写手 8/评审 12 次工具、写章 6 轮/会话 10 轮、
-        # 每回合 6 个生成类动作 / 20 个手术刀动作），设了才覆盖。
-        "novel": {"connection_id": "", "model": "",
-                  "system_extra": "", "temperature": -1, "max_tokens": 16000,
-                  "review_connection_id": "", "review_model": "",
-                  "thinking": "auto", "review_thinking": "auto",
-                  "loop_rounds": 3, "review_extra": "", "auto_polish": True,
-                  "tools_enabled": True,
-                  "tool_calls": 0, "tool_turns": 0,
-                  "max_actions": 0, "max_cheap_actions": 0,
-                  "stage_per_turn": 0},
         # github 场景：GitHub 热榜的 LLM 中文总结（trending.summarize）。
         "github": {"connection_id": "", "model": "",
                    "system_extra": "", "temperature": -1, "max_tokens": 4000},
@@ -116,7 +102,7 @@ DEFAULTS: dict[str, Any] = {
         # auto 场景：自动化任务的 AI 编排（compile_graph）与节点生成（ai_generate）。
         # temperature -1 = 跟随引擎内置（编排 0.2、生成 0.4）；max_tokens 只抬高
         # 节点自身 max_chars 推出的额度，不压低（见 auto_engine._llm_cfg）。
-        # 下面五个上限/超时全部 **0 = 用引擎内置值**（与小说 AI 同一口径，
+        # 下面五个上限/超时全部 **0 = 用引擎内置值**（同一口径，
         # 见 int_limit）：默认行为必须和没有这些设置时一模一样。
         #   timeout_sec  单次模型调用读超时（0 = 跟随全局 AI 设置）
         #   tool_calls   AI 查证节点的工具调用次数上限（内置 8）
@@ -465,7 +451,7 @@ def pick_connection(reg: dict, connection_id: str = "") -> dict:
 
 
 def connection_cfg(storage, connection_id: str = "") -> dict:
-    """一条连接的扁平调用字段（供 novels_flow 等换评审连接用）。"""
+    """一条连接的扁平调用字段（供场景切换连接用）。"""
     conn = pick_connection(llm_registry(storage), connection_id)
     return {
         "provider": str(conn.get("provider") or "custom"),
@@ -507,19 +493,18 @@ def _global_llm_params(storage, legacy: dict) -> dict:
 def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) -> dict:
     """调用方统一入口：扁平连接配置（给 reports.llm_call 系列）。
 
-    scene: report / devlog / ssh / notes / novel / novel_review / github /
+    scene: report / devlog / ssh / notes / github /
     files / translate / auto。
     = 注册表里选中的连接（厂商/接口/密钥/默认模型）+ 场景的模型覆盖
     + 思考开关（场景→连接→模型默认）+ 全局调用参数 + 报告侧提示词字段。
-    scene_cfg 传入时用它代替从存储读场景（novels_flow 按动作重算评审角色用）。
+    scene_cfg 传入时用它代替从存储读场景。
     场景的 temperature / max_tokens 由调用方再用 ai_scene_settings 覆盖
     （场景只抬高、不压低全局）。
     """
     legacy = _legacy_llm(storage)
     reg = llm_registry(storage)
     ai = ai_view(storage.get_setting("ai", {}))
-    review = scene == "novel_review"
-    key = "novel" if review else str(scene or "report")
+    key = str(scene or "report")
 
     base_cfg = legacy if key in ("report", "devlog") else {}
     if key in ("report", "devlog"):
@@ -529,24 +514,13 @@ def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) ->
     else:
         s_cfg = ai.get(key) or {}
     conn_id = str(s_cfg.get("connection_id") or base_cfg.get("connection_id") or "")
-    if review:
-        conn_id = str(s_cfg.get("review_connection_id") or "") or conn_id
     conn = pick_connection(reg, conn_id)
 
-    if review:
-        # 评审模型：显式填 > 评审连接自带模型 > 同写手（场景 model 或写手连接）
-        model = str(s_cfg.get("review_model") or "").strip()
-        if not model:
-            if str(s_cfg.get("review_connection_id") or "").strip():
-                model = str(conn.get("model") or "").strip()
-            else:
-                model = str(s_cfg.get("model") or "").strip()
-    else:
-        model = str(s_cfg.get("model") or "").strip()
+    model = str(s_cfg.get("model") or "").strip()
     model = model or str(conn.get("model") or "").strip()
 
-    # 思考开关：角色显式值（小说写手 thinking / 评审 review_thinking）→ 连接 → 模型默认
-    t_src = s_cfg.get("review_thinking") if review else s_cfg.get("thinking")
+    # 思考开关：场景显式值 → 连接 → 模型默认
+    t_src = s_cfg.get("thinking")
     think = _thinking_val(t_src)
     if think == "auto":
         think = _thinking_val(conn.get("thinking"))
@@ -930,14 +904,6 @@ def _thinking_flag(raw):
     return False if v == "off" else (True if v == "on" else None)
 
 
-def _merge_novel(novel_raw: dict | None) -> dict:
-    """novel 场景正文生成量大，未显式设置 max_tokens 时默认 16000。"""
-    n = dict(novel_raw or {})
-    if n.get("max_tokens") is None:
-        n["max_tokens"] = 16000
-    return n
-
-
 def _target_lang_val(v) -> str:
     """翻译目标语种：auto（中英互译）/ zh / en；其他值一律回落 auto。"""
     v = str(v or "auto").strip().lower()
@@ -950,12 +916,11 @@ def _translate_thinking_val(raw) -> str:
 
 
 def ai_view(stored: dict | None) -> dict:
-    """ai 域（SSH / 笔记 / 小说 / GitHub 热榜 / 文件命名 / 翻译 / 自动化七个场景）
+    """ai 域（SSH / 笔记 / GitHub 热榜 / 文件命名 / 翻译 / 自动化场景）
     输出形状：类型归一 + 区间钳制。
 
     每个场景可选连接（connection_id，空 = 默认连接）与模型覆盖（model，
-    空 = 连接自带模型）。novel 场景多出智能体字段：评审连接/模型、评审轮次、
-    评审附加要求、润色与工具开关。"""
+    空 = 连接自带模型）。"""
     raw = stored or {}
 
     def scene(s_raw: dict, key: str) -> dict:
@@ -964,8 +929,8 @@ def ai_view(stored: dict | None) -> dict:
             "model": str(s_raw.get("model") or "")[:100],
             "system_extra": str(s_raw.get("system_extra") or "")[:4000],
             "temperature": _ai_temperature(s_raw.get("temperature")),
-            # 默认值单源：未设时回落 DEFAULTS（files 是 2000、其余 4000、
-            # novel 16000），别在 clamp 里再写一份魔法默认——曾写死 4000，
+            # 默认值单源：未设时回落 DEFAULTS（files 是 2000、其余 4000），
+            # 别在 clamp 里再写一份魔法默认——曾写死 4000，
             # files 场景「没保存过显示 4000、保存一次又按 2000 落库」，
             # 三处默认值漂移（2026-10）
             "max_tokens": _clamp_field(
@@ -973,25 +938,6 @@ def ai_view(stored: dict | None) -> dict:
                 DEFAULTS["ai"][key]["max_tokens"]),
         }
 
-    novel_raw = _merge_novel(raw.get("novel"))
-    novel = scene(novel_raw, "novel")
-    novel.update({
-        "review_connection_id": str(novel_raw.get("review_connection_id") or "")[:40],
-        "review_model": str(novel_raw.get("review_model") or "")[:100],
-        "thinking": _thinking_val(novel_raw.get("thinking")),
-        "review_thinking": _thinking_val(novel_raw.get("review_thinking")),
-        "loop_rounds": _clamp_field(novel_raw, "loop_rounds", 1, 10, 3),
-        "review_extra": str(novel_raw.get("review_extra") or "")[:4000],
-        "auto_polish": bool(novel_raw.get("auto_polish", True)),
-        "tools_enabled": bool(novel_raw.get("tools_enabled", True)),
-        # 智能体调用上限：0 = 用内置值（见 DEFAULTS 注释）
-        "tool_calls": _clamp_field(novel_raw, "tool_calls", 0, 60, 0),
-        "tool_turns": _clamp_field(novel_raw, "tool_turns", 0, 40, 0),
-        "max_actions": _clamp_field(novel_raw, "max_actions", 0, 40, 0),
-        "max_cheap_actions": _clamp_field(novel_raw, "max_cheap_actions", 0, 200, 0),
-        # 每回合推进几个框架阶段（0 = 内置 1：做完一个停下来给用户过目）
-        "stage_per_turn": _clamp_field(novel_raw, "stage_per_turn", 0, 8, 0),
-    })
     ssh_raw = raw.get("ssh") or {}
     ssh = scene(ssh_raw, "ssh")
     ssh["screen_kb"] = _clamp_field(ssh_raw, "screen_kb", 4, 256, 32)
@@ -1011,7 +957,6 @@ def ai_view(stored: dict | None) -> dict:
     })
     return {"ssh": ssh,
             "notes": scene(raw.get("notes") or {}, "notes"),
-            "novel": novel,
             "github": scene(raw.get("github") or {}, "github"),
             "files": scene(raw.get("files") or {}, "files"),
             "translate": dict(scene(raw.get("translate") or {}, "translate"),
@@ -1041,9 +986,7 @@ def int_limit(scene: dict | None, key: str, default: int) -> int:
     """场景设置里的一个「上限」；**0 / 缺省 = 用 default（引擎内置值）**。
 
     把 0 当「没设」是刻意的：默认行为必须和没有这个设置时一模一样，用户想放开
-    或收紧再填数字。全仓所有「智能体上限」类设置都走这一个函数（小说 AI 的
-    `novels.agent.limit_of` 是本函数的薄委托，自动化 AI 的 `auto_engine.limit_of`
-    同理）——别再在哪个域里各写一份 int 兜底。
+    或收紧再填数字。自动化 AI 的 `auto_engine.limit_of` 复用本函数——别在域里另写 int 兜底。
     """
     try:
         value = int((scene or {}).get(key) or 0)
@@ -1053,7 +996,7 @@ def int_limit(scene: dict | None, key: str, default: int) -> int:
 
 
 def ai_scene_settings(storage, scene: str) -> dict:
-    """调用方入口（api_ssh / api_ai / api_novels）：场景 AI 设置。
+    """调用方入口（api_ssh / api_ai）：场景 AI 设置。
 
     max_tokens 跟随设置页全局 Max Tokens：场景值只抬高、绝不压低全局
     （否则用户设了 131072 仍会被场景默认 4000/16000 顶掉）。
