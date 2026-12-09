@@ -27,7 +27,8 @@ log = logging.getLogger('vigil.backup')
 DATABASE = 'vigil.db'
 MANIFEST = 'snapshot-manifest.json'
 _RUNTIME_ROOTS = frozenset({'.git', 'tmp', 'logs', 'file_index.db', 'file_index.db-wal',
-                            'file_index.db-shm', 'desktop.lock', 'port.txt', MANIFEST})
+                            'file_index.db-shm', 'desktop.lock', 'port.txt', MANIFEST,
+                            'webview'})
 _TRANSIENT_NOTES = frozenset({'tmp', '.oss-store', 'exports'})
 _BACKUP_NAME = re.compile(r'vigil-\d{8}-\d{6}(?:\.db)?\Z')
 _SNAPSHOT_LOCK = threading.Lock()
