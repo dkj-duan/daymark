@@ -10,7 +10,6 @@ import { PageLoadingDeferred } from './lib/ui.jsx';
 import { parseHash, TOOLBOX_TOOLS } from './lib/routes.js';
 import SideNav from './components/SideNav.jsx';
 import TopBar from './components/TopBar.jsx';
-import TitleBar from './components/TitleBar.jsx';
 
 const OVERLAY_PAGES = new Set(['settings', 'about']);
 
@@ -228,8 +227,6 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
 
   return (
     <div className="app-shell">
-      {/* 无边框主窗的自定义标题栏（桌面桥就绪才渲染；浏览器模式自动隐藏） */}
-      <TitleBar go={go} />
       <div className="app-body">
         <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} go={go} />
         <SideNav route={route} profile={profile} go={go} collapsed={collapsed} onToggleSide={toggleSide} />

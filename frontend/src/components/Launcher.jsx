@@ -4,11 +4,12 @@ import {
   ApiOutlined, AudioOutlined, BookOutlined, CheckSquareOutlined, CodeOutlined,
   DesktopOutlined, DiffOutlined, EditOutlined, FilePdfOutlined, FileTextOutlined,
   FolderOpenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
-  PictureOutlined, ProfileOutlined, QrcodeOutlined, ReloadOutlined, SearchOutlined,
+  PictureOutlined, ProfileOutlined, QrcodeOutlined, ReloadOutlined,
   ShareAltOutlined, SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
   CloseOutlined,
 } from '@ant-design/icons';
 import QuickNote from './QuickNote.jsx';
+import SearchInput from './SearchInput.jsx';
 import { startPopupWindowDrag } from '../lib/popupWindow.js';
 
 /* 结果类型 → 图标与徽标色（与主应用命令面板同语言） */
@@ -429,8 +430,7 @@ export default function Launcher() {
     >
       <div className="lc-inputbar" onMouseDown={(event) => startPopupWindowDrag('quick', event)}>
         <div className="lc-query">
-          <SearchOutlined className="lc-search-ico" />
-          <input
+          <SearchInput
             ref={inputRef}
             className="lc-input"
             placeholder="搜索，或直接粘贴 JSON / 图片 / 文件…"

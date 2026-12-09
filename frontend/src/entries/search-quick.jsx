@@ -4,6 +4,7 @@ import 'antd/dist/reset.css';
 import '../styles/base.css';      // 设计令牌（--bg/--text/--card…），与 ip-quick 同模式
 import '../styles/search-quick.css';
 import ThemeRoot from '../components/ThemeRoot.jsx';
+import SearchInput from '../components/SearchInput.jsx';
 import { fmIcon, nameTokensOf, tailPath } from '../features/files/fmShared.jsx';
 import { Hi } from '../lib/search.jsx';
 import { startPopupWindowDrag } from '../lib/popupWindow.js';
@@ -396,7 +397,7 @@ function SearchQuick() {
   return (
     <div className="fq-shell">
       <header className="fq-head" onMouseDown={(event) => startPopupWindowDrag('search', event)}>
-        <input
+        <SearchInput
           ref={inputRef}
           className="fq-input"
           value={q}

@@ -14,11 +14,24 @@ body { background: var(--bg); }
 /* 窄头只保留提示；拖这里可移动无边框小窗。 */
 .ipq-head {
   flex: none;
+  position: relative;
   display: flex; align-items: center; justify-content: space-between;
-  padding: 7px 12px;
+  padding: 10px 12px 8px;
   font-size: 11px; color: var(--text3);
   border-bottom: 1px solid var(--border);
   cursor: grab;
+}
+/* 顶部居中握把条（与剪贴板小窗同规格） */
+.ipq-head::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--border);
 }
 .ipq-hint { font-variant-numeric: tabular-nums; }
 .ipq-body {

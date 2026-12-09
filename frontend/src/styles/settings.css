@@ -67,9 +67,45 @@ html[data-theme="dark"] .hotkey-row {
   height: 100%; min-height: 0;
   display: flex; flex-direction: column;
 }
-/* 页头已统一到 components/PageHead.jsx（base.css 的 .page-head）：
-   原 .settings-top / .settings-top-sub / .settings-top-actions 与内置的
-   .page-title 覆写已删除；未保存提示 .settings-dirty 现在只出现在页头（保存按钮旁） */
+/* 顶栏：只留标题（关闭在弹窗外层，保存在底部固定条）——对齐参考样式 */
+.settings-top {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 0 48px 14px 0;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.settings-top-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 750;
+  letter-spacing: -.02em;
+  color: var(--text);
+  line-height: 1.25;
+}
+.settings-top-sub {
+  font-size: 12.5px;
+  color: var(--text3);
+  min-width: 0;
+}
+/* 底部固定操作条：内容滚动、保存始终可见 */
+.settings-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 0 0;
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.settings-foot-note { min-width: 0; font-size: 12px; color: var(--text3); }
+.settings-foot-hint { color: var(--text3); }
+.settings-foot > .ant-btn { flex: none; }
 .settings-dirty {
   display: inline-flex; align-items: center; gap: 6px;
   font-size: 12px; color: var(--orange);
@@ -280,7 +316,7 @@ html[data-theme="dark"] .hotkey-row {
 .nt-res { min-width: 0; color: var(--text3); word-break: break-word; }
 .nt-results li.bad .nt-res { color: var(--red); }
 .notify-test > .ant-btn { flex: none; margin-top: 1px; }
-/* .settings-savebar 已删除：保存入口只留页头那一个（页头常驻，底部浮条是重复的 primary） */
+/* .settings-savebar 已删除：保存入口只有底部固定条 .settings-foot 一个（顶栏只留标题） */
 .set-field { animation: fadeUp var(--dur-slow) var(--ease) both; }
 .set-field:nth-child(1) { animation-delay: .03s; }
 .set-field:nth-child(2) { animation-delay: .06s; }

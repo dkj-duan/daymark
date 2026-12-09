@@ -107,9 +107,15 @@ html[data-theme='dark'] .pk-root {
 .pk-nav-prev { left: 12px; }
 .pk-nav-next { right: 12px; }
 
-/* FmPreview 吃满整窗（顶栏悬浮，不再占一行高度） */
+/* FmPreview 吃满整窗（顶栏悬浮，不再占一行高度）；
+   正文顶部留出信息条高度——否则刚打开时 .pk-bar 盖住前几行 */
 .pk-root .fm-prev { height: 100%; display: flex; flex-direction: column; border: 0; }
-.pk-root .fm-prev-body { flex: 1 1 0; min-height: 0; }
+.pk-root .fm-prev-body {
+  flex: 1 1 0;
+  min-height: 0;
+  padding-top: 42px;
+}
+.pk-root.pk-idle .fm-prev-body { padding-top: 10px; }
 
 .pk-empty {
   flex: 1;

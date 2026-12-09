@@ -397,9 +397,15 @@ html[data-theme="dark"] .tt-bar { background: var(--bg); }
 .top-ico {
   width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
   color: var(--text2); cursor: pointer; font-size: 16px;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
-              transform var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   border: none; background: transparent; padding: 0; font-family: inherit;
+  /* DPI 非整数缩放（125%/150%）下 SVG 图标发虚：提升渲染精度 + 隔离重栅格化 */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+.top-ico svg {
+  shape-rendering: geometricPrecision;
+  display: block;
 }
 .notice-panel { width: 320px; padding: 6px 8px; box-shadow: 0 12px 40px rgba(16,24,40,.14); }
 .notice-title { padding: 8px 12px 4px; font-weight: 700; font-size: 13px; }
@@ -409,8 +415,8 @@ html[data-theme="dark"] .tt-bar { background: var(--bg); }
 .notice-panel .search-item:nth-child(2) { animation-delay: .04s; }
 .notice-panel .search-item:nth-child(3) { animation-delay: .08s; }
 .notice-panel .search-item:nth-child(4) { animation-delay: .12s; }
-.top-ico:hover { background: var(--surface-2); transform: translateY(-1px); }
-.top-ico:active { transform: scale(.96); }
+.top-ico:hover { background: var(--surface-2); }
+.top-ico:active { background: var(--soft-border); }
 
 /* 弹窗与报告内容可自由选中复制 */
 .ant-modal-body, .ant-modal-content, .md-view { user-select: text; }

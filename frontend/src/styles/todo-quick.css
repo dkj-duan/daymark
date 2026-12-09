@@ -29,7 +29,7 @@
   --hover: #f1f4f9;
   --soft: #f8fafd;
   --soft-border: #e9edf4;
-  --sidebar-bg: #ffffff;
+  --sidebar-bg: #FDFDFC;
   --banner-bg: #ffffff;
   --banner-border: #e5eaf2;
   --note-git: #eef2f7;
@@ -54,7 +54,7 @@
 
 html[data-theme="dark"] {
   --bg: #181818;
-  --card: #1e2127;
+  --card: #181818;
   --border: #30353e;
   --text: #eff1f5;
   --text2: #bac1cd;
@@ -67,14 +67,14 @@ html[data-theme="dark"] {
   --red: #f87171;     --red-bg: #2a1518;
   --purple: #a78bfa;  --purple-bg: #1f1a33;
   --cyan: #22d3ee;    --cyan-bg: #0f2430;
-  --surface: #1e2127;
+  --surface: #181818;
   --surface-2: #22262d;
   --surface-3: #292e36;
   --hover: #292e36;
   --soft: #1a1d22;
   --soft-border: #292e36;
-  --sidebar-bg: #1b1e23;
-  --banner-bg: #1e2127;
+  --sidebar-bg: #181818;
+  --banner-bg: #181818;
   --banner-border: #30353e;
   --note-git: #292e36;
   --note-title: #20242a;
@@ -136,13 +136,26 @@ body {
 /* 头部瘦条：只留状态与 Esc 提示；作为无边框小窗的拖动区。 */
 .tqw-head {
   flex: none;
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 7px 14px;
+  padding: 10px 12px 8px;
   background: var(--card);
   border-bottom: 1px solid var(--border);
   cursor: grab;
+}
+/* 顶部居中握把条（与剪贴板小窗同规格） */
+.tqw-head::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--border);
 }
 .tqw-head-sub { flex: 1; min-width: 0; font-size: 12px; color: var(--text3); }
 .tqw-overdue-num { font-style: normal; color: var(--red); }

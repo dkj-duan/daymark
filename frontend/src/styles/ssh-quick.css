@@ -20,7 +20,7 @@
 
 html[data-theme="dark"] {
   --bg: #181818;
-  --card: #1e2127;
+  --card: #181818;
   --border: #30353e;
   --text: #eff1f5;
   --text2: #bac1cd;

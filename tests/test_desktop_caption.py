@@ -158,41 +158,32 @@ class MainWindowCaptionContractTest(unittest.TestCase):
         self.assertIn('storage_path=store, icon=icon_path', src)
         self.assertIn('wv.start(gui=None, icon=icon_path)', src)
 
-    def test_main_window_is_frameless_with_resize_hook(self):
+    def test_main_window_uses_native_title_bar(self):
+        # 2026-12 改回原生标题栏：自定义无边框与 DPI 缩放根本冲突（pywebview
+        # 的 WinForms 层管窗口，修不稳）。原生让 Windows 全权处理 DPI/贴靠/缩放。
         src = inspect.getsource(desktop)
-        self.assertIn("frameless=True", src)
-        self.assertIn("easy_drag=False", src)
-        self.assertIn("install_frameless_resize", src)
+        self.assertNotIn("frameless=True", src)
+        self.assertNotIn("install_frameless_resize", src)
         self.assertIn("_JsApi.main_win_holder = win_holder", src)
+        self.assertIn("set_caption_title(win)", src)
 
 
 class TitleBarFrontendContractTest(unittest.TestCase):
-    """前端标题栏组件与布局壳的文本契约。"""
+    """前端标题栏：2026-12 起主窗用原生标题栏，TitleBar 组件不再挂载。
+
+    组件文件保留（未删），但 App.jsx 不得再引入——契约钉住这一点，
+    防止后续误加回去导致 DPI/贴靠问题复发。
+    """
 
     @classmethod
     def setUpClass(cls):
         root = Path(__file__).resolve().parent.parent
-        cls.titlebar = (root / "frontend" / "src" / "components" / "TitleBar.jsx") \
-            .read_text(encoding="utf-8")
         cls.app = (root / "frontend" / "src" / "App.jsx").read_text(encoding="utf-8")
-        cls.css = (root / "frontend" / "src" / "styles" / "layout.css") \
-            .read_text(encoding="utf-8")
 
-    def test_titlebar_brand_and_controls(self):
-        self.assertIn("日迹 Daymark", self.titlebar)
-        self.assertIn("move_main_window", self.titlebar)
-        self.assertIn("minimize_main", self.titlebar)
-        self.assertIn("toggle_max_main", self.titlebar)
-        self.assertIn("close_main", self.titlebar)
-
-    def test_app_shell_hosts_titlebar_and_body(self):
-        self.assertIn("<TitleBar", self.app)
+    def test_app_shell_has_no_titlebar(self):
+        self.assertNotIn("<TitleBar", self.app)
+        self.assertNotIn("TitleBar", self.app)
         self.assertIn('className="app-body"', self.app)
-
-    def test_css_has_titlebar_drag_grip(self):
-        # 拖动区必须 stretch（高度 0 命中不到——SSH 小窗踩过）
-        self.assertIn(".tt-grip", self.css)
-        self.assertIn("align-self: stretch", self.css)
 
 
 if __name__ == "__main__":

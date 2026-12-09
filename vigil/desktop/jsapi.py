@@ -525,6 +525,18 @@ def _make_js_api_class(storage, api_holder=None):
                     popup.mark_copied()  # 关窗时自动粘回呼出前的窗口
             return {"ok": bool(ok), "error": "" if ok else "剪贴板被占用，请重试"}
 
+        def pin_clipboard_item(self, cid, pinned=None):
+            """小窗右键置顶/取消置顶。pinned 不传时自动取反。"""
+            try:
+                item = storage.get_clipboard_item(int(cid))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "无效的条目"}
+            if not item:
+                return {"ok": False, "error": "条目不存在或已被清理"}
+            next_val = (not item["pinned"]) if pinned is None else bool(pinned)
+            storage.set_clipboard_pinned(item["id"], next_val)
+            return {"ok": True, "pinned": next_val}
+
         def close_clipboard(self):
             _JsApi._dismiss_feature("clipboard")
 

@@ -284,6 +284,7 @@ def _nchittest_hit(x: int, y: int, rect, border: int, maximized: bool = False) -
     """按光标屏幕坐标与窗口矩形算 WM_NCHITTEST 返回值（纯函数，可单测）。
 
     rect = (left, top, right, bottom)；maximized 时恒 HTCLIENT（与系统一致）。
+    border 已按当前 DPI 换算成物理像素。
     """
     if maximized:
         return HTCLIENT
@@ -309,6 +310,18 @@ def _nchittest_hit(x: int, y: int, rect, border: int, maximized: bool = False) -
     if on_bottom:
         return HTBOTTOM
     return HTCLIENT
+
+
+def _dpi_scale(hwnd) -> float:
+    """取窗口当前 DPI 相对 96 的倍数（1.0 = 100% 缩放）。"""
+    try:
+        import ctypes
+        dpi = ctypes.windll.user32.GetDpiForWindow(int(hwnd))
+        if dpi and int(dpi) > 0:
+            return int(dpi) / 96.0
+    except Exception:  # noqa: BLE001 - 旧系统无 GetDpiForWindow
+        pass
+    return 1.0
 
 
 def install_frameless_resize(hwnd, border: int = _RESIZE_BORDER_PX) -> bool:
@@ -364,12 +377,42 @@ def install_frameless_resize(hwnd, border: int = _RESIZE_BORDER_PX) -> bool:
         if not orig:
             return False
 
+        WM_DPICHANGED = 0x02E0
+
         @ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND,
                             ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM)
         def _proc(h, msg, wparam, lparam):
             if msg == WM_GETMINMAXINFO:
                 result = user32.CallWindowProcW(orig, h, msg, wparam, lparam)
                 _apply_maximized_workarea(user32, h, lparam)
+                return result
+            if msg == WM_DPICHANGED:
+                # DPI 变化（移屏 / 系统缩放调整）：先放行给原 WndProc
+                # （WinForms/WebView2 自己也处理），再按 DPI 比例校正窗口尺寸。
+                # 不用系统建议矩形——无边框窗 + WinForms 下它可能给出错误高度
+                # （2026-12 真机：窗口塌成一条）；改为读当前矩形 × DPI 比例。
+                result = user32.CallWindowProcW(orig, h, msg, wparam, lparam)
+                try:
+                    if not user32.IsZoomed(h):
+                        old_dpi = wparam & 0xFFFF
+                        new_dpi = (wparam >> 16) & 0xFFFF
+                        if old_dpi > 0 and new_dpi > 0 and old_dpi != new_dpi:
+                            ratio = new_dpi / old_dpi
+                            rect = wintypes.RECT()
+                            user32.GetWindowRect(h, ctypes.byref(rect))
+                            cur_w = rect.right - rect.left
+                            cur_h = rect.bottom - rect.top
+                            new_w = int(round(cur_w * ratio))
+                            new_h = int(round(cur_h * ratio))
+                            # 最小尺寸保护：别把窗口缩成一条
+                            if new_w >= 400 and new_h >= 300:
+                                user32.SetWindowPos(
+                                    h, None,
+                                    rect.left, rect.top, new_w, new_h,
+                                    0x0004 | 0x0010,  # SWP_NOZORDER | SWP_NOACTIVATE
+                                )
+                except Exception:  # noqa: BLE001 - 失败保留原尺寸，不打断消息
+                    log.debug("WM_DPICHANGED 处理失败", exc_info=True)
                 return result
             if msg == WM_NCHITTEST:
                 try:
@@ -379,10 +422,12 @@ def install_frameless_resize(hwnd, border: int = _RESIZE_BORDER_PX) -> bool:
                     # 直接与 GetWindowRect 比；不要再 ClientToScreen（会二次偏移）
                     x = ctypes.c_short(lparam & 0xFFFF).value
                     y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+                    # 边框按当前 DPI 换算：150% 缩放时 6 逻辑 px → 9 物理 px
+                    scaled_border = max(4, int(round(border * _dpi_scale(h))))
                     return _nchittest_hit(
                         x, y,
                         (rect.left, rect.top, rect.right, rect.bottom),
-                        border,
+                        scaled_border,
                         maximized=bool(user32.IsZoomed(h)),
                     )
                 except Exception:  # noqa: BLE001 - 判定失败退回客户区，不打断消息

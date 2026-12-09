@@ -226,7 +226,7 @@ body {
 /* 暗色：与主应用共享同一套表面层级。 */
 html[data-theme="dark"] {
   --bg: #181818;
-  --card: #1e2127;
+  --card: #181818;
   --border: #30353e;
   --text: #eff1f5;
   --text2: #bac1cd;
@@ -272,46 +272,50 @@ html[data-theme="dark"] .qn-chip:not(.ant-tag-checkable-checked):hover {
 
 .lc-inputbar {
   flex: none;
-  padding: 10px 12px;
+  position: relative;
+  padding: 12px 12px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--card);
   cursor: grab;
 }
+/* 顶部居中握把条（与剪贴板小窗同规格） */
+.lc-inputbar::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--border);
+}
 .lc-query {
   display: flex;
   align-items: center;
-  gap: 9px;
-  height: 40px;
-  padding: 0 11px;
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  background: var(--surface-2);
-  transition: border-color var(--dur-fast) var(--ease),
-              background var(--dur-fast) var(--ease),
-              box-shadow var(--dur-fast) var(--ease);
-}
-.lc-query:focus-within {
-  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
-  background: var(--card);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 11%, transparent);
-}
-.lc-search-ico {
-  font-size: 16px;
-  color: var(--text3);
-  flex: none;
-}
-.lc-input {
-  flex: 1;
-  border: none;
-  outline: none;
-  background: transparent;
-  font-size: 15px;
-  font-family: inherit;
-  color: var(--text);
+  gap: 8px;
   min-width: 0;
 }
-.lc-query .lc-input:focus-visible { outline: none; box-shadow: none; }
-.lc-input::placeholder { color: var(--text3); }
+/* 搜索框：与全站 .search-input 同规格（浅灰底、圆角、聚焦主色描边） */
+.lc-input.search-input.ant-input-affix-wrapper {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border-color: transparent;
+}
+.lc-input.search-input.ant-input-affix-wrapper:hover {
+  background: var(--card);
+  border-color: var(--border);
+}
+.lc-input.search-input.ant-input-affix-wrapper-focused,
+.lc-input.search-input.ant-input-affix-wrapper:focus-within {
+  background: var(--card);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.lc-input.search-input .anticon { color: var(--text3); }
 .lc-loading-dot {
   width: 13px; height: 13px;
   border-radius: 50%;

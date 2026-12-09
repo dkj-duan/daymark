@@ -527,39 +527,26 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     pos = {}
     if cx is not None and cy is not None:
         pos = {"x": cx, "y": cy}
-    # 标题栏显示「日迹 Daymark」+ 窗口图标（2026-11-13 用户口径：只有图标太单调）。
-    # 创建时仍用空串避免启动闪默认标题，loaded/shown 事件里再写回品牌。
-    # 无边框主窗（2026-11 参考灵动岛）：页面顶栏自绘品牌区 + 最小化/最大化/关闭；
-    # easy_drag 必须关（会把整窗变拖动区）；shadow 开 DWM 阴影/圆角。
-    # 边缘缩放由 win32.install_frameless_resize 装 WM_NCHITTEST（见该函数注释）。
+    # 标题栏显示「日迹 Daymark」+ 窗口图标。创建时仍用空串避免启动闪默认标题，
+    # loaded/shown 事件里再写回品牌。
+    # 2026-12 改回原生标题栏：自定义无边框标题栏与 DPI 缩放/贴靠布局根本冲突
+    # （pywebview 的 WinForms 层管窗口，修不稳），原生让 Windows 全权处理。
     win = wv.create_window("", url, width=main_w, height=main_h,
                            min_size=(980, 640), js_api=_JsApi(),
                            hidden=bool(start_hidden and tray_ready),
-                           frameless=True, easy_drag=False, shadow=True,
                            **pos)
     win_holder["win"] = win
     _JsApi.main_win_holder = win_holder
 
     caption_ready = []
-    resize_ready = []
 
     def _apply_caption_brand():
         if not caption_ready and set_caption_title(win):
             caption_ready.append(True)
-        # 句柄在 shown 后才稳定；装一次边缘缩放（失败只记日志，不挡启动）
-        if resize_ready:
-            return
-        try:
-            from .win32 import install_frameless_resize, window_hwnd
-            hwnd = window_hwnd(win)
-            if hwnd and install_frameless_resize(hwnd):
-                resize_ready.append(True)
-        except Exception:  # noqa: BLE001 - 非 Windows / 装失败仍可拖标题栏
-            log.debug("安装主窗边缘缩放失败", exc_info=True)
 
     win.events.loaded += _apply_caption_brand
     win.events.shown += _apply_caption_brand
-    log.info("主窗口已创建（无边框自定义标题栏），功能热键可呼出主面板")
+    log.info("主窗口已创建（原生标题栏），功能热键可呼出主面板")
     for f, l in zip(FEATURES, hotkey_listeners):
         log.info("  · %s：%s", f.label, l.combo or "未注册")
 

@@ -2,10 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   App as AntApp, Button, Input, Modal, Space,
 } from 'antd';
-import { SaveOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
+import { SaveOutlined, SearchOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { PageLoadingDeferred } from '../lib/ui.jsx';
-import PageHead from '../components/PageHead.jsx';
 import { SECTION_GROUPS, SECTIONS, SECTION_ALIASES } from './settings/settingsMeta.js';
 import {
   fmtMb, MAX_AVATAR_MB, readImageAsDataURL, shrinkAvatar,
@@ -904,25 +903,11 @@ export default function SettingsPage({
 
   return (
     <div className="settings-page">
-      <PageHead
-        icon={<SettingOutlined />}
-        title="设置"
-        sub="按分组找设置项 · 所有数据保存在本机，不会上传"
-        acts={(
-          <>
-            {dirty && <span className="settings-dirty">● 有未保存修改</span>}
-            <Button
-              type="primary"
-              icon={<SaveOutlined />}
-              onClick={doSave}
-              loading={saving}
-              disabled={!dirty && !saving}
-            >
-              保存设置
-            </Button>
-          </>
-        )}
-      />
+      {/* 顶栏只留标题（对齐参考样式）：关闭在弹窗外层，保存在底部固定条 */}
+      <header className="settings-top">
+        <h1 className="settings-top-title">设置</h1>
+        <span className="settings-top-sub">按分组找设置项 · 数据只存在本机</span>
+      </header>
 
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分类">
@@ -966,8 +951,25 @@ export default function SettingsPage({
         </div>
       </div>
 
-      {/* 保存入口只有页头那一个：页头常驻（只有 .settings-main 滚动），
-          底部再浮一条同名 primary 只是重复（2026-10 统一） */}
+      {/* 底部固定操作条：内容区滚动、保存始终可见（参考样式） */}
+      <footer className="settings-foot">
+        <span className="settings-foot-note">
+          {dirty ? (
+            <span className="settings-dirty">● 有未保存修改</span>
+          ) : (
+            <span className="settings-foot-hint">所有数据保存在本机，不会上传</span>
+          )}
+        </span>
+        <Button
+          type="primary"
+          icon={<SaveOutlined />}
+          onClick={doSave}
+          loading={saving}
+          disabled={!dirty && !saving}
+        >
+          保存设置
+        </Button>
+      </footer>
 
       <Modal
         open={!!pickTarget} onCancel={() => setPickTarget(null)} width={520}

@@ -83,6 +83,24 @@ async function mergeItems(ids, saveAsNote) {
   return reply;
 }
 
+/** 置顶 / 取消置顶（不传 pinned 时后端自动取反） */
+async function pinItem(id, pinned) {
+  const bridge = window.pywebview?.api;
+  if (bridge?.pin_clipboard_item) {
+    const reply = await bridge.pin_clipboard_item(id, pinned);
+    if (!reply?.ok) throw new Error(reply?.error || '置顶失败');
+    return reply;
+  }
+  const res = await fetch(`/api/clipboard/${id}/pin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(pinned == null ? {} : { pinned }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) throw new Error(data.error || '置顶失败');
+  return data;
+}
+
 /** 全局热键呼出的剪贴板历史小窗：点击条目复制后自动关窗 */
 export default function ClipboardPopup() {
   const { message } = AntApp.useApp();
@@ -261,6 +279,21 @@ export default function ClipboardPopup() {
       message.success('已存入收件箱');
     } catch (error) { message.error(error.message); }
     finally { busyRef.current = false; setMerging(false); }
+  };
+
+  /** 置顶切换：成功后重拉列表（置顶项会排到最前） */
+  const togglePin = async (it) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    try {
+      const reply = await pinItem(it.id, !it.pinned);
+      message.success(reply.pinned ? '已置顶' : '已取消置顶');
+      await load(q.trim(), kind);
+    } catch (e) {
+      message.error(e.message || '置顶失败');
+    } finally {
+      busyRef.current = false;
+    }
   };
 
   const openNote = async () => {
@@ -452,11 +485,13 @@ export default function ClipboardPopup() {
             return (
               <Dropdown key={it.id} trigger={['contextMenu']} menu={{
                 items: [
+                  { key: 'pin', label: it.pinned ? '取消置顶' : '置顶' },
                   ...(it.file ? [{ key: 'preview', label: '查看大图' }] : []),
                   { key: 'inbox', label: '存入收件箱' },
                 ],
                 onClick: ({ key }) => {
-                  if (key === 'preview') setPreviewId(it.id);
+                  if (key === 'pin') togglePin(it);
+                  else if (key === 'preview') setPreviewId(it.id);
                   else collect([it.id]);
                 },
               }}>{row}</Dropdown>

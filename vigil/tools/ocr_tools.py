@@ -398,11 +398,11 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
             bg = _pin_edge_color(orig)
             root.configure(bg=bg)
             ph = ImageTk.PhotoImage(img, master=root)
+            # 无边框：不加 highlightthickness，窗口与图片等大
             lbl = tk.Label(root, image=ph, cursor="fleur", bg=bg,
-                           highlightthickness=1, highlightbackground="#3a3f4b",
-                           highlightcolor="#3a3f4b")
+                           highlightthickness=0)
             lbl.image = ph
-            root.geometry(f"{img.width + 2}x{img.height + 2}")
+            root.geometry(f"{img.width}x{img.height}")
             root.pack_propagate(False)
             lbl.pack(fill="both", expand=True)
             state = {"scale": scale, "resize": None, "drag": False, "last": 0.0,
@@ -424,8 +424,7 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                 resized = orig.resize((max(1, nw), max(1, nh)),
                                       Image.BILINEAR if fast else Image.LANCZOS)
                 pic = ImageTk.PhotoImage(resized, master=root)
-                # highlightthickness=1 两边各 1px：窗口比图像大 2px，别裁掉边缘
-                box = (x, y, nw + 2, nh + 2)
+                box = (x, y, nw, nh)
                 # 先切换 image 再释放旧引用，避免 Tcl 引用已删除的图片。
                 _pin_apply_frame(root, lbl, pic, box, state.get("box"))
                 state["box"] = box
@@ -448,7 +447,7 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                     return
                 nw = max(1, int(round(orig.width * new_scale)))
                 nh = max(1, int(round(orig.height * new_scale)))
-                ww, wh = nw + 2, nh + 2
+                ww, wh = nw, nh
                 # 用自己记的矩形做锚点：滚轮连发时 winfo_* 还停在上一拍，
                 # 拿它算中心会让窗口在贴边夹取后越缩越偏，看起来像在抖。
                 box = state.get("box")

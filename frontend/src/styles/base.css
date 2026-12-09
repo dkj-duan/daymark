@@ -44,7 +44,7 @@
   --hover: #f1f4f9;
   --soft: #f8fafd;
   --soft-border: #e9edf4;
-  --sidebar-bg: #ffffff;
+  --sidebar-bg: #FDFDFC;
   --banner-bg: #ffffff;
   --banner-border: #e5eaf2;
   --note-git: #eef2f7;
@@ -78,7 +78,7 @@
 
 html[data-theme="dark"] {
   --bg: #181818;
-  --card: #1e2127;
+  --card: #181818;
   --border: #30353e;
   --text: #eff1f5;
   --text2: #bac1cd;
@@ -93,14 +93,14 @@ html[data-theme="dark"] {
   --cyan: #22d3ee;    --cyan-bg: #0f2430;
   --gold: #eab308;    --gold-bg: #2a2410;
   --pink: #f472b6;    --pink-bg: #2a1520;
-  --surface: #1e2127;
+  --surface: #181818;
   --surface-2: #22262d;
   --surface-3: #292e36;
   --hover: #292e36;
   --soft: #1a1d22;
   --soft-border: #292e36;
-  --sidebar-bg: #1b1e23;
-  --banner-bg: #1e2127;
+  --sidebar-bg: #181818;
+  --banner-bg: #181818;
   --banner-border: #30353e;
   --note-git: #292e36;
   --note-title: #20242a;
