@@ -61,6 +61,309 @@ class SnipSessionTest(unittest.TestCase):
         self.assertTrue(ocr_tools._snip_current['stop'].is_set())
 
 
+class SnipShutdownRootTest(unittest.TestCase):
+    """被顶替的遮罩必须总能拆掉：收尾链抛错不许让 mainloop 空转烧 CPU。
+
+    2026-12 真实反馈：vigil-snip-N 卡在 Tcl_DoOneEvent，进程约 10% CPU，
+    屏幕记忆根本没开。根因是 finish 中途抛错后 watch_stop 不再续订、
+    root.destroy() 也跑不到。
+
+    **绝不 quit()**：_tkinter 退出旗标是进程级的，会误停其它 Tk 线程。
+    """
+
+    def test_destroy_success_is_enough(self):
+        root = unittest.mock.Mock()
+        ocr_tools._destroy_snip_root(root)
+        root.destroy.assert_called_once()
+        root.quit.assert_not_called()
+
+    def test_repeated_destroy_does_not_quit(self):
+        """finish 已拆过、finally 再拆：TclError 后绝不能 quit。"""
+        root = unittest.mock.Mock()
+        root.destroy.side_effect = RuntimeError("invalid command name")
+        root.winfo_exists.side_effect = RuntimeError("invalid command name")
+        ocr_tools._destroy_snip_root(root)
+        root.destroy.assert_called_once()
+        root.quit.assert_not_called()
+
+    def test_alive_destroy_failure_never_quits(self):
+        """窗口仍活着但 destroy 失败：不许 quit，按根路径 "." 拆当前解释器。"""
+        root = unittest.mock.Mock()
+        root.destroy.side_effect = RuntimeError("boom")
+        root.winfo_exists.return_value = True
+        ocr_tools._destroy_snip_root(root)
+        root.destroy.assert_called_once()
+        root.quit.assert_not_called()
+        # 根窗 Tcl 路径是 "."；winfo_name() 是 "tk"，按它拆不掉根（Codex 实测）
+        root.tk.call.assert_called_once_with("destroy", ".")
+
+    def test_alive_path_clears_python_refs(self):
+        """destroy "." 成功后递归清子控件回调，再断引用、清默认根。"""
+        root = unittest.mock.Mock()
+        root.destroy.side_effect = RuntimeError("boom")
+        root.winfo_exists.return_value = True
+        child = unittest.mock.Mock()
+        grand = unittest.mock.Mock()
+        child.children = {"g": grand}
+        child._tclCommands = ["child_cmd"]
+        grand.children = {}
+        grand._tclCommands = ["grand_cmd"]
+        root.children = {"c": child}
+        root._tclCommands = ["root_cmd"]
+        import tkinter as _tk
+        old = getattr(_tk, "_default_root", None)
+        _tk._default_root = root
+        try:
+            ocr_tools._destroy_snip_root(root)
+            root.tk.call.assert_called_once_with("destroy", ".")
+            # 子/孙先删命令再断引用
+            child.tk.deletecommand.assert_any_call("child_cmd")
+            grand.tk.deletecommand.assert_any_call("grand_cmd")
+            root.tk.deletecommand.assert_any_call("root_cmd")
+            self.assertEqual(root.children, {})
+            self.assertIsNone(root._tclCommands)
+            self.assertIsNone(child._tclCommands)
+            self.assertIsNone(grand._tclCommands)
+            self.assertIsNot(getattr(_tk, "_default_root", None), root)
+        finally:
+            _tk._default_root = old
+
+    def test_tcl_destroy_failure_keeps_python_refs(self):
+        """根窗 Tcl destroy 也失败（窗口仍活着）：不许清 _default_root。"""
+        root = unittest.mock.Mock()
+        root.destroy.side_effect = RuntimeError("boom")
+        root.winfo_exists.return_value = True
+        root.tk.call.side_effect = RuntimeError("tcl destroy boom")
+        root.children = {"c": object()}
+        root._tclCommands = ["root_cmd"]
+        import tkinter as _tk
+        old = getattr(_tk, "_default_root", None)
+        _tk._default_root = root
+        try:
+            ocr_tools._destroy_snip_root(root)
+            self.assertIs(getattr(_tk, "_default_root", None), root)
+            self.assertTrue(root.children)
+            self.assertEqual(root._tclCommands, ["root_cmd"])
+            root.quit.assert_not_called()
+        finally:
+            _tk._default_root = old
+
+    def test_never_raises_even_if_everything_fails(self):
+        root = unittest.mock.Mock()
+        root.destroy.side_effect = RuntimeError("destroy boom")
+        root.winfo_exists.return_value = True
+        root.tk.call.side_effect = RuntimeError("call boom")
+        root.children = None
+        root._tclCommands = None
+        ocr_tools._destroy_snip_root(root)   # 不许向外抛
+        root.quit.assert_not_called()
+
+    def test_watch_stop_forces_destroy_when_finish_raises(self):
+        """源码契约：watch_stop 必须 catch 并调用 _destroy_snip_root。"""
+        import inspect
+        src = inspect.getsource(ocr_tools.SnipTool._snip_overlay)
+        block = src[src.index("def watch_stop"):src.index("try:\n            # 搭建期间")]
+        self.assertIn("except Exception", block)
+        self.assertIn("_destroy_snip_root", block)
+
+    def test_finish_isolates_steps_before_destroy(self):
+        """源码契约：finish 里 destroy 之前的关键步骤要各自兜住异常。"""
+        import inspect
+        src = inspect.getsource(ocr_tools.SnipTool._snip_overlay)
+        block = src[src.index("def finish(res):"):src.index("def on_action")]
+        self.assertIn("_destroy_snip_root", block)
+        self.assertIn('log.debug("收尾：停止翻译扫光失败"', block)
+        self.assertIn('st["panel"] = None', block)
+
+    def test_destroy_helper_never_calls_quit(self):
+        """源码契约：_destroy_snip_root 全文不许出现 quit()（进程级旗标）。"""
+        import inspect
+        src = inspect.getsource(ocr_tools._destroy_snip_root)
+        self.assertNotIn(".quit(", src)
+        self.assertIn("绝不调用 quit", src)
+
+
+@unittest.skipUnless(os.name == "nt", "双 Tk 线程回归依赖 Windows 消息泵")
+class SnipDualTkThreadTest(unittest.TestCase):
+    """子进程里跑双真实 Tk mainloop：收尾只拆目标，且补 Python 侧清理。
+
+    同进程双 Tcl 解释器退出时极易 Tcl_AsyncDelete（0x80000003），整段放子进程。
+    Codex 2026-12：quit() 是进程级旗标；destroy "." 后必须清 _default_root 等。
+    """
+
+    def test_destroy_failure_exits_only_target_and_cleans_refs(self):
+        import subprocess
+        import sys
+        import textwrap
+
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        script = textwrap.dedent(r"""
+            import gc, sys, threading, time
+            import tkinter as tk
+            sys.path.insert(0, sys.argv[1])
+            from vigil.tools import ocr_tools
+
+            errors = []
+            target_exited = threading.Event()
+            other_done = threading.Event()
+            other_alive_during_target = {"ok": False}
+
+            def other_loop():
+                try:
+                    root = tk.Tk()
+                    root.withdraw()
+                    seen = {"flag": False}
+
+                    def tick():
+                        if not target_exited.is_set():
+                            seen["flag"] = True
+                        if time.time() < other_loop.deadline:
+                            root.after(50, tick)
+                        else:
+                            root.destroy()
+
+                    other_loop.deadline = time.time() + 2.5
+                    root.after(50, tick)
+                    root.mainloop()
+                    other_alive_during_target["ok"] = seen["flag"]
+                except Exception as exc:
+                    errors.append("other: %s" % exc)
+                finally:
+                    other_done.set()
+
+            def target_loop():
+                try:
+                    root = tk.Tk()
+                    root.withdraw()
+                    real_destroy = root.destroy
+
+                    def boom():
+                        raise RuntimeError("injected destroy failure")
+
+                    def fire():
+                        root.destroy = boom
+                        ocr_tools._destroy_snip_root(root)
+
+                    root.after(150, fire)
+                    root.mainloop()
+                    target_exited.set()
+                    # 不在双线程热路径里 gc.collect/断言引用：
+                    # 跨线程 cyclic GC 正是 Tcl_AsyncDelete 的来源（AGENTS）。
+                    # Python 侧清理由 SnipShutdownRootTest 的 mock 用例覆盖。
+                    root.destroy = real_destroy
+                except Exception as exc:
+                    errors.append("target: %s" % exc)
+                    target_exited.set()
+
+            t_o = threading.Thread(target=other_loop, daemon=True)
+            t_t = threading.Thread(target=target_loop, daemon=True)
+            t_o.start()
+            time.sleep(0.1)
+            t_t.start()
+            if not target_exited.wait(8):
+                errors.append("target mainloop did not exit")
+            # 同伴必须在目标退出后仍多活一阵（防「碰巧同时收尾」假绿）
+            time.sleep(0.5)
+            if other_done.is_set():
+                errors.append("other stopped too soon after target")
+            elif not other_done.wait(8):
+                errors.append("other thread did not finish")
+            if not other_alive_during_target["ok"]:
+                errors.append("other did not run while target alive")
+            t_o.join(timeout=1)
+            t_t.join(timeout=1)
+            if errors:
+                sys.stderr.write("FAIL: " + "; ".join(errors) + "\n")
+                sys.stderr.flush()
+                import os as _os
+                _os._exit(1)
+            # 双 Tcl 解释器在正常解释器退出的 cycle GC 里会 Tcl_AsyncDelete
+            # （AGENTS 已记：必须在创建线程收干净；进程级 teardown 仍可能踩）。
+            # 断言已做完，用 os._exit 跳过 shutdown GC，避免假红。
+            import os as _os
+            _os._exit(0)
+        """)
+        proc = subprocess.run(
+            [sys.executable, "-c", script, repo],
+            capture_output=True, timeout=40, cwd=repo,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+        stdout = (proc.stdout or b"").decode("utf-8", "replace")
+        stderr = (proc.stderr or b"").decode("utf-8", "replace")
+        if proc.returncode != 0:
+            self.fail(
+                "双 Tk 子进程回归失败 rc=%s\nstdout=%s\nstderr=%s"
+                % (proc.returncode, stdout, stderr)
+            )
+
+
+@unittest.skipUnless(os.name == "nt", "真实 Tk 依赖 Windows 消息泵")
+class SnipChildBindingCleanupTest(unittest.TestCase):
+    """单线程真实 Tk：destroy 失败兜底后，子孙控件的 Tcl 回调已删。
+
+    Codex 2026-12：只清 root 不够，Canvas/Button 的 _tclCommands 会残留。
+    """
+
+    def test_child_tcl_commands_removed_after_fallback(self):
+        import subprocess
+        import sys
+        import textwrap
+
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        script = textwrap.dedent(r"""
+            import sys, tkinter as tk
+            sys.path.insert(0, sys.argv[1])
+            from vigil.tools import ocr_tools
+
+            root = tk.Tk()
+            root.withdraw()
+            canvas = tk.Canvas(root)
+            btn = tk.Button(canvas, text="x")
+            canvas.pack()
+            # 让 root.destroy 在子控件阶段失败（Codex 同类注入）
+            real_children = root.children
+            def boom_destroy():
+                raise RuntimeError("injected root destroy failure")
+            root.destroy = boom_destroy
+            # winfo_exists 仍 True；随后走 tk.call("destroy", ".")
+            ocr_tools._destroy_snip_root(root)
+
+            problems = []
+            if getattr(tk, "_default_root", None) is root:
+                problems.append("_default_root still set")
+            if getattr(root, "children", None):
+                problems.append("root.children not empty")
+            # 子/孙的命令表应已清（对象可能还在 Python 侧）
+            if getattr(canvas, "_tclCommands", None):
+                problems.append("canvas._tclCommands still set")
+            if getattr(btn, "_tclCommands", None):
+                problems.append("btn._tclCommands still set")
+            # 默认父不应再指向死窗：能读且不是 root
+            dr = getattr(tk, "_default_root", None)
+            if dr is root:
+                problems.append("default root identity")
+
+            if problems:
+                sys.stderr.write("FAIL: " + "; ".join(problems) + "\n")
+                import os
+                os._exit(1)
+            import os
+            os._exit(0)
+        """)
+        proc = subprocess.run(
+            [sys.executable, "-c", script, repo],
+            capture_output=True, timeout=30, cwd=repo,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+        stdout = (proc.stdout or b"").decode("utf-8", "replace")
+        stderr = (proc.stderr or b"").decode("utf-8", "replace")
+        if proc.returncode != 0:
+            self.fail(
+                "子控件清理子进程失败 rc=%s\nstdout=%s\nstderr=%s"
+                % (proc.returncode, stdout, stderr)
+            )
+
+
 class OcrToolsTest(unittest.TestCase):
     def test_status_shape(self):
         d = ocr_tools.ocr_status()
@@ -687,7 +990,9 @@ class SnipTkThreadCleanupContractTest(unittest.TestCase):
         src = self._src(ocr_tools.SnipTool._snip_overlay)
         self.assertIn("def release_tk_refs", src)
         self.assertIn('st["text_prompt"] = None', src)
-        self.assertIn("root.destroy()", src)
+        # 销毁收口到 _destroy_snip_root：finish/watch_stop/finally 三处共用，
+        # 中途抛错也必须拆窗（否则被顶替的遮罩 mainloop 空转烧 CPU）。
+        self.assertIn("_destroy_snip_root", src)
         self.assertIn("gc.collect()", src)
 
     def test_pin_releases_cycles_in_own_thread(self):

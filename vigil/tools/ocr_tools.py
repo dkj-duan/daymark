@@ -647,6 +647,84 @@ _snip_current = None          # 当前框选会话：{gen, stop, done}
 SNIP_PREEMPT_WAIT_SEC = 0.35  # 新呼出时给旧遮罩的收尾时间（超时也继续开新的）
 SNIP_WATCH_MS = 120           # 遮罩内轮询「是否已被新呼出取代」的间隔
 
+
+def _clear_tk_python_refs(root, logger=None) -> None:
+    """根窗 Tcl 已拆后，在**创建 Tk 的线程**清整棵控件树的 Python 引用。
+
+    只 `children.clear()` 会丢掉子控件的 `_tclCommands`/绑定（Codex 注入
+    Canvas.destroy 失败后实测残留）；必须先递归删 Tcl 命令再断引用。
+    只在根窗确认已销毁后调用——窗口还活着时清 `_default_root` 会让默认父
+    指向「以为死了其实还在」的窗。
+    """
+    lg = logger if logger is not None else log
+
+    def clean_node(node):
+        kids = getattr(node, "children", None)
+        if kids:
+            for child in list(kids.values()):
+                clean_node(child)
+            kids.clear()
+        cmds = getattr(node, "_tclCommands", None)
+        if cmds:
+            for name in list(cmds):
+                try:
+                    node.tk.deletecommand(name)
+                except Exception:
+                    # 不许 pass：清理失败要留痕（AGENTS 禁止静默吞异常）
+                    lg.debug("删除 Tcl 命令 %s 失败", name, exc_info=True)
+            node._tclCommands = None
+
+    try:
+        clean_node(root)
+    except Exception:
+        lg.debug("清控件树 Tcl 命令失败", exc_info=True)
+    try:
+        import tkinter as _tk
+        if getattr(_tk, "_default_root", None) is root:
+            _tk._default_root = None
+    except Exception:
+        lg.debug("清 _default_root 失败", exc_info=True)
+
+
+def _destroy_snip_root(root, logger=None) -> None:
+    """销毁遮罩 Tk root。可重复调用，**绝不调用 quit()**。
+
+    被新呼出顶替的会话若在收尾链里中途抛错，mainloop 会永远空转烧 CPU
+    （2026-12 真实反馈：vigil-snip-N 卡在 Tcl_DoOneEvent，进程约 10% CPU）。
+
+    **为什么没有 quit() 兜底**：`_tkinter` 的退出旗标是进程级的——一个线程
+    quit 会把钉图/长截图等其它 Tk 线程的 mainloop 也提前停掉（Codex 双线程
+    实测复现）。二次 destroy 的 TclError 是 finish 已拆过的预期路径，只记
+    debug；窗口仍活着时按根路径 `"."` 拆当前解释器，**确认拆成功后**再清
+    Python 引用。
+    """
+    lg = logger if logger is not None else log
+    try:
+        root.destroy()
+        return
+    except Exception as exc:
+        destroy_err = exc          # Python 3 会在 except 结束后删掉 exc 名字
+    try:
+        alive = bool(root.winfo_exists())
+    except Exception:
+        # Tcl 命令已拆掉：finish 已销毁、finally 再拆，属预期重复收尾
+        lg.debug("遮罩已销毁，跳过重复 destroy（%s）", destroy_err)
+        return
+    if not alive:
+        lg.debug("遮罩已销毁，跳过重复 destroy（%s）", destroy_err)
+        return
+    # 窗口仍活着但 destroy 抛错：绝不能 quit（进程级旗标误停其它 Tk 线程）。
+    # 根窗的 Tcl 路径恒为 "."（winfo_name() 返回的是 "tk"，按它 destroy 拆不掉根）。
+    lg.warning("遮罩 destroy 失败且窗口仍存活: %s", destroy_err)
+    try:
+        root.tk.call("destroy", ".")
+    except Exception:
+        lg.debug("按路径 destroy 根窗也失败，保留 Python 引用（窗口仍活着）",
+                 exc_info=True)
+        return
+    _clear_tk_python_refs(root, lg)
+
+
 _SNIP_BORDER = "#10b981"
 # 参考主流截图工具：白/灰/红/黄/绿/蓝/黑/粉，白与黑在浅色/深色内容上都能用
 _SNIP_COLORS = ["#ffffff", "#9aa0a6", "#e5484d", "#f5b609",
@@ -3221,17 +3299,25 @@ class SnipTool:
                 finish({"ok": True, "png": _img_bytes(img)})
 
         def finish(res):
-            stop_translate_glow()
-            selection_refresh.cancel()
+            # 每步隔离：任何一步抛错都不许挡住 root 销毁，否则 mainloop 空转烧 CPU。
+            try:
+                stop_translate_glow()
+            except Exception:
+                log.debug("收尾：停止翻译扫光失败", exc_info=True)
+            try:
+                selection_refresh.cancel()
+            except Exception:
+                log.debug("收尾：取消选区刷新失败", exc_info=True)
             result.clear()
             result.update(res)
             panel = st.get("panel")     # 结果窗随遮罩收尾（旧 Tk 面板是 root 子窗）
+            st["panel"] = None
             if panel is not None:
                 try:
                     panel.close()
                 except Exception as e:
                     log.debug("关闭 OCR 结果面板失败（收尾兜底）：%s", e)
-            root.destroy()
+            _destroy_snip_root(root, log)
 
         def on_action(act):
             flush_text_prompt()          # 正在输入的文字先落盘，再执行动作
@@ -3693,12 +3779,20 @@ class SnipTool:
             tb_cache.update(key=None, tb=None)
 
         def watch_stop():
-            """轮询「是否已被新的呼出取代」；只在本线程读旗标，跨线程碰 Tk 会闪退。"""
-            if session["stop"].is_set() or not _snip_is_current(session):
-                log.info("框选遮罩：已被新的呼出取代，自动收尾")
-                finish({"ok": False, "cancelled": True})
-                return
-            root.after(SNIP_WATCH_MS, watch_stop)
+            """轮询「是否已被新的呼出取代」；只在本线程读旗标，跨线程碰 Tk 会闪退。
+
+            finish 若抛错，这里必须兜住并强制拆窗——否则 after 链断掉、
+            mainloop 永远空转（被顶替的旧遮罩会一直吃 CPU）。
+            """
+            try:
+                if session["stop"].is_set() or not _snip_is_current(session):
+                    log.info("框选遮罩：已被新的呼出取代，自动收尾")
+                    finish({"ok": False, "cancelled": True})
+                    return
+                root.after(SNIP_WATCH_MS, watch_stop)
+            except Exception:
+                log.exception("截图看门狗异常，强制收尾遮罩")
+                _destroy_snip_root(root, log)
 
         try:
             # 搭建期间可能已被再次呼出：这时绝不显示，直接把窗口收干净
@@ -3709,11 +3803,11 @@ class SnipTool:
                 root.after_idle(_shown)
                 root.mainloop()
         finally:
-            release_tk_refs()
             try:
-                root.destroy()
-            except tk.TclError:
-                log.debug("遮罩已销毁，跳过重复 destroy", exc_info=True)
+                release_tk_refs()
+            except Exception:
+                log.exception("释放 Tk 引用失败（继续销毁遮罩）")
+            _destroy_snip_root(root, log)
             gc.collect()
         return result
 
