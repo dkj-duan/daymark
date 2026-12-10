@@ -237,6 +237,33 @@ class GitSyncTest(unittest.TestCase):
         self.assertEqual(added, 0)
         self.assertTrue(err)
 
+    def test_sync_skips_orca_checkpoint_commits(self):
+        """Orca checkpoint 等工具自动提交不进提交记录（只录真正提交）。"""
+        from vigil.reports_build import is_noise_git_commit
+        self.assertTrue(is_noise_git_commit(
+            "orca checkpoint ref=refs/orca/checkpoints/b5ce/turn-d60b"))
+        self.assertTrue(is_noise_git_commit(
+            "Merge orca checkpoint refs/orca/checkpoints/x/turn-y"))
+        self.assertFalse(is_noise_git_commit("feat: 用户登录接口"))
+        self.assertFalse(is_noise_git_commit("Reduce island frontend resource usage"))
+
+        _commit_as(self.repo, "Orca", "orca@local",
+                   "orca checkpoint ref=refs/orca/checkpoints/abc/turn-xyz")
+        with open(os.path.join(self.repo, "real.txt"), "w") as f:
+            f.write("ok")
+        _commit_as(self.repo, "tester", "tester@x.com", "fix: 真提交")
+
+        project = self.st.get_report_project(self.pid)
+        added, err = reports.sync_project(self.st, project)
+        self.assertIsNone(err)
+        contents = {e["content"] for e in self.st.report_entries()}
+        self.assertIn("fix: 真提交", contents)
+        self.assertFalse(any("orca checkpoint" in c for c in contents))
+        # _make_repo 2 条 + 真提交 1 条；checkpoint 不录
+        git_rows = self.st.report_entries(source="git")
+        self.assertEqual(len(git_rows), 3)
+        self.assertEqual(added, 3)
+
     def test_sync_respects_author_filter(self):
         """author_filter 只收集匹配上传人的提交。"""
         _commit_as(self.repo, "alice", "alice@x.com", "feat: alice 的功能")

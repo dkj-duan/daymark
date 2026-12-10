@@ -74,6 +74,23 @@ def report_settings(storage) -> dict:
 
 # ---------- git 收集 ----------
 
+def is_noise_git_commit(subject: str, author: str = "") -> bool:
+    """工具/机器人自动提交，不进日报与 Git 提交记录。
+
+    Orca 会话在 ``refs/orca/checkpoints/*`` 上打 checkpoint，主题形如
+    「orca checkpoint ref=refs/orca/checkpoints/...」——不是人写的提交；
+    灌进提交记录会把真提交淹没（2026-12 用户反馈：「不要什么都录入」）。
+    """
+    s = (subject or "").strip().lower()
+    if not s:
+        return False
+    if s.startswith("orca checkpoint"):
+        return True
+    if "refs/orca/checkpoints/" in s:
+        return True
+    return False
+
+
 def sync_project(storage, project: dict) -> tuple:
     """收集一个项目的新提交。首次同步（last_sync=0）拉取全部历史，之后增量。"""
     path = project["path"]
@@ -130,19 +147,22 @@ def sync_project(storage, project: dict) -> tuple:
         author_name = parts[3].strip() if len(parts) > 3 else ""
         author_email = parts[4].strip() if len(parts) > 4 else ""
         author = author_name or author_email
-        if not _author_match(author_name, author_email):
-            continue
         try:
             dt = datetime.datetime.fromisoformat(committed_at)
             ts = int(dt.timestamp() * 1000)
         except ValueError:
+            continue
+        # 水位照常推进：噪音提交也要越过，避免每轮 --since 反复扫同一批
+        latest_ms = max(latest_ms, ts)
+        if is_noise_git_commit(subject, author):
+            continue
+        if not _author_match(author_name, author_email):
             continue
         day = dt.astimezone().strftime("%Y-%m-%d")
         if storage.adopt_orphan_git_entry(project["id"], ref, project["name"]):
             if author:
                 storage.backfill_entry_author(ref, author, project_id=project["id"])
             storage.backfill_entry_committed_at(ref, ts, project_id=project["id"])
-            latest_ms = max(latest_ms, ts)
             continue  # 遗留条目已认领到新项目，不算新增
         if storage.add_report_entry(day=day, content=subject[:200], source="git",
                                     project_id=project["id"],
@@ -157,7 +177,6 @@ def sync_project(storage, project: dict) -> tuple:
             if author:
                 storage.backfill_entry_author(ref, author, project_id=project["id"])
             storage.backfill_entry_committed_at(ref, ts, project_id=project["id"])
-        latest_ms = max(latest_ms, ts)
     if latest_ms > since_ms:
         storage.update_report_project(project["id"], last_sync=latest_ms + 1)
     return added, None
