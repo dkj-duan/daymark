@@ -1,7 +1,8 @@
-/* AI 消除 / 抠图补充：画笔涂抹掩膜 → LaMa 重建 / U²-Net 并集 */
+/* AI 消除 / 抠图画笔：涂抹掩膜 → LaMa 重建 / U²-Net 并集与差集 */
 // 掩膜画布（原图分辨率）上的通用笔画重放：display=半透明红（消除）/绿（抠图保留），
-// mask=黑白（仅消除工具用）
-export function replayStrokes(ctx, strokes, mode, tool) {
+// mask=黑白（仅消除工具用）。baseImage 打底时先画它（抠图 AI 识别区），
+// 橡皮笔画用 destination-out 同时挖穿底图与已涂笔画。
+export function replayStrokes(ctx, strokes, mode, tool, baseImage) {
   // 叠层透明度压低，原图细节仍可辨（约 38%）
   const paint = mode === 'mask' ? '#ffffff'
     : (tool === 'cutout' ? 'rgba(82,196,26,0.38)' : 'rgba(255,59,48,0.38)');
@@ -10,6 +11,8 @@ export function replayStrokes(ctx, strokes, mode, tool) {
   if (mode === 'mask') {
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  } else if (baseImage) {
+    ctx.drawImage(baseImage, 0, 0, ctx.canvas.width, ctx.canvas.height);
   }
   for (const s of strokes) {
     if (!s.points.length) continue;

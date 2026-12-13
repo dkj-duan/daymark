@@ -165,7 +165,7 @@ class SshApiMixin:
                         f"{str(body.get('host') or '')}:"
                         f"{int(body.get('port') or 22)}")
         # 聊天存档按主机分组：把分组键挂到会话对象，list_sessions 一并返回
-        self._ssh_manager().get(r["id"]).host_key = host_key
+        self._ssh_call(manager.get, r["id"]).host_key = host_key
         return 200, {"ok": True, "host_key": host_key, **r}
 
     def ssh_output(self, match, query, body):
@@ -180,7 +180,7 @@ class SshApiMixin:
             float(q("wait", str(ssh_tools.READ_WAIT_SEC)) or 0))
         if r["closed"]:
             # 已把断开状态告诉前端，注册表随之移除（防会话泄漏）
-            self._ssh_manager().sessions.pop(sid, None)
+            self._ssh_manager().close(sid)
         return 200, {"ok": True, "index": r["index"], "closed": r["closed"],
                      "data": base64.b64encode(r["data"]).decode("ascii")}
 
@@ -205,7 +205,7 @@ class SshApiMixin:
         for sid, item in r.items():
             if item.get("closed"):
                 # 断开状态已交付，注册表随之移除（防会话泄漏），同 ssh_output
-                manager.sessions.pop(sid, None)
+                manager.close(sid)
             if item.get("gone"):
                 sessions[sid] = {"gone": True}
             else:
@@ -744,15 +744,11 @@ class SshApiMixin:
             raise ApiError(400, "请选择要下载的文件或文件夹")
 
         local_dir = self._ssh_inbox()
-        # 展开目录（同步、只读属性），让前端立刻拿到文件数与总字节
-        items = self._ssh_call(
-            self._ssh_manager().collect_download_items, sid, paths, local_dir)
-        if not items:
-            raise ApiError(400, "没有可下载的文件（路径无效或目录为空）")
-
+        # 先返回可取消的任务，远端扫描也纳入任务生命周期。
+        manager = self._ssh_manager()
         job_id = uuid.uuid4().hex
         cancel_flag = {"on": False}
-        bytes_total = sum(it.get("size", 0) for it in items if not it.get("is_dir"))
+        bytes_total = 0
         job = {
             "status": "running",
             "direction": "down",
@@ -761,7 +757,7 @@ class SshApiMixin:
             "session_id": sid,
             "local_dir": local_dir,
             "cancel": cancel_flag,
-            "files_total": sum(not it.get("is_dir") for it in items),
+            "files_total": 0,
             "files_done": 0,
             "files_failed": 0,
             "bytes_total": bytes_total,
@@ -771,15 +767,10 @@ class SshApiMixin:
             "current_total": 0,
             "results": [],
             "errors": [],
-            "files": [{"name": it.get("rel", ""), "size": it.get("size", 0),
-                       "status": "queued", "bytes_done": 0,
-                       "bytes_total": it.get("size", 0)} for it in items
-                      if not it.get("is_dir")],
+            "files": [],
             "started": time.time(),
         }
         _job_put(job_id, job)
-
-        manager = self._ssh_manager()
 
         def _on_update(partial: dict):
             _job_update_file(job_id, partial.get("file_update"))
@@ -802,11 +793,18 @@ class SshApiMixin:
 
         def _work():
             try:
+                items = manager.collect_download_items(
+                    sid, paths, local_dir, should_stop=_should_stop)
+                if not items:
+                    raise SshError(400, "没有可下载的文件")
+                files = ssh_tools._transfer_file_snapshot(items, [])
+                _job_update(job_id, files=files, files_total=len(files),
+                            bytes_total=sum(item["size"] for item in files))
                 summary = manager.sftp_download_batch(
-                    sid, paths, local_dir,
+                    sid, paths, local_dir, items=items,
                     on_update=_on_update, should_stop=_should_stop)
                 status = "cancelled" if summary.get("cancelled") else "done"
-                if summary.get("files_failed") and not summary.get("files_done"):
+                if summary.get("files_failed") and status != "cancelled":
                     status = "error"
                 _job_update(
                     job_id,
@@ -847,7 +845,7 @@ class SshApiMixin:
         job["thread"] = worker
         worker.start()
         return 200, {"ok": True, "job_id": job_id,
-                     "files_total": sum(not it.get("is_dir") for it in items),
+                     "files_total": 0,
                      "bytes_total": bytes_total,
                      "local_dir": local_dir}
 
@@ -1040,8 +1038,8 @@ class SshApiMixin:
         remote_dir = str(body.get("remote_dir") or "")
 
         # 展开目录（同步、很快），让前端立刻知道文件总数
-        items = self._ssh_call(
-            self._ssh_manager().collect_upload_items, paths, remote_dir)
+        manager = self._ssh_manager()
+        items = self._ssh_call(manager.collect_upload_items, paths, remote_dir)
         if not items:
             raise ApiError(400, "没有可上传的文件（路径无效或目录为空）")
 
@@ -1074,8 +1072,6 @@ class SshApiMixin:
         }
         _job_put(job_id, job)
 
-        manager = self._ssh_manager()
-
         def _on_update(partial: dict):
             _job_update_file(job_id, partial.get("file_update"))
             done_bytes = int(partial.get("bytes_sent") or 0)
@@ -1099,11 +1095,10 @@ class SshApiMixin:
         def _work():
             try:
                 summary = manager.sftp_upload_batch(
-                    sid, paths, remote_dir, mode=mode,
+                    sid, paths, remote_dir, mode=mode, items=items,
                     on_update=_on_update, should_stop=_should_stop)
                 status = "cancelled" if summary.get("cancelled") else "done"
-                if summary.get("files_failed") and not summary.get("files_done") \
-                        and not summary.get("files_skipped"):
+                if summary.get("files_failed") and status != "cancelled":
                     status = "error"
                 pct = 100 if status != "error" else int(
                     (summary.get("bytes_sent") or 0) * 100

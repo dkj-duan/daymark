@@ -42,10 +42,23 @@ export default function ScreenshotPage({ go }) {
   const applyEngines = (list) => { enginesCached = list; setEngines(list); };
   const fileRef = useRef(null);
 
-  const readSize = (dataUrl) => {
+  const imageRequest = useRef(0);
+  const translationRequest = useRef(0);
+  const invalidateTranslation = () => {
+    translationRequest.current += 1;
+    setTransBusy(false);
+    setTrans('');
+  };
+  useEffect(() => () => {
+    imageRequest.current += 1;
+    translationRequest.current += 1;
+  }, []);
+
+  const readSize = (dataUrl, request) => {
+    setMeta(null);
     // window.Image：antd 的 Image 组件也叫 Image，直接 new 会撞成 "xx is not a constructor"
     const probe = new window.Image();
-    probe.onload = () => setMeta({
+    probe.onload = () => request === imageRequest.current && setMeta({
       w: probe.naturalWidth, h: probe.naturalHeight,
       kb: Math.round((dataUrl.length - (dataUrl.indexOf(',') + 1)) * 0.75 / 1024),
     });
@@ -55,7 +68,7 @@ export default function ScreenshotPage({ go }) {
   const applyOcr = (r) => {
     setText(r.text || '');
     setSavedNote(null);
-    setTrans('');   // 原文换了，旧译文跟着作废（别挂着上一张图的译文）
+    invalidateTranslation();
     setEngine(r.engine || '');
     setOcrErr(r.ocr_error || '');
     if (r.format_warning) message.warning(r.format_warning);
@@ -64,13 +77,16 @@ export default function ScreenshotPage({ go }) {
   };
 
   const freeSnip = async () => {
+    if (busy || snipping) return;
+    const request = ++imageRequest.current;
     setSnipping(true);
     try {
       const r = await api('POST', '/api/ocr/snip', {});
+      if (request !== imageRequest.current) return;
       if (r.ok && r.image) {
         const url = `data:image/png;base64,${r.image}`;
         setImg(url);
-        readSize(url);
+        readSize(url, request);
         applyOcr(r);
       } else if (r.timeout) {
         message.warning('框选超时已退出，请重试');
@@ -78,29 +94,35 @@ export default function ScreenshotPage({ go }) {
     } catch (e) {
       message.error(e.message || '无法启动截图');
     } finally {
-      setSnipping(false);
+      if (request === imageRequest.current) setSnipping(false);
     }
   };
 
   const capture = async () => {
+    if (snipping) return;
+    const request = ++imageRequest.current;
     setBusy(true);
     try {
       const r = await api('POST', '/api/ocr/capture', { ocr: true });
+      if (request !== imageRequest.current) return;
       const url = `data:image/png;base64,${r.image}`;
       setImg(url);
-      readSize(url);
+      readSize(url, request);
       applyOcr(r);
     } catch (e) {
-      message.error(e.message || '截图失败');
+      if (request === imageRequest.current) message.error(e.message || '截图失败');
     } finally {
-      setBusy(false);
+      if (request === imageRequest.current) setBusy(false);
     }
   };
 
   const recognizeFile = async (f) => {
+    if (snipping) return;
+    const request = ++imageRequest.current;
     setBusy(true);
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
+      if (request !== imageRequest.current) return;
       // 大文件分段转 binary，避免 fromCharCode 展开爆栈
       let bin = '';
       for (let i = 0; i < bytes.length; i += 8192) {
@@ -110,14 +132,14 @@ export default function ScreenshotPage({ go }) {
       const mime = f.type?.startsWith('image/') ? f.type : 'image/png';
       const url = `data:${mime};base64,${b64}`;
       setImg(url);
-      setText(''); setTrans(''); setSavedNote(null); setOcrErr('');
-      readSize(url);
+      setText(''); invalidateTranslation(); setSavedNote(null); setOcrErr(''); setEngine('');
+      readSize(url, request);
       const r = await api('POST', '/api/ocr/image', { image: b64 });
-      applyOcr(r);
+      if (request === imageRequest.current) applyOcr(r);
     } catch (err) {
-      message.error(err.message || '识别失败');
+      if (request === imageRequest.current) message.error(err.message || '识别失败');
     } finally {
-      setBusy(false);
+      if (request === imageRequest.current) setBusy(false);
     }
   };
 
@@ -129,14 +151,16 @@ export default function ScreenshotPage({ go }) {
 
   const recognizeAgain = async () => {
     if (!img || busy) return;
+    if (snipping) return;
+    const request = ++imageRequest.current;
     setBusy(true);
     try {
       const r = await api('POST', '/api/ocr/image', { image: img.split(',')[1] || '' });
-      applyOcr(r);
+      if (request === imageRequest.current) applyOcr(r);
     } catch (e) {
-      message.error(e.message || '识别失败');
+      if (request === imageRequest.current) message.error(e.message || '识别失败');
     } finally {
-      setBusy(false);
+      if (request === imageRequest.current) setBusy(false);
     }
   };
 
@@ -173,15 +197,16 @@ export default function ScreenshotPage({ go }) {
   };
 
   const translateText = async () => {
-    if (!text.trim() || transBusy) return;
+    if (!text.trim() || transBusy || busy || snipping) return;
+    const request = ++translationRequest.current;
     setTransBusy(true);
     try {
       const r = await api('POST', '/api/ocr/translate', { text });
-      setTrans(r.translation || '');
+      if (request === translationRequest.current) setTrans(r.translation || '');
     } catch (e) {
-      message.error(e.message || '翻译失败');
+      if (request === translationRequest.current) message.error(e.message || '翻译失败');
     } finally {
-      setTransBusy(false);
+      if (request === translationRequest.current) setTransBusy(false);
     }
   };
 
@@ -214,8 +239,9 @@ export default function ScreenshotPage({ go }) {
   const closePins = async () => {
     try {
       const r = await api('POST', '/api/ocr/pin/close', {});
-      setPinnedCount(0);
-      if (r.closed) message.success(`已关闭 ${r.closed} 张桌面钉图`);
+      setPinnedCount(r.remaining || 0);
+      if (r.remaining) message.warning(`已关闭 ${r.closed} 张，还有 ${r.remaining} 张正在关闭，请稍后重试`);
+      else if (r.closed) message.success(`已关闭 ${r.closed} 张桌面钉图`);
       else message.info('桌面已没有钉图');
     } catch (e) {
       message.error(e.message || '关闭钉图失败');
@@ -257,13 +283,13 @@ export default function ScreenshotPage({ go }) {
   const snipActions = (size) => (
     <>
       <Button type="primary" size={size} icon={<AimOutlined />}
-        loading={snipping} onClick={freeSnip}>
+        disabled={busy} loading={snipping} onClick={freeSnip}>
         自由框选
       </Button>
-      <Button size={size} icon={<CameraOutlined />} loading={busy} onClick={capture}>
+      <Button size={size} icon={<CameraOutlined />} disabled={snipping} loading={busy} onClick={capture}>
         截取全屏
       </Button>
-      <Button size={size} icon={<ScissorOutlined />}
+      <Button size={size} icon={<ScissorOutlined />} disabled={snipping}
         onClick={() => fileRef.current?.click()}>
         选择图片
       </Button>
@@ -376,7 +402,7 @@ export default function ScreenshotPage({ go }) {
                 onClick={saveToInbox}>存入收件箱</Button>
               {savedInboxId && <Button size="small" type="link" onClick={() => go?.(`#/inbox/${savedInboxId}`)}>打开原件</Button>}
               <Button size="small" type="text" icon={<TranslationOutlined />}
-                disabled={!text.trim() || transBusy} loading={transBusy}
+                disabled={!text.trim() || transBusy || busy || snipping} loading={transBusy}
                 onClick={translateText}>
                 {transBusy ? '翻译中…' : '翻译'}
               </Button>
@@ -385,7 +411,7 @@ export default function ScreenshotPage({ go }) {
                 复制
               </Button>
               <Button size="small" type="text" icon={<ReloadOutlined />}
-                disabled={!img || busy} onClick={recognizeAgain}>
+                disabled={!img || busy || snipping} onClick={recognizeAgain}>
                 重新识别
               </Button>
             </Space>
@@ -393,7 +419,8 @@ export default function ScreenshotPage({ go }) {
           <textarea
             className="ocr-textarea"
             value={text}
-            onChange={(e) => { setText(e.target.value); setSavedNote(null); }}
+            readOnly={busy || snipping}
+            onChange={(e) => { setText(e.target.value); invalidateTranslation(); setSavedNote(null); }}
             placeholder="识别出的文字会出现在这里，可编辑后复制"
             spellCheck={false}
           />

@@ -89,6 +89,8 @@ export default function ImagesPage({ initialIn, initialIns }) {
   // 抠图预览：自动识别掩膜的着色叠加层与识别状态
   const [cutoutAlpha, setCutoutAlpha] = useState('');
   const [cutoutAlphaState, setCutoutAlphaState] = useState('idle'); // idle|loading|ok|fail
+  // AI 蒙版打进笔画画布（同一层才能被橡皮挖穿）；URL 只作就绪信号
+  const cutoutAlphaImgRef = useRef(null);
   const [savingResults, setSavingResults] = useState(false);
   // 旧照修复：损伤灵敏度；AI 处理后与原图滑动对比
   const [restoreSens, setRestoreSens] = useState(28);
@@ -409,13 +411,14 @@ export default function ImagesPage({ initialIn, initialIns }) {
 
   useEffect(() => {
     setNowmAreas([]); setNowmDrag(null); setEraseStrokes([]);
-    setEraseErase(false); // 橡皮模式不带进下一个工具（抠图笔画纯增量）
+    setEraseErase(false); // 橡皮模式不带进下一个工具
     setCutoutAlpha('');
     setCutoutAlphaState('idle');
+    cutoutAlphaImgRef.current = null;
   }, [activeKey, tool]);
 
   // 抠图：进入工具或换图后自动跑一次人像分割，绿色叠加显示识别区域（与画笔同色）。
-  // 结果图（cutout- 前缀 key）不再二次识别。
+  // 结果图（cutout- 前缀 key）不再二次识别。识别区画进笔画画布，橡皮才能直接擦掉。
   useEffect(() => {
     if (tool !== 'cutout' || !active?.data || !cvCutout || busy
         || String(activeKey || '').startsWith('cutout-')) {
@@ -430,9 +433,28 @@ export default function ImagesPage({ initialIn, initialIns }) {
         if (!alive) return;
         const url = d?.alpha_png
           ? await tintAlphaPng(d.alpha_png).catch(() => '') : '';
-        if (!alive) return;
-        setCutoutAlpha(url);
-        setCutoutAlphaState(url ? 'ok' : 'fail');
+        if (!alive || !url) {
+          if (alive) {
+            cutoutAlphaImgRef.current = null;
+            setCutoutAlpha('');
+            setCutoutAlphaState('fail');
+          }
+          return;
+        }
+        const im = new Image();
+        im.onload = () => {
+          if (!alive) return;
+          cutoutAlphaImgRef.current = im;
+          setCutoutAlpha(url);
+          setCutoutAlphaState('ok');
+        };
+        im.onerror = () => {
+          if (!alive) return;
+          cutoutAlphaImgRef.current = null;
+          setCutoutAlpha('');
+          setCutoutAlphaState('fail');
+        };
+        im.src = url;
       }).catch(() => {
         if (alive) setCutoutAlphaState('fail');
       });
@@ -520,11 +542,11 @@ export default function ImagesPage({ initialIn, initialIns }) {
           mode: restoreMode || 'standard', face: restoreFace !== false }
       : { algo: nowmAlgo, radius: nowmRadius, tighten: isNowm,
           areas: isNowm ? nowmAreas : [{ type: 'stroke', png: exportEraseMaskPng() }] };
-    // 抠图：笔画为"追加保留区"（原图像素点数组），与 AI 识别区域取并集
+    // 抠图：笔画按顺序叠在 AI 识别区上——补充并入、橡皮（erase）减去
     const cutoutOptions = {
       strokes: eraseStrokes
-        .filter((s) => !s.erase && s.points?.length)
-        .map((s) => ({ points: s.points, size: s.size })),
+        .filter((s) => s.points?.length)
+        .map((s) => ({ points: s.points, size: s.size, erase: !!s.erase })),
     };
     setBusy(true);
     setBusyLabel(AI_LABELS[kind] || 'AI 处理中…');
@@ -565,6 +587,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
       setEraseStrokes([]);
       setCutoutAlpha('');
       setCutoutAlphaState('idle');
+      cutoutAlphaImgRef.current = null;
       // 结果与原图按序配对，供滑动对比
       setAiCompareMap(results.map((r, i) => ({
         key: r.key, originalUrl: preItems[i]?.url || '',
@@ -619,12 +642,14 @@ export default function ImagesPage({ initialIn, initialIns }) {
     }
   };
 
-  /* ---------- AI 消除 / 抠图补充：画笔涂抹掩膜 ---------- */
+  /* ---------- AI 消除 / 抠图画笔：画笔涂抹掩膜 ---------- */
   const redrawEraseDisplay = (strokes) => {
     const cv = eraseCanvasRef.current;
     if (!cv) return;
     const ctx = cv.getContext('2d');
-    replayStrokes(ctx, strokes, 'display', tool);
+    // 抠图：AI 识别区打底画进同一画布，橡皮 destination-out 才能挖穿它
+    const base = tool === 'cutout' ? cutoutAlphaImgRef.current : null;
+    replayStrokes(ctx, strokes, 'display', tool, base);
   };
 
   // 掩膜导出：白=消除区，黑=保留（原图分辨率 PNG base64）
@@ -833,15 +858,15 @@ export default function ImagesPage({ initialIn, initialIns }) {
     };
   }, [stageBox, imgNat, rotate, tool]);
 
-  // 掩膜画布显示尺寸/笔画变化时重放（图切换、窗口缩放后 CSS 尺寸变了但
-  // 画布分辨率不变，内容不丢，只需重绘对齐）。
+  // 掩膜画布显示尺寸/笔画/AI 识别区变化时重放（图切换、窗口缩放后 CSS
+  // 尺寸变了但画布分辨率不变，内容不丢，只需重绘对齐）。
   // 必须在 singleFit 声明之后：依赖数组每次渲染都会求值，放在它前面就是
   // TDZ 崩溃（"Cannot access before initialization" 实测教训）。
   useEffect(() => {
     if (!isBrushTool) return;
     redrawEraseDisplay([...eraseStrokes, ...(eraseDrawRef.current
       ? [eraseDrawRef.current] : [])]);
-  }, [isBrushTool, eraseStrokes, singleFit.w, singleFit.h, imgNat.w]);
+  }, [isBrushTool, eraseStrokes, cutoutAlpha, singleFit.w, singleFit.h, imgNat.w]);
 
   useEffect(() => {
     const el = imgRef.current;
@@ -1695,18 +1720,8 @@ export default function ImagesPage({ initialIn, initialIns }) {
                         const k = singleFit.w / imgNat.w;   // 原图 px → 显示 px
                         return (
                           <>
-                            {tool === 'cutout' && cutoutAlpha && (
-                              <img
-                                className="img-mask-overlay"
-                                src={cutoutAlpha}
-                                alt=""
-                                draggable={false}
-                                style={{
-                                  position: 'absolute', left: 0, top: 0,
-                                  width: `${singleFit.w}px`, height: `${singleFit.h}px`,
-                                }}
-                              />
-                            )}
+                            {/* AI 识别区画在 eraseCanvas 底层（见 redrawEraseDisplay），
+                                不再单独叠 img——同层橡皮才能直接擦掉识别区 */}
                             <canvas
                               ref={eraseCanvasRef}
                               width={imgNat.w}

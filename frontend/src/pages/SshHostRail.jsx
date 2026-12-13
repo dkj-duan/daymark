@@ -1,3 +1,4 @@
+import { belongsToHost } from '../features/ssh/session.js';
 import React, { useMemo, useState } from 'react';
 import { Button, Tooltip } from 'antd';
 import SearchInput from '../components/SearchInput.jsx';
@@ -47,8 +48,7 @@ export default function SshHostRail({
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh'));
   }, [matched]);
 
-  const openCount = (h) => sessions.filter((s) => !s.closed
-    && (s.label === h.name || s.label === `${h.username}@${h.host}`)).length;
+  const openCount = (h) => sessions.filter((s) => belongsToHost(s, h)).length;
   const isOnline = (h) => openCount(h) > 0;
   const isBusy = (h) => (connecting?.has ? connecting.has(h.id) : connecting === h.id);
 

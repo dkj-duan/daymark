@@ -24,7 +24,9 @@ import logging
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+
+from .ssh_transfer import download_file, staged_remote
 
 log = logging.getLogger("vigil.ssh")
 
@@ -45,7 +47,6 @@ SSH_EDIT_WATCH_POLL = 1.0              # 轮询本地文件签名的间隔（秒
 # 小请求才不用排在一整窗数据后面；每次列目录只让路一次，对总吞吐影响很小。
 PRIORITY_IO_DRAIN_SEC = 0.08
 SFTP_PROGRESS_INTERVAL_SEC = 0.2  # 前端每 700ms 轮询一次，回调限到每秒 5 次
-SFTP_UPLOAD_VERIFY_SIZE = 1024 * 1024  # 小文件跳过上传后的额外 stat 往返
 SFTP_UPLOAD_WORKERS = 3  # 有限并发：隐藏小文件逐个等待网络往返的延迟
 
 
@@ -296,6 +297,7 @@ class SshSession:
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.closed = False
+        self._released = False
         # 交互操作（列目录/读文件）进行中：上传线程让路（见
         # SshSessionManager._priority_io 与 sftp_upload 的 _cb）。
         # 上传与列目录共用同一条 SSH/TCP，大块数据会把这个小请求排在
@@ -354,11 +356,11 @@ class SshSession:
             # 必须立刻收尸：僵尸会话的表现是终端冻住且永不报错，用户
             # 只能干等。标记 closed + 从注册表移除，前端轮询随即收到
             # gone → 标签收起，可一键重连。
-            self.close()
-            try:
-                self._manager_ref.sessions.pop(self.id, None)
-            except AttributeError:
-                pass
+            manager = getattr(self, "_manager_ref", None)
+            if manager is not None:
+                manager.close(self.id)
+            else:
+                self.close()
             raise SshError(410, "连接已断开") from e
         with self.lock:
             self.bytes_out += len(encoded)
@@ -370,18 +372,21 @@ class SshSession:
             log.debug("终端 resize 不被服务器支持（忽略）：%s", e)
 
     def close(self) -> None:
+        with self.cond:
+            if self._released:
+                return
+            self._released = self.closed = True
+            self.cond.notify_all()
         for fid in list(self.forwards):
             self.stop_forward(fid)
-        with self.cond:
-            self.closed = True
-            self.cond.notify_all()
         try:
             self.channel.close()
         except Exception as e:   # noqa: BLE001
             log.debug("关闭终端 channel 失败（收尾兜底）：%s", e)
-        browse = self.browse_client
-        self.browse_client = None
-        self._browse_dial = None   # 别让闭包里的凭据跟着会话对象一直活着
+        with self.browse_lock:
+            browse = self.browse_client
+            self.browse_client = None
+            self._browse_dial = None   # 别让闭包里的凭据跟着会话对象一直活着
         if browse is not None:
             try:
                 browse.close()
@@ -768,23 +773,26 @@ class SshSessionManager:
         client = self._dial_client(host, port, username, auth_type,
                                    password, key_path, key_passphrase)
 
-        # 主机密钥 TOFU：首次记录指纹，之后不一致明确报错
-        host_key = client.get_transport().get_remote_server_key()
-        fp = fingerprint_of_key(host_key)
-        if stored_host_key and stored_host_key != fp:
-            client.close()
-            raise SshError(
-                400, f"主机密钥与首次连接时不一致（可能存在中间人风险）。\n"
-                     f"已记录：{stored_host_key}\n本次：{fp}\n"
-                     f"确认服务器重装过的话，在主机管理里删除该主机后重新添加。")
-        if on_host_key:
-            on_host_key(fp)
-
-        client.get_transport().set_keepalive(KEEPALIVE_SEC)
-        channel = client.invoke_shell(term="xterm-256color",
-                                      width=max(20, cols),
-                                      height=max(10, rows))
-        session = SshSession(client, channel, label or f"{username}@{host}")
+        # 从握手到终端成功创建前，任何一步失败都不能留下后台连接。
+        with ExitStack() as cleanup:
+            cleanup.callback(client.close)
+            transport = client.get_transport()
+            fp = fingerprint_of_key(transport.get_remote_server_key())
+            if stored_host_key and stored_host_key != fp:
+                raise SshError(
+                    400, f"主机密钥与首次连接时不一致（可能存在中间人风险）。\n"
+                         f"已记录：{stored_host_key}\n本次：{fp}\n"
+                         f"确认服务器重装过的话，在主机管理里删除该主机后重新添加。")
+            if on_host_key:
+                on_host_key(fp)
+            transport.set_keepalive(KEEPALIVE_SEC)
+            try:
+                channel = client.invoke_shell(term="xterm-256color",
+                                              width=max(20, cols), height=max(10, rows))
+            except (paramiko.SSHException, OSError, EOFError) as exc:
+                raise SshError(502, f"终端初始化失败：{exc}") from exc
+            session = SshSession(client, channel, label or f"{username}@{host}")
+            cleanup.pop_all()
         session.host_fp = fp
         # 专用浏览连接用同一套凭据重连（闭包只在内存，不落任何日志/接口）。
         # 超时压到 6s：主连接已在，二次连接要么很快成功、要么被 sshd 拒绝，
@@ -804,8 +812,8 @@ class SshSessionManager:
         def _reader():
             import logging as _log
             _logger = _log.getLogger("vigil.ssh_reader")
-            channel.settimeout(15)
             try:
+                channel.settimeout(15)
                 while True:
                     try:
                         data = channel.recv(65536)
@@ -827,12 +835,15 @@ class SshSessionManager:
             except Exception as e:   # noqa: BLE001 - 断开由 closed 标记
                 _logger.warning("[%s] 读线程异常退出: %r", session.id[:6], e)
             session.append("\r\n\x1b[90m[连接已断开]\x1b[0m\r\n".encode("utf-8"))
-            with session.cond:
-                session.closed = True
-                session.cond.notify_all()
+            # 即使页面没有轮询，远端 EOF 也必须释放浏览连接、转发和缓冲。
+            self.close(session.id)
 
-        threading.Thread(target=_reader, name=f"ssh-{session.id[:6]}",
-                         daemon=True).start()
+        try:
+            threading.Thread(target=_reader, name=f"ssh-{session.id[:6]}",
+                             daemon=True).start()
+        except RuntimeError as exc:
+            self.close(session.id)
+            raise SshError(500, f"终端监听启动失败：{exc}") from exc
         return {"id": session.id, "fingerprint": fp,
                 "label": session.label}
 
@@ -860,11 +871,13 @@ class SshSessionManager:
         返回 {sid: {"index","data","closed"} 或 {"gone": True}}。"""
         deadline = time.time() + max(0.5, wait)
         out: dict = {}
+        # 保持本轮在途读取的引用，EOF 注销时仍能交付末尾输出。
+        pending = {sid: self.sessions.get(sid) for sid in wants}
         while True:
             for sid, since in list(wants.items()):
                 if sid in out:
                     continue
-                session = self.sessions.get(sid)
+                session = pending[sid]
                 if session is None:
                     out[sid] = {"gone": True}
                     continue
@@ -886,9 +899,11 @@ class SshSessionManager:
                     self.activity.wait(min(remaining, 0.25))
 
     def close(self, sid: str) -> None:
-        session = self.sessions.pop(str(sid or ""), None)
+        with self.lock:
+            session = self.sessions.pop(str(sid or ""), None)
         if session:
             session.close()
+            _stop_session_watches(session.id)
 
     def close_all(self) -> None:
         with self.lock:
@@ -896,6 +911,7 @@ class SshSessionManager:
             self.sessions.clear()
         for s in sessions:
             s.close()
+            _stop_session_watches(s.id)
 
     # ---- 服务器信息 ----
 
@@ -1011,6 +1027,8 @@ class SshSessionManager:
         if dial is None or session.closed:
             return None
         with session.browse_lock:
+            if session.closed:
+                return None
             client = session.browse_client
             if client is not None:
                 tr = client.get_transport()
@@ -1024,14 +1042,15 @@ class SshSessionManager:
             if time.time() < session.browse_retry_at:
                 return None
             try:
-                client = dial()
-                fp = fingerprint_of_key(
-                    client.get_transport().get_remote_server_key())
-                if session.host_fp and fp != session.host_fp:
-                    client.close()
-                    raise SshError(400, "浏览器连接的主机密钥与会话不一致")
-                client.get_transport().set_keepalive(KEEPALIVE_SEC)
-                session.browse_client = client
+                with ExitStack() as cleanup:
+                    client = dial()
+                    cleanup.callback(client.close)
+                    fp = fingerprint_of_key(client.get_transport().get_remote_server_key())
+                    if session.host_fp and fp != session.host_fp:
+                        raise SshError(400, "浏览器连接的主机密钥与会话不一致")
+                    client.get_transport().set_keepalive(KEEPALIVE_SEC)
+                    session.browse_client = client
+                    cleanup.pop_all()
                 session.browse_retry_at = 0.0
                 log.info("[%s] 专用浏览连接已建立", session.id[:6])
                 return client
@@ -1135,15 +1154,11 @@ class SshSessionManager:
             os.makedirs(local_dir, exist_ok=True)
             local_path = os.path.join(
                 local_dir, os.path.basename(remote_path.rstrip("/")) or "file")
-            i = 2
-            while os.path.exists(local_path):
-                stem, ext = os.path.splitext(local_path)
-                local_path = f"{stem}-{i}{ext}"
-                i += 1
-            sftp.get(remote_path, local_path)
-            session.bytes_in += os.path.getsize(local_path)
-            return {"name": os.path.basename(local_path),
-                    "path": local_path, "size": os.path.getsize(local_path)}
+            local_path = self._local_unique(local_path, set())
+            size = download_file(sftp, {"remote": remote_path, "size": st.st_size},
+                                 local_path, None, None)
+            session.bytes_in += size
+            return {"name": os.path.basename(local_path), "path": local_path, "size": size}
         except IOError as e:
             raise SshError(404, f"远端文件不存在或无权限：{remote_path}") from e
         finally:
@@ -1167,7 +1182,7 @@ class SshSessionManager:
                 return f"{stem}-{int(time.time())}{ext}"
 
     def _walk_remote(self, sftp, remote_dir: str, rel_dir: str,
-                     out: list, limit: int) -> None:
+                     out: list, limit: int, should_stop=None) -> None:
         """递归收集远端目录下的文件（rel 保留顶层结构）。"""
         import stat as stat_mod
         try:
@@ -1175,8 +1190,10 @@ class SshSessionManager:
         except IOError as e:
             raise SshError(404, f"目录不可读：{remote_dir}（{e}）") from e
         for a in attrs:
+            if should_stop and should_stop():
+                raise SshError(499, "下载已取消")
             if len(out) >= limit:
-                return
+                raise SshError(413, f"下载超过 {limit} 项，请分批选择")
             name = a.filename
             if name in (".", ".."):
                 continue
@@ -1184,7 +1201,7 @@ class SshSessionManager:
             rel = f"{rel_dir}/{name}"
             if stat_mod.S_ISDIR(a.st_mode or 0):
                 before = len(out)
-                self._walk_remote(sftp, rpath, rel, out, limit)
+                self._walk_remote(sftp, rpath, rel, out, limit, should_stop)
                 if len(out) == before:
                     # 空目录也要建出来：记一条 0 字节的占位项
                     out.append({"remote": rpath, "rel": rel, "size": 0,
@@ -1194,7 +1211,7 @@ class SshSessionManager:
                             "size": int(a.st_size or 0), "is_dir": False})
 
     def collect_download_items(self, sid: str, remote_paths: list,
-                               local_dir: str) -> list[dict]:
+                               local_dir: str, *, should_stop=None) -> list[dict]:
         """把远端路径展开成待下载文件项（目录递归）。
 
         单次上限 5000 个文件，防误下整棵树；顶层同名自动 -2 去重。"""
@@ -1206,8 +1223,10 @@ class SshSessionManager:
         taken: set = set()
         try:
             for raw in remote_paths or []:
+                if should_stop and should_stop():
+                    raise SshError(499, "下载已取消")
                 if len(items) >= limit:
-                    break
+                    raise SshError(413, f"下载超过 {limit} 项，请分批选择")
                 path = str(raw or "").replace("\\", "/").rstrip("/")
                 if not path:
                     continue
@@ -1220,7 +1239,7 @@ class SshSessionManager:
                 taken.add(top)
                 top_rel = os.path.basename(top)
                 if stat_mod.S_ISDIR(st.st_mode or 0):
-                    self._walk_remote(sftp, path, top_rel, items, limit)
+                    self._walk_remote(sftp, path, top_rel, items, limit, should_stop)
                     # 目录本身作为占位项（用于「下载完打开目录」）
                     items.append({"remote": path, "rel": top_rel, "size": 0,
                                   "is_dir": True, "root": True})
@@ -1233,20 +1252,20 @@ class SshSessionManager:
             sftp.close()
 
     def sftp_download_batch(self, sid: str, remote_paths: list, local_dir: str,
-                            *, on_update=None, should_stop=None) -> dict:
+                            *, on_update=None, should_stop=None, items=None) -> dict:
         """批量下载（文件 + 目录递归）。on_update(job_partial) 由 API 层写进
         job 注册表；should_stop 中止后续文件（抛 499 结束）。"""
         session = self.get(sid)
         os.makedirs(local_dir, exist_ok=True)
         sftp = self._sftp(session)
-        items: list[dict] = []
         done = failed = 0
         done_bytes = 0
         errors: list[str] = []
         results: list[dict] = []
         cancelled = False
         try:
-            items = self.collect_download_items(sid, remote_paths, local_dir)
+            if items is None:
+                items = self.collect_download_items(sid, remote_paths, local_dir)
             file_items = [item for item in items if not item.get("is_dir")]
             total_bytes = sum(it["size"] for it in items if not it.get("is_dir"))
 
@@ -1296,11 +1315,11 @@ class SshSessionManager:
                     })
 
                 try:
-                    sftp.get(it["remote"], local_path,
-                             callback=_cb if on_update is not None
-                             or should_stop is not None else None)
-                    size = os.path.getsize(local_path) if os.path.exists(local_path) \
-                        else it["size"]
+                    size = download_file(sftp, it, local_path,
+                                         _cb if on_update or should_stop else None, should_stop)
+                    if size is None:
+                        cancelled = True
+                        break
                     done += 1
                     done_bytes += size
                     session.bytes_in += size
@@ -1560,7 +1579,6 @@ class SshSessionManager:
         owns_sftp = sftp_client is None
         sftp = sftp_client or self._sftp(session)
         created_dirs = upload_context.get("created_dirs")
-        confirm_remote_size = upload_context.get("confirm_remote_size", True)
         try:
             if not remote_dir:
                 _, stdout, _ = session.client.exec_command("pwd")
@@ -1573,8 +1591,12 @@ class SshSessionManager:
                 sftp, os.path.dirname(remote_path) or remote_dir,
                 created_dirs=created_dirs)
 
-            # overwrite 用 put 的 wb 语义直接覆盖；仅 skip/rename 需要额外 STAT。
-            exists = mode != "overwrite" and self._sftp_exists(sftp, remote_path)
+            try:
+                previous = sftp.stat(remote_path)
+            except OSError:
+                # 不确定是否存在时只允许标准 rename（不会覆盖已有目标）。
+                previous = None
+            exists = previous is not None
             if exists and mode == "skip":
                 return {"remote_path": remote_path, "size": size,
                         "skipped": True}
@@ -1593,18 +1615,19 @@ class SshSessionManager:
                 if on_progress is not None:
                     on_progress(sent, total or size)
 
-            put_options = {"callback": _cb}
-            if not confirm_remote_size:
-                put_options["confirm"] = False
-            sftp.put(full, remote_path, **put_options)
+            with staged_remote(sftp, remote_path,
+                               previous=previous if mode == "overwrite" else None) as staged:
+                sftp.put(full, staged, callback=_cb, confirm=True)
+                if should_stop and should_stop():
+                    raise SshError(499, "上传已取消")
             with session.lock:
                 session.bytes_out += size
             return {"remote_path": remote_path, "size": size,
                     "skipped": False}
         except SshError:
             raise
-        except IOError as e:
-            raise SshError(400, f"上传失败（远端路径不存在或无权限）：{e}") from e
+        except (OSError, EOFError) as e:
+            raise SshError(400, f"上传失败（{e}）") from e
         finally:
             if owns_sftp:
                 sftp.close()
@@ -1665,7 +1688,7 @@ class SshSessionManager:
         limit = SSH_TRANSFER_MAX_FILES
         for raw in paths or []:
             if len(items) >= limit:
-                break
+                raise SshError(413, f"上传超过 {limit} 项，请分批选择")
             full = os.path.abspath(os.path.expanduser(str(raw or "")))
             if not os.path.exists(full):
                 continue
@@ -1683,7 +1706,7 @@ class SshSessionManager:
                                if d not in (".git", "__pycache__", "node_modules")]
                 for fn in filenames:
                     if len(items) >= limit:
-                        break
+                        raise SshError(413, f"上传超过 {limit} 项，请分批选择")
                     fp = os.path.join(dirpath, fn)
                     if not os.path.isfile(fp):
                         continue
@@ -1746,8 +1769,6 @@ class SshSessionManager:
                 mode=ctx["mode"], remote_rel=rel, on_progress=_progress,
                 should_stop=ctx["should_stop"], upload_context={
                     "sftp": sftp, "created_dirs": created_dirs,
-                    "confirm_remote_size": (
-                        item["size"] >= SFTP_UPLOAD_VERIFY_SIZE),
                 })
             result.update(ok=True, skipped=bool(uploaded.get("skipped")),
                           remote_path=uploaded.get("remote_path", ""))
@@ -1798,9 +1819,10 @@ class SshSessionManager:
 
     def sftp_upload_batch(self, sid: str, paths: list, remote_dir: str,
                           *, mode: str = "overwrite",
-                          on_update=None, should_stop=None) -> dict:
+                          on_update=None, should_stop=None, items=None) -> dict:
         """批量上传；有限并发重叠小文件等待，on_update 写入 job 注册表。"""
-        items = self.collect_upload_items(paths, remote_dir)
+        if items is None:
+            items = self.collect_upload_items(paths, remote_dir)
         total_bytes = sum(item["size"] for item in items)
         state = {"done": 0, "failed": 0, "skipped": 0, "sent_bytes": 0,
                  "active_bytes": {}, "results": [None] * len(items), "errors": []}
@@ -1913,7 +1935,6 @@ class SshSessionManager:
         if len(data) > SSH_EDIT_MAX_BYTES:
             raise SshError(413, "内容超过 2MB 在线编辑上限，请下载到电脑编辑")
         with self._browse_channel(session) as (sftp, _dedicated):
-            tmp = ""
             try:
                 st = None
                 try:
@@ -1927,38 +1948,18 @@ class SshSessionManager:
                     if cur != int(expect_mtime):
                         raise SshError(
                             409, "远端文件已被修改，请重新打开确认后再保存（或强制覆盖）")
-                mode = int(getattr(st, "st_mode", 0) or 0) & 0o7777 if st else 0o644
-                tmp = f"{path}.vigil-edit-{secrets.token_hex(4)}"
-                with sftp.open(tmp, "wb") as f:
-                    f.write(data)
-                try:
-                    sftp.chmod(tmp, mode or 0o644)
-                except (IOError, OSError, AttributeError) as e:
-                    log.warning("SFTP 写回保留权限失败（%s）：%s", path, e)
-                try:
-                    sftp.posix_rename(tmp, path)
-                except (IOError, OSError, AttributeError):
-                    # 服务器不支持 posix-rename：退化为「删旧 + 改名」，极短窗口内
-                    # 远端没有这个文件，但至少不会留下半截内容
-                    try:
-                        sftp.remove(path)
-                    except (IOError, OSError):
-                        pass
-                    sftp.rename(tmp, path)
-                tmp = ""
+                with staged_remote(sftp, path, previous=st, default_mode=0o644) as staged:
+                    with sftp.open(staged, "wb") as stream:
+                        stream.write(data)
+                    if sftp.stat(staged).st_size != len(data):
+                        raise IOError("远端临时文件大小不符")
                 new_st = sftp.stat(path)
                 return {"path": path, "size": len(data),
                         "mtime": int(getattr(new_st, "st_mtime", 0) or 0)}
             except SshError:
                 raise
             except (IOError, OSError) as e:
-                raise SshError(400, f"写回失败（远端路径不存在或无权限）：{e}") from e
-            finally:
-                if tmp:
-                    try:
-                        sftp.remove(tmp)
-                    except (IOError, OSError):
-                        pass
+                raise SshError(400, f"写回失败（{e}）") from e
 
     def open_sftp_edit(self, sid: str, remote_path: str, data_dir: str) -> dict:
         """下载远端文件到本地临时副本，用系统默认程序打开并监听保存回传。
@@ -1982,6 +1983,8 @@ class SshSessionManager:
             "local_path": local,
             "expect_mtime": info["mtime"],
             "local_sig": [int(st.st_mtime_ns), int(st.st_size)],
+            "digest": hashlib.sha256(info["content"].encode("utf-8")).digest(),
+            "verify_at": 0.0,
             "pending_sig": None,
             "rev": 0,
             "saved_at": 0.0,
@@ -1991,6 +1994,7 @@ class SshSessionManager:
             "manager": self,
         }
         with _EDIT_WATCH_LOCK:
+            _prune_edit_watches()
             _EDIT_WATCHES[watch["id"]] = watch
         _ensure_edit_watcher()
         try:
@@ -2011,6 +2015,7 @@ class SshSessionManager:
     def sftp_edit_watches(self, sid: str = "") -> list:
         """当前进程里的编辑监视列表（前端轮询拿保存/错误事件）。"""
         with _EDIT_WATCH_LOCK:
+            _prune_edit_watches()
             items = [dict(w) for w in _EDIT_WATCHES.values()
                      if not sid or w["sid"] == sid]
         out = []
@@ -2045,6 +2050,7 @@ def _drop_edit_watch(watch_id: str, reason: str, remove_local: bool = False) -> 
         if w is None:
             return
         w["status"] = "closed"
+        w["manager"] = None
         if not w["error"]:
             w["error"] = reason
         w["closed_at"] = time.time()
@@ -2053,6 +2059,23 @@ def _drop_edit_watch(watch_id: str, reason: str, remove_local: bool = False) -> 
             os.remove(w["local_path"])
         except OSError as e:
             log.info("删除编辑临时副本失败（%s）：%s", w["local_path"], e)
+
+
+def _prune_edit_watches():
+    """在锁内按需清理，最后一个任务结束后不再常驻轮询。"""
+    cutoff = time.time() - 600
+    for wid, watch in list(_EDIT_WATCHES.items()):
+        if watch.get("closed_at", float("inf")) < cutoff:
+            _EDIT_WATCHES.pop(wid)
+
+
+def _stop_session_watches(sid):
+    with _EDIT_WATCH_LOCK:
+        for watch in _EDIT_WATCHES.values():
+            if watch["sid"] == sid and watch["status"] == "watching":
+                watch.update(status="closed", closed_at=time.time(), manager=None,
+                             error="会话结束，已停止自动回传并保留本地副本")
+                log.info("会话结束，保留编辑副本 %s", watch["local_path"])
 
 
 def _ensure_edit_watcher() -> None:
@@ -2067,7 +2090,39 @@ def _ensure_edit_watcher() -> None:
         th = threading.Thread(target=_edit_watch_loop,
                               name="sftp-edit-watch", daemon=True)
         _EDIT_WATCHER["thread"] = th
-    th.start()
+        th.start()
+
+
+def _pending_edit_signature(watch, now):
+    """等到两次快照一致才写回，过期前再核对一次实际内容。"""
+    try:
+        st = os.stat(watch["local_path"])
+    except OSError as exc:
+        log.warning("无法检查编辑副本 %s：%s", watch["local_path"], exc)
+        _drop_edit_watch(watch["id"], "本地副本已被删除或不可读")
+        return None
+    sig = [int(st.st_mtime_ns), int(st.st_size)]
+    if sig == watch["local_sig"]:
+        # Windows 同一时钟刻度内等长改写可能保留 mtime。
+        expired = now - max(watch["saved_at"], watch["created"]) > SSH_EDIT_WATCH_TTL
+        if not expired and now < watch["verify_at"] and watch["pending_sig"] is None:
+            return None
+        try:
+            with open(watch["local_path"], "rb") as stream:
+                digest = hashlib.sha256(stream.read(SSH_EDIT_MAX_BYTES + 1)).digest()
+        except OSError as exc:
+            log.warning("编辑副本暂不可读：%s", exc)
+            return None
+        if digest == watch["digest"]:
+            watch.update(pending_sig=None, verify_at=now + 15)
+            if expired:
+                _drop_edit_watch(watch["id"], "编辑已闲置到期", remove_local=True)
+            return None
+        sig.append(digest)
+    if sig != watch["pending_sig"]:
+        watch["pending_sig"] = sig
+        return None
+    return sig[:2]
 
 
 def _edit_watch_loop() -> None:
@@ -2083,20 +2138,12 @@ def _edit_watch_loop() -> None:
         with _EDIT_WATCH_LOCK:
             watches = [w for w in _EDIT_WATCHES.values()
                        if w["status"] == "watching"]
+            if not watches:
+                _EDIT_WATCHER["thread"] = None
+                return
         for w in watches:
-            if now - max(w["saved_at"], w["created"]) > SSH_EDIT_WATCH_TTL:
-                _drop_edit_watch(w["id"], "编辑已闲置到期", remove_local=True)
-                continue
-            try:
-                st = os.stat(w["local_path"])
-            except OSError:
-                _drop_edit_watch(w["id"], "本地副本已被删除")
-                continue
-            sig = [int(st.st_mtime_ns), int(st.st_size)]
-            if sig == w["local_sig"]:
-                continue
-            if sig != w["pending_sig"]:
-                w["pending_sig"] = sig      # 等一拍确认写完了
+            sig = _pending_edit_signature(w, now)
+            if sig is None or w["status"] != "watching":
                 continue
             try:
                 with open(w["local_path"], "rb") as f:
@@ -2112,31 +2159,21 @@ def _edit_watch_loop() -> None:
                 r = manager.sftp_write_file(
                     w["sid"], w["remote_path"], text,
                     expect_mtime=w["expect_mtime"])
-            except SshError as e:
-                w.update(status="error", error=e.message, local_sig=sig,
-                         pending_sig=None)
-                log.warning("系统编辑器自动回传失败（%s）：%s",
-                            w["remote_path"], e.message)
-                continue
-            except (OSError, ValueError) as e:
-                w.update(status="error", error=str(e), local_sig=sig,
-                         pending_sig=None)
-                log.warning("系统编辑器自动回传失败（%s）：%s",
-                            w["remote_path"], e)
+            except Exception as exc:
+                # 第三方客户端也可能抛 EOFError/SSHException，不让一个任务结束整个监听器。
+                with _EDIT_WATCH_LOCK:
+                    w.update(status="error", error=str(exc) or type(exc).__name__,
+                             closed_at=time.time(), pending_sig=None, manager=None)
+                log.exception("自动回传失败，保留本地副本 %s", w["local_path"])
                 continue
             with _EDIT_WATCH_LOCK:
                 cur = _EDIT_WATCHES.get(w["id"])
-                if cur is None:
+                if cur is None or cur["status"] != "watching":
                     continue
-                cur.update(local_sig=sig, pending_sig=None,
+                cur.update(local_sig=sig, pending_sig=None, digest=hashlib.sha256(raw).digest(),
                            expect_mtime=r["mtime"], rev=cur["rev"] + 1,
                            saved_at=time.time(), status="watching", error="")
             log.info("系统编辑器保存已回传：%s（%s 字节）",
                      w["remote_path"], r["size"])
-        # 已结束/出错的 watch 留一段时间给前端轮询到，再清掉
         with _EDIT_WATCH_LOCK:
-            for wid, w in list(_EDIT_WATCHES.items()):
-                if w["status"] == "watching":
-                    continue
-                if now - w.get("closed_at", now) > 600:
-                    _EDIT_WATCHES.pop(wid, None)
+            _prune_edit_watches()

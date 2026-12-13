@@ -80,9 +80,12 @@ class FakeToolbar:
         self.buttons['close'].config(state='disabled' if is_exporting else 'normal')
 
 
-class ImmediateThread:
-    def __init__(self, target, **kwargs): self.target = target
-    def start(self): self.target()
+class ImmediateExecutor:
+    def __init__(self, **kwargs): self.closed = False
+    def submit(self, target):
+        assert not self.closed
+        target()
+    def shutdown(self, **kwargs): self.closed = True
 
 
 class FollowTest(unittest.TestCase):
@@ -120,6 +123,28 @@ class FollowTest(unittest.TestCase):
             self.assertEqual((win.x, win.y), (-1680, 42))
             self.assertEqual(win.geometry_value, '200x100+-1680+42')
 
+    def test_idle_skips_grabs_then_wakes_and_reuses_worker(self):
+        first = Image.new('RGB', (320, 400), 'white')
+        root = Root()
+        with mock.patch('tkinter.Toplevel', Widget), \
+             mock.patch('PIL.ImageGrab.grab', return_value=first) as grab, \
+             mock.patch('vigil.tools.snip_scroll_window.idle_seconds', return_value=5) as idle, \
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor',
+                        return_value=ImmediateExecutor()) as pool:
+            start_scroll_capture(root, first, (700, 300, 1020, 700), lambda *_: True, lambda: None)
+            for _ in range(18):
+                root.run_next()
+            self.assertLess(grab.call_count, 7)
+            before = grab.call_count
+            idle.return_value = 0
+            root.run_next()
+            root.run_next()
+            self.assertGreater(grab.call_count, before)
+            pool.assert_called_once()
+            close = next(w for w in Widget.instances if w.options.get('text') == '取消')
+            close.options['command']()
+            self.assertTrue(pool.return_value.closed)
+
     def test_finish_captures_latest_frame_before_copy(self):
         image = Image.new('RGB', (320, 800), 'white')
         draw = ImageDraw.Draw(image)
@@ -133,7 +158,7 @@ class FollowTest(unittest.TestCase):
         with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', return_value=second), \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread):
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor', ImmediateExecutor):
             start_scroll_capture(root, first, (100, 100, 420, 500),
                                  lambda result, copy: completed.append((result, copy)) or True,
                                  lambda: None)
@@ -160,7 +185,7 @@ class FollowTest(unittest.TestCase):
         with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', return_value=second), \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread):
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor', ImmediateExecutor):
             start_scroll_capture(root, first, (100, 100, 420, 500), lambda *_: True, lambda: None)
             root.run_next()  # 定时采集
             root.run_next()  # 收取结果
@@ -183,7 +208,7 @@ class FollowTest(unittest.TestCase):
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', side_effect=(first, *([bottom] * 6))), \
              mock.patch('vigil.tools.snip_scroll_window.bind_scroll_target') as bind, \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread):
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor', ImmediateExecutor):
             start_scroll_capture(root, first, (100, 150, 420, 550),
                                  lambda result, copy: completed.append(result) or True,
                                  lambda: None)
@@ -211,7 +236,7 @@ class FollowTest(unittest.TestCase):
         with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', return_value=second), \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread), \
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor', ImmediateExecutor), \
              mock.patch('tkinter.messagebox.askyesno', side_effect=AssertionError('长截图不应弹窗')) as confirm:
             start_scroll_capture(root, first, (100, 100, 420, 500),
                                  lambda *args: completed.append(args) or True, lambda: None)
@@ -247,7 +272,7 @@ class FollowTest(unittest.TestCase):
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', side_effect=(second, third)) as grab, \
              mock.patch('vigil.tools.snip_scroll.MAX_FRAMES', 2), \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread):
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor', ImmediateExecutor):
             start_scroll_capture(root, first, (100, 150, 420, 550),
                                  lambda result, copy: completed.append((result, copy)) or True,
                                  lambda: None)
@@ -277,7 +302,7 @@ class FollowTest(unittest.TestCase):
         with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', side_effect=(second, jumped, second, third, third)), \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread), \
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor', ImmediateExecutor), \
              mock.patch('tkinter.messagebox.askyesno') as confirm:
             start_scroll_capture(root, first, (100, 150, 420, 550),
                                  lambda result, copy: completed.append(result) or True,
@@ -309,7 +334,7 @@ class FollowTest(unittest.TestCase):
         with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', return_value=first), \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread), \
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor', ImmediateExecutor), \
              mock.patch('vigil.tools.snip_scroll_window.ScrollStitcher.image',
                         autospec=True, side_effect=render), \
              mock.patch('tkinter.messagebox.askyesno', side_effect=AssertionError('遮挡提示不应弹窗')) as confirm:
@@ -334,7 +359,7 @@ class FollowTest(unittest.TestCase):
         with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', return_value=first), \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread), \
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor', ImmediateExecutor), \
              mock.patch('vigil.tools.snip_scroll_window.encode_frame', wraps=encode_frame) as encoder:
             open_capture(root, first, (100, 150, 420, 550),
                          lambda *args: completed.append(args), lambda: None, copy_image=copy_image)
@@ -356,7 +381,7 @@ class FollowTest(unittest.TestCase):
         with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', return_value=first), \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread):
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor', ImmediateExecutor):
             start_scroll_capture(root, first, (100, 150, 420, 550),
                                  lambda *args: completed.append(args), lambda: None,
                                  copy_image=copy_image)
@@ -381,7 +406,7 @@ class FollowTest(unittest.TestCase):
         with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', return_value=first), \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread):
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor', ImmediateExecutor):
             start_scroll_capture(root, first, (100, 100, 420, 500), lambda *_: True, lambda: None)
             root.run_next()
             self.preview.hide.assert_called_once()
@@ -395,7 +420,7 @@ class FollowTest(unittest.TestCase):
         with mock.patch('tkinter.Toplevel', Widget), mock.patch('tkinter.Frame', Widget), \
              mock.patch('tkinter.Label', Widget), mock.patch('tkinter.Button', Widget), \
              mock.patch('PIL.ImageGrab.grab', return_value=first), \
-             mock.patch('vigil.tools.snip_scroll_window.threading.Thread', ImmediateThread), \
+             mock.patch('vigil.tools.snip_scroll_window.ThreadPoolExecutor', ImmediateExecutor), \
              mock.patch('vigil.tools.snip_scroll_window.choose_screenshot_save_path', return_value='') as dialog:
             start_scroll_capture(root, first, (100, 100, 420, 500), lambda *_: True, lambda: None)
             button = next(w for w in Widget.instances if w.options.get('text') == '保存')

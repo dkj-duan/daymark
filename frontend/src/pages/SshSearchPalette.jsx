@@ -1,3 +1,4 @@
+import { belongsToHost } from '../features/ssh/session.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CloudServerOutlined, CodeOutlined, ApiOutlined, FolderOpenOutlined,
@@ -31,8 +32,7 @@ export default function SshSearchPalette({
     for (const h of hosts) {
       if (!key || hit(h.name) || hit(h.host) || hit(h.username)
         || hit(h.group_name)) {
-        const live = sessions.find((s) => !s.closed
-          && (s.label === h.name || s.label === `${h.username}@${h.host}`));
+        const live = sessions.find((s) => belongsToHost(s, h));
         out.push({
           id: `host-${h.id}`, type: '主机', icon: <CloudServerOutlined />,
           title: h.name, sub: `${h.username}@${h.host}:${h.port}`

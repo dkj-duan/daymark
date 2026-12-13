@@ -1,3 +1,4 @@
+import { belongsToHost, sendInput } from '../features/ssh/session.js';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Dropdown, Input, Select, Tooltip } from 'antd';
 import {
@@ -89,7 +90,7 @@ function snipMenu(mySnips) {
    HTTP 服务层，小窗只是又一个「客户端」）。单会话附着：顶部切换会话/主机，
    Esc 隐藏窗口（会话保活），再呼出继续。 */
 export default function SshQuick() {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const [hosts, setHosts] = useState([]);
   const [sessions, setSessions] = useState([]);       // 活会话（服务端为准）
   const [activeId, setActiveId] = useState('');
@@ -121,6 +122,8 @@ export default function SshQuick() {
   }, []);
 
   const dropSession = useCallback((sid) => {
+    delete pendingRef.current[sid];
+    delete sinceRef.current[sid];
     sessionsRef.current = sessionsRef.current.filter((x) => x.id !== sid);
     setSessions(sessionsRef.current);
     setActiveId((cur) => (cur === sid ? '' : cur));
@@ -135,52 +138,37 @@ export default function SshQuick() {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     (async () => {
       while (!stop) {
+        if (!termsRef.current[sid]) { await sleep(100); continue; }
         try {
           const d = await api('GET',
             `/api/ssh/output?session_id=${encodeURIComponent(sid)}&since=${sinceRef.current[sid] ?? 0}&wait=6`);
           if (stop) break;
+          if (!termsRef.current[sid]) continue;
           if (d.closed) {           // 先交付尾部数据再收
             if (d.data) writeB64(sid, d.data);
             dropSession(sid);
             break;
           }
-          try {
-            if (d.data) writeB64(sid, d.data);
-            sinceRef.current[sid] = d.index ?? sinceRef.current[sid] ?? 0;
-          } catch { /* 渲染失败：since 不动，下轮重取 */ }
-        } catch {
+          if (d.data) writeB64(sid, d.data);
+          sinceRef.current[sid] = d.index ?? sinceRef.current[sid] ?? 0;
+        } catch (error) {
           if (stop) break;
-          dropSession(sid);
-          break;
+          if ([404, 410].includes(error.status)) {
+            dropSession(sid);
+            break;
+          }
+          message.warning({ key: 'ssh-output', content: '终端输出异常，正在重试' });
+          await sleep(1500);
         }
       }
     })();
     return () => { stop = true; };
-  }, [activeId, dropSession, writeB64]);
+  }, [activeId, dropSession, writeB64, message]);
 
   /* 按键发送（在途合并，同主窗口策略） */
-  const sendToSession = useCallback((sid, data) => {
-    if (!sid || data == null) return;
-    const st = pendingRef.current[sid]
-      || (pendingRef.current[sid] = { buf: '', inflight: false });
-    st.buf += data;
-    if (st.inflight) return;
-    st.inflight = true;
-    const flush = () => {
-      const payload = st.buf;
-      st.buf = '';
-      api('POST', '/api/ssh/input', { session_id: sid, data: payload })
-        .catch((e) => {
-          if (String(e.message || '').includes('连接已断开')
-            || String(e.message || '').includes('会话不存在')) {
-            dropSession(sid);
-            message.warning('连接已断开');
-          }
-        })
-        .finally(() => { if (st.buf) flush(); else st.inflight = false; });
-    };
-    flush();
-  }, [dropSession, message]);
+  const sendToSession = useCallback((sid, data) => sendInput(
+    pendingRef.current, sid, data, { api, dropSession, message, modal }),
+  [dropSession, message, modal]);
 
   sendRef.current = sendToSession;
   resizeRef.current = (sid, cols, rows) => {
@@ -256,8 +244,8 @@ export default function SshQuick() {
             try {
               const d2 = await api('POST', '/api/ssh/connect', { host_id: last.id });
               sinceRef.current[d2.id] = 0;
-              const live2 = await loadSessions();
-              setActiveId(live2.length ? live2[live2.length - 1].id : d2.id);
+              await loadSessions();
+              setActiveId(d2.id);
             } catch { /* 连不上就停在欢迎页 */ }
             finally { setConnecting(''); }
           })();
@@ -287,8 +275,7 @@ export default function SshQuick() {
   }));
   const hostOptions = hosts
     .filter((h) => !(h.auth_type === 'password' && !h.has_password))
-    .filter((h) => !sessions.some((s) => s.label === h.name
-      || s.label === `${h.username}@${h.host}`))
+    .filter((h) => !sessions.some((s) => belongsToHost(s, h)))
     .map((h) => ({
       value: `h:${h.id}`, label: `＋ ${h.name || h.host}`, host: h,
     }));

@@ -696,12 +696,6 @@ html[data-theme="dark"] .img-busy-card {
   background: #fff;
   object-fit: contain;
 }
-/* 掩膜/识别区叠层：必须透明，否则白底会盖住原图只剩剪影 */
-.img-tools-canvas-wrap img.img-mask-overlay {
-  background: transparent;
-  object-fit: fill;
-  pointer-events: none;
-}
 .img-tools-canvas-wrap.pad-preview { padding: 16px; border-radius: 6px; }
 
 /* 补边所见即所得：目标画布比例 + 背景色，img 用 object-fit 对齐后端 fit */

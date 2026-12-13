@@ -1,3 +1,4 @@
+import { belongsToHost, sendInput } from '../features/ssh/session.js';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Popover, Tooltip } from 'antd';
 import {
@@ -47,7 +48,7 @@ const FAB_EDGE = 4;    // 贴边留出的最小间距
  *  选择器（与 Ctrl+K 聚合搜索同一份主机列表）。连接成功后坞自动滑走把
  *  舞台还给终端。键盘原样透传远端 shell；凭据只存本地库，API 永不回传明文。 */
 export default function SshPage({ go }) {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const [hosts, setHosts] = useState([]);
   const [sshReady, setSshReady] = useState(null);      // paramiko 可用性
   const [installing, setInstalling] = useState(false);
@@ -78,10 +79,8 @@ export default function SshPage({ go }) {
   const uploadSeqRef = useRef(0);
   const uploadPumpRef = useRef(null);
   const uploadPollFnRef = useRef(null);
-  const [downloadJob, setDownloadJob] = useState(null);  // 批量下载 job 快照
-  const downloadPollRef = useRef(null);
-  const downloadJobRef = useRef(null);
-  downloadJobRef.current = downloadJob;
+  const [downloadJobs, setDownloadJobs] = useState([]);
+  const downloadPollRef = useRef(new Map());
   const [aiOpen, setAiOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
 
@@ -329,23 +328,27 @@ export default function SshPage({ go }) {
   /* ---------- 服务器信息（连接后自动采集，60s 缓存；可强制刷新） ---------- */
   const [info, setInfo] = useState(null);
   const [infoLoading, setInfoLoading] = useState(false);
+  const infoRequest = useRef(0);
   const loadInfo = useCallback(async (sid, force = false) => {
     if (!sid) return true;
+    const request = ++infoRequest.current;
     setInfoLoading(true);
     try {
       const d = await api('GET',
         `/api/ssh/info?session_id=${encodeURIComponent(sid)}${force ? '&force=1' : ''}`);
+      if (request !== infoRequest.current || activeIdRef.current !== sid) return false;
       setInfo(d);
       return true;       // 信息卡靠返回值区分「刷新成功」与「静默失败」
     } catch {
       return false;
     } finally {
-      setInfoLoading(false);
+      if (request === infoRequest.current) setInfoLoading(false);
     }
   }, []);
 
   // 切换到某会话时自动刷新该服务器的信息
   useEffect(() => {
+    setInfo(null);
     if (activeId) loadInfo(activeId);
   }, [activeId, loadInfo]);
 
@@ -395,6 +398,9 @@ export default function SshPage({ go }) {
   // 从前端会话表摘除（服务端 gone/closed 或主动关闭）。同步改 ref：
   // 轮询循环读的是 ref，等 setState 落地会读到旧表造成 hot loop
   const dropSession = useCallback((sid) => {
+    delete pendingRef.current[sid];
+    delete sinceRef.current[sid];
+    delete payloadsRef.current[sid];
     sessionsRef.current = sessionsRef.current.filter((x) => x.id !== sid);
     setSessions(sessionsRef.current);
     forgetSftp(sid);
@@ -403,12 +409,16 @@ export default function SshPage({ go }) {
   }, [forgetSftp]);
 
   const closeSession = useCallback(async (sid) => {
-    try { await api('POST', '/api/ssh/close', { session_id: sid }); } catch { /* ignore */ }
-    delete sinceRef.current[sid];   // 终端实例由 TermView 卸载时自行 dispose
-    delete pendingRef.current[sid];
+    try {
+      await api('POST', '/api/ssh/close', { session_id: sid });
+    } catch (error) {
+      message.error(error.message || '断开会话失败，请重试');
+      return false;
+    }
     dropSession(sid);
     pollKickRef.current?.abort();
-  }, [dropSession]);
+    return true;
+  }, [dropSession, message]);
 
   // 多路复用长轮询：所有会话共用一条连接（浏览器每 host 只有 6 条
   // HTTP/1.1 连接——每会话各挂一条在 5 台以上会吃光连接池，按键 POST
@@ -419,7 +429,7 @@ export default function SshPage({ go }) {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     (async () => {
       while (!stop) {
-        const list = sessionsRef.current.filter((s) => !s.closed);
+        const list = sessionsRef.current.filter((s) => !s.closed && termsRef.current[s.id]);
         if (!list.length) { await sleep(250); continue; }
         const ac = new AbortController();
         pollKickRef.current = ac;
@@ -434,6 +444,7 @@ export default function SshPage({ go }) {
           if (stop) break;
           for (const [sid, r] of Object.entries(d.sessions || {})) {
             try {
+              if (!termsRef.current[sid]) continue;
               if (r.gone) { dropSession(sid); continue; }
               if (r.closed) {           // 先交付尾部数据再收标签
                 if (r.data) writeB64(sid, r.data);
@@ -444,44 +455,29 @@ export default function SshPage({ go }) {
               // 不丢数据块）
               if (r.data) writeB64(sid, r.data);
               sinceRef.current[sid] = r.index ?? sinceRef.current[sid] ?? 0;
-            } catch (e) { /* 该会话本轮失败：since 未推进，下轮重取 */ }
+            } catch (e) {
+              message.warning({ key: 'ssh-render', content: '终端显示异常，正在重试' });
+              await sleep(1000);
+            }
           }
         } catch (e) {
           if (stop) break;
           if (ac.signal.aborted) continue;   // 被 kick：立即用新会话集重来
+          message.warning({ key: 'ssh-output', content: '终端输出异常，正在重试' });
           await sleep(1000);
         }
       }
     })();
     return () => { stop = true; pollKickRef.current?.abort(); };
-  }, [dropSession, writeB64]);
+  }, [dropSession, writeB64, message]);
 
   // 发送按键到指定会话。请求在途时新按键先进缓冲，回包后合并补发：
   // 单键零延迟（首次立即发），连击/粘贴把 N 个请求并为 1-2 个。
   // 每会话独立队列，保证按键与快捷命令的先后顺序不变。
   // 发送失败且连接已死（410）时摘除标签并提示，绝不无声冻结。
-  const sendToSession = useCallback((sid, data) => {
-    if (!sid || data == null) return;
-    const st = pendingRef.current[sid]
-      || (pendingRef.current[sid] = { buf: '', inflight: false });
-    st.buf += data;
-    if (st.inflight) return;
-    st.inflight = true;
-    const flush = () => {
-      const payload = st.buf;
-      st.buf = '';
-      api('POST', '/api/ssh/input', { session_id: sid, data: payload })
-        .catch((e) => {
-          const msg = String(e.message || '');
-          if (msg.includes('连接已断开') || msg.includes('会话不存在')) {
-            dropSession(sid);
-            message.warning('连接已断开，可从服务器列表重连');
-          }
-        })
-        .finally(() => { if (st.buf) flush(); else st.inflight = false; });
-    };
-    flush();
-  }, [dropSession, message]);
+  const sendToSession = useCallback((sid, data) => sendInput(
+    pendingRef.current, sid, data, { api, dropSession, message, modal }),
+  [dropSession, message, modal]);
 
   sendRef.current = sendToSession;
   resizeRef.current = (sid, cols, rows) => {
@@ -490,6 +486,7 @@ export default function SshPage({ go }) {
 
   const onTermReady = useCallback((sid, term, fit) => {
     termsRef.current[sid] = { term, fit };
+    pollKickRef.current?.abort();
   }, []);
   const onTermDispose = useCallback((sid) => {
     delete termsRef.current[sid];
@@ -521,14 +518,11 @@ export default function SshPage({ go }) {
   const reconnect = async (sid) => {
     const payload = payloadsRef.current[sid];
     if (!payload) { message.warning('该会话无连接载荷，请从服务器列表重连'); return; }
-    await closeSession(sid);
+    if (!await closeSession(sid)) return;
     await doConnect(payload, payload.host_id || payload.host || '');
   };
 
-  // 该主机是否已有活着的会话（label = 主机名 或 user@host，与后端 connect 一致）
-  const hostSession = (host) => sessions.find((s) => !s.closed
-    && (s.label === host.name
-        || s.label === `${host.username}@${host.host}`));
+  const hostSession = (host) => sessions.find((s) => belongsToHost(s, host));
 
   const connectHost = (host, opts = {}) => {
     if (host.auth_type === 'password' && !host.has_password) {
@@ -621,38 +615,48 @@ export default function SshPage({ go }) {
      文件与目录都走这条：目录由后端递归展开、保留结构；完成后后端
      自动在资源管理器里打开下载目录，前端只负责提示与进度。 */
   const stopDownloadPoll = useCallback(() => {
-    if (downloadPollRef.current) {
-      clearTimeout(downloadPollRef.current);
-      downloadPollRef.current = null;
-    }
+    downloadPollRef.current.forEach((timer) => clearTimeout(timer));
+    downloadPollRef.current.clear();
   }, []);
 
   const pollDownloadJob = useCallback((jobId) => {
-    stopDownloadPoll();
+    const polls = downloadPollRef.current;
+    const update = (patch) => setDownloadJobs((jobs) => jobs.map((job) =>
+      job.job_id === jobId ? { ...job, ...patch } : job));
+    let retries = 0;
     const tick = async () => {
       try {
         const d = await api('GET',
           `/api/ssh/sftp/download/status?job_id=${encodeURIComponent(jobId)}`);
-        setDownloadJob(d);
+        if (!polls.has(jobId)) return;
+        retries = 0;
+        update(d);
         if (d.status === 'running') {
-          downloadPollRef.current = setTimeout(tick, 400);
+          polls.set(jobId, setTimeout(tick, 400));
           return;
         }
+        polls.delete(jobId);
         if (d.status === 'done') {
-          message.success(
-            `已下载 ${d.files_done || 0} 个文件到 ${d.local_dir || '本地目录'}`);
+          message.success(`已下载 ${d.files_done || 0} 个文件到 ${d.local_dir || '本地目录'}`);
         } else if (d.status === 'error') {
-          message.error(d.error || '下载失败');
+          message.error(`已下载 ${d.files_done || 0} 个，${d.error || '下载失败'}`);
         } else if (d.status === 'cancelled') {
           message.info('下载已取消');
         }
       } catch (e) {
-        message.error(e.message || '下载状态查询失败');
-        setDownloadJob((j) => (j ? { ...j, status: 'error', error: e.message } : j));
+        if (!polls.has(jobId)) return;
+        if (e.status === 404) {
+          polls.delete(jobId);
+          update({ status: 'error', error: e.message });
+          message.error(e.message);
+          return;
+        }
+        if (!retries++) message.warning('下载状态查询失败，正在重试');
+        polls.set(jobId, setTimeout(tick, Math.min(10000, retries * 1000)));
       }
     };
-    downloadPollRef.current = setTimeout(tick, 300);
-  }, [stopDownloadPoll, message]);
+    polls.set(jobId, setTimeout(tick, 300));
+  }, [message]);
 
   const downloadRemote = async ({ sessionId, path, paths, name }) => {
     try {
@@ -660,12 +664,14 @@ export default function SshPage({ go }) {
         session_id: sessionId,
         remote_paths: paths || [path],
       });
-      setDownloadJob({
+      if (!transfersMounted.current) return;
+      setDownloadJobs((jobs) => [...jobs, {
+        localId: d.job_id,
         status: 'running', percent: 0, job_id: d.job_id,
         files_total: d.files_total, files_done: 0,
         bytes_total: d.bytes_total, bytes_done: 0,
         current: name, errors: [], local_dir: d.local_dir,
-      });
+      }]);
       pollDownloadJob(d.job_id);
     } catch (e) {
       message.error(e.message || '下载启动失败');
@@ -683,11 +689,9 @@ export default function SshPage({ go }) {
     });
   };
 
-  const cancelSftpDownload = async (dismiss) => {
-    const job = downloadJobRef.current;
-    if (dismiss || !job?.job_id || job.status !== 'running') {
-      setDownloadJob(null);
-      stopDownloadPoll();
+  const cancelSftpDownload = async (job, dismiss) => {
+    if (dismiss || job.status !== 'running') {
+      setDownloadJobs((jobs) => jobs.filter((item) => item.job_id !== job.job_id));
       return;
     }
     try {
@@ -704,6 +708,7 @@ export default function SshPage({ go }) {
      现在后加的任务进队列显示「排队中」，前一个完成/取消后自动接上。
      串行而非并发：同一台服务器共用一条 SSH/TCP，并发上传互相抢带宽，
      列目录会更慢。 */
+  const transfersMounted = useRef(true);
   const stopUploadPoll = useCallback(() => {
     if (uploadPollRef.current) {
       clearTimeout(uploadPollRef.current);
@@ -725,10 +730,13 @@ export default function SshPage({ go }) {
 
   const pollUploadJob = useCallback((jobId, localId) => {
     stopUploadPoll();
+    let retries = 0;
     const tick = async () => {
       try {
         const d = await api('GET',
           `/api/ssh/sftp/upload/status?job_id=${encodeURIComponent(jobId)}`);
+        if (!transfersMounted.current) return;
+        retries = 0;
         patchUpload(localId, d);
         if (d.status === 'running') {
           uploadPollRef.current = setTimeout(tick, 700);
@@ -741,7 +749,7 @@ export default function SshPage({ go }) {
               ? `上传完成：成功 ${d.files_done || 0}，跳过 ${d.files_skipped}`
               : `已上传 ${ok} 个文件`);
         } else if (d.status === 'error') {
-          message.error(d.error || '上传失败');
+          message.error(`已上传 ${d.files_done || 0} 个，${d.error || '上传失败'}`);
         } else if (d.status === 'cancelled') {
           message.info('上传已取消');
         }
@@ -750,6 +758,12 @@ export default function SshPage({ go }) {
         uploadRunningRef.current = null;
         uploadPumpRef.current?.();   // 队列里还有就接着跑下一个
       } catch (e) {
+        if (!transfersMounted.current) return;
+        if (e.status !== 404) {
+          if (!retries++) message.warning('上传状态查询失败，正在重试');
+          uploadPollRef.current = setTimeout(tick, Math.min(10000, retries * 1000));
+          return;
+        }
         message.error(e.message || '上传状态查询失败');
         patchUpload(localId, { status: 'error', error: e.message });
         uploadRunningRef.current = null;
@@ -760,7 +774,7 @@ export default function SshPage({ go }) {
   }, [patchUpload, refreshSftp, stopUploadPoll, message]);
 
   const pumpUploadQueue = useCallback(async () => {
-    if (uploadRunningRef.current) return;
+    if (uploadRunningRef.current || !transfersMounted.current) return;
     const next = uploadJobsRef.current.find((j) => j.status === 'queued');
     if (!next) return;
     uploadRunningRef.current = next.localId;
@@ -788,7 +802,7 @@ export default function SshPage({ go }) {
         files_total: d.files_total, files_done: 0,
         bytes_total: d.bytes_total, bytes_sent: 0, current: '', errors: [],
       });
-      uploadPollFnRef.current?.(d.job_id, next.localId);
+      if (transfersMounted.current) uploadPollFnRef.current?.(d.job_id, next.localId);
     } catch (e) {
       patchUpload(next.localId, {
         status: 'error', error: e.message || '上传启动失败' });
@@ -859,8 +873,14 @@ export default function SshPage({ go }) {
   };
 
   // 离开页面就停轮询：后台 job 继续在服务端跑，回来再看不影响
-  useEffect(() => () => { stopUploadPoll(); stopDownloadPoll(); },
-    [stopUploadPoll, stopDownloadPoll]);
+  useEffect(() => {
+    transfersMounted.current = true;
+    return () => {
+      transfersMounted.current = false;
+      stopUploadPoll();
+      stopDownloadPoll();
+    };
+  }, [stopUploadPoll, stopDownloadPoll]);
 
   /* ---------- Ctrl+K 搜索（终端内不抢：Ctrl+K 是 bash 的 kill-line） ---------- */
   useEffect(() => {
@@ -904,13 +924,13 @@ export default function SshPage({ go }) {
     ] : []),
   ];
 
-  /* 传输条数据源：下载一条 + 上传队列（排队/运行/完成各自一行） */
+  /* 传输条数据源：下载列表 + 上传队列（排队/运行/完成各自一行） */
   const transfers = [
-    downloadJob ? { ...downloadJob, kind: 'down' } : null,
+    ...downloadJobs.map((j) => ({ ...j, kind: 'down' })),
     ...uploadJobs.map((j) => ({ ...j, kind: 'up' })),
   ].filter(Boolean);
   const cancelTransfer = (job, dismiss) => (
-    job.kind === 'down' ? cancelSftpDownload(dismiss) : cancelSftpUpload(job));
+    job.kind === 'down' ? cancelSftpDownload(job, dismiss) : cancelSftpUpload(job));
   const sendAiToTerminal = useCallback((cmd) => (
     sendRef.current?.(activeId, `${cmd}\n`)
   ), [activeId]);
@@ -1148,16 +1168,14 @@ export default function SshPage({ go }) {
               )}
               {dockTab === 'info' && activeSess && (
                 <SshSidePanel
-                  host={hosts.find((h) => h.name === activeSess?.label
-                    || `${h.username}@${h.host}` === activeSess?.label)}
+                  host={hosts.find((h) => belongsToHost(activeSess, h))}
                   sessionLabel={live ? activeSess?.label || '' : ''}
                   live={live}
                   info={info}
                   infoLoading={infoLoading}
                   onRefreshInfo={() => loadInfo(activeId, true)}
                   sessionId={activeId}
-                  onEditHost={() => { const h = hosts.find((x) => x.name === activeSess?.label
-                    || `${x.username}@${x.host}` === activeSess?.label); if (h) openHostModal(h); }}
+                  onEditHost={() => { const h = hosts.find((x) => belongsToHost(activeSess, x)); if (h) openHostModal(h); }}
                   onDisconnect={() => closeSession(activeId)}
                   onOpenForwards={() => openDock('fwd')}
                 />

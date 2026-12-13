@@ -1107,16 +1107,47 @@ def restore_damage_mask(arr: "object", sensitivity: int = 28) -> "object":
     return mask
 
 
+def apply_cutout_strokes(rgba, strokes) -> "object":
+    """把补充/清除笔画叠到 AI alpha 上（原地修改并返回）。
+
+    每笔按顺序生效：`erase=false` 强制保留（alpha=255），`erase=true`
+    强制透明（alpha=0）——后者用于擦掉 AI 多识别的区域，与前端橡皮
+    模式同一语义。strokes 为空时原样返回。"""
+    if not strokes:
+        return rgba
+    import numpy as np
+    import cv2
+    h, w = rgba.shape[:2]
+    a = rgba[:, :, 3]
+    for s in strokes:
+        pts = s.get("points") or []
+        if not pts:
+            continue
+        size = max(2, int(s.get("size") or 40))
+        sm = np.zeros((h, w), np.uint8)
+        for j, (px, py) in enumerate(pts):
+            if 0 <= px < w and 0 <= py < h:
+                cv2.circle(sm, (int(px), int(py)), size // 2, 255, -1)
+            if j > 0:
+                cv2.line(sm, (int(pts[j - 1][0]), int(pts[j - 1][1])),
+                         (int(px), int(py)), 255, size, cv2.LINE_AA)
+        if s.get("erase"):
+            a[sm > 0] = 0    # 橡皮：擦掉 AI/已涂的保留区
+        else:
+            a[sm > 0] = 255  # 补充：强制保留
+    rgba[:, :, 3] = a
+    return rgba
+
+
 def process_cutout(files: list[tuple[str, bytes]], strokes: list = None,
                    on_progress=None) -> tuple[list, list]:
     """人像抠图：自动识别人物主体，输出透明背景 PNG。批量逐张检测。
 
-    strokes：前端手动补充的笔画（[{points:[[x,y],...], size:40}]，原图
-    像素坐标）——逐张图：AI alpha ∪ 手动笔画 = 最终保留区（AI 漏抠的
-    部分手动补上，例如半透明裙摆、手臂边缘）。
+    strokes：前端画笔笔画（[{points:[[x,y],...], size:40, erase:bool}]，
+    原图像素坐标）——逐张图：AI alpha 上按顺序叠笔画；补充笔画并入保留
+    区，清除笔画（erase=true）从保留区减去（含 AI 多识别的区域）。
     on_progress(done, total)：每完成一张回调一次（API job 进度用，可不给）。"""
     import numpy as np
-    import cv2
     from . import cutout
     if not cutout.available():
         raise ImageToolsError(
@@ -1128,21 +1159,7 @@ def process_cutout(files: list[tuple[str, bytes]], strokes: list = None,
             from PIL import Image
             arr = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
             rgba = cutout.cutout(arr)
-            if strokes:
-                h, w = rgba.shape[:2]
-                sm = np.zeros((h, w), np.uint8)
-                for s in strokes:
-                    pts = s.get("points") or []
-                    size = max(2, int(s.get("size") or 40))
-                    for j, (px, py) in enumerate(pts):
-                        if 0 <= px < w and 0 <= py < h:
-                            cv2.circle(sm, (int(px), int(py)), size // 2, 255, -1)
-                        if j > 0:
-                            cv2.line(sm, (int(pts[j-1][0]), int(pts[j-1][1])),
-                                     (int(px), int(py)), 255, size, cv2.LINE_AA)
-                a = rgba[:, :, 3]
-                a[sm > 0] = 255   # 手动涂到的区域强制保留
-                rgba[:, :, 3] = a
+            apply_cutout_strokes(rgba, strokes)
             stem = os.path.splitext(os.path.basename(name))[0]
             buf = io.BytesIO()
             Image.fromarray(rgba, "RGBA").save(buf, "PNG")

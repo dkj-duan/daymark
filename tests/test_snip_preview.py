@@ -102,8 +102,60 @@ class OverlayFirstFrameTest(unittest.TestCase):
         stack.enter_context(patch("vigil.tools.snip_preview.dim_screen"))
 
     def run_overlay(self, on_mainloop):
-        self.root.mainloop.side_effect = on_mainloop
-        ocr_tools.SnipTool()._snip_overlay({"stop": threading.Event()})
+        stop = threading.Event()
+
+        def dispatch(_flags):
+            on_mainloop()
+            stop.set()
+            return 1
+
+        self.root.tk.dooneevent.side_effect = dispatch
+        ocr_tools.SnipTool()._snip_overlay({"stop": stop})
+        self.root.tk.dooneevent.assert_called_once()
+
+    def test_initialization_error_destroys_unmapped_root(self):
+        self.image_tk.PhotoImage.side_effect = RuntimeError("no bitmap")
+        session = ocr_tools._begin_snip_session()
+        with self.assertLogs("vigil.ocr", level="ERROR"):
+            ocr_tools.SnipTool()._run({}, None, session)
+        self.root.destroy.assert_called_once()
+        self.assertTrue(session["done"].is_set())
+
+    def test_preempt_before_first_frame_without_any_tk_callbacks(self):
+        # 现场旧线程既没有首帧，也没有执行过 after 看门狗。
+        stop = threading.Event()
+        self.root.mainloop.side_effect = AssertionError("不能依赖 Tk 回调才能退出")
+
+        def starved(_flags):
+            stop.set()
+            return 0
+
+        self.root.tk.dooneevent.side_effect = starved
+        result = ocr_tools.SnipTool()._snip_overlay({"stop": stop})
+        self.assertEqual(result, {"ok": False, "cancelled": True})
+        self.root.deiconify.assert_not_called()
+        self.root.destroy.assert_called()
+
+    def test_cancel_exits_even_if_both_destroy_calls_fail(self):
+        def tk_call(*args):
+            if args[0] == "destroy":
+                raise RuntimeError("injected Tcl failure")
+            return 18
+
+        def dispatch(_flags):
+            self.assertEqual(self.root.tk.dooneevent.call_count, 1)
+            handlers = dict(call.args for call in self.canvas.bind.call_args_list)
+            handlers["<Button-3>"]()
+            return 1
+
+        self.root.destroy.side_effect = RuntimeError("injected failure")
+        self.root.winfo_exists.return_value = True
+        self.root.tk.call.side_effect = tk_call
+        self.root.tk.dooneevent.side_effect = dispatch
+        with self.assertLogs("vigil.ocr", level="WARNING"):
+            result = ocr_tools.SnipTool()._snip_overlay({"stop": threading.Event()})
+        self.assertEqual(result, {"ok": False, "cancelled": True})
+        self.root.tk.dooneevent.assert_called_once()
 
     def test_window_highlight_is_prepared_after_initial_display(self):
         def on_mainloop():

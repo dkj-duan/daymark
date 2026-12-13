@@ -158,14 +158,6 @@ class SnipShutdownRootTest(unittest.TestCase):
         ocr_tools._destroy_snip_root(root)   # 不许向外抛
         root.quit.assert_not_called()
 
-    def test_watch_stop_forces_destroy_when_finish_raises(self):
-        """源码契约：watch_stop 必须 catch 并调用 _destroy_snip_root。"""
-        import inspect
-        src = inspect.getsource(ocr_tools.SnipTool._snip_overlay)
-        block = src[src.index("def watch_stop"):src.index("try:\n            # 搭建期间")]
-        self.assertIn("except Exception", block)
-        self.assertIn("_destroy_snip_root", block)
-
     def test_finish_isolates_steps_before_destroy(self):
         """源码契约：finish 里 destroy 之前的关键步骤要各自兜住异常。"""
         import inspect
@@ -442,12 +434,7 @@ class OcrImageNormalizationTest(unittest.TestCase):
 
 
 class SnipOcrResultDeliveryContractTest(unittest.TestCase):
-    """识字结果回送失败（遮罩 mainloop 已退出）不许丢结果。
-
-    为什么读源码而不是跑行为断言：竞态发生在「截图遮罩的 Tk root 退出后、
-    OCR worker 仍调 root.after」这一拍，需要真实 GUI 线程时序才能复现，
-    无头环境造不出来（历史上 96bb6617 修过同区域的另一形态）。锁的关键字：
-    except 分支必须直接开结果窗（桌面）/落剪贴板（无注入），并自愈 ocr_busy。"""
+    """无头环境不能直接打开桌面结果窗；检查交付路径，真实时序另跑 Tk 子进程。"""
 
     def test_fallback_delivers_result_when_overlay_gone(self):
         import inspect
@@ -536,7 +523,7 @@ class SnipOcrPanelMultiMonitorTest(unittest.TestCase):
         import inspect
         from vigil.tools import ocr_tools
         src = inspect.getsource(ocr_tools)
-        seg = src.split("def show_ocr_panel", 1)[1].split("\n        def ", 1)[0]
+        seg = src.split("def panel_position", 1)[1].split("\n        def ", 1)[0]
         self.assertIn('"x": px + vx', seg,
                       "OCR 结果窗屏幕坐标漏加虚拟屏原点偏移（多显示器不跟随截图）")
         self.assertIn('"y": py + vy', seg,
@@ -595,7 +582,7 @@ class OcrPanelDispatchTest(unittest.TestCase):
         ocr_tools.set_panel_opener(None)
         with unittest.mock.patch.object(ocr_tools, "_show_result_panel_tk") as tk:
             handle = ocr_tools._open_result_panel("你好", "", {})
-        self.assertIsNone(handle)
+        self.assertIs(handle, tk.return_value)
         tk.assert_called_once()
 
     def test_opener_failure_falls_back_to_tk(self):
@@ -605,7 +592,7 @@ class OcrPanelDispatchTest(unittest.TestCase):
         ocr_tools.set_panel_opener(opener)
         with unittest.mock.patch.object(ocr_tools, "_show_result_panel_tk") as tk:
             handle = ocr_tools._open_result_panel("你好", "", {})
-        self.assertIsNone(handle)
+        self.assertIs(handle, tk.return_value)
         tk.assert_called_once()
 
     def test_opener_returning_none_falls_back_to_tk(self):
@@ -863,8 +850,25 @@ class SnipClipboardNativeTest(unittest.TestCase):
                     ocr_tools, "_save_image_file",
                     side_effect=lambda img: saved.append(img) or "C:/x.png"):
                 ok = ocr_tools._copy_image_clipboard(object())
-        self.assertFalse(ok)
+        self.assertEqual(ok, "C:/x.png")
         self.assertEqual(len(saved), 1)
+
+    def test_copy_and_backup_failure_is_explicit(self):
+        from vigil import clipboard
+        with unittest.mock.patch.object(clipboard, "write_image", return_value=False), \
+                unittest.mock.patch.object(ocr_tools, "_save_image_file", side_effect=OSError("full")):
+            self.assertFalse(ocr_tools._copy_image_clipboard(object(), png=b"png"))
+
+    def test_backup_does_not_overwrite_even_with_fixed_clock(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder, patch.object(Path, "home", return_value=Path(folder)):
+            first = Path(ocr_tools._save_image_file(None, png=b"first"))
+            second = Path(ocr_tools._save_image_file(None, png=b"second"))
+            self.assertNotEqual(first, second)
+            self.assertEqual(first.read_bytes(), b"first")
+            self.assertEqual(second.read_bytes(), b"second")
 
     def test_pin_also_writes_clipboard(self):
         """钉图 = 钉到桌面 + 进剪贴板（截图页与框选工具条共用 pin_image）。"""
@@ -891,7 +895,7 @@ class SnipClipboardNativeTest(unittest.TestCase):
 
     def test_pin_image_contract_copies_to_clipboard(self):
         import inspect
-        self.assertIn("pin_copy_to_clipboard(orig)",
+        self.assertIn("pin_copy_to_clipboard(orig, png=png)",
                       inspect.getsource(ocr_tools.pin_image))
 
     def test_copy_text_delegates_without_subprocess(self):
@@ -990,7 +994,7 @@ class SnipTkThreadCleanupContractTest(unittest.TestCase):
         src = self._src(ocr_tools.SnipTool._snip_overlay)
         self.assertIn("def release_tk_refs", src)
         self.assertIn('st["text_prompt"] = None', src)
-        # 销毁收口到 _destroy_snip_root：finish/watch_stop/finally 三处共用，
+        # 销毁收口到 _destroy_snip_root：finish/finally 共用，
         # 中途抛错也必须拆窗（否则被顶替的遮罩 mainloop 空转烧 CPU）。
         self.assertIn("_destroy_snip_root", src)
         self.assertIn("gc.collect()", src)
@@ -998,7 +1002,7 @@ class SnipTkThreadCleanupContractTest(unittest.TestCase):
     def test_pin_releases_cycles_in_own_thread(self):
         src = self._src(ocr_tools.pin_image)
         self.assertIn("gc.collect()", src)
-        self.assertIn("_pin_windows.remove(root)", src)
+        self.assertIn("_pin_windows.remove(pin)", src)
 
     def test_overlay_has_no_tkfont_objects(self):
         src = self._src(ocr_tools.SnipTool._snip_overlay)
@@ -1033,10 +1037,27 @@ class PinOriginalSizeTest(unittest.TestCase):
         stream = io.BytesIO()
         image.save(stream, format='PNG')
         with mock.patch.object(ocr_tools, 'pin_copy_to_clipboard', return_value=True), \
-             mock.patch.object(ocr_tools.threading, 'Thread') as thread:
+             mock.patch('tkinter.Tk') as make_root, mock.patch('tkinter.Label'), \
+             mock.patch('PIL.ImageTk.PhotoImage'):
+            root = make_root.return_value
+            def dispatch(_flags):
+                callbacks = dict(call.args for call in root.bind.call_args_list)
+                callbacks["<Map>"](mock.Mock(widget=root))
+                callbacks["<Destroy>"](mock.Mock(widget=root))
+                return 1
+
+            root.tk.dooneevent.side_effect = dispatch
             result = ocr_tools.pin_image(stream.getvalue())
         self.assertEqual((result['w'], result['h']), (2400, 1400))
-        thread.return_value.start.assert_called_once()
+        make_root.assert_called_once()
+
+    def test_pin_startup_error_does_not_report_success(self):
+        from unittest.mock import patch
+        from PIL import Image
+        png = ocr_tools._img_bytes(Image.new("RGB", (10, 10)))
+        with patch.object(ocr_tools, "pin_copy_to_clipboard"), patch("tkinter.Tk", side_effect=RuntimeError("failed")):
+            with self.assertRaises(ocr_tools.OcrError):
+                ocr_tools.pin_image(png)
 
 
 class PinResizeBoxTest(unittest.TestCase):

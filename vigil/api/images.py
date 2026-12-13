@@ -167,8 +167,9 @@ class ImagesApiMixin:
     def images_cutout(self, match, query, body):
         """人像抠图：自动识别人物，输出透明背景 PNG（异步 job，处理与保存分离）。
 
-        options.strokes 为前端手动补充的笔画（点数组，原图像素坐标）——
-        逐张图：AI alpha ∪ 手动笔画 = 最终保留区。参数校验仍同步 4xx。"""
+        options.strokes 为前端画笔笔画（点数组 + erase 标记，原图像素
+        坐标）——逐张图：AI alpha 上按顺序叠笔画，补充并入、清除减去。
+        参数校验仍同步 4xx。"""
         from ..tools import image_tools
         body = dict(body or {})
         options = body.get("options") or {}

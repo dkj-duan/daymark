@@ -133,6 +133,17 @@ class SshSessionRealTest(unittest.TestCase):
             auth_type="password", password="p",
             stored_host_key=stored_host_key, label="测试机")
 
+    def test_unavailable_shell_closes_authenticated_client(self):
+        from unittest.mock import Mock, patch
+        client = Mock()
+        client.get_transport.return_value.get_remote_server_key.return_value = self.sshd.host_key
+        client.invoke_shell.side_effect = EOFError("closed")
+        with patch.object(self.manager, "_dial_client", return_value=client):
+            with self.assertRaises(SshError):
+                self._connect()
+        client.close.assert_called_once()
+        self.assertFalse(self.manager.sessions)
+
     def test_connect_returns_fingerprint_and_session(self):
         r = self._connect()
         self.assertTrue(r["id"])

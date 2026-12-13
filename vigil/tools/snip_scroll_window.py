@@ -1,9 +1,10 @@
 """滚动长截图的小型控制条；采集与拼接在后台，Tk 操作只在截图线程。"""
 import logging
 import queue
-import threading
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
+from ..memory_tools import idle_seconds
 from .snip_scroll import ScrollStitcher, StitchError, StitchLimitError
 from .snip_scroll_auto import AutoScroll, bind_scroll_target
 from .snip_scroll_compose import encode_frame
@@ -95,6 +96,18 @@ def start_scroll_capture(root, first, screen_box, complete, cancel, *, copy_imag
         root.deiconify()
         raise
 
+    # 每次只允许一次采集、合成或导出。后台任务仅持有 PIL 数据，不捕获窗口。
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='vigil-scroll')
+    state.update(quiet_frames=0, skipped=0)
+
+    def shutdown(event=None):
+        if event is not None and event.widget is not win:
+            return
+        state['closed'] = True
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    win.bind('<Destroy>', shutdown)
+
     def cancel_follow():
         if state['follow_job'] is not None:
             root.after_cancel(state['follow_job'])
@@ -113,7 +126,7 @@ def start_scroll_capture(root, first, screen_box, complete, cancel, *, copy_imag
 
     def stop():
         if not state['closed'] and not state['exporting']:
-            state['closed'] = True
+            shutdown()
             cancel_follow()
             preview.close()
             win.destroy()
@@ -213,7 +226,7 @@ def start_scroll_capture(root, first, screen_box, complete, cancel, *, copy_imag
                 toolbar.set_status(f'{action}失败：{error}' if error else '复制失败，请保存')
                 schedule_follow()
                 return
-            state['closed'] = True
+            shutdown()
             preview.close()
             if warning:
                 toolbar.set_status(f'已{action}长图{warning}')
@@ -221,9 +234,9 @@ def start_scroll_capture(root, first, screen_box, complete, cancel, *, copy_imag
             else:
                 complete(png, not save)
 
-        run_background('export', f'{action}长截图', export, finish_export)
+        run_background(f'{action}长截图', export, finish_export)
 
-    def run_background(job, action, operation, on_done):
+    def run_background(action, operation, on_done):
         """结果回到 Tk 线程，后台只持有图像和文件数据。"""
         state['busy'] = True
         replies = queue.Queue(maxsize=1)
@@ -246,7 +259,7 @@ def start_scroll_capture(root, first, screen_box, complete, cancel, *, copy_imag
             state['busy'] = False
             on_done(result, error)
 
-        threading.Thread(target=work, name=f'vigil-scroll-{job}', daemon=True).start()
+        executor.submit(work)
         root.after(60, poll)
 
     def start_composition(save):
@@ -264,11 +277,21 @@ def start_scroll_capture(root, first, screen_box, complete, cancel, *, copy_imag
             if state['finish'] is None:
                 schedule_follow()
 
-        run_background('compose', '合成长截图', stitch.image, composed)
+        run_background('合成长截图', stitch.image, composed)
 
     def follow_tick():
         if state['closed'] or state['busy'] or state['limit']:
             return
+        # 仍以 120ms 检查输入。连续静帧后只低频抓图；滚轮、翻页或
+        # 最终确认立即恢复，不能让降频漏掉自动滚动和最后一帧。
+        if not auto.is_running and state['finish'] is None and state['quiet_frames'] >= 3:
+            idle = idle_seconds()
+            skip_limit = 9 if state['quiet_frames'] >= 6 else 2
+            if idle is not None and idle > 0.35 and state['skipped'] < skip_limit:
+                state['skipped'] += 1
+                schedule_follow()
+                return
+        state['skipped'] = 0
         try:
             delay = auto.prepare_capture(scroll_target)
         except OSError as exc:
@@ -315,6 +338,8 @@ def start_scroll_capture(root, first, screen_box, complete, cancel, *, copy_imag
             if state['preview_hidden']:
                 preview.show()
                 state['preview_hidden'] = False
+            quiet = result in ('unchanged', 'waiting')
+            state['quiet_frames'] = state['quiet_frames'] + 1 if quiet else 0
             if result == 'limit':
                 pause_auto()
                 state['limit'] = error
@@ -377,7 +402,7 @@ def start_scroll_capture(root, first, screen_box, complete, cancel, *, copy_imag
         def start_worker():
             if state['closed']:
                 return
-            threading.Thread(target=work, name='vigil-scroll-capture', daemon=True).start()
+            executor.submit(work)
             root.after(60, poll)
 
         # Hiding a window is asynchronous in the desktop compositor.

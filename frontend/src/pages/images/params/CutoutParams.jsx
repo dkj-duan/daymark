@@ -10,9 +10,9 @@ export default function CutoutParams({
     <>
       <h4>人像抠图</h4>
       <div className="img-tools-hint">
-        自动识别画面中的人物（<b>蓝色区域</b>），背景透明输出 PNG。
-        AI 漏掉的部分用<b>画笔涂绿</b>追加；多涂了用「撤销 / 清除」重来。
-        批量处理时逐张检测人物，笔画套用到所有同尺寸图片。
+        自动识别画面中的人物（<b>绿色区域</b>），背景透明输出 PNG。
+        AI 漏掉的用<b>画笔涂绿</b>补上，多识别的用<b>橡皮擦</b>擦掉
+        （橡皮可直接清除 AI 识别区）。批量处理时逐张检测人物，笔画套用到所有同尺寸图片。
       </div>
       {cutoutAlphaState === 'loading' && (
         <div className="img-tools-hint">正在识别画面中的人物…</div>
@@ -30,7 +30,9 @@ export default function CutoutParams({
         setEraseStrokes={setEraseStrokes}
         eraseErase={eraseErase}
         setEraseErase={setEraseErase}
-        eraser={false}
+        eraser
+        modeAddLabel="补上"
+        modeEraseLabel="擦掉"
       />
     </>
   );

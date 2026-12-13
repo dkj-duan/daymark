@@ -393,6 +393,58 @@ class ImageToolsPipelineTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_PIL, "需要 Pillow")
+class CutoutStrokeTest(unittest.TestCase):
+    """人像抠图画笔：补充并入保留区、橡皮从 AI 识别区减去。"""
+
+    @staticmethod
+    def _rgba(w=80, h=60, alpha=255):
+        import numpy as np
+        arr = np.zeros((h, w, 4), np.uint8)
+        arr[:, :, :3] = 10
+        arr[:, :, 3] = alpha
+        return arr
+
+    def test_add_stroke_forces_keep(self):
+        import numpy as np
+        rgba = self._rgba(alpha=0)
+        image_tools.apply_cutout_strokes(rgba, [
+            {"points": [[10, 10], [30, 10]], "size": 8},
+        ])
+        self.assertEqual(int(rgba[10, 15, 3]), 255)
+        self.assertEqual(int(rgba[10, 50, 3]), 0)
+
+    def test_erase_stroke_clears_ai_mask(self):
+        rgba = self._rgba(alpha=255)
+        image_tools.apply_cutout_strokes(rgba, [
+            {"points": [[20, 20], [40, 20]], "size": 10, "erase": True},
+        ])
+        self.assertEqual(int(rgba[20, 30, 3]), 0)
+        self.assertEqual(int(rgba[20, 5, 3]), 255)
+
+    def test_stroke_order_last_wins(self):
+        import numpy as np
+        rgba = self._rgba(alpha=255)
+        image_tools.apply_cutout_strokes(rgba, [
+            {"points": [[20, 20]], "size": 12, "erase": True},
+            {"points": [[20, 20]], "size": 6},
+        ])
+        self.assertEqual(int(rgba[20, 20, 3]), 255)
+        image_tools.apply_cutout_strokes(rgba, [
+            {"points": [[20, 20]], "size": 6},
+            {"points": [[20, 20]], "size": 12, "erase": True},
+        ])
+        self.assertEqual(int(rgba[20, 20, 3]), 0)
+
+    def test_empty_strokes_noop(self):
+        rgba = self._rgba(alpha=128)
+        out = image_tools.apply_cutout_strokes(rgba, [])
+        self.assertIs(out, rgba)
+        self.assertEqual(int(rgba[0, 0, 3]), 128)
+        out2 = image_tools.apply_cutout_strokes(rgba, None)
+        self.assertIs(out2, rgba)
+
+
+@unittest.skipUnless(HAS_PIL, "需要 Pillow")
 class ImageToolsApiTest(unittest.TestCase):
     def setUp(self):
         self.storage = Storage(":memory:")

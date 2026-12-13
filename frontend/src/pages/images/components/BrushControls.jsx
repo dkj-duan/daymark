@@ -6,6 +6,8 @@ export default function BrushControls({
   eraseStrokes, setEraseStrokes,
   eraseErase, setEraseErase,
   eraser = true,
+  modeAddLabel = '涂抹',
+  modeEraseLabel = '橡皮擦',
 }) {
   return (
     <>
@@ -18,14 +20,14 @@ export default function BrushControls({
               className={!eraseErase ? 'on' : ''}
               onClick={() => setEraseErase(false)}
             >
-              涂抹
+              {modeAddLabel}
             </button>
             <button
               type="button"
               className={eraseErase ? 'on' : ''}
               onClick={() => setEraseErase(true)}
             >
-              橡皮擦
+              {modeEraseLabel}
             </button>
           </div>
         </div>
@@ -39,7 +41,7 @@ export default function BrushControls({
       </div>
       <div className="img-brush-bar">
         <span className="cnt">
-          {tool === 'cutout' ? '补充笔画' : '掩膜'} <b>{eraseStrokes.length}</b> 笔
+          {tool === 'cutout' ? '修饰笔画' : '掩膜'} <b>{eraseStrokes.length}</b> 笔
         </span>
         <div className="acts">
           <button

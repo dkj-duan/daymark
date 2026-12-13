@@ -9,6 +9,7 @@ import os
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 from vigil.ssh_tools import SshError, SshSessionManager
 
@@ -142,6 +143,24 @@ class DownloadBatchTest(unittest.TestCase):
         out = self.manager.sftp_download_batch("sid", ["/data/report.txt"], self.tmp)
         self.assertEqual(out["files_done"], 1)
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "report-2.txt")))
+
+    def test_limit_is_explicit_and_inclusive(self):
+        with mock.patch("vigil.ssh_tools.SSH_TRANSFER_MAX_FILES", 1):
+            self.manager.collect_download_items("sid", ["/data/report.txt"], self.tmp)
+            with self.assertRaises(SshError) as error:
+                self.manager.collect_download_items("sid", ["/data"], self.tmp)
+            self.assertEqual(error.exception.status, 413)
+
+    def test_incomplete_download_is_not_published(self):
+        def interrupted(remote, local, callback):
+            with open(local, "wb") as target:
+                target.write(b"x")
+            raise IOError("disconnected")
+
+        self.sftp.get = interrupted
+        result = self.manager.sftp_download_batch("sid", ["/data/report.txt"], self.tmp)
+        self.assertEqual(result["files_failed"], 1)
+        self.assertEqual(os.listdir(self.tmp), [])
 
     def test_cancel_stops_early(self):
         out = self.manager.sftp_download_batch(

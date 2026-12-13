@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import Future
 
 from .ocr_text import normalize_ocr_text
 from .snip_sensitive import REDACTION_FILL, REDACTION_EDGE
@@ -289,7 +290,7 @@ _pin_windows: list = []
 def pin_resize_box(w0, h0, rx, ry, dx, dy, aspect, corner, min_w, max_w):
     """钉图四角拖拽的纯几何：等比缩放、固定对角、按主轴取尺寸。
 
-    w0/h0 是图像区尺寸（不含 highlight 的 2px 边框），rx/ry 是窗口左上角；
+    w0/h0 是无边框窗口的图像尺寸，rx/ry 是窗口左上角；
     返回 (图像宽, 图像高, 窗口 x, 窗口 y)。Tk 闭包里只调它，便于单测。
     """
     if abs(dx) >= abs(dy):
@@ -299,13 +300,11 @@ def pin_resize_box(w0, h0, rx, ry, dx, dy, aspect, corner, min_w, max_w):
         w = h * aspect
     w = max(min_w, min(max_w, int(round(w))))
     h = max(1, int(round(w / aspect)))
-    ww, wh = w + 2, h + 2
-    ww0, wh0 = w0 + 2, h0 + 2
     x, y = rx, ry
     if corner in ("sw", "nw"):
-        x = rx + ww0 - ww    # 右边固定
+        x = rx + w0 - w    # 右边固定
     if corner in ("ne", "nw"):
-        y = ry + wh0 - wh    # 下边固定
+        y = ry + h0 - h    # 下边固定
     return w, h, x, y
 
 
@@ -337,7 +336,7 @@ def _pin_edge_color(image):
         sum(c[i] for c in colors) // max(1, len(colors)) for i in range(3))
 
 
-def pin_copy_to_clipboard(image) -> bool:
+def pin_copy_to_clipboard(image, *, png=None) -> bool:
     """钉图同时写进系统剪贴板（钉住后可直接粘到别的应用，也进剪贴板历史）。
 
     失败只记日志、不影响钉图本身；这里刻意不做「存文件兜底」——用户要的是
@@ -345,7 +344,7 @@ def pin_copy_to_clipboard(image) -> bool:
     """
     from .. import clipboard
     try:
-        if clipboard.write_image(image):
+        if clipboard.write_image(image, **({"png": png} if png is not None else {})):
             return True
         log.warning("钉图写入剪贴板失败（钉图不受影响）")
     except Exception:
@@ -359,7 +358,7 @@ def _pin_apply_frame(root, label, photo, box, previous_box):
     label.image = photo
     if box != previous_box:
         x, y, width, height = box
-        root.geometry(f"{width}x{height}{x:+d}{y:+d}")
+        root.geometry(f"{width}x{height}+{x}+{y}")
 
 
 def pin_image(png: bytes, title: str = "截图钉住") -> dict:
@@ -372,7 +371,9 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
     orig = Image.open(io.BytesIO(png))
     # 产品口径：钉住 = 钉到桌面 + 进剪贴板（两个入口——截图页与框选工具条——共用这里）；
     # 剪贴板是否写成功回给界面，失败时别让用户以为复制好了
-    copied = pin_copy_to_clipboard(orig)
+    if orig.format != "PNG":
+        png = None
+    copied = pin_copy_to_clipboard(orig, png=png)
     try:
         import ctypes
         user32 = ctypes.windll.user32
@@ -386,8 +387,11 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
     min_scale = min(scale, max(0.05, 48.0 / max(orig.width, orig.height, 1)))
     max_scale = pin_max_scale(orig.width, orig.height, scale)
 
+    # 注册表不持有任何 Tk 引用，关闭和释放都由创建窗口的线程执行。
+    pin = {"stop": threading.Event(), "done": threading.Event()}
+    ready = threading.Event()
+
     def _open():
-        import gc
         root = tk.Tk()
         try:
             root.title(title)
@@ -405,7 +409,7 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
             root.geometry(f"{img.width}x{img.height}")
             root.pack_propagate(False)
             lbl.pack(fill="both", expand=True)
-            state = {"scale": scale, "resize": None, "drag": False, "last": 0.0,
+            state = {"scale": scale, "resize": None, "drag": None, "last": 0.0,
                      "box": None, "fast": False, "wheel_job": None,
                      "settle_job": None, "pending": None}
 
@@ -434,7 +438,10 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
             def settle():
                 """滚轮停下后补一拍 LANCZOS，把快速预览的毛边收干净。"""
                 state["settle_job"] = None
-                render_scale(state["scale"], fast=False)
+                # 已拖到副屏时不要再用主屏尺寸夹取坐标。
+                if state["fast"]:
+                    x, y, w, h = state["box"]
+                    render_size(w, h, x, y)
 
             def schedule_settle():
                 cancel("settle_job")
@@ -510,8 +517,11 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                 return ""
 
             def set_cursor(corner):
+                if corner == state.get("cursor_corner", ""):
+                    return
                 try:
                     lbl.configure(cursor=CORNER_CURSOR.get(corner, "fleur"))
+                    state["cursor_corner"] = corner
                 except Exception:
                     log.debug("钉图光标切换失败", exc_info=True)
 
@@ -523,21 +533,23 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                 except Exception:
                     log.debug("钉图抢焦点失败", exc_info=True)
                 cancel("wheel_job")
+                cancel("settle_job")  # 大图的高质量重采样等松手后再补
                 state["pending"] = None
                 corner = corner_at(e)
                 if corner:
-                    cancel("settle_job")   # 尺寸要变，旧的锐化拍子作废
                     state["resize"] = {
                         "corner": corner,
                         "x": e.x_root, "y": e.y_root,
-                        "w": root.winfo_width() - 2,
-                        "h": root.winfo_height() - 2,
+                        "w": root.winfo_width(),
+                        "h": root.winfo_height(),
                         "rx": root.winfo_rootx(), "ry": root.winfo_rooty(),
                     }
                     state["last"] = 0.0
                 else:
-                    root._dx, root._dy = e.x, e.y
-                    state["drag"] = True
+                    # Tk 延后应用 geometry，移动中混用旧窗口位置和局部坐标会抖动。
+                    x, y = root.winfo_rootx(), root.winfo_rooty()
+                    state["drag"] = (e.x_root - x, e.y_root - y)
+                    state["box"] = (x, y, root.winfo_width(), root.winfo_height())
 
             def on_motion(e):
                 if state.get("resize") or state.get("drag"):
@@ -547,13 +559,13 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
             def on_drag(e, fast=True):
                 r = state.get("resize")
                 if r is None:
-                    if not state.get("drag"):
+                    if state["drag"] is None:
                         return
-                    x = root.winfo_x() + (e.x - getattr(root, "_dx", 0))
-                    y = root.winfo_y() + (e.y - getattr(root, "_dy", 0))
-                    root.geometry(f"+{x}+{y}")
-                    box = state.get("box")
-                    if box:
+                    dx, dy = state["drag"]
+                    x, y = e.x_root - dx, e.y_root - dy
+                    box = state["box"]
+                    if (x, y) != box[:2]:
+                        root.geometry(f"+{x}+{y}")
                         state["box"] = (x, y, box[2], box[3])
                     return
                 now = time.monotonic()
@@ -568,15 +580,17 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                     r["corner"],
                     max(1, int(orig.width * min_scale)),
                     max(1, int(orig.width * max_scale)))
-                render_size(w, h, x, y, fast=fast)
+                if (x, y, w, h) != state["box"]:
+                    render_size(w, h, x, y, fast=fast)
 
             def end_drag(e):
-                if state.get("resize"):
+                if state["resize"] or state["drag"] is not None:
                     state["last"] = 0.0
-                    on_drag(e, fast=True)      # 松手先落位，别在事件里跑 LANCZOS
-                    schedule_settle()          # 停手后再补高质量重采样
+                    on_drag(e, fast=True)  # 松手位置可能比最后一条移动事件更新
+                    if state["fast"]:
+                        schedule_settle()
                     state["resize"] = None
-                state["drag"] = False
+                    state["drag"] = None
                 set_cursor(corner_at(e))
 
             lbl.bind("<Button-1>", start)
@@ -590,8 +604,21 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                 wdg.bind("<MouseWheel>", on_wheel)
                 wdg.bind("<Button-4>", on_wheel)
                 wdg.bind("<Button-5>", on_wheel)
-            with _pin_lock:
-                _pin_windows.append(root)
+
+            from .snip_loop import OverlayLoop
+            loop = OverlayLoop()
+
+            def mapped(event):
+                if event.widget is root:
+                    loop.shown = True
+                    ready.set()
+
+            def destroyed(event):
+                if event.widget is root:
+                    pin["stop"].set()
+
+            root.bind("<Map>", mapped)
+            root.bind("<Destroy>", destroyed)
 
             def _ready():
                 # 无边框窗不进任务栏，也常抢不到焦点——显式置顶抢焦，Esc 才有靶子
@@ -599,41 +626,61 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                     ww = max(1, root.winfo_width())
                     state["box"] = (root.winfo_x(), root.winfo_y(),
                                     ww, root.winfo_height())
-                    state["scale"] = max(1, ww - 2) / max(1, orig.width)
+                    state["scale"] = ww / max(1, orig.width)
                 root.lift()
                 root.focus_force()
                 lbl.focus_set()
             root.after(50, _ready)
-            root.mainloop()
+            loop.run(root, pin["stop"], idle_sec=0.016, wake_on_input=True)
+            if not loop.shown:
+                pin["error"] = "窗口未能显示"
         finally:
-            with _pin_lock:
-                try:
-                    _pin_windows.remove(root)
-                except ValueError:
-                    pass
-            try:
-                root.destroy()
-            except tk.TclError:
-                log.debug("钉图已销毁，跳过重复 destroy", exc_info=True)
+            _destroy_snip_root(root, log)
             lbl = ph = None
-            # 与截图遮罩同一条纪律：Tk 控件/绑定容易残留 Python 引用环，必须
-            # 在创建它的本线程回收；留给别的线程 → Tcl_AsyncDelete → 进程闪退。
-            gc.collect()
 
-    threading.Thread(target=_open, name="vigil-pin", daemon=True).start()
+    def run_pin():
+        import gc
+        try:
+            _open()
+        except Exception as exc:
+            pin["error"] = str(exc) or type(exc).__name__
+            log.exception("钉图窗口异常")
+        finally:
+            # _open 的栈帧先退出，让本线程的 GC 看得到 Tk 控件环。
+            gc.collect()
+            with _pin_lock:
+                _pin_windows.remove(pin)
+            pin["done"].set()
+            ready.set()
+
+    worker = threading.Thread(target=run_pin, name="vigil-pin", daemon=True)
+    with _pin_lock:
+        _pin_windows.append(pin)
+        try:
+            worker.start()
+        except RuntimeError as exc:
+            _pin_windows.remove(pin)
+            raise OcrError(f"钉图线程启动失败：{exc}", 500) from exc
+    if not ready.wait(5):
+        pin["stop"].set()
+        raise OcrError("钉图窗口启动超时，请重试", 500)
+    if pin.get("error"):
+        raise OcrError(f"钉图窗口启动失败：{pin['error']}", 500)
     return {"ok": True, "w": img.size[0], "h": img.size[1], "clipboard": copied}
 
 
 def close_all_pins() -> dict:
     with _pin_lock:
         wins = list(_pin_windows)
-        _pin_windows.clear()
-    for w in wins:
-        try:
-            w.after(0, w.destroy)
-        except Exception as e:
-            log.debug("关闭钉图窗口失败（收尾兜底）：%s", e)
-    return {"ok": True, "closed": len(wins)}
+    for pin in wins:
+        pin["stop"].set()
+    deadline = time.monotonic() + 1.5
+    for pin in wins:
+        pin["done"].wait(max(0, deadline - time.monotonic()))
+    remaining = sum(not pin["done"].is_set() for pin in wins)
+    if remaining:
+        log.warning("仍有 %d 张钉图正在等待关闭", remaining)
+    return {"ok": not remaining, "closed": len(wins) - remaining, "remaining": remaining}
 
 
 # ============================ 微信式自由截图 ============================
@@ -645,7 +692,6 @@ _snip_state_lock = threading.Lock()
 _snip_seq = 0
 _snip_current = None          # 当前框选会话：{gen, stop, done}
 SNIP_PREEMPT_WAIT_SEC = 0.35  # 新呼出时给旧遮罩的收尾时间（超时也继续开新的）
-SNIP_WATCH_MS = 120           # 遮罩内轮询「是否已被新呼出取代」的间隔
 
 
 def _clear_tk_python_refs(root, logger=None) -> None:
@@ -785,14 +831,14 @@ _SNIP_LABELS = {act: label for label, act in _SNIP_TOOLS + _SNIP_ACTIONS}
 # ---------- 识别结果窗：日迹设计令牌（对齐 frontend/src/styles/base.css） ----------
 # 面板悬浮在压暗截图上，取 [data-theme="dark"] 令牌；改色两处一起改
 # （契约测试锁定，见 tests/test_ocr_tools.py::OcrPanelDesignTokenTest）。
-_PN_CARD = "#1f1f1f"           # --card
-_PN_BORDER = "#2e2e2e"         # --border
-_PN_TEXT = "#e8e8e8"           # --text
-_PN_TEXT2 = "#b3b3b3"          # --text2
-_PN_TEXT3 = "#8a8a8a"          # --text3
+_PN_CARD = "#181818"           # --card
+_PN_BORDER = "#30353e"         # --border
+_PN_TEXT = "#eff1f5"           # --text
+_PN_TEXT2 = "#bac1cd"          # --text2
+_PN_TEXT3 = "#929aa8"          # --text3
 _PN_PRIMARY = "#3b82f6"        # --primary
 _PN_PRIMARY_HOVER = "#60a5fa"  # --primary-hover
-_PN_HOVER = "#272727"          # --hover
+_PN_HOVER = "#292e36"          # --hover
 _PN_RADIUS = 12                # 卡片圆角（screenshot.css .card 12px）
 _PN_KEY = "#010203"            # -transparentcolor 角料透传色，别与面板配色撞车
 
@@ -948,10 +994,14 @@ def _open_result_panel(text, err, geom):
                 log.info("识别结果窗：antd 小窗已创建")
                 return handle
         except Exception:
-            log.exception("antd 识别结果窗打开失败，回退 Tk 面板")
+            log.exception("antd 识别结果窗打开失败")
+    if "parent" in geom and geom["parent"] is None:
+        # 遮罩已退出，OCR 线程不能借用其它线程的 Tk 默认根。
+        return None
     try:
-        _show_result_panel_tk(text, err, geom)
+        handle = _show_result_panel_tk(text, err, geom)
         log.info("识别结果窗：Tk 兜底面板已创建")
+        return handle
     except Exception:
         log.exception("识别结果窗显示失败")
     return None
@@ -1030,27 +1080,28 @@ def _show_result_panel_tk(text, err, geom):
         b_translate.configure(state="disabled", text="翻译中…")
         status.configure(text="翻译中…")
 
+        reply = Future()
+
         def work():
-            out, err = run_translate(src)
+            reply.set_result(run_translate(src))
 
-            def done():
-                if not win.winfo_exists():
-                    return
-                b_translate.configure(state="normal", text="翻译")
-                if err:
-                    status.configure(text=err)   # 失败必须留痕，不许静默
-                    return
-                txt.insert("end", "\n\n——— 译文 ——\n" + out)
-                status.configure(text="译文已追加在末尾 · Ctrl+A 全选可整体复制")
-
-            try:
-                win.after(0, done)
-            except Exception as e:
-                # 窗口已销毁，翻译结果丢弃（关闭即结束，不是失败）
-                log.debug("译文回填时窗口已销毁（丢弃）：%s", e)
+        def poll():
+            if not win.winfo_exists():
+                return
+            if not reply.done():
+                win.master.after(50, poll)
+                return
+            out, err = reply.result()
+            b_translate.configure(state="normal", text="翻译")
+            if err:
+                status.configure(text=err)
+                return
+            txt.insert("end", "\n\n——— 译文 ——\n" + out)
+            status.configure(text="译文已追加在末尾 · Ctrl+A 全选可整体复制")
 
         threading.Thread(target=work, name="vigil-ocr-trans",
                          daemon=True).start()
+        win.master.after(50, poll)
 
     mk("复制全部", copy_text, primary=True)      # 主操作：primary 最右
     mk("关闭", win.destroy)                      # 轻操作：text 幽灵按钮
@@ -1110,6 +1161,9 @@ def _show_result_panel_tk(text, err, geom):
         txt.tag_add("dim", "1.0", "end")
         txt.tag_config("dim", foreground=_PN_TEXT3)
     txt.focus_force()
+    # 与桌面结果窗共用 close 接口，成功展示时不触发剪贴板降级。
+    from types import SimpleNamespace
+    return SimpleNamespace(close=lambda: win.destroy() if win.winfo_exists() else None)
 
 
 def _ensure_dpi_aware():
@@ -1526,8 +1580,9 @@ def _begin_snip_session() -> dict:
         session = {"gen": _snip_seq, "stop": threading.Event(),
                    "done": threading.Event()}
         _snip_current = session
+        if prev is not None:
+            prev["stop"].set()
     if prev is not None and prev is not session:
-        prev["stop"].set()
         if prev["done"].wait(SNIP_PREEMPT_WAIT_SEC):
             log.info("截图：旧遮罩已收尾，打开最新一次呼出")
         else:
@@ -1556,6 +1611,7 @@ class SnipTool:
 
     def __init__(self):
         self._lock = threading.Lock()   # 兼容旧字段；会话互斥见 _begin_snip_session
+        self._initializing = threading.local()
 
     def show(self):
         """热键入口：立即返回，截图流程在后台线程跑。
@@ -1595,6 +1651,11 @@ class SnipTool:
             if holder is not None:
                 holder["result"] = {"ok": False, "cancelled": True}
         finally:
+            # 搭建画布或位图失败时还没进入遮罩自身的 finally。
+            # 同一个工具实例可并发呼出，不能从别的线程取到旧根窗。
+            if hasattr(self._initializing, "root"):
+                _destroy_snip_root(self._initializing.root, log)
+                del self._initializing.root
             # _snip_overlay 的栈帧已经释放：这时才看得见残留的 Tk 引用环。
             # 必须在**本线程**把它们收掉再放行下一张遮罩——否则新会话线程的
             # GC 会去 dealloc 旧 Tcl 解释器，Tcl_AsyncDelete 直接闪退
@@ -1614,6 +1675,7 @@ class SnipTool:
     def _snip_overlay(self, session) -> dict:
         import gc
 
+        from .snip_loop import OverlayLoop
         from .snip_preview import SelectionPreview, dim_screen
 
         started = time.perf_counter()
@@ -1633,7 +1695,11 @@ class SnipTool:
         log.info("框选遮罩：截屏就绪 %sx%s（虚拟屏原点 %s,%s，窗口候选 %d 个）",
                  vw, vh, vx, vy, len(win_candidates))
 
+        if session["stop"].is_set():
+            return result
+        loop = OverlayLoop()
         root = tk.Tk()
+        self._initializing.root = root
         root.overrideredirect(True)
         root.attributes("-topmost", True)
         root.geometry(f"{vw}x{vh}+{vx}+{vy}")
@@ -3160,9 +3226,12 @@ class SnipTool:
                 show_hint(force=True)
                 return
 
+            # 后台只持有选区快照和结果，不得持有 root、st 或 Tk 回调。
+            sel = dict(st["sel"])
+            reply = Future()
+
             def work():
                 t0 = time.perf_counter()
-                sel = st.get("sel") or {}
                 try:
                     r = ocr_image(image)
                     if _ocr_formatter is not None:
@@ -3182,33 +3251,35 @@ class SnipTool:
                          len(text), engine, time.perf_counter() - t0,
                          sel.get("w", 0), sel.get("h", 0),
                          f"（{err}）" if err else "")
-                try:
-                    root.after(0, lambda: show_ocr_panel(text, err, image))
-                except Exception as e:
-                    # 遮罩 mainloop 已退出（用户点了识字后、识别完成前就确认/
-                    # 关闭了截图）：root.after 送不回去，但识别本身已经完成，
-                    # 结果不能跟着遮罩一起消失。桌面模式直接在本线程开结果窗
-                    # （webview 打开器在正常流程里也是被后台线程调用的，
-                    # 线程语境等价）；无桌面注入时把文本放进剪贴板兜底。
-                    # parent 必须给 None：遮罩 root 已死，Tk 兜底不能再挂它。
-                    log.warning("识字结果经遮罩回送失败（遮罩已退出：%s），"
-                                "改为直接开结果窗", e)
-                    st["ocr_busy"] = False
-                    s = st.get("sel") or {}
-                    w, h = 480, min(440, max(200, int(vh * 0.42)))
-                    px = min(max(8, s.get("x", vw // 2) + s.get("w", 0) + 16),
-                             vw - w - 8)
-                    py = max(8, min(s.get("y", 0), vh - h - 8))
-                    if _panel_opener is not None:
-                        _open_result_panel(text, err, {
-                            "x": px + vx, "y": py + vy, "w": w, "h": h,
-                            "image": image,
-                            "parent": None})
-                    elif text:
-                        _copy_text_clipboard(text)
-                        log.warning("无桌面结果窗可用，识别文本已尝试放入剪贴板")
+                reply.set_result((text, err))
+
+            def deliver_detached(completed):
+                text, err = completed.result()
+                log.info("识字完成时遮罩已退出，改为直接开结果窗")
+                panel = _open_result_panel(text, err, {
+                    **panel_position(sel), "image": image, "parent": None})
+                if panel is None and text:
+                    _copy_text_clipboard(text)
+                    log.warning("无桌面结果窗可用，识别文本已尝试放入剪贴板")
+
+            def poll():
+                if not reply.done():
+                    root.after(50, poll)
+                    return
+                st.pop("pending_ocr")
+                show_ocr_panel(*reply.result(), image)
+
+            st["pending_ocr"] = (reply, deliver_detached)
             threading.Thread(target=work, name="vigil-ocr-snip",
                              daemon=True).start()
+            root.after(50, poll)
+
+        def panel_position(s):
+            # 选区相对虚拟屏，结果窗用屏幕坐标，副屏的原点可以为负。
+            w, h = 480, min(440, max(200, int(vh * 0.42)))
+            px = min(max(8, s.get("x", vw // 2) + s.get("w", 0) + 16), vw - w - 8)
+            py = max(8, min(s.get("y", 0), vh - h - 8))
+            return {"x": px + vx, "y": py + vy, "w": w, "h": h}
 
         def show_ocr_panel(text, err, image):
             try:
@@ -3217,14 +3288,6 @@ class SnipTool:
                 if s:
                     canvas.itemconfig(size_t,
                                       text=f"{s['w']} × {s['h']}")
-                w, h = 480, min(440, max(200, int(vh * 0.42)))
-                px = min(max(8, (s or {}).get("x", vw // 2) + (s or {}).get("w", 0) + 16),
-                         vw - w - 8)
-                py = max(8, min((s or {}).get("y", 0), vh - h - 8))
-                # 选区坐标是画布坐标（相对虚拟屏原点），结果窗要屏幕坐标——
-                # 多显示器虚拟原点 (vx,vy) 可能为负（副屏在主屏左/上），漏加偏移
-                # 结果窗就不跟着截图走，直接被甩到另一块屏（与 open_text_editor
-                # 同一约定）。坐标在这一处折算，antd 小窗 / Tk 兜底两条路共用。
                 old = st.get("panel")
                 if old is not None:
                     try:
@@ -3232,7 +3295,7 @@ class SnipTool:
                     except Exception as e:
                         log.debug("关闭旧 OCR 面板失败（重开前兜底）：%s", e)
                 st["panel"] = _open_result_panel(text, err, {
-                    "x": px + vx, "y": py + vy, "w": w, "h": h,
+                    **panel_position(s or {}),
                     "image": image,
                     "parent": root})
                 if st["panel"] is None and text:
@@ -3250,12 +3313,15 @@ class SnipTool:
         def do_pin():
             if not has_sel():
                 return
-            png = _img_bytes(render_final())
-            finish({"ok": True, "png": png})
             try:
+                png = _img_bytes(render_final())
                 pin_image(png, title="截图钉住")
             except Exception:
                 log.exception("钉住失败")
+                set_hint("钉图失败，请重试或另存为")
+                show_hint(force=True)
+                return
+            finish({"ok": True, "png": png})
 
         def do_scroll_capture():
             if not has_sel() or st["ocr_busy"]:
@@ -3277,29 +3343,49 @@ class SnipTool:
             try:
                 start_scroll_capture(root, first, box, complete,
                                      lambda: finish({"ok": False, "cancelled": True}),
-                                     copy_image=_copy_image_clipboard)
+                                     copy_image=_copy_scroll_image)
             except (StitchError, tk.TclError) as exc:
                 log.warning("长截图启动失败：%s", exc)
                 root.deiconify()
                 set_hint(f"长截图启动失败：{exc}")
                 show_hint(force=True)
 
-        def do_save():
-            if not has_sel():
+        def export_selection(save=False):
+            if not has_sel() or st.get("exported"):
                 return
+            from .snip_save import choose_screenshot_save_path, write_screenshot_png
             try:
-                from .snip_save import choose_screenshot_save_path
-                path = choose_screenshot_save_path(root)
-            except Exception:
-                log.exception("截图保存对话框打开失败")
-                path = None
-            if path:
+                path = choose_screenshot_save_path(root) if save else None
+                if save and not path:
+                    return
                 img = render_final()
-                img.save(path, format="PNG")
-                finish({"ok": True, "png": _img_bytes(img)})
+                png = _img_bytes(img)
+                if save:
+                    write_screenshot_png(path, png)
+                else:
+                    delivery = _copy_image_clipboard(img, png=png)
+                    if not delivery:
+                        set_hint("复制和备用保存均失败，请重试或另存为")
+                        show_hint(force=True)
+                        return
+                    if isinstance(delivery, str):
+                        set_hint(f"剪贴板不可用，已保存到 {delivery}")
+                        show_hint(force=True)
+                        st["exported"] = True
+                        root.after(2300, lambda: finish({"ok": True, "png": png}))
+                        return
+            except Exception:
+                log.exception("截图导出失败")
+                set_hint("截图导出失败，请重试或选择其他保存路径")
+                show_hint(force=True)
+                return
+            finish({"ok": True, "png": png})
 
         def finish(res):
-            # 每步隔离：任何一步抛错都不许挡住 root 销毁，否则 mainloop 空转烧 CPU。
+            if loop.closed:
+                return
+            # 先停止分发，即使销毁失败也不再回到消息循环。
+            loop.closed = True
             try:
                 stop_translate_glow()
             except Exception:
@@ -3334,12 +3420,9 @@ class SnipTool:
             elif act == "translate":
                 do_inline_translate()
             elif act == "save":
-                do_save()
+                export_selection(save=True)
             elif act == "done":
-                if has_sel():
-                    img = render_final()
-                    _copy_image_clipboard(img)
-                    finish({"ok": True, "png": _img_bytes(img)})
+                export_selection()
             elif act == "close":
                 finish({"ok": False, "cancelled": True})
 
@@ -3718,10 +3801,13 @@ class SnipTool:
                 update_window_hover(px, py)
 
         def _shown():
+            if session["stop"].is_set():
+                return
             root.deiconify()
             root.lift()
             root.attributes("-topmost", True)
             root.focus_force()
+            loop.shown = True
             log.info("框选遮罩：窗口已显示，等待框选（耗时 %.0f ms）",
                      (time.perf_counter() - started) * 1000)
             # 首帧先画出遮罩，窗口快选亮块在下一轮空闲时再准备。
@@ -3778,31 +3864,33 @@ class SnipTool:
                             bar=None)
             tb_cache.update(key=None, tb=None)
 
-        def watch_stop():
-            """轮询「是否已被新的呼出取代」；只在本线程读旗标，跨线程碰 Tk 会闪退。
-
-            finish 若抛错，这里必须兜住并强制拆窗——否则 after 链断掉、
-            mainloop 永远空转（被顶替的旧遮罩会一直吃 CPU）。
-            """
-            try:
-                if session["stop"].is_set() or not _snip_is_current(session):
-                    log.info("框选遮罩：已被新的呼出取代，自动收尾")
-                    finish({"ok": False, "cancelled": True})
-                    return
-                root.after(SNIP_WATCH_MS, watch_stop)
-            except Exception:
-                log.exception("截图看门狗异常，强制收尾遮罩")
-                _destroy_snip_root(root, log)
+        def on_destroy(event):
+            # 长截图和文字编辑器也会销毁子窗，只有根窗消失才停止整次框选。
+            if event.widget is root:
+                session["stop"].set()
 
         try:
+            del self._initializing.root
             # 搭建期间可能已被再次呼出：这时绝不显示，直接把窗口收干净
             if session["stop"].is_set() or not _snip_is_current(session):
                 log.info("框选遮罩：呼出已被更新的会话取代，跳过显示")
             else:
-                root.after(SNIP_WATCH_MS, watch_stop)
+                root.bind("<Destroy>", on_destroy)
+                root.protocol("WM_DELETE_WINDOW", on_right_click)
                 root.after_idle(_shown)
-                root.mainloop()
+                loop.run(root, session["stop"])
         finally:
+            try:
+                if not loop.closed:
+                    finish({"ok": False, "cancelled": True})
+            except Exception:
+                log.exception("截图取消失败，强制收尾遮罩")
+            # poll 与收尾都在本线程，只有一个能取走结果。Future 同时覆盖
+            # 「刚完成但尚未派发」和「关窗后才完成」两种时序。
+            pending = st.pop("pending_ocr", None)
+            if pending is not None:
+                reply, deliver = pending
+                reply.add_done_callback(deliver)
             try:
                 release_tk_refs()
             except Exception:
@@ -3845,10 +3933,8 @@ def root_screen_h():
 
 
 def _img_bytes(img) -> bytes:
-    import io as _io
-    buf = _io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
+    from .snip_scroll_compose import encode_frame
+    return encode_frame(img)
 
 
 def _ps_quote(path: str) -> str:
@@ -3857,7 +3943,13 @@ def _ps_quote(path: str) -> str:
     return "'" + path.replace("'", "''") + "'"
 
 
-def _copy_image_clipboard(img, *, png=None) -> bool:
+def _copy_scroll_image(img, *, png):
+    # 长截图已有保留预览与重试机制，不在后台偷偷多写一份大图。
+    from .. import clipboard
+    return clipboard.write_image(img, png=png)
+
+
+def _copy_image_clipboard(img, *, png=None) -> bool | str:
     """Windows：图片写入系统剪贴板（原生直写 CF_DIB + "PNG" 双格式，clipboard.write_image）。
 
     不起 PowerShell 子进程：截图确认卡的那 ~1s 就是 powershell.exe 启动 +
@@ -3872,7 +3964,7 @@ def _copy_image_clipboard(img, *, png=None) -> bool:
     except Exception as e:
         log.warning("写剪贴板异常：%s", e)
     try:
-        _save_image_file(img, **options)
+        return _save_image_file(img, **options)
     except Exception:
         log.exception("剪贴板不可用且存文件也失败")
     return False
@@ -3883,11 +3975,9 @@ def _save_image_file(img, *, png=None) -> str:
     from pathlib import Path as _P
     pics = _P.home() / "Pictures" / "Daymark"
     pics.mkdir(parents=True, exist_ok=True)
-    name = f"snip-{_dt.datetime.now():%Y%m%d-%H%M%S}.png"
+    from uuid import uuid4
+    from .snip_save import write_screenshot_png
+    name = f"snip-{_dt.datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:10]}.png"
     path = pics / name
-    if png is None:
-        img.save(path, format="PNG")
-    else:
-        from .snip_save import write_screenshot_png
-        write_screenshot_png(path, png)
+    write_screenshot_png(path, png if png is not None else _img_bytes(img))
     return str(path)

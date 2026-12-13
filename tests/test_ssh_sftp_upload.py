@@ -288,6 +288,23 @@ class SftpUploadModesTest(unittest.TestCase):
         self.assertEqual(self.fake.files["/data/up-1.txt"], b"payload")
         self.assertEqual(self.fake.files["/data/up.txt"], b"old")
 
+    def test_partial_put_does_not_damage_existing_file(self):
+        def interrupt(local, remote, **kwargs):
+            self.fake.files[remote] = b"p"
+            raise IOError("disconnected")
+
+        self.fake.put = interrupt
+        with self.assertRaises(SshError):
+            self._upload(mode="overwrite")
+        self.assertEqual(self.fake.files, {"/data/up.txt": b"old"})
+
+    def test_close_releases_connections_once(self):
+        self.session.browse_client = browser = mock.Mock()
+        self.session.close()
+        self.session.close()
+        browser.close.assert_called_once()
+        self.session.client.close.assert_called_once()
+
     def test_progress_and_cancel(self):
         seen = []
         stop = {"on": False}
@@ -548,6 +565,38 @@ class SshSftpUploadApiTest(unittest.TestCase):
         self.storage.close()
         self.tmp.cleanup()
 
+    def test_download_scans_once_and_reports_partial_failure(self):
+        self.fake.files.update({"/data/a": b"ok", "/data/b": b"bad"})
+        self.fake.dirs.add("/data")
+
+        def get(remote, local, callback):
+            if remote.endswith("/b"):
+                raise IOError("interrupted")
+            with open(local, "wb") as target:
+                target.write(self.fake.files[remote])
+
+        self.fake.get = get
+        with mock.patch.object(self.mgr, "collect_download_items",
+                               wraps=self.mgr.collect_download_items) as scan, \
+                mock.patch.object(self.api, "_ssh_reveal_download") as reveal, \
+                mock.patch.object(self.api, "_ssh_inbox", return_value=self.tmp.name):
+            _, start = self.api.handle("POST", "/api/ssh/sftp/download", {}, {
+                "session_id": self.session.id, "remote_paths": ["/data"]})
+            deadline = time.monotonic() + 5
+            while True:
+                _, result = self.api.handle("GET", "/api/ssh/sftp/download/status",
+                                            {"job_id": [start["job_id"]]}, {})
+                if result["status"] != "running" or time.monotonic() > deadline:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(result["status"], "error", result)
+            self.assertEqual(result["files_done"], 1)
+            self.assertEqual(result["files_failed"], 1)
+            self.assertEqual(result["files_total"], 2)
+            self.assertIn("interrupted", result["error"])
+            scan.assert_called_once()
+            reveal.assert_not_called()
+
     def test_upload_job_lifecycle(self):
         status, d = self.api.handle(
             "POST", "/api/ssh/sftp/upload", {}, {
@@ -696,6 +745,7 @@ class SshStageHttpTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.scheduler.stop()
         cls.storage.close()
 
@@ -839,6 +889,37 @@ class SftpEditTest(unittest.TestCase):
         self.assertFalse([p for p in self.fake.files if ".vigil-edit-" in p])
         self.assertEqual(r["size"], 4)
 
+    def test_rename_failure_never_deletes_original(self):
+        for error in ("permission denied", "Operation unsupported"):
+            with self.subTest(error=error):
+                self.fake.posix_rename = mock.Mock(side_effect=IOError(error))
+                move = self.fake._move
+
+                def rename(src, dest):
+                    if "vigil-edit" in src:
+                        raise IOError("cannot publish")
+                    move(src, dest)
+
+                self.fake.rename = rename
+                with self.assertRaises(SshError):
+                    self.mgr.sftp_write_file(self.session.id, "/data/app.conf", "new")
+                self.assertEqual(self.fake.files, {"/data/app.conf": b"a=1\n"})
+
+    def test_recovery_path_survives_even_when_rollback_fails(self):
+        self.fake.posix_rename = mock.Mock(side_effect=IOError("Operation unsupported"))
+
+        def rename(src, dest):
+            if src != "/data/app.conf":
+                raise IOError("network lost")
+            self.fake._move(src, dest)
+
+        self.fake.rename = rename
+        with self.assertRaises(SshError) as ctx:
+            self.mgr.sftp_write_file(self.session.id, "/data/app.conf", "new")
+        backup, = self.fake.files
+        self.assertIn(backup, ctx.exception.message)
+        self.assertEqual(self.fake.files[backup], b"a=1\n")
+
     def test_write_conflict_and_force(self):
         self.fake.mtimes["/data/app.conf"] = 99
         with self.assertRaises(SshError) as ctx:
@@ -864,8 +945,10 @@ class SftpEditTest(unittest.TestCase):
             r = self.mgr.open_sftp_edit(
                 self.session.id, "/data/app.conf", self.tmp.name)
         self.assertTrue(os.path.isfile(r["local_path"]))
+        stamp = os.stat(r["local_path"]).st_mtime_ns
         with open(r["local_path"], "w", encoding="utf-8", newline="") as f:
             f.write("b=9\n")
+        os.utime(r["local_path"], ns=(stamp, stamp))
         deadline = time.time() + 3
         rev = 0
         while time.time() < deadline:

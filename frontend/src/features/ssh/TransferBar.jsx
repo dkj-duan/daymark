@@ -61,7 +61,7 @@ export default function TransferBar({ job, onCancel }) {
   const fileDone = Number(job?.files_done || 0) + Number(job?.files_skipped || 0);
   const totalFiles = job?.files_total || files.length;
   const pct = Math.max(0, Math.min(100, Math.round(job?.percent || 0)));
-  const stateLabel = job?.status === 'done' && Number(job?.files_failed || 0) > 0
+  const stateLabel = job?.status === 'error' && fileDone > 0 && Number(job?.files_failed || 0) > 0
     ? '部分失败' : statusText(job?.status);
 
   const cancelRef = useRef(onCancel);
@@ -106,7 +106,7 @@ export default function TransferBar({ job, onCancel }) {
       <div className="ssh-transfer-files">
         {orderedFiles.length ? orderedFiles.slice(0, visibleCount).map((file, index) => (
           <FileProgress key={`${file.name}-${index}`} file={file} />
-        )) : <div className="ssh-transfer-empty">{queued ? '任务启动后显示文件明细' : '正在准备文件列表…'}</div>}
+        )) : <div className="ssh-transfer-empty">{finished ? '没有文件明细' : queued ? '任务启动后显示文件明细' : '正在准备文件列表…'}</div>}
         {files.length > visibleCount && (
           <button type="button" className="ssh-transfer-more"
             onClick={() => setVisibleCount((count) => count + 40)}>

@@ -4,7 +4,7 @@ import {
   Radio, Tooltip,
 } from 'antd';
 import {
-  ArrowUpOutlined, DeleteOutlined, EditOutlined,
+  ArrowUpOutlined, DeleteOutlined, DownloadOutlined, EditOutlined,
   CaretDownOutlined, CaretUpOutlined,
   FileAddOutlined, FolderAddOutlined, FolderFilled,
   FolderOpenOutlined, InboxOutlined, KeyOutlined, PlusOutlined,
@@ -55,13 +55,13 @@ function FileSortButton({ column, label, sort, onSort }) {
  *   左：远端目录树（懒加载，见 SshFileTree）
  *   右：文件表格（文件名 / 大小 / 类型 / 修改时间 / 权限）
  * 拖放/整夹上传与进度；Ctrl/Shift 多选；搜索过滤 + 路径直达；
- *          右键新建文件/文件夹、重命名、改权限、删除（二次确认）。
+ *          右键新建文件/文件夹、下载、重命名、改权限、删除（二次确认）。
  * 纯函数（路径/格式化）在 features/ssh/sftpFs.js，树在 features/ssh/SshFileTree.jsx。
  */
 export default function SshSftpPanel({
   list, busy, error, connected, sessionId,
   onNavigate, onReload, onDropPaths, dragOver, onDragStateChange,
-  onEditFile, onSelectionChange,
+  onEditFile, onSelectionChange, onDownload,
 }) {
   const { message, modal } = AntApp.useApp();
   const [query, setQuery] = useState('');
@@ -73,6 +73,7 @@ export default function SshSftpPanel({
   const [chmodFor, setChmodFor] = useState(null);    // { entry, path, bits, recursive, applyTo }
   const [chmodBusy, setChmodBusy] = useState(false);
   const chmodInFlight = useRef(false);
+  const [watchVersion, setWatchVersion] = useState(0);
   const watchSeenRef = useRef({});                   // watch_id -> { rev, err }
   const onReloadRef = useRef(onReload);
   onReloadRef.current = onReload;
@@ -346,6 +347,7 @@ export default function SshSftpPanel({
             message.error(`自动回传失败：${w.error}`);
           }
         }
+        if (!d.watches?.some((w) => w.status === 'watching')) return;
       } catch (e) {
         if (!alive) return;
         fails += 1;
@@ -357,20 +359,22 @@ export default function SshSftpPanel({
       }
       if (alive && !stopping) timer = setTimeout(tick, 2000);
     };
-    timer = setTimeout(tick, 2000);
+    void tick();
     return () => {
       alive = false;
       if (timer) clearTimeout(timer);
     };
-  }, [connected, sessionId, message]);
+  }, [connected, sessionId, message, watchVersion]);
 
   const openSystemEdit = async (entry) => {
     if (!sessionId) { message.warning('请先连接服务器'); return; }
     try {
-      await api('POST', '/api/ssh/sftp/edit/open', {
+      const opened = await api('POST', '/api/ssh/sftp/edit/open', {
         session_id: sessionId,
         remote_path: joinRemote(curPath, entry.name),
       });
+      watchSeenRef.current[opened.watch_id] = { rev: 0, err: '' };
+      setWatchVersion((value) => value + 1);
       message.info(
         `已用系统编辑器打开 ${entry.name}；保存后自动回传（需保持连接）`);
     } catch (e) {
@@ -387,11 +391,19 @@ export default function SshSftpPanel({
         { key: 'new-file', icon: <FileAddOutlined />, label: '新建文件' },
       ];
       if (entry) {
-        if (targetEntries.length > 1) {
+        const multiple = targetEntries.length > 1;
+        const download = {
+          key: 'download', icon: <DownloadOutlined />,
+          label: multiple ? `下载 ${targetEntries.length} 项` : '下载',
+        };
+        if (multiple) {
           items.push(
+            download,
             { key: 'del', icon: <DeleteOutlined />, label: `删除 ${targetEntries.length} 项…`, danger: true },
           );
-        } else if (entry.is_dir) {
+          return items;
+        }
+        if (entry.is_dir) {
           items.push({
             key: 'open', icon: <FolderOpenOutlined />, label: '打开文件夹',
           });
@@ -402,6 +414,7 @@ export default function SshSftpPanel({
             label: '用系统编辑器打开（自动回传）',
           });
         }
+        items.push(download);
         items.push({
           key: 'rename', icon: <EditOutlined />, label: '重命名…',
         });
@@ -420,6 +433,7 @@ export default function SshSftpPanel({
       if (key === 'new-dir') { openCreate('dir'); return; }
       if (key === 'new-file') { openCreate('file'); return; }
       if (!entry || !canAct) return;
+      if (key === 'download') { onDownload(targetEntries); return; }
       if (key === 'del') { askDelete(targetEntries); return; }
       if (targetEntries.length > 1) return;
       if (key === 'open') { selectOpen(entry); return; }
