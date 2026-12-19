@@ -1,19 +1,8 @@
-/** 骰子舞台：SVG 骰面（象牙圆角面 + 钻进去的点）+ 真立方体 + 常驻 3/4 视角。
- *  正对镜头的立方体只看得见一个面 = 一块白色圆角方块；把相机俯 58°、偏 28°，
- *  顶面读得清、两个侧面露得住——**人读骰子读顶面**，所以落点角按「让该面朝上」算。
- *  每面的明暗按当前朝向逐帧算（光在屏幕坐标系里），不按「面身份」写死。
- *
- *  颗数多了要缩尺寸并限制每行颗数：3/4 视角下的立方体投影比自身宽约 35%，
- *  6 颗按 136px 排一行会互相压住、还会盖住下方的一切（真实反馈的截图就是这种）。
- *  行宽 = 列数 × 边长 + 间距，全部从同一个 half 推出来，改一处不会漏另一处。
- *  动画由 dicePose 逐帧驱动；结果交给 DecisionResult 弹窗。 */
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { DICE_VIEW, DUR, dicePose, prefersReducedMotion, rollDice } from './roll.js';
-import { arcPath } from './svgBits.js';
+import React, { useId, useImperativeHandle, useLayoutEffect, useRef } from 'react';
+import { DICE_HITS, DICE_VIEW, DUR, dicePose, rollDice } from './roll.js';
 import useMotion from './useMotion.js';
 
-/** 颗数 → 半边长（越小越挤不下，见文件头） */
-const HALF_BY_COUNT = { 1: 68, 2: 68, 3: 68, 4: 58, 5: 58, 6: 50 };
+const HALF_BY_COUNT = { 1: 76, 2: 59, 3: 46, 4: 41, 5: 40, 6: 40 };
 
 /* 六面摆放的旋转部分（1 前 / 6 后 / 2 右 / 5 左 / 3 上 / 4 下，对面之和恒为 7）。
    translateZ 的深度必须等于当前半边长，否则小尺寸的骰子六个面会错开——
@@ -38,161 +27,115 @@ const GRID = [[27, 27], [50, 27], [73, 27], [27, 50], [50, 50], [73, 50], [27, 7
 /* 六个面在立方体自身坐标系里的法线，**顺序必须与渲染的 [1,2,3,4,5,6] 对齐**
    （CSS 的 +y 是屏幕向下）。按摆放顺序写会串位——顶面拿到侧面的法线，骰子立刻变一堆灰块。 */
 const NORMALS = [[0, 0, 1], [1, 0, 0], [0, -1, 0], [0, 1, 0], [-1, 0, 0], [0, 0, -1]];
-const LIGHT = [-0.34, -0.76, 0.55];   // 光从左上前方来
-const REST = { value: 1, rx: 0, ry: 0, rz: 0, lift: 1, delay: 0 };
+const REST = { rx: 0, ry: 0, rz: 0 };
+const camera = `rotateX(${DICE_VIEW.x}deg) rotateY(${DICE_VIEW.y}deg)`;
 
-/** 按当前朝向给六个面打光。用 DOMMatrix（就是 CSS transform 的语义，含 y 轴朝下的
- *  左手系），手搓旋转矩阵极易把光推到头的后面去。 */
-function lightFaces(cube, rx, ry, rz) {
-  if (typeof DOMMatrix !== 'function' || !cube) return;
-  const m = new DOMMatrix(
-    `rotateX(${DICE_VIEW.x}deg) rotateY(${DICE_VIEW.y}deg)`
-    + ` rotateZ(${rz}deg) rotateX(${rx}deg) rotateY(${ry}deg)`,
-  );
-  const faces = cube.children;
-  for (let i = 0; i < 6 && i < faces.length; i += 1) {
-    const n = NORMALS[i];
-    const p = m.transformPoint(new DOMPoint(n[0], n[1], n[2], 1));
-    const len = Math.hypot(p.x, p.y, p.z) || 1;
-    const lit = Math.max(0, (p.x * LIGHT[0] + p.y * LIGHT[1] + p.z * LIGHT[2]) / len);
-    faces[i].style.filter = `brightness(${(0.84 + 0.3 * lit).toFixed(3)})`;
-  }
+// 视角固定，主光来自左上方。按每个面的法线逐帧计算明暗。
+function orient(cube, x, y, z) {
+  const spin = `rotateZ(${z}deg) rotateX(${x}deg) rotateY(${y}deg)`;
+  cube.style.transform = spin;
+  if (!window.DOMMatrix) return;
+  const matrix = new DOMMatrix(camera + ' ' + spin);
+  NORMALS.forEach(([a,b,c], i) => {
+    const n = matrix.transformPoint(new DOMPoint(a,b,c,0));
+    const diffuse = Math.min(1, Math.max(0, .38 - .42*n.x - .48*n.y + .31*n.z));
+    cube.children[i].style.setProperty('--shade', .43 * (1-diffuse));
+  });
 }
 
 function DieFace({ value }) {
-  const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const red = value === 1 || value === 4;          // 中式骰子：1 点与 4 点是红的
-  const ink = red ? ['#f2708a', '#8d1220', '#5d0812'] : ['#7e8ca3', '#1b2534', '#0b1119'];
+  const id = useId().replace(/[^a-z0-9]/gi, '');
   return (
-    <svg viewBox="0 0 100 100" className="dc-die-svg" aria-hidden="true">
+    <svg viewBox="0 0 100 100" className="dc-face-art" aria-hidden>
       <defs>
-        <linearGradient id={`b${uid}`} x1="14%" y1="6%" x2="86%" y2="96%">
-          <stop offset="0%" stopColor="#fffdf8" />
-          <stop offset="46%" stopColor="#f5f1e6" />
-          <stop offset="100%" stopColor="#e2dccd" />
-        </linearGradient>
-        <radialGradient id={`p${uid}`} cx="34%" cy="30%" r="72%">
-          <stop offset="0%" stopColor={ink[0]} />
-          <stop offset="55%" stopColor={ink[1]} />
-          <stop offset="100%" stopColor={ink[2]} />
+        <radialGradient id={id+'pip'} cx=".55" cy=".8" r=".82">
+          <stop stopColor="#609bff" />
+          <stop offset=".57" stopColor="#2458c5" />
+          <stop offset="1" stopColor="#092761" />
         </radialGradient>
+        <linearGradient id={id+'edge'} x2=".4" y2="1">
+          <stop stopColor="#9db4d4" /><stop offset="1" stopColor="#fff" />
+        </linearGradient>
       </defs>
-      <rect x="1" y="1" width="98" height="98" rx="8" fill={`url(#b${uid})`} />
-      <rect x="1" y="1" width="98" height="98" rx="8" fill="none" stroke="rgba(15,23,42,.24)" strokeWidth="1.4" />
-      <path d="M9 4 H91 A5 5 0 0 1 96 9 V20 H4 V9 A5 5 0 0 1 9 4 Z" fill="rgba(255,255,255,.75)" />
       {PIPS[value].map((g) => {
-        const [cx, cy] = GRID[g];
-        return (
-          <g key={g}>
-            <circle cx={cx} cy={cy} r="8.4" fill={`url(#p${uid})`} />
-            {/* 孔的下缘一道亮边 = 钻进去的凹点（只画深色的话是贴上去的圆片） */}
-            <path d={arcPath(cx, cy, 8.4, 30, 150)} fill="none" stroke="rgba(255,255,255,.55)" strokeWidth="1.3" />
-            <path d={arcPath(cx, cy, 8.4, 210, 330)} fill="none" stroke="rgba(0,0,0,.35)" strokeWidth="1.1" />
-          </g>
-        );
+        const [x, y] = GRID[g];
+        const r = value === 1 ? 12.5 : 8.2;
+        return <g key={g}>
+          <circle cx={x} cy={y} r={r+1.7} fill={`url(#${id}edge)`} />
+          <circle cx={x} cy={y} r={r} fill={`url(#${id}pip)`} />
+        </g>;
       })}
     </svg>
   );
 }
 
-export default function DiceStage({ count, onResult, play }) {
-  const [dice, setDice] = useState(() => Array.from({ length: count }, () => REST));
-  const [rolling, setRolling] = useState(false);
-  const jumpRefs = useRef([]);
-  const cubeRefs = useRef([]);
-  const shadowRefs = useRef([]);
-  const reduced = prefersReducedMotion();
-  const motion = useMotion();
-
-  const half = HALF_BY_COUNT[count] || 68;
+export default function DiceStage({ count, trigger, onStart, onResult, play }) {
+  const motion = useMotion(onStart);
+  const row = useRef(null);
+  const last = useRef([]);
+  const half = HALF_BY_COUNT[count];
   const tf = faceTf(half);
-
-  const paint = useCallback((u, list) => {
-    for (let i = 0; i < list.length; i += 1) {
-      const p = dicePose(u, list[i]);
-      const jump = jumpRefs.current[i];
-      const cube = cubeRefs.current[i];
-      const shadow = shadowRefs.current[i];
-      if (jump) jump.style.transform = `translateY(${p.y.toFixed(2)}px)`;
-      if (cube) {
-        const rx = p.spinX + p.rock * 0.5;
-        const ry = p.spinY;
-        const rz = p.spinZ + p.rock;
-        cube.style.transform = `rotateZ(${rz.toFixed(2)}deg) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
-        lightFaces(cube, rx, ry, rz);
-      }
-      if (shadow) {
-        shadow.style.transform = `scale(${(1 - 0.38 * p.h).toFixed(3)}, ${(1 - 0.3 * p.h).toFixed(3)})`;
-        shadow.style.opacity = (1 - 0.6 * p.h).toFixed(3);
-      }
-    }
-  }, []);
-
-  useEffect(() => () => { jumpRefs.current = []; cubeRefs.current = []; shadowRefs.current = []; }, [count]);
-  useEffect(() => { paint(1, dice); }, [dice, paint]);
-
-  // 颗数变了：补进来的以「静止朝前」入场，收掉的直接走。
-  // 不给它们塞随机点数却不转——那会出现「显示 1 点、内部记 3 点」的对不上状态
-  useEffect(() => {
-    setDice((prev) => {
-      if (prev.length === count) return prev;
-      if (prev.length < count) {
-        return [...prev, ...Array.from({ length: count - prev.length }, () => REST)];
-      }
-      return prev.slice(0, count);
+  useLayoutEffect(() => {
+    last.current = Array.from({length: count}, (_, i) => ({ ...REST, ry: i%2 ? -80 : 0 }));
+    last.current.forEach((d, i) => {
+      orient(row.current.children[i].querySelector('.dc-die'), d.rx, d.ry, d.rz);
     });
   }, [count]);
 
-  const throwDice = useCallback(() => {
-    if (motion.running.current) return;
-    const got = rollDice(count);
-    setRolling(true);
-    play('dice');
+  useImperativeHandle(trigger, () => () => {
+    if (motion.active.current) return;
+    const dice = rollDice(count);
+    const nodes = [...row.current.children].map((col) => ({
+      cube: col.querySelector('.dc-die'), jump: col.querySelector('.dc-jump'),
+      shadow: col.querySelector('.dc-shadow'), hit: 0,
+    }));
     motion.start({
       duration: DUR.dice,
-      instant: reduced,
-      frame: (u) => paint(u, got),
-      done: () => {
-        setDice(got);
-        setRolling(false);
-        play('land');
-        const values = got.map((d) => d.value);
-        onResult({ kind: 'dice', values, label: String(values.reduce((a, b) => a + b, 0)) });
+      launch: instant => play(instant ? 'ivory' : 'roll', .85),
+      frame(u, instant) {
+        dice.forEach((die, i) => {
+          const node = nodes[i];
+          const p = dicePose(u, die, last.current[i]);
+          node.jump.style.transform = `translate(${p.drift*9}%, ${-p.h*(count>3 ? 39 : 61)}%)`;
+          orient(node.cube, p.spinX, p.spinY, p.spinZ);
+          node.shadow.style.opacity = 1-.68*p.h;
+          node.shadow.style.transform = `scale(${1-.36*p.h})`;
+          while (!instant && p.v >= DICE_HITS[node.hit]) {
+            const force = [.96, .52, .26][node.hit++];
+            play('ivory', force / Math.sqrt(count), .9+i*.054+node.hit*.05, (i-(count-1)/2)*.23);
+          }
+        });
+      },
+      done() {
+        last.current = dice.map(d => ({ ...d, rx: d.rx%360, ry: d.ry%360 }));
+        const values = dice.map(d => d.value);
+        onResult({ kind: 'dice', values, label: String(values.reduce((a,b) => a+b, 0)) });
       },
     });
-  }, [motion, count, reduced, play, onResult, paint]);
-
+  });
 
   return (
-    <div className="dc-dice-stage">
-      <div className={`dc-dice-hit${rolling ? ' is-busy' : ''}`}
-        style={{ '--dice-half': `${half}px` }}
-        role="button" tabIndex={0} aria-label="掷骰子"
-        onClick={throwDice}
-        onKeyDown={(e) => {
-          if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); throwDice(); }
-        }}>
-        {/* 每颗一列（视角 + 影子都在列内）：换行时影子不会与骰子错位 */}
-        <div className="dc-dice-row">
-          {dice.map((d, i) => (
-            <div className="dc-dice-col" key={i}>
-              <div className="dc-dice-view"
-                style={{ transform: `rotateX(${DICE_VIEW.x}deg) rotateY(${DICE_VIEW.y}deg)` }}>
-                <div className="dc-dice-jump" ref={(el) => { jumpRefs.current[i] = el; }}>
-                  <div className="dc-dice" ref={(el) => { cubeRefs.current[i] = el; }}>
-                    {[1, 2, 3, 4, 5, 6].map((v) => (
-                      <div key={v} className={`dc-die-face d${v}`} style={{ transform: tf[v] }}>
-                        <DieFace value={v} />
-                      </div>
-                    ))}
+    <div ref={row} className="dc-dice-row"
+      style={{ '--dice-half': `${half}px`, '--cols': count === 4 ? 2 : Math.min(count,3), '--clearance': count === 1 ? '475px' : count === 2 ? '370px' : count === 3 ? '310px' : '396px' }}>
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} className="dc-dice-slot">
+          <i className="dc-shadow" />
+          <div className="dc-jump">
+            <div className="dc-view" style={{ transform: camera }}>
+              <div className="dc-die">
+                {[1,2,3,4,5,6].map(v => (
+                  <div className="dc-side" key={v} style={{ transform: tf[v] }}>
+                    <DieFace value={v} />
                   </div>
-                </div>
+                ))}
+                {/* 内衬封住圆角接缝，斜向翻滚时不会透出对面的点数。 */}
+                {Object.entries(FACE_ROT).map(([v, rotation]) =>
+                  <i key={v} className="dc-inner" style={{transform: rotation + `translateZ(${half*.92}px)`}} />)}
               </div>
-              <i className="dc-dice-shadow" ref={(el) => { shadowRefs.current[i] = el; }} aria-hidden />
             </div>
-          ))}
+          </div>
         </div>
-      </div>
+      ))}
     </div>
   );
 }

@@ -10,7 +10,9 @@ WHOIS 查询失败（网络不通、请求被限流）一律记为 degraded 而�
 查不到不等于域名出事，把它判成故障会让"域名到期监控"变成误报机器。
 """
 import datetime
+import gzip
 import http.client
+import io
 import logging
 import os
 import re
@@ -19,7 +21,10 @@ import ssl
 import subprocess
 import sys
 import time
-from urllib.parse import urljoin, urlsplit
+import zlib
+from urllib.parse import quote, urljoin, urlsplit
+
+from .monitor_rules import check_assertion, http_target, split_host_port, validate_host
 
 log = logging.getLogger("vigil.checker")
 
@@ -93,22 +98,6 @@ def parse_headers(raw) -> dict:
     return headers
 
 
-def split_host_port(target: str):
-    """解析 'host:port' / '[::1]:80'，失败抛 ValueError。"""
-    target = target.strip()
-    if target.startswith("["):  # IPv6
-        m = re.match(r"^\[(.+)\]:(\d+)$", target)
-        if not m:
-            raise ValueError("应形如 [::1]:80")
-        return m.group(1), int(m.group(2))
-    if ":" not in target:
-        raise ValueError("缺少端口，应形如 主机:端口")
-    host, port = target.rsplit(":", 1)
-    if not port.isdigit():
-        raise ValueError("端口不是数字")
-    return host.strip(), int(port)
-
-
 def _parse_expected(raw: str):
     """'200-299,301' -> [(200,299),(301,301)]；'any' 放行全部。"""
     raw = (raw or "200-299").strip().lower()
@@ -141,7 +130,8 @@ def _error_text(e: Exception, timeout: float) -> str:
     if isinstance(e, (socket.timeout, TimeoutError)):
         return f"请求超时（超过 {timeout:g} 秒）"
     if isinstance(e, ssl.SSLCertVerificationError):
-        return "TLS 证书校验失败（自签/过期？可勾选忽略证书错误）"
+        reason = getattr(e, "verify_message", None) or "请检查有效期、域名和证书链"
+        return f"TLS 证书校验失败（{reason}）"
     if isinstance(e, ConnectionRefusedError):
         return "连接被拒绝（端口没有服务在听？）"
     if isinstance(e, socket.gaierror):
@@ -163,7 +153,7 @@ def _dn_value(field, key: str = "commonName") -> str:
     return ""
 
 
-def _cert_info(conn) -> dict | None:
+def _cert_info(sock) -> dict | None:
     """读 TLS 证书：到期时间、颁发者、主体、SAN。
 
     verify_mode=CERT_NONE（勾了"忽略证书错误"）时 Python 不解证书，
@@ -171,7 +161,7 @@ def _cert_info(conn) -> dict | None:
     而不是编一个"0 天"。
     """
     try:
-        cert = conn.sock.getpeercert() or {}
+        cert = sock.getpeercert() or {}
     except (AttributeError, ValueError) as e:
         log.warning("读取 TLS 证书失败：%s", e)
         return None
@@ -195,6 +185,54 @@ def _cert_info(conn) -> dict | None:
 
 # ---------- HTTP ----------
 
+def _remaining(deadline):
+    seconds = deadline - time.perf_counter()
+    if seconds <= 0:
+        raise TimeoutError
+    return seconds
+
+
+def _read_payload(resp, sock, deadline):
+    """限制累计读取时长和字节数，防止持续小流量响应长期占用工作线程。"""
+    data = bytearray()
+    while len(data) <= MAX_BODY_BYTES:
+        seconds = _remaining(deadline)
+        if sock is not None and sock.fileno() >= 0:
+            sock.settimeout(seconds)
+        chunk = resp.read1(min(65536, MAX_BODY_BYTES + 1 - len(data)))
+        if not chunk:
+            if resp.length:
+                raise http.client.IncompleteRead(bytes(data), resp.length)
+            break
+        data.extend(chunk)
+    _remaining(deadline)
+    return bytes(data)
+
+
+def _body_error(payload, encoding, ctype, cfg):
+    keyword = str(cfg.get("keyword") or "").strip()
+    path = str(cfg.get("json_path") or "").strip()
+    check_json = cfg.get("json_check") or path
+    if not keyword and not check_json:
+        return None
+    if encoding == "gzip" and len(payload) <= MAX_BODY_BYTES:
+        with gzip.GzipFile(fileobj=io.BytesIO(payload)) as stream:
+            payload = stream.read(MAX_BODY_BYTES + 1)
+    elif encoding not in ("", "identity", "gzip"):
+        return "响应使用了不支持的内容编码，无法校验"
+    if len(payload) > MAX_BODY_BYTES:
+        return "响应超过 2 MB，无法完整校验内容"
+    if keyword:
+        found = keyword in _decode_body(payload, ctype)
+        if found and cfg.get("invert_keyword"):
+            return "响应包含禁止出现的关键词"
+        if not found and not cfg.get("invert_keyword"):
+            return "响应缺少指定关键词"
+    if check_json:
+        return check_assertion(payload, path, cfg.get("json_expected", ""))
+    return None
+
+
 def check_http(monitor: dict) -> CheckResult:
     cfg = monitor.get("config") or {}
     url = str(monitor.get("target") or "").strip()
@@ -202,83 +240,102 @@ def check_http(monitor: dict) -> CheckResult:
     timeout = _num(cfg.get("timeout"), 10, 0.5, 300)
     follow = bool(cfg.get("follow_redirects", True))
     ignore_tls = bool(cfg.get("ignore_tls", False))
-    headers = parse_headers(cfg.get("headers"))
+    headers = {k: v for k, v in parse_headers(cfg.get("headers")).items()
+               if k.lower() not in ("host", "content-length", "transfer-encoding", "accept-encoding")}
     headers.setdefault("User-Agent", USER_AGENT)
-    headers.setdefault("Accept-Encoding", "identity")
-    headers.pop("Host", None)  # http.client 会按目标自动填，避免重复头
+    headers["Accept-Encoding"] = "identity"
     raw_body = cfg.get("body") or None
     body = raw_body.encode("utf-8") if isinstance(raw_body, str) else raw_body
     if body and method != "GET" and not any(k.lower() == "content-type" for k in headers):
         headers["Content-Type"] = "application/json"
     expected = _parse_expected(cfg.get("expected"))
-    keyword = str(cfg.get("keyword") or "").strip()
-    invert_kw = bool(cfg.get("invert_keyword", False))
     degraded_ms = _num(cfg.get("degraded_ms"), 0, 0, 10 ** 9)
 
-    ctx = ssl.create_default_context()
-    if ignore_tls:
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-
     start = time.perf_counter()
+    deadline = start + timeout
     info = {}
+    ctx = None
+    host = None
     try:
         hops = 0
         while True:
-            parts = urlsplit(url)
-            scheme = (parts.scheme or "http").lower()
-            if scheme not in ("http", "https"):
-                return _down((time.perf_counter() - start) * 1000, "仅支持 http/https 地址")
-            host = parts.hostname
-            if not host:
-                return _down((time.perf_counter() - start) * 1000, "URL 缺少主机名")
+            parts = http_target(url)
+            scheme, host = parts.scheme, parts.hostname
             port = parts.port or (443 if scheme == "https" else 80)
-            path = parts.path or "/"
+            safe_path = "/%:@!$&'()*+,;=-._~"
+            path = quote(parts.path or "/", safe=safe_path)
             if parts.query:
-                path += "?" + parts.query
+                path += "?" + quote(parts.query, safe=safe_path + "?[]")
             if scheme == "https":
-                conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
+                if ctx is None:
+                    ctx = ssl.create_default_context()
+                    if ignore_tls:
+                        ctx.check_hostname = False
+                        ctx.verify_mode = ssl.CERT_NONE
+                conn = http.client.HTTPSConnection(host, port, timeout=_remaining(deadline), context=ctx)
             else:
-                conn = http.client.HTTPConnection(host, port, timeout=timeout)
+                conn = http.client.HTTPConnection(host, port, timeout=_remaining(deadline))
             try:
                 conn.request(method, path, body=body, headers=headers)
-                resp = conn.getresponse()
-                payload = resp.read(MAX_BODY_BYTES + 1)
-                latency = (time.perf_counter() - start) * 1000
-                code, reason = resp.status, resp.reason
-                ctype = resp.getheader("Content-Type") or ""
-                if scheme == "https":
-                    cert = _cert_info(conn)
+                # getresponse() 可能因 Connection: close 立即释放套接字。
+                # 跳转链只记录首个 HTTPS 入口，避免登录页覆盖站点自己的证书。
+                if scheme == "https" and "cert" not in info and ctx.verify_mode != ssl.CERT_NONE:
+                    cert = _cert_info(conn.sock)
                     if cert:
-                        info["cert"] = cert
+                        info["cert"] = {**cert, "host": host, "port": port}
+                sock = conn.sock
+                if sock is not None:
+                    sock.settimeout(_remaining(deadline))
+                resp = conn.getresponse()
+                try:
+                    code, reason = resp.status, resp.reason
+                    info["http_status"] = code
+                    loc = resp.getheader("Location") if follow and code in (301, 302, 303, 307, 308) else None
+                    if not loc:
+                        ctype = resp.getheader("Content-Type") or ""
+                        encoding = (resp.getheader("Content-Encoding") or "").lower()
+                        payload = _read_payload(resp, sock, deadline) if method != "HEAD" else b""
+                        break
+                finally:
+                    resp.close()
             finally:
                 conn.close()
 
-            if follow and code in (301, 302, 303, 307, 308) and hops < 5:
-                loc = resp.getheader("Location")
-                if loc:
-                    hops += 1
-                    url = urljoin(url, loc)
-                    if code in (301, 302, 303):
-                        method, body = "GET", None
-                    continue
-            break
+            if hops >= 5:
+                raise ValueError("重定向超过 5 次")
+            hops += 1
+            url = urljoin(url, loc)
+            dest = http_target(url)
+            if code in (301, 302, 303) and method != "HEAD":
+                method, body = "GET", None
+                headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
+            dest_port = dest.port or (443 if dest.scheme == "https" else 80)
+            if (scheme, host, port) != (dest.scheme, dest.hostname, dest_port):
+                if body or method not in ("GET", "HEAD", "OPTIONS"):
+                    raise ValueError("跨源重定向，已停止转发请求体或写入请求")
+                # 自定义请求头也可能携带令牌，只保留探测器自身的默认头。
+                headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+        latency = (time.perf_counter() - start) * 1000
     except Exception as e:
         latency = (time.perf_counter() - start) * 1000
-        return _down(latency, _error_text(e, timeout))
+        if isinstance(e, ssl.SSLCertVerificationError):
+            info["tls_error_host"] = host
+        return _down(latency, _error_text(e, timeout), info)
 
     if not any(lo <= code <= hi for lo, hi in expected):
         extra = "（未跟随重定向）" if code in (301, 302, 303, 307, 308) and not follow else ""
         return _down(latency, f"HTTP {code} {reason}{extra}", info)
 
-    if keyword and method != "HEAD":
-        found = keyword in _decode_body(payload, ctype)
-        if invert_kw and found:
-            return _down(latency, f"关键词「{keyword}」不应出现但出现了", info)
-        if not invert_kw and not found:
-            return _down(latency, f"关键词「{keyword}」未在响应中找到", info)
+    try:
+        error = _body_error(payload, encoding, ctype, cfg)
+    except (OSError, EOFError, ValueError, zlib.error):
+        error = "无法解析响应体或 JSON 校验规则"
+    if error:
+        return _down(latency, f"HTTP {code} · {error}", info)
 
     msg = f"HTTP {code} {reason} · {latency:.0f}ms"
+    if cfg.get("json_check") or cfg.get("json_path"):
+        msg += " · JSON 校验通过"
     cert = info.get("cert")
     if cert:
         days = cert["days"]
@@ -300,14 +357,31 @@ def check_tcp(monitor: dict) -> CheckResult:
         return _down(0, f"目标格式不对：{e}")
 
     start = time.perf_counter()
+    deadline = start + timeout
+    info = {}
+    secure = cfg.get("tls")
     try:
-        with socket.create_connection((host, port), timeout=timeout):
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            info["connect_ms"] = round((time.perf_counter() - start) * 1000, 2)
+            if secure:
+                ctx = ssl.create_default_context()
+                sock.settimeout(_remaining(deadline))
+                with ctx.wrap_socket(sock, server_hostname=host) as tls:
+                    cert = _cert_info(tls)
+                    if not cert:
+                        return _down((time.perf_counter() - start) * 1000, "未取得 TLS 证书", info)
+                    info["cert"] = {**cert, "host": host, "port": port}
+            _remaining(deadline)
             latency = (time.perf_counter() - start) * 1000
     except Exception as e:
-        return _down((time.perf_counter() - start) * 1000, _error_text(e, timeout))
+        if isinstance(e, ssl.SSLCertVerificationError):
+            info["tls_error_host"] = host
+        stage = "TLS 握手" if "connect_ms" in info and secure else "TCP 连接"
+        return _down((time.perf_counter() - start) * 1000, f"{stage}失败 · {_error_text(e, timeout)}", info)
 
     status = "degraded" if degraded_ms and latency > degraded_ms else "up"
-    return CheckResult(True, status, latency, f"TCP {host}:{port} 连接成功 · {latency:.0f}ms")
+    mode = "TLS 握手及证书校验" if secure else "TCP 连接"
+    return CheckResult(True, status, latency, f"{mode}通过 · {latency:.0f}ms", info)
 
 
 # ---------- Ping ----------
@@ -330,6 +404,10 @@ def check_ping(monitor: dict) -> CheckResult:
     cfg = monitor.get("config") or {}
     host = str(monitor.get("target") or "").strip()
     timeout = _num(cfg.get("timeout"), 5, 1, 60)
+    try:
+        validate_host(host)
+    except ValueError as e:
+        return _down(0, str(e))
     is_win = os.name == "nt" or sys.platform.startswith("win")
     if is_win:
         cmd = ["ping", "-n", "1", "-w", str(int(timeout * 1000)), host]
@@ -354,9 +432,10 @@ def check_ping(monitor: dict) -> CheckResult:
         return _down(latency, "Ping 不通（目标超时或不可达）")
     m = _PING_TIME_RE.search(out)
     if m:
-        ms = float(m.group(1))
-        return CheckResult(True, "up", ms, f"Ping 正常 · {ms:.0f}ms")
-    return CheckResult(True, "up", latency, "Ping 正常")
+        latency = float(m.group(1))
+    threshold = _num(cfg.get("degraded_ms"), 0, 0, 600000)
+    status = "degraded" if threshold and latency > threshold else "up"
+    return CheckResult(True, status, latency, f"Ping 响应 · {latency:.0f}ms")
 
 
 # ---------- 域名（WHOIS） ----------
@@ -412,10 +491,12 @@ def normalize_domain(raw) -> str:
 
 
 def _whois_query(server: str, domain: str, timeout: float) -> str:
+    deadline = time.perf_counter() + timeout
     with socket.create_connection((server, WHOIS_PORT), timeout=timeout) as sock:
         sock.sendall((domain + "\r\n").encode("ascii", "ignore"))
         chunks, total = [], 0
         while total < WHOIS_MAX_BYTES:
+            sock.settimeout(_remaining(deadline))
             data = sock.recv(8192)
             if not data:
                 break
@@ -435,11 +516,12 @@ def _whois_refer(text: str) -> str:
 def _whois_lookup(domain: str, timeout: float) -> str:
     """IANA -> 注册局 -> 注册商 逐级追问，直到拿到到期时间或用完跳数。"""
     text, server, seen = "", WHOIS_IANA, set()
+    deadline = time.perf_counter() + timeout
     for _ in range(WHOIS_MAX_HOPS):
         if not server or server in seen:
             break
         seen.add(server)
-        chunk = _whois_query(server, domain, timeout)
+        chunk = _whois_query(server, domain, _remaining(deadline))
         text += chunk + "\n"
         if _WHOIS_EXPIRE_RE.search(chunk):
             break

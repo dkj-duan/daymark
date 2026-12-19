@@ -145,6 +145,8 @@ DEFAULTS: dict[str, Any] = {
         "engine": "auto",          # auto / ddagrab（桌面复制）/ gdigrab
         "encoder": "auto",         # auto / x264 / nvenc / amf / qsv
         "quality": "balanced",     # fast / balanced / high / ultra
+        "zoom_percent": 0,         # 点击后跟随放大，0 关闭
+        "limit_sec": 0,             # 有效录制秒数，0 不限时
         "segment_sec": 300,        # 分段秒数：崩溃/断电只丢当前段；0 = 单文件老行为
         "record_hotkey": "ctrl+alt+r",
         "record_hotkey_enabled": True,
@@ -633,6 +635,10 @@ def videos_view(stored: dict | None) -> dict:
     }
 
 
+def zoom_percent(value) -> int:
+    return int(value) if value in (150, 200, 250) else 0
+
+
 def record_view(stored: dict | None) -> dict:
     raw = stored or {}
     mode = str(raw.get("mode") or "screen")
@@ -671,6 +677,8 @@ def record_view(stored: dict | None) -> dict:
         "quality": (str(raw.get("quality") or "balanced").lower()
                     if str(raw.get("quality") or "balanced").lower()
                     in ("fast", "balanced", "high", "ultra") else "balanced"),
+        "zoom_percent": zoom_percent(raw.get("zoom_percent")),
+        "limit_sec": _clamp_field(raw, "limit_sec", 0, 86400, 0),
         "segment_sec": _clamp_field(raw, "segment_sec", 0, 3600, 300),
         "record_hotkey": str(raw.get("record_hotkey") or "ctrl+alt+r"),
         "record_hotkey_enabled": bool(raw.get("record_hotkey_enabled", True)),

@@ -259,7 +259,8 @@ export default function HomePage({ profile, go }) {
   const yest = home?.yesterday || {};
   const yestCount = (yest.manual || 0) + (yest.git || 0);
   const m = home?.monitors || {};
-  const hasAlert = (m.down ?? 0) > 0 || (m.degraded ?? 0) > 0;
+  const alertCount = (m.down ?? 0) + (m.degraded ?? 0) + (m.attention ?? 0);
+  const hasAlert = alertCount > 0;
   const overdue = todoCounts?.overdue ?? 0;
   const todoToday = todoCounts?.today ?? 0;
   const incidentsWeek = week.incidents ?? 0;
@@ -331,7 +332,7 @@ export default function HomePage({ profile, go }) {
     </section>
   );
   const status = hasAlert
-    ? `有服务异常，优先处理监听`
+    ? `有 ${alertCount} 项监控需关注`
     : overdue > 0
       ? `${overdue} 项待办已逾期`
       : todoToday > 0
@@ -661,7 +662,7 @@ export default function HomePage({ profile, go }) {
               <button type="button" className="v4-sum-chip" onClick={() => go('#/sites')}>
                 <span className="k">服务</span>
                 <strong className={hasAlert ? 'bad' : 'ok'}>
-                  {hasAlert ? `${m.down || 0} 异常` : `${m.up ?? 0}/${m.total ?? 0}`}
+                  {hasAlert ? `${alertCount} 需关注` : `${m.up ?? 0}/${m.total ?? 0}`}
                 </strong>
               </button>
               <button type="button" className="v4-sum-chip" onClick={() => go('#/daily')}>

@@ -1,6 +1,7 @@
 """ffmpeg 采集管线：命令组装/编码器选择/扬声器与麦克风采集/时长探测等工具。"""
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -216,7 +217,7 @@ def _pipeline_for(ffmpeg: str, meta: dict, rect: tuple, capture_size) -> dict:
     prefer = str(meta.get("encoder") or "auto")
     fps = int(meta.get("fps") or 30)
     try:
-        seg_sec = int(meta.get("segment_sec") or cap.DEFAULT_SEGMENT_SEC)
+        seg_sec = max(0, int(meta.get("segment_sec", cap.DEFAULT_SEGMENT_SEC)))
     except (TypeError, ValueError):
         seg_sec = cap.DEFAULT_SEGMENT_SEC
     if seg_sec and seg_sec < cap.MIN_SEGMENT_SEC:
@@ -282,9 +283,7 @@ def speaker_available() -> bool:
 def _audio_wav_writer(spec: dict, abort: threading.Event):
     """音频录制线程：系统声音（WASAPI loopback）或麦克风 → WAV 文件。
 
-    与视频分开录，停止后由 worker 混流合成——避免实时注入 ffmpeg 的
-    UDP/listen/时钟拼接全套复杂度。ready 在流打开后置位；
-    spec["first_ts"] = 首帧写入的墙钟时刻（音视频起始对齐的依据）。"""
+    预热期间打开设备，采集线程通过 take 控制哪些音频块允许写入。"""
     path, kind = spec["path"], spec["kind"]
     import wave
     try:
@@ -293,10 +292,11 @@ def _audio_wav_writer(spec: dict, abort: threading.Event):
         log.warning("pyaudiowpatch 未安装，%s 不录制", kind)
         spec["ready"].set()
         return
-    p = pyaudio.PyAudio()
+    p = None
     wf = None
     stream = None
     try:
+        p = pyaudio.PyAudio()
         if kind == "speaker":
             wasapi = p.get_host_api_info_by_type(pyaudio.paWASAPI)
             default_out = p.get_device_info_by_index(wasapi["defaultOutputDevice"])
@@ -310,7 +310,8 @@ def _audio_wav_writer(spec: dict, abort: threading.Event):
                     dev = lb
                     break
         else:
-            dev = p.get_default_input_device_info()
+            devices = _mic_inputs(p, pyaudio.paWASAPI)
+            dev = devices.get(spec["device"]) if spec.get("device") else p.get_default_input_device_info()
         if dev is None:
             log.warning("未找到%s设备，%s 不录制", "loopback" if kind == "speaker" else "输入",
                         kind)
@@ -349,54 +350,73 @@ def _audio_wav_writer(spec: dict, abort: threading.Event):
                                  name="vigil-record-silence", daemon=True).start()
             except Exception as e:
                 log.warning("静音馈入流打开失败（蓝牙设备静音期可能录不到）：%s", e)
-        spec["first_ts"] = None   # 首帧成功读取时打点
+        last_peak = -60.0
         spec["ready"].set()
         log.info("%s 采集：%s（%dHz %dch → %s）",
                  "系统声音" if kind == "speaker" else "麦克风",
-                 dev["name"], rate, ch, os.path.basename(path))
-        first = True
-        n_frames = 0
+                 dev["name"], rate, ch, os.path.basename(path) if isinstance(path, (str, os.PathLike)) else "试音")
+        # 预热、暂停时只排空设备缓冲，不写文件。跨越暂停/继续边界的
+        # 整个音频块都丢弃，避免把暂停期间的谈话拼进成片。
         while not abort.is_set():
-            data = stream.read(4096, exception_on_overflow=False)
-            if first:
-                spec["first_ts"] = time.time()   # 音频时间轴原点
-                first = False
-            n_frames += len(data) // (2 * ch)
+            take = spec["take"]
+            muted = spec.get("muted")
+            data = stream.read(1024, exception_on_overflow=False)
+            if take is None or take != spec["take"] or abort.is_set():
+                last_peak = -60.0
+                continue
+            # 静音仍写等长 PCM，防止重新开麦时音画错位。跨边界的音频块也静音。
+            if muted or spec.get("muted"):
+                data = bytes(len(data))
+                last_peak = -60.0
             wf.writeframes(data)
-        # 仪表：实录帧数 vs 墙钟应录帧数——差值 = 溢出丢帧（音画漂移来源）
-        expect = int((time.time() - spec.get("first_ts", time.time())) * rate)
-        log.info("%s 录音收尾：实录 %d 帧，墙钟应录 %d 帧，差 %d（%.2f%%）",
-                 "系统声音" if kind == "speaker" else "麦克风",
-                 n_frames, expect, expect - n_frames,
-                 100 * (expect - n_frames) / max(1, expect))
+            # int16 PCM 峰值（dBFS），缓慢回落以便页面低频轮询也能看到短音。
+            samples = memoryview(data).cast("h")
+            peak = max(abs(min(samples, default=0)), max(samples, default=0))
+            db = max(-60.0, 20 * math.log10(max(1, peak) / 32768))
+            last_peak = max(db, last_peak - 40 * len(samples) / (ch * rate))
+            spec["meter"] = (take, time.monotonic(), round(last_peak))
+            spec["peak_db"] = max(spec.get("peak_db", -60), round(db))
     except Exception:
+        spec["interrupted"] = True
         log.exception("%s 采集线程异常", kind)
     finally:
         spec["ready"].set()
         for closer in ((lambda: stream and stream.close()),
                        (lambda: wf and wf.close()),
-                       (lambda: p.terminate())):
+                       (lambda: p and p.terminate())):
             try:
                 closer()
             except Exception as e:
                 log.debug("停止扬声器录制时清理资源失败（忽略）：%s", e)
 
 
+def _mic_inputs(p, host_type) -> dict:
+    """枚举与录制共用 WASAPI 设备名，排除扬声器回环并区分同名设备。"""
+    host = p.get_host_api_info_by_type(host_type)
+    devices = {}
+    for i in range(host["deviceCount"]):
+        d = p.get_device_info_by_host_api_device_index(host["index"], i)
+        if not d.get("maxInputChannels") or d.get("isLoopbackDevice"):
+            continue
+        label = d["name"]
+        if label in devices:
+            label += f' ({d["index"]})'
+        devices[label] = d
+    # 未指定时优先选系统默认麦克风，与面板首项保持一致。
+    default = host.get("defaultInputDevice")
+    return dict(sorted(devices.items(), key=lambda item: item[1]["index"] != default))
+
+
 def mic_devices(ffmpeg: str) -> list[str]:
-    """dshow 音频设备名列表（解析失败返回空）。"""
     try:
-        proc = subprocess.run(
-            [ffmpeg, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
-            capture_output=True, timeout=20,
-            creationflags=0x08000000 if os.name == "nt" else 0,
-        )
-        raw = (proc.stderr or b"") + (proc.stdout or b"")
-        text = raw.decode("gbk", "replace")
-        audio = text.split("DirectShow audio devices", 1)
-        if len(audio) < 2:
-            return []
-        names = re.findall(r'"([^"]+)"', audio[1])
-        return [n for n in names if not n.startswith("@")]
+        import pyaudiowpatch as pyaudio
+        p = pyaudio.PyAudio()
+        try:
+            return list(_mic_inputs(p, pyaudio.paWASAPI))
+        finally:
+            p.terminate()
+    except ImportError:
+        return []
     except Exception as e:
         log.warning("麦克风设备枚举失败：%s", e)
         return []
@@ -426,8 +446,7 @@ def _probe_duration_ms(ffmpeg: str, path: str) -> int:
 
 
 def _validate_output(ffmpeg: str, out_path: str) -> dict:
-    """停止后校验产物：视频轨/音轨/视频帧数。有声音没画面的事故
-    （GDI 抓屏时基错乱那回）必须在录完当场暴露，而不是用户播放时才发现。"""
+    """核对视频、音轨和时长。短片完整解码，长片抽检首尾以免校验超时。"""
     import re as _re
     try:
         probe = subprocess.run(
@@ -441,16 +460,22 @@ def _validate_output(ffmpeg: str, out_path: str) -> dict:
         duration_ms = 0
         if m_dur:
             h, mi, sec, cs = m_dur.groups()
-            duration_ms = (int(h) * 3600 + int(mi) * 60 + int(sec)) * 1000                 + int(cs) * 10
+            duration_ms = (int(h) * 3600 + int(mi) * 60 + int(sec)) * 1000 + int(cs) * 10
         frames = 0
         if has_video:
-            dec = subprocess.run(
-                [ffmpeg, "-hide_banner", "-i", out_path,
-                 "-map", "0:v", "-f", "null", "-"],
-                capture_output=True, timeout=60,
-                creationflags=0x08000000 if os.name == "nt" else 0)
-            m = _re.search(r"frame=\s*(\d+)", dec.stderr.decode("gbk", "replace"))
-            frames = int(m.group(1)) if m else 0
+            samples = [([], [])] if duration_ms <= 30000 else [
+                ([], ["-frames:v", "30"]), (["-sseof", "-1"], [])]
+            for seek, limit in samples:
+                dec = subprocess.run(
+                    [ffmpeg, "-hide_banner", "-xerror", *seek, "-i", out_path,
+                     "-map", "0:v", *limit, "-f", "null", "-"],
+                    capture_output=True, timeout=60,
+                    creationflags=0x08000000 if os.name == "nt" else 0)
+                counts = _re.findall(r"frame=\s*(\d+)", dec.stderr.decode("gbk", "replace"))
+                if dec.returncode or not counts or int(counts[-1]) == 0:
+                    frames = 0
+                    break
+                frames += int(counts[-1])
         return {"has_video": has_video, "has_audio": has_audio,
                 "video_frames": frames, "duration_ms": duration_ms,
                 "ok": has_video and frames > 0}

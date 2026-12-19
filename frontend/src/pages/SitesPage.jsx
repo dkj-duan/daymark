@@ -1,269 +1,178 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Button, Input, Popconfirm, Segmented, Tooltip } from 'antd';
-import SearchInput from '../components/SearchInput.jsx';
+import { App, Button, Select } from 'antd';
 import {
-  DeleteOutlined, EditOutlined, GlobalOutlined, InfoCircleOutlined, PauseCircleOutlined,
-  PlayCircleOutlined, PlusOutlined, SearchOutlined,
+  AlertOutlined, CheckCircleOutlined, GlobalOutlined, HistoryOutlined, PlusOutlined,
+  ReloadOutlined, SafetyCertificateOutlined,
 } from '@ant-design/icons';
-import { api } from '../lib/api.js';
-import { fmtLatency, fmtAgo, fmtDay, STATE_TEXT } from '../lib/util.js';
-import { PageLoadingDeferred, PageEmpty, PageError, FreshAt, BackToTop } from '../lib/ui.jsx';
+import SearchInput from '../components/SearchInput.jsx';
+import SegTabs from '../components/SegTabs.jsx';
 import PageHead from '../components/PageHead.jsx';
 import MonitorFormModal from '../components/MonitorFormModal.jsx';
+import { api } from '../lib/api.js';
+import { PageLoadingDeferred, PageEmpty, PageError, FreshAt, BackToTop } from '../lib/ui.jsx';
+import { describe, visibleRows } from '../features/sites/model.js';
+import { HealthRows, ExpiryRows, IncidentRows } from '../features/sites/SiteRows.jsx';
+import RenewalGuide from '../features/sites/RenewalGuide.jsx';
+import '../styles/sites.css';
 
-const SITE_HUES = [230, 20, 160, 260, 190, 320, 45, 110];
-const STATE_COLOR = { up: 'var(--green)', degraded: 'var(--orange)', down: 'var(--red)', paused: 'var(--text3)', pending: 'var(--primary)' };
+const tabs = [
+  { value: 'health', label: '站点概览', icon: <GlobalOutlined /> },
+  { value: 'expiry', label: '证书与域名', icon: <SafetyCertificateOutlined /> },
+  { value: 'incidents', label: '故障记录', icon: <HistoryOutlined /> },
+];
+const filters = {
+  health: { all: '全部状态', up: '正常', problem: '需关注', down: '故障', degraded: '降级', retrying: '待确认', stale: '探测延迟', pending: '待检查', paused: '已暂停' },
+  expiry: { all: '全部资产', due: '临期或过期', unknown: '待核实', tls: 'TLS 证书', domain: '域名' },
+  incidents: { all: '全部故障', open: '未恢复', closed: '已恢复' },
+};
+const empty = {
+  health: '还没有监控，添加站点、端口、Ping 或域名开始检查',
+  expiry: '添加 HTTPS 网址或域名监控，即可跟踪到期时间',
+  incidents: '暂无故障记录',
+};
+
+function Summary({ rows, choose, view, filter }) {
+  const count = state => rows.filter(r => r.state === state).length;
+  const stats = [
+    ['health', 'all', '全部监控', rows.length, <GlobalOutlined />, `${count('paused')} 已暂停 · ${count('pending')} 待检查`],
+    ['health', 'up', '运行正常', count('up'), <CheckCircleOutlined />, '最近一次检查正常'],
+    ['health', 'problem', '需关注', rows.filter(r => r.problem).length, <AlertOutlined />,
+      `${count('down')} 故障 · ${count('degraded')} 降级 · ${count('retrying') + count('stale')} 待核实`],
+    ['expiry', 'due', '临期或过期', rows.filter(r => r.due).length, <SafetyCertificateOutlined />,
+      `${rows.filter(r => r.tls && r.due).length} 张证书 · ${rows.filter(r => r.domain && r.due).length} 个域名`],
+  ];
+  return <div className="sm-summary">
+    {stats.map(([tab, key, label, value, icon, hint]) =>
+      <button type="button" key={key} aria-pressed={tab === view && key === filter} onClick={() => choose(tab, key)}>
+        <span>{icon}{label}</span><strong>{value}</strong><small>{hint}</small>
+      </button>)}
+  </div>;
+}
 
 export default function SitesPage({ go }) {
-  const { message } = AntApp.useApp();
-  const [monitors, setMonitors] = useState(null);
-  const [formOpen, setFormOpen] = useState(false);
-  const [editing, setEditing] = useState(null);
-  const [freshAt, setFreshAt] = useState(null);
+  const { message, modal } = App.useApp();
+  const [data, setData] = useState(null);
+  const [editing, setEditing] = useState(undefined);
+  const [guideId, setGuideId] = useState(null);
   const [loadError, setLoadError] = useState(false);
+  const [view, setView] = useState('health');
   const [filter, setFilter] = useState('all');
+  const [range, setRange] = useState('24h');
   const [search, setSearch] = useState('');
   const listRef = useRef(null);
+  const sequence = useRef(0);
+  const loading = useRef(false);
+  const recheck = useRef(null);
 
   const load = useCallback(async () => {
+    const request = ++sequence.current;
+    loading.current = true;
     try {
-      const d = await api('GET', '/api/overview');
-      setMonitors(d.monitors);
-      setFreshAt(Date.now());
+      const result = await api('GET', '/api/overview');
+      if (request !== sequence.current) return;
+      setData({ ...result, time: Date.now() });
       setLoadError(false);
     } catch {
-      setLoadError(true);
+      if (request === sequence.current) setLoadError(true);
+    } finally {
+      if (request === sequence.current) loading.current = false;
     }
   }, []);
 
   useEffect(() => {
     load();
-    const t = setInterval(() => { if (!document.hidden) load(); }, 5000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => { if (!document.hidden && !loading.current) load(); }, 5000);
+    return () => { clearInterval(timer); clearTimeout(recheck.current); sequence.current++; };
   }, [load]);
 
-  const openDetail = (id) => { go(`#/m/${id}`); };
-
-  const del = async (m) => {
-    try {
-      await api('DELETE', `/api/monitors/${m.id}`);
-      message.success('已删除');
-      load();
-    } catch (e) { message.error(e.message); }
+  const choose = (tab, value = 'all') => {
+    setView(tab);
+    setFilter(value);
+    setSearch('');
+    if (listRef.current) listRef.current.scrollTop = 0;
   };
-
-  const togglePause = async (m) => {
-    try {
-      await api('POST', `/api/monitors/${m.id}/${m.active ? 'pause' : 'resume'}`);
-      message.success(m.active ? '已暂停' : '已恢复');
-      load();
-    } catch (e) { message.error(e.message); }
-  };
-
-  const counts = useMemo(() => {
-    const c = { up: 0, down: 0, degraded: 0, paused: 0 };
-    (monitors ?? []).forEach((m) => {
-      if (!m.active || m.state === 'paused') c.paused += 1;
-      else if (m.state === 'down') c.down += 1;
-      else if (m.state === 'degraded') c.degraded += 1;
-      else c.up += 1;
-    });
-    return c;
-  }, [monitors]);
-
-  const overall = counts.down > 0
-    ? { key: 'down', label: `${counts.down} 个故障`, color: 'var(--red)', bg: 'var(--red-bg)' }
-    : counts.degraded > 0
-      ? { key: 'degraded', label: `${counts.degraded} 个缓慢`, color: 'var(--orange)', bg: 'var(--orange-bg)' }
-      : counts.up + counts.paused > 0
-        ? { key: 'up', label: '全部正常', color: 'var(--green)', bg: 'var(--green-bg)' }
-        : { key: 'pending', label: '暂无监控', color: 'var(--text3)', bg: 'var(--surface-3)' };
-
-  const filtered = (monitors ?? []).filter((m) => {
-    const st = (!m.active || m.state === 'paused') ? 'paused' : m.state;
-    if (filter !== 'all' && st !== filter) return false;
-    if (search.trim()) {
-      const s = search.trim().toLowerCase();
-      if (!m.name.toLowerCase().includes(s) && !m.target.toLowerCase().includes(s)) return false;
+  const open = id => go(`#/m/${id}`);
+  const act = async (action, m) => {
+    if (action === 'edit') return setEditing(m);
+    if (action === 'guide') return setGuideId(m.id);
+    const path = '/api/monitors/' + m.id;
+    if (action === 'delete') {
+      modal.confirm({
+        title: `删除「${m.name}」？`, content: '对应的探测历史与故障记录也会被删除。',
+        okText: '删除', cancelText: '取消', okButtonProps: { danger: true },
+        async onOk() {
+          try {
+            await api('DELETE', path);
+            message.success('已删除监控');
+            load();
+          } catch (e) { message.error(e.message); }
+        },
+      });
+      return;
     }
-    return true;
-  });
+    try {
+      const result = await api('POST', path + '/' + action);
+      if (action === 'check') {
+        message.info(result.started ? '已发起检查，结果将自动刷新' : '检查已在进行或正在加载监控');
+        clearTimeout(recheck.current);
+        recheck.current = setTimeout(load, 1200);
+      } else {
+        message.success(action === 'pause' ? '已暂停监控' : '已恢复监控');
+        load();
+      }
+    } catch (e) { message.error(e.message); }
+  };
 
+  const rows = useMemo(() => (data?.monitors || []).map(describe), [data]);
+  const incidents = (data?.incidents || []).filter(i =>
+    (filter === 'all' || (i.end_time ? 'closed' : 'open') === filter)
+    && [i.monitor_name, i.message].some(text => text?.toLowerCase().includes(search.trim().toLowerCase())));
+  const visible = visibleRows(rows, view, filter, search);
+  const count = view === 'incidents' ? incidents.length : visible.length;
+  const rowProps = { rows: visible, open, act };
+  const guide = rows.find(row => row.m.id === guideId)?.m;
   return (
     <div className="page-screen sites-screen">
-      <PageHead
-        className="fit-none"
-        icon={<GlobalOutlined />}
-        title="网站监听"
-        sub="全部展示 · 区域滚动"
-        acts={(
-          <>
-            <FreshAt time={freshAt} />
-            <span className="overall-pill" style={{ color: overall.color, background: overall.bg }}>
-              <span className={`dot ${overall.key}`} />
-              {overall.label}
-            </span>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(null); setFormOpen(true); }}>
-              添加网站
-            </Button>
-          </>
-        )}
-        tools={(
-          <>
-            <Segmented
-              value={filter}
-              onChange={setFilter}
-              options={[
-                { value: 'all', label: `全部 ${monitors ? monitors.length : 0}` },
-                { value: 'up', label: `正常 ${counts.up}` },
-                { value: 'degraded', label: `缓慢 ${counts.degraded}` },
-                { value: 'down', label: `异常 ${counts.down}` },
-                { value: 'paused', label: `离线 ${counts.paused}` },
-              ]}
-            />
-            <SearchInput
-              placeholder="搜索站点名称或地址"
-              style={{ width: 240, maxWidth: '100%' }}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-            <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text3)' }}>
-              显示 {filtered.length} / {monitors?.length ?? 0}
-            </span>
-          </>
-        )}
-      />
-
+      <PageHead className="fit-none" icon={<GlobalOutlined />} title="站点监控"
+        acts={<>
+          {loadError ? <span className="sm-due" role="alert">刷新失败，数据可能过时</span> : <FreshAt time={data?.time} />}
+          <Button icon={<ReloadOutlined />} aria-label="刷新" onClick={load} />
+          <Button icon={<SafetyCertificateOutlined />} onClick={() => setGuideId('general')}>自动续签</Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing(null)}>添加监控</Button>
+        </>} />
       <div className="sites-scroll" ref={listRef}>
-        <div className="sites-grid">
-          {monitors === null ? (
-            loadError ? <PageError onRetry={load} /> : <PageLoadingDeferred minHeight={160} />
-          ) : filtered.length === 0 ? (
-            <div className="card" style={{ gridColumn: '1 / -1' }}>
-              <PageEmpty
-                description={
-                  monitors.length === 0
-                    ? '还没有监听的网站，点右上角「添加网站」开始'
-                    : '没有符合筛选条件的站点'
-                }
-                minHeight={48}
-              />
-            </div>
-          ) : filtered.map((m, idx) => {
-            const hue = SITE_HUES[m.id % SITE_HUES.length];
-            const paused = !m.active || m.state === 'paused';
-            const st = paused ? 'paused' : m.state;
-            /* 域名监控没有"延迟"概念，卡片上换成到期倒计时 */
-            const isDomain = m.type === 'domain';
-            const dom = m.domain;
-            const warnDays = m.config?.warn_days ?? 30;
-            const expiryText = isDomain && dom?.days != null
-              ? (dom.days < 0 ? '已过期' : dom.days <= warnDays ? '临期' : null)
-              : null;
-            return (
-              <div
-                key={m.id}
-                className="site-card card"
-                onClick={() => openDetail(m.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => { if (e.key === 'Enter') openDetail(m.id); }}
-              >
-                <div className="site-card-top">
-                  <span className="s-logo" style={{ background: `hsl(${hue} 70% 52%)` }}>
-                    {(m.name || '?')[0].toUpperCase()}
-                  </span>
-                  <div className="site-card-info">
-                    <div className="site-card-name">
-                      {m.name}
-                      <span className="m-type">{m.type.toUpperCase()}</span>
-                    </div>
-                    <div className="site-card-url" title={m.target}>{m.target}</div>
-                  </div>
-                  <span className="site-card-state" style={{ color: STATE_COLOR[st] }}>
-                    <span className={`dot ${st}`} />
-                    {expiryText || STATE_TEXT[st] || m.state}
-                  </span>
-                </div>
-
-                <div className="site-card-metrics">
-                  <div className="metric">
-                    <span className="metric-k">{isDomain ? '到期' : '延迟'}</span>
-                    <span
-                      className="metric-v"
-                      style={isDomain && dom?.days != null && dom.days <= 7 ? { color: 'var(--red)' } : undefined}
-                    >
-                      {isDomain
-                        ? (dom?.days != null
-                          ? (dom.days < 0 ? `过期 ${Math.abs(Math.round(dom.days))} 天` : `${Math.round(dom.days)} 天`)
-                          : '—')
-                        : (paused || m.state === 'down' ? '—' : fmtLatency(m.latency))}
-                    </span>
-                  </div>
-                  <div className="metric">
-                    <span className="metric-k">{isDomain ? '到期日' : '24h'}</span>
-                    <span className="metric-v">
-                      {isDomain
-                        ? (dom?.expire_at ? fmtDay(dom.expire_at) : '—')
-                        : (m.uptime?.['24h'] != null
-                          ? `${(Math.round(m.uptime['24h'] * 100) / 100).toFixed(2)}%`
-                          : '—')}
-                    </span>
-                  </div>
-                  <div className="metric">
-                    <span className="metric-k">检查</span>
-                    <span className="metric-v">{m.last_check ? fmtAgo(m.last_check) : '未检查'}</span>
-                  </div>
-                </div>
-
-                <div className="site-card-actions" onClick={(e) => e.stopPropagation()}>
-                  <Tooltip title="详情">
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<InfoCircleOutlined />}
-                      aria-label="详情"
-                      onClick={() => openDetail(m.id)}
-                    />
-                  </Tooltip>
-                  <Tooltip title={m.active ? '暂停' : '恢复'}>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={m.active ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
-                      onClick={() => togglePause(m)}
-                    />
-                  </Tooltip>
-                  <Tooltip title="编辑">
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<EditOutlined />}
-                      aria-label="编辑"
-                      onClick={() => { setEditing(m); setFormOpen(true); }}
-                    />
-                  </Tooltip>
-                  <Popconfirm title={`删除「${m.name}」？`} okText="删除" cancelText="取消"
-                    okButtonProps={{ danger: true }} onConfirm={() => del(m)}>
-                    <Tooltip title="删除">
-                      <Button type="text" size="small" danger icon={<DeleteOutlined />}
-                        aria-label="删除" />
-                    </Tooltip>
-                  </Popconfirm>
-                </div>
+        {!data ? (loadError ? <PageError onRetry={load} /> : <PageLoadingDeferred minHeight={160} />) : <>
+          <Summary rows={rows} choose={choose} view={view} filter={filter} />
+          <section className="sm-panel">
+            <div className="sm-toolbar">
+              <SegTabs items={tabs} value={view} onChange={choose} ariaLabel="监控视图" />
+              <div className="sm-tools">
+                {view === 'health' && <Select aria-label="可用率周期" value={range} onChange={setRange}
+                  options={[{ value: '24h', label: '24 小时' }, { value: '7d', label: '7 天' }, { value: '30d', label: '30 天' }]} />}
+                <Select aria-label="状态筛选" value={filter} onChange={setFilter}
+                  options={Object.entries(filters[view]).map(([value, label]) => ({ value, label }))} />
+                <SearchInput placeholder={view === 'incidents' ? '搜索站点或故障原因' : '搜索名称或地址'}
+                  value={search} onChange={e => setSearch(e.target.value)} />
               </div>
-            );
-          })}
-        </div>
+            </div>
+            {!count ? <PageEmpty minHeight={170} description={search || filter !== 'all' ? '没有符合筛选条件的记录' : empty[view]} /> :
+              <div className="sm-table">
+                {view === 'health' && <HealthRows {...rowProps} range={range} />}
+                {view === 'expiry' && <ExpiryRows {...rowProps} />}
+                {view === 'incidents' && <IncidentRows incidents={incidents} open={open} />}
+              </div>}
+            <div className="sm-foot"><span>显示 {count} 项</span>
+              {view === 'health' && '异常优先 · 每格代表一次探测，灰色为暂无数据'}
+              {view === 'expiry' && '按到期日排序 · 上次记录仅供参考，请重新检查'}
+              {view === 'incidents' && '最近 15 条故障 · 点击站点查看该站时间线'}
+            </div>
+          </section>
+        </>}
       </div>
       <BackToTop containerRef={listRef} />
-
-      <MonitorFormModal
-        open={formOpen}
-        editing={editing}
-        onClose={() => setFormOpen(false)}
-        onSaved={() => { setFormOpen(false); load(); }}
-      />
+      <MonitorFormModal open={editing !== undefined} editing={editing} onClose={() => setEditing(undefined)}
+        onSaved={() => { setEditing(undefined); load(); }} />
+      {guideId !== null && <RenewalGuide monitor={guide} onClose={() => setGuideId(null)} onCheck={m => act('check', m)} />}
     </div>
   );
 }

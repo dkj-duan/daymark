@@ -101,7 +101,7 @@ export default function TopBar({ go, appVersion = '', incidentCount, themeMode, 
         }));
         (d.incidents || []).forEach((i) => items.push({
           id: `inc-${i.id}`,
-          title: `网站监听${i.end_time ? '恢复' : '异常'} - ${i.monitor_name || i.monitor_id}`,
+          title: `站点监控${i.end_time ? '恢复' : '异常'} - ${i.monitor_name || i.monitor_id}`,
           body: i.message || '', time: i.start_time, href: '#/sites',
           status: i.end_time ? 'success' : 'error',
         }));
@@ -294,7 +294,7 @@ export default function TopBar({ go, appVersion = '', incidentCount, themeMode, 
                 </div>
               </div>
             ))}
-            {panel.monitors.length > 0 && <div className="search-sec">网站监听</div>}
+            {panel.monitors.length > 0 && <div className="search-sec">站点监控</div>}
             {panel.monitors.map((m) => (
               <div key={`m${m.id}`} className="search-item" onClick={() => gotoItem('monitor', m)}>
                 <GlobalOutlined style={{ color: 'var(--primary)' }} />

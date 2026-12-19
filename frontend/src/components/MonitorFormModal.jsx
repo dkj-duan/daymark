@@ -5,13 +5,14 @@ import { api } from '../lib/api.js';
 import { headersText, parseHeadersText } from '../lib/util.js';
 
 const TARGET_HINT = {
-  http: '请输入网址，例如：https://www.baidu.com',
+  http: '请填写完整网址，例如 https://example.com。HTTPS 会自动检查证书并跟踪到期日。',
+  api: '填写返回 JSON 的健康检查地址。建议使用只读接口，避免定时请求修改业务数据。',
   tcp: '主机:端口，如 db.local:5432',
   ping: '主机或 IP，如 1.1.1.1',
   domain: '域名，如 example.com（查 WHOIS 到期时间，不要带 http://）',
 };
 const TARGET_PLACEHOLDER = {
-  http: 'https://www.baidu.com', tcp: '127.0.0.1:3306', ping: '1.1.1.1', domain: 'example.com',
+  api: 'https://example.com/health', http: 'https://example.com', tcp: '127.0.0.1:3306', ping: '1.1.1.1', domain: 'example.com',
 };
 const INTERVAL_OPTIONS = [
   { value: 30, label: '30 秒' },
@@ -22,8 +23,8 @@ const INTERVAL_OPTIONS = [
   { value: 3600, label: '1 小时' },
   { value: 21600, label: '6 小时' },
 ];
-/* 域名走 WHOIS：注册局会限流，默认 6 小时一次就够，没必要跟网站一样勤 */
-const DEFAULT_INTERVAL = { http: 60, tcp: 60, ping: 60, domain: 21600 };
+/* WHOIS 注册局会限流，域名默认 6 小时检查一次。 */
+const DEFAULT_INTERVAL = { http: 60, api: 60, tcp: 60, ping: 60, domain: 21600 };
 
 export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
   const { message } = AntApp.useApp();
@@ -32,14 +33,22 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
   const [saving, setSaving] = useState(false);
+  const isHttp = type === 'http' || type === 'api';
+  const tls = Form.useWatch('tls', form);
+  const testVersion = useRef(0);
+  const resetTest = () => {
+    testVersion.current++;
+    setTestResult(null);
+    setTesting(false);
+  };
   const intervalValue = Form.useWatch('interval', form);
-  const intervalOptions = INTERVAL_OPTIONS.some((o) => o.value === intervalValue)
-    ? INTERVAL_OPTIONS
-    : (intervalValue ? [{ value: intervalValue, label: `${intervalValue} 秒` }, ...INTERVAL_OPTIONS] : INTERVAL_OPTIONS);
+  const intervals = INTERVAL_OPTIONS.filter(o => type !== 'domain' || o.value >= 300);
+  const intervalOptions = intervalValue && !intervals.some(o => o.value === intervalValue)
+    ? [{ value: intervalValue, label: `${intervalValue} 秒` }, ...intervals] : intervals;
 
   /* HTTP 高级选项默认折叠；编辑时若已有非默认配置则自动展开 */
   const hasAdvanced = (c) => !!(c.keyword || c.headersText || c.body || c.renew_cmd
-    || c.invert_keyword || c.ignore_tls || !c.follow_redirects
+    || c.invert_keyword || c.ignore_tls || c.follow_redirects === false
     || (c.warn_days && c.warn_days !== 30)
     || (c.method && c.method !== 'GET') || (c.expected && c.expected !== '200-299'));
   const [advanced, setAdvanced] = useState(false);
@@ -58,12 +67,16 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
     if (initKey.current === key) return;
     initKey.current = key;
     const c = editing?.config ?? {};
-    const initType = editing?.type ?? 'http';
+    const initType = c.json_check ? 'api' : (editing?.type ?? 'http');
     form.setFieldsValue({
       name: editing?.name,
       target: editing?.target,
       interval: c.interval ?? DEFAULT_INTERVAL[initType] ?? 60,
       retries: c.retries ?? 2,
+      retry_interval: c.retry_interval ?? 0,
+      json_path: c.json_path,
+      json_expected: c.json_expected,
+      tls: c.tls ?? false,
       timeout: c.timeout ?? 10,
       method: c.method ?? 'GET',
       expected: c.expected ?? '200-299',
@@ -79,27 +92,32 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
       notify: editing ? editing.notify : true,
     });
     setType(initType);
-    setTestResult(null);
+    resetTest();
     setAdvanced(hasAdvanced({ ...c, headersText: headersText(c.headers) }));
   }, [open, editing, form]);
 
   /* 新建时切类型顺手换默认频率：域名 6 小时一次，别的 1 分钟 */
   const changeType = (t) => {
     setType(t);
-    if (!editing) form.setFieldsValue({ interval: DEFAULT_INTERVAL[t] ?? 60 });
-    setTestResult(null);
+    if (t === 'domain' || type === 'domain') form.setFieldsValue({ interval: DEFAULT_INTERVAL[t] });
+    if (t === 'api' && form.getFieldValue('method') === 'HEAD') form.setFieldValue('method', 'GET');
+    resetTest();
   };
 
   const buildPayload = (v) => ({
     name: v.name?.trim(),
-    type,
+    type: isHttp ? 'http' : type,
     target: v.target?.trim(),
     notify: v.notify,
     config: {
       interval: v.interval, retries: v.retries, timeout: v.timeout,
-      ...(type === 'http' || type === 'domain' ? { warn_days: v.warn_days } : {}),
-      ...(type === 'http' ? {
-        method: v.method, expected: v.expected?.trim(), degraded_ms: v.degraded_ms,
+      retry_interval: v.retry_interval, degraded_ms: v.degraded_ms, warn_days: v.warn_days,
+      ...(type === 'tcp' ? { tls: v.tls } : {}),
+      ...(type === 'api' ? {
+        json_check: true, json_path: v.json_path?.trim(), json_expected: v.json_expected?.trim(),
+      } : {}),
+      ...(isHttp ? {
+        method: v.method, expected: v.expected?.trim(),
         keyword: v.keyword?.trim(), invert_keyword: v.invert,
         follow_redirects: v.follow, ignore_tls: v.ignore_tls,
         headers: parseHeadersText(v.headersText), body: v.body,
@@ -110,25 +128,29 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
 
   const doTest = async () => {
     let v;
-    try { v = await form.validateFields(); } catch { return; }
+    try { await form.validateFields(); v = form.getFieldsValue(true); } catch { return; }
+    const version = ++testVersion.current;
     setTesting(true);
     setTestResult(null);
     try {
       const r = await api('POST', '/api/test', buildPayload(v));
-      setTestResult(r);
-    } catch (e) { message.error(e.message); }
-    setTesting(false);
+      if (version === testVersion.current) setTestResult(r);
+    } catch (e) {
+      if (version === testVersion.current) message.error(e.message);
+    } finally {
+      if (version === testVersion.current) setTesting(false);
+    }
   };
 
   const doSave = async () => {
     let v;
-    try { v = await form.validateFields(); } catch { return; }
+    try { await form.validateFields(); v = form.getFieldsValue(true); } catch { return; }
     setSaving(true);
     try {
       const payload = buildPayload(v);
       if (editing) await api('PUT', `/api/monitors/${editing.id}`, payload);
       else await api('POST', '/api/monitors', payload);
-      message.success(editing ? '已保存' : '网站已添加');
+      message.success(editing ? '已保存' : '监控已添加');
       onSaved();
     } catch (e) { message.error(e.message); }
     setSaving(false);
@@ -142,14 +164,17 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
       title={
         <span className="card-title" style={{ fontSize: 15 }}>
           <span className="ico ico-blue"><GlobalOutlined /></span>
-          {editing ? '编辑网站' : '添加网站'}
+          {editing ? '编辑监控' : '添加监控'}
         </span>
       }
       onCancel={onClose}
-      width={640}
+      width={680}
       /* 表单体限高内部滚动：高级选项全展开也不超出视口（之前展开后续期命令被顶出屏幕） */
       styles={{ body: { maxHeight: 'calc(100vh - 240px)', overflowY: 'auto', paddingRight: 6 } }}
-      footer={
+      footer={<>
+        {testResult && <Alert showIcon style={{ marginBottom: 10, textAlign: 'left' }}
+          type={testResult.ok ? testResult.status === 'degraded' ? 'warning' : 'success' : 'error'}
+          message={testResult.message} />}
         <Space style={{ justifyContent: 'space-between', width: '100%' }}>
           <Button icon={<ThunderboltOutlined />} onClick={doTest} loading={testing}>测试一下</Button>
           <Space>
@@ -157,17 +182,17 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
             <Button type="primary" onClick={doSave} loading={saving}>{editing ? '保存' : '添加'}</Button>
           </Space>
         </Space>
-      }
+      </>}
     >
-      <Form form={form} layout="vertical" className="site-form" style={{ marginTop: 10 }}>
+      <Form form={form} onValuesChange={resetTest} layout="vertical" className="site-form" style={{ marginTop: 10 }}>
         {section(<GlobalOutlined />, '基本信息')}
         <Row gutter={12}>
-          <Col span={12}>
-            <Form.Item name="name" label="网站名称" rules={[{ required: true, message: '请输入网站名称' }]}>
-              <Input placeholder="请输入网站名称" />
+          <Col span={10}>
+            <Form.Item name="name" label="监控名称" rules={[{ required: true, message: '请输入监控名称' }]}>
+              <Input placeholder="请输入监控名称" />
             </Form.Item>
           </Col>
-          <Col span={12}>
+          <Col span={14}>
             <Form.Item label="监控类型">
               <Segmented
                 block
@@ -175,6 +200,7 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
                 onChange={changeType}
                 options={[
                   { label: '网页', value: 'http' },
+                  { label: '接口', value: 'api' },
                   { label: '端口', value: 'tcp' },
                   { label: 'Ping', value: 'ping' },
                   { label: '域名', value: 'domain' },
@@ -184,7 +210,7 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
           </Col>
         </Row>
         <Form.Item
-          name="target" label="网址 / 地址"
+          name="target" label={isHttp ? '请求地址' : type === 'tcp' ? '主机与端口' : '监控目标'}
           extra={TARGET_HINT[type]}
           rules={[{ required: true, message: '请输入监控目标' }]}
         >
@@ -213,7 +239,32 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
           </Col>
         </Row>
 
-        {type === 'domain' && (
+        {type !== 'domain' && (
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item name="degraded_ms" label="缓慢阈值" extra="设为 0 关闭缓慢判定">
+                <InputNumber min={0} max={600000} style={{ width: '100%' }} addonAfter="ms" />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="retry_interval" label="失败复查" extra="仅在判定故障前加快检查">
+                <Select options={[
+                  { value: 0, label: '按正常频率' },
+                  ...[5, 10, 15, 30].filter(v => v < intervalValue || v === editing?.config?.retry_interval)
+                    .map(value => ({ value, label: value + ' 秒后' })),
+                ]} />
+              </Form.Item>
+            </Col>
+          </Row>
+        )}
+        {type === 'tcp' && (
+          <Form.Item name="tls" label="端口检查方式"
+            getValueProps={value => ({ value: value ? 'tls' : 'tcp' })} normalize={value => value === 'tls'}
+            extra={tls ? '检查 TLS 握手、证书信任链、主机名及有效期。适用于直接提供 TLS 的端口，请使用证书对应的主机名。' : '只验证能否建立 TCP 连接，不验证应用层响应。'}>
+            <Segmented block options={[{ value: 'tcp', label: 'TCP 连接' }, { value: 'tls', label: 'TCP + TLS 证书' }]} />
+          </Form.Item>
+        )}
+        {(type === 'domain' || (type === 'tcp' && tls)) && (
           <Form.Item
             name="warn_days" label="到期提醒"
             extra="距离到期还剩这么多天时开始提醒（桌面通知 / Webhook / 邮件）"
@@ -222,34 +273,44 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
           </Form.Item>
         )}
 
-        {type === 'http' && (
+        {isHttp && (
           <>
+            <Row gutter={12}>
+              <Col span={12}>
+                <Form.Item name="method" label="请求方法">
+                  <Select options={['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS']
+                    .filter(m => type !== 'api' || m !== 'HEAD').map(value => ({ value, label: value }))} />
+                </Form.Item>
+              </Col>
+              <Col span={12}>
+                <Form.Item name="expected" label="期望状态码">
+                  <Input placeholder="200-299,301" />
+                </Form.Item>
+              </Col>
+            </Row>
+            {type === 'api' && (
+              <Row gutter={12}>
+                <Col span={12}>
+                  <Form.Item name="json_path" label="JSON 字段路径" extra="两项留空时仅校验 JSON 格式">
+                    <Input placeholder="data.status 或 items.0.ready" maxLength={256} />
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item name="json_expected" label="字段应等于" extra="字符串需带双引号，严格区分类型">
+                    <Input placeholder='例如 "ok"、true 或 0' />
+                  </Form.Item>
+                </Col>
+              </Row>
+            )}
             <div
               className="adv-toggle"
               onClick={() => setAdvanced((v) => !v)}
             >
               <DownOutlined style={{ fontSize: 10, transform: advanced ? 'rotate(180deg)' : 'none', transition: 'transform .15s' }} />
-              高级选项（请求方法、状态码、关键词等）
+              高级选项（请求头、请求体、关键词与证书）
             </div>
             {advanced && (
               <>
-                <Row gutter={12}>
-                  <Col span={8}>
-                    <Form.Item name="method" label="请求方法">
-                      <Select options={['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'].map((m) => ({ value: m }))} />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name="expected" label="期望状态码">
-                      <Input placeholder="200-299,301" />
-                    </Form.Item>
-                  </Col>
-                  <Col span={8}>
-                    <Form.Item name="degraded_ms" label="缓慢阈值">
-                      <InputNumber min={0} style={{ width: '100%' }} addonAfter="ms" />
-                    </Form.Item>
-                  </Col>
-                </Row>
                 <Row gutter={12}>
                   <Col span={14}>
                     <Form.Item name="keyword" label="响应关键词" extra="留空则不检查内容">
@@ -270,7 +331,7 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
                   </Col>
                   <Col span={8}>
                     <Form.Item name="ignore_tls" label="忽略证书错误" valuePropName="checked"
-                      extra="自签证书时打开">
+                      extra="开启后停用证书监测">
                       <Switch />
                     </Form.Item>
                   </Col>
@@ -287,10 +348,10 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
                   <Input.TextArea rows={2} placeholder='{"key": "value"}' />
                 </Form.Item>
                 <Form.Item
-                  name="renew_cmd" label="续期命令（可选）"
-                  extra='详情页会出现「立即续期」按钮，以当前用户身份在本机执行并回执输出'
+                  name="renew_cmd" label="本机手动续期命令（可选）"
+                  extra='仅在运行日迹的机器手动执行，请勿填写密码。远程 Linux 请使用「证书与域名」中的自动续签指引。'
                 >
-                  <Input placeholder='certbot renew --deploy-hook "nginx -s reload"' />
+                  <Input placeholder="远程服务器请留空" />
                 </Form.Item>
               </>
             )}
@@ -309,17 +370,6 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
           </Col>
         </Row>
 
-        {testResult && (
-          <Alert
-            showIcon
-            style={{ marginTop: 6 }}
-            type={testResult.ok ? 'success' : 'error'}
-            message={testResult.ok
-              ? `检查通过 · ${testResult.status === 'degraded' ? '缓慢（可用）' : '正常'} · ${Math.round(testResult.latency_ms)}ms`
-              : '检查失败'}
-            description={testResult.message}
-          />
-        )}
       </Form>
     </Modal>
   );

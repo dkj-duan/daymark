@@ -263,6 +263,14 @@ class SettingsApiMixin:
             for field in ("engine", "encoder", "quality"):
                 if field in rec_in:
                     rec[field] = str(rec_in.get(field) or "").strip().lower()
+            if "zoom_percent" in rec_in:
+                from ..settings_contract import zoom_percent
+                rec["zoom_percent"] = zoom_percent(rec_in["zoom_percent"])
+            if "limit_sec" in rec_in:
+                try:
+                    rec["limit_sec"] = max(0, min(86400, int(rec_in["limit_sec"])))
+                except (TypeError, ValueError, OverflowError):
+                    raise ApiError(400, "录制时长应为秒数")
             if "segment_sec" in rec_in:
                 try:
                     rec["segment_sec"] = int(rec_in.get("segment_sec"))

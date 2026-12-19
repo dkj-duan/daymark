@@ -22,7 +22,7 @@
 | 站点监听 | `#/sites` | `api/monitor.py`、`checker.py` | `monitors`、`heartbeats`、`incidents` | 标准库 |
 | SSH | `#/ssh` | `api/ssh.py`、`ssh_tools.py` | `ssh_*` | paramiko 可选 |
 | 截图 OCR | `#/screenshot` | `api/ocr.py`、`tools/ocr_tools.py` | — | Pillow / RapidOCR 可选 |
-| 屏幕录制 | `#/record` | `api/record.py`、`record_tools.py` | `captures` | ffmpeg 可选 |
+| 屏幕录制 | `#/record` | `api/record.py`、`record_tools/` | `captures` | ffmpeg 可选 |
 | 屏幕记忆 | `#/memory` | `api/memory.py`、`memory_tools.py` | `screen_frames`、`activity_events` | Pillow / OCR 可选 |
 | 剪贴板 | 小窗 / `#/clipboard` | `api/clipboard.py`、`clipboard.py` | `clipboard_items` | Pillow 可选 |
 | 启动器 | 小窗 `quick` | `api/launcher.py`、`launcher.py`、`launcher_content.py` | `launcher_usage` | 标准库 |
@@ -228,10 +228,17 @@
 
 ## E3. 屏幕录制
 
-- `vigil/record_tools.py`（进程/UI/收尾）+ `vigil/tools/record_capture.py`（采集源与 ffmpeg 参数组装的唯一实现）。
+- `vigil/record_tools/`（进程/UI/收尾）+ `vigil/tools/record_capture.py`（采集源与 ffmpeg 参数组装的唯一实现）。
 - 采集优先 DXGI 桌面复制（`ddagrab`），老 ffmpeg 回落 `gdigrab`；编码器按本机实测探测（`-encoders` 列表里有 ≠ 能用）。
 - 长录制三件套：分段 `-f segment` + 碎片化 MP4（`frag_keyframe+empty_moov`）、采集进程意外退出自动续录、磁盘守卫。
-- 收尾只做 concat + 视频流 copy（音频重编 AAC），一小时录制也是秒级。
+- 页面、悬浮条与 F9 共用暂停状态。暂停时关闭当前视频段，音频只排空缓冲，继续时按最大段号续写。F10 在暂停状态下也会保存。定时停止使用单调时钟，仅累计实际录制时长。
+- `record_tools/services.py` 的录前检查通过临时文件和合成画面验证目录与编码器。仅用户点试音后才用正式录制的 WASAPI 路径采集 3 秒内存 WAV。试音与开录互斥。录制过程中单路静音用等长零值 PCM 替代。
+- `record_tools/preview.py` 读取同一采集进程的第二路 JPEG 输出，每秒 2 帧，仅保留最新帧。采集中断后自动续录时关闭预览。页面取景框标示保存时的运镜范围。
+- `record_tools/ink.py` 维护画笔快照。全屏与区域模式录入注解层，PrintWindow 模式直接合成到 BGRA 帧。暂停清空笔迹。
+- 录制库通过 `GET /api/record/file?id=...` 提供 Range 播放。裁剪只接受已入库的 ID 与毫秒区间，经 FFmpeg 导出、校验后在同目录另存并登记。
+- `record_tools/toolbar.py` 绘制录制悬浮条。`POST /api/record/zoom` 接受本次录制的 `zoom_percent`（0、150、200、250），不改变下次默认设置。
+- `record_tools/zoom.py` 按每次连续采集记录归一化取景框，点击后平滑放大、移动跟随、空闲两秒复位。仅实际触发时用 OpenCV 和 FFmpeg 渲染，失败时自动尝试保留原画。
+- 普通收尾执行 concat 和视频流拷贝，音频转 AAC。校验短片时完整解码，超过 30 秒时抽检首尾。合并或校验失败保留原始素材及日志，页面显示素材目录。
 - 数据：`captures`（录制文件库，删除走回收站）。
 
 ## E4. 屏幕记忆与时间追踪

@@ -5,7 +5,8 @@ import threading
 import time
 
 from ..tools.ocr_tools import _ensure_dpi_aware, _virtual_origin
-from ._base import (_BORDER, _SNIP_FONT, RecordError, log)
+from . import toolbar
+from ._base import RecordError, log
 from .capture import _exclude_from_capture
 
 _pick_lock = threading.Lock()
@@ -13,17 +14,17 @@ _MIN_REGION = 32
 
 
 def pick_region(timeout: float = 180,
-                abort: threading.Event | None = None) -> tuple[int, int, int, int] | None:
+                abort: threading.Event | None = None, dark: bool = False) -> tuple[int, int, int, int] | None:
     """全屏压暗 + 亮区框选。返回 (x, y, w, h) 虚拟桌面物理坐标；取消/超时返回 None。
 
-    视觉语言与截图遮罩一致：压暗底图、亮区、蓝框、尺寸标签、深色操作条。
+    视觉语言与截图遮罩一致：压暗底图、亮区、蓝框、尺寸标签、主题操作条。
     确认：操作条「开始录制」/ 回车 / 双击；取消：Esc / 右键 / 「取消」。
     与录制 UI 同款收尾纪律：只在本线程 quit → destroy → 清引用 → GC。"""
     if not _pick_lock.acquire(blocking=False):
         log.info("区域框选已在进行中")
         return None
     try:
-        return _pick_region_overlay(timeout=timeout, abort=abort)
+        return _pick_region_overlay(timeout=timeout, abort=abort, dark=dark)
     except Exception:
         log.exception("区域框选失败")
         return None
@@ -35,7 +36,7 @@ def pick_region(timeout: float = 180,
 
 
 def _pick_region_overlay(timeout: float,
-                         abort: threading.Event | None) -> tuple[int, int, int, int] | None:
+                         abort: threading.Event | None, dark: bool = False) -> tuple[int, int, int, int] | None:
     import tkinter as tk
     from PIL import ImageEnhance, ImageGrab, ImageTk
 
@@ -61,17 +62,17 @@ def _pick_region_overlay(timeout: float,
     canvas.create_image(0, 0, image=dim_ph, anchor="nw")
     bright = canvas.create_image(0, 0, anchor="nw", state="hidden")
     bright_ph = {"img": None}
-    border = canvas.create_rectangle(0, 0, 0, 0, outline=_BORDER, width=2,
-                                     state="hidden")
-    size_t = canvas.create_text(0, 0, text="", fill="#ffffff",
-                                font=(_SNIP_FONT, 11, "bold"), anchor="nw",
-                                state="hidden")
-    hint = canvas.create_text(
-        vw // 2, 36, text="拖动框选录制区域 · 回车确认 · Esc 取消",
-        fill="#ffffff", font=(_SNIP_FONT, 13, "bold"))
-
-    # 操作条：画布元素（与截图工具条同语言），带命中表
-    tb = {"items": [], "btns": [], "key": None}
+    scale = max(1, min(2, root.winfo_fpixels("1i") / 96))
+    border = canvas.create_rectangle(0, 0, 0, 0, outline=toolbar.palette(dark)[5],
+                                     width=round(2*scale), state="hidden")
+    size_t = canvas.create_image(0, 0, anchor="nw", state="hidden")
+    hint = ImageTk.PhotoImage(toolbar.badge("拖动框选录制区域 · 回车确认 · Esc 取消", scale), master=root)
+    canvas.create_image(vw // 2, round(36*scale), image=hint)
+    controls, targets = toolbar.selection_controls(scale, dark)
+    tb_w, tb_h = controls.size
+    controls_ph = ImageTk.PhotoImage(controls, master=root)
+    strip = canvas.create_image(0, 0, image=controls_ph, anchor="nw", state="hidden")
+    tb = {"btns": [], "size": None, "photo": None}
 
     def _finish(rect):
         out["rect"] = rect
@@ -82,42 +83,17 @@ def _pick_region_overlay(timeout: float,
 
     def layout_toolbar():
         s = st["sel"]
-        key = (s["x"], s["y"], s["w"], s["h"]) if s else None
-        if key == tb["key"] and tb["items"]:
+        if not s or not s["w"] or not s["h"]:
+            canvas.itemconfig(strip, state="hidden")
+            tb["btns"] = []
             return
-        for it in tb["items"]:
-            canvas.delete(it)
-        tb.update(items=[], btns=[], key=key)
-        if not s:
-            return
-        pad, gap, btn_w, btn_h = 12, 8, 88, 34
-        spec = [("开始录制", "done"), ("取消", "cancel")]
-        tb_w = pad * 2 + btn_w * 2 + gap
         tx = min(max(8, s["x"] + s["w"] - tb_w), max(8, vw - tb_w - 8))
         ty = s["y"] + s["h"] + 10
-        if ty + btn_h > vh - 8:
-            ty = s["y"] - btn_h - 10
-        ty = max(8, ty)
-        bg = canvas.create_polygon(
-            tx, ty + 8, tx + 8, ty, tx + tb_w - 8, ty, tx + tb_w, ty + 8,
-            tx + tb_w, ty + btn_h - 8, tx + tb_w - 8, ty + btn_h,
-            tx + 8, ty + btn_h, tx, ty + btn_h - 8,
-            fill="#1d2129", outline="#3a3f4b", smooth=True, width=1)
-        tb["items"].append(bg)
-        x = tx + pad
-        for label, act in spec:
-            primary = act == "done"
-            if primary:
-                oid = canvas.create_rectangle(
-                    x, ty + 5, x + btn_w, ty + btn_h - 5,
-                    fill=_BORDER, outline="")
-                tb["items"].append(oid)
-            tid = canvas.create_text(
-                x + btn_w / 2, ty + btn_h / 2, text=label,
-                fill="#ffffff", font=(_SNIP_FONT, 10, "bold"))
-            tb["items"].append(tid)
-            tb["btns"].append((x, x + btn_w, ty, ty + btn_h, act))
-            x += btn_w + gap
+        if ty + tb_h > vh - 8:
+            ty = max(8, s["y"] - tb_h - 10)
+        canvas.coords(strip, tx, ty)
+        canvas.itemconfig(strip, state="normal")
+        tb["btns"] = [(tx+a, tx+b, ty, ty+tb_h, action) for a, b, action in targets]
 
     def update_selection():
         s = st["sel"]
@@ -133,8 +109,13 @@ def _pick_region_overlay(timeout: float,
         canvas.coords(bright, s["x"], s["y"])
         canvas.coords(border, s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"])
         canvas.itemconfig(border, state="normal")
-        canvas.itemconfig(size_t, text=f"{s['w']} × {s['h']}", state="normal")
-        canvas.coords(size_t, s["x"] + 6, max(4, s["y"] - 24))
+        size = (s["w"], s["h"])
+        if size != tb["size"]:
+            tag = toolbar.badge(f"{size[0]} × {size[1]}", scale, 12)
+            tb.update(size=size, photo=ImageTk.PhotoImage(tag, master=root))
+        canvas.itemconfig(size_t, image=tb["photo"], state="normal")
+        canvas.coords(size_t, min(vw-tb["photo"].width(), s["x"] + 6),
+                      max(4, s["y"] - tb["photo"].height() - 4))
         layout_toolbar()
 
     def norm_sel(x0, y0, x1, y1):
@@ -244,9 +225,8 @@ def _pick_region_overlay(timeout: float,
         bright_ph["img"] = None
         border = size_t = hint = bright = None
         st.clear()
-        tb["items"] = []
-        tb["btns"] = []
-        tb["key"] = None
+        controls_ph = None
+        tb.clear()
         out.clear()
         try:
             del _finish, layout_toolbar, update_selection, norm_sel, hit_toolbar, \
@@ -259,26 +239,27 @@ def _pick_region_overlay(timeout: float,
     return result_rect
 
 
-def _pick_region_flow():
+def _pick_region_flow(abort=None):
     # 状态机在 recorder：懒导入避免 recorder→picker→recorder 的 import 环；
     # 走模块属性访问，测试的 monkeypatch 才能替换到运行中的引用
     from . import recorder
-    abort = recorder._st.get("abort")
+    if abort is None:
+        abort = recorder._st.get("abort")
     try:
-        rect = pick_region(timeout=180, abort=abort)
+        rect = pick_region(timeout=180, abort=abort, dark=bool((recorder._st.get("meta") or {}).get("dark")))
     except Exception:
         log.exception("区域选择失败")
         rect = None
     with recorder._record_lock:
-        if recorder._st["state"] != "selecting":
+        if recorder._st["state"] != "selecting" or recorder._st["abort"] is not abort:
             return
         if not rect:
-            recorder._st["state"] = "idle"
+            recorder._st.update(state="idle", result="cancelled")
             return
         try:
             recorder._begin_countdown(
                 rect, int((recorder._st.get("meta") or {}).get("delay") or 0))
         except RecordError as e:
             log.warning("区域录制启动失败：%s", e.message)
-            recorder._st["state"] = "idle"
+            recorder._st.update(state="idle", result="failed", note=e.message)
 

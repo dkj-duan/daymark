@@ -16,6 +16,7 @@ import time
 from urllib.parse import quote
 
 from .api import ApiError
+from .monitor_rules import overall_state
 from .web_pages import CONTENT_TYPES, STATIC_DIR, badge_svg
 
 log = logging.getLogger("vigil.web")
@@ -524,6 +525,13 @@ class FileStreamsMixin:
                 return True
         return self._user_file_allowed(full)
 
+    def _record_file(self, query: dict):
+        """仅凭录制库 ID 读取，支持自定义输出目录，不放开目录权限。"""
+        row = self.app.storage.get_capture((query.get("id") or [""])[0])
+        if not row or not str(row["path"]).lower().endswith(".mp4"):
+            return self._send_json(404, {"error": "录像不存在"})
+        return self._stream_video(row["path"])
+
     def _video_file(self, query: dict):
         """按本地绝对路径流式返回视频/封面图（Range/206）。仅限应用数据目录内。"""
         raw = str((query.get("path") or [""])[0] or "").strip().strip('"')
@@ -532,6 +540,9 @@ class FileStreamsMixin:
         full = os.path.abspath(os.path.expanduser(raw))
         if not self._video_file_allowed(full):
             return self._send_json(403, {"error": "只允许读取应用数据目录内的文件"})
+        return self._stream_video(full)
+
+    def _stream_video(self, full):
         if not os.path.isfile(full):
             return self._send_json(404, {"error": "文件不存在"})
         ext = os.path.splitext(full)[1].lower()
@@ -1166,7 +1177,7 @@ class FileStreamsMixin:
             monitors = self.app.storage.list_monitors()
             active = [m for m in monitors if m["active"]]
             states = [self.app.scheduler.get_state(m["id"])["state"] for m in active]
-            state = "down" if "down" in states else ("degraded" if "degraded" in states else "up")
+            state = overall_state(states)
             label = "vigil"
         else:
             mon = self.app.storage.get_monitor(monitor_id)

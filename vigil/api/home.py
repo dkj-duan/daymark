@@ -24,7 +24,7 @@ class HomeApiMixin:
         manual_yest = self.storage.count_report_entries(day=y_s, source="manual")
 
         monitors = self.storage.list_monitors()
-        up = down = deg = paused = 0
+        up = down = deg = paused = pending = attention = 0
         for m in monitors:
             st = self.scheduler.get_state(m["id"])["state"]
             if not m["active"] or st == "paused":
@@ -33,8 +33,12 @@ class HomeApiMixin:
                 down += 1
             elif st == "degraded":
                 deg += 1
-            else:
+            elif st == "up":
                 up += 1
+            elif st == "pending":
+                pending += 1
+            else:
+                attention += 1
 
         recent = []
         for e in self.storage.report_entries(order="desc", limit=4):
@@ -74,6 +78,7 @@ class HomeApiMixin:
             "today": {"manual": manual_today, "git": git_today},
             "yesterday": {"manual": manual_yest, "git": git_yest},
             "monitors": {"up": up, "down": down, "degraded": deg, "paused": paused,
+                         "pending": pending, "attention": attention,
                          "total": len(monitors)},
             "recent": recent[:6],
             "week": {

@@ -17,7 +17,10 @@ from .common import (
     _clamp,
     _clamp_int,
 )
-from ..checker import normalize_domain, parse_headers, split_host_port
+from ..checker import normalize_domain, parse_headers
+from ..monitor_rules import (
+    http_target, overall_state, split_host_port, validate_assertion, validate_expected, validate_host,
+)
 from ..storage import now_ms
 
 
@@ -30,21 +33,26 @@ class MonitorApiMixin:
         target = str(payload.get("target") or "").strip()
         if not target:
             raise ApiError(400, "监控目标不能为空")
-        if mtype == "http":
-            if "://" not in target:
-                target = "http://" + target
-        elif mtype == "tcp":
-            try:
+        try:
+            if mtype == "http":
+                if "://" not in target:
+                    target = "http://" + target
+                http_target(target)
+            elif mtype == "tcp":
                 split_host_port(target)
-            except ValueError as e:
-                raise ApiError(400, f"TCP 目标格式应为 主机:端口（{e}）")
-        elif mtype == "domain":
+            elif mtype == "ping":
+                validate_host(target)
+        except ValueError as e:
+            raise ApiError(400, str(e)) from e
+        if mtype == "domain":
             domain = normalize_domain(target)
             if not domain:
                 raise ApiError(400, "域名格式应为 example.com（不要带 http:// 或路径）")
             target = domain
 
         cfg_in = payload.get("config") or {}
+        if not isinstance(cfg_in, dict):
+            raise ApiError(400, "监控配置格式不正确")
         # 域名走 WHOIS：慢查询且注册局会限流，默认 6 小时一次，最短也不许 5 秒一次
         if mtype == "domain":
             interval = _clamp_int(cfg_in.get("interval", 21600), 300, 86400, 21600)
@@ -55,15 +63,22 @@ class MonitorApiMixin:
             "retries": _clamp_int(cfg_in.get("retries", 2), 1, 10, 2),
             "timeout": _clamp(cfg_in.get("timeout", 10), 1, 300, 10),
         }
-        if mtype in ("http", "tcp"):
+        if mtype in ("http", "tcp", "ping"):
             cfg["degraded_ms"] = _clamp(cfg_in.get("degraded_ms", 1500), 0, 600000, 1500)
-        if mtype in ("http", "domain"):
+            retry = _clamp_int(cfg_in.get("retry_interval"), 0, interval, 0)
+            cfg["retry_interval"] = max(5, retry) if retry else 0
+        if mtype == "tcp":
+            cfg["tls"] = bool(cfg_in.get("tls", False))
+        if mtype in ("http", "domain") or cfg.get("tls"):
             # 证书 / 域名到期提前多少天开始提醒
             cfg["warn_days"] = _clamp_int(cfg_in.get("warn_days", 30), 1, 365, 30)
         if mtype == "http":
             method = str(cfg_in.get("method") or "GET").upper()
             if method not in HTTP_METHODS:
                 raise ApiError(400, f"请求方法必须是 {'/'.join(HTTP_METHODS)}")
+            expected_value = cfg_in.get("json_expected", "")
+            if not isinstance(expected_value, str):
+                expected_value = json.dumps(expected_value, ensure_ascii=False)
             cfg.update(
                 method=method,
                 expected=str(cfg_in.get("expected") or "200-299").strip() or "200-299",
@@ -74,7 +89,17 @@ class MonitorApiMixin:
                 headers=parse_headers(cfg_in.get("headers")),
                 body=str(cfg_in.get("body") or ""),
                 renew_cmd=str(cfg_in.get("renew_cmd") or "").strip()[:600],
+                json_path=str(cfg_in.get("json_path") or "").strip(),
+                json_expected=expected_value.strip(),
             )
+            cfg["json_check"] = bool(cfg_in.get("json_check") or cfg["json_path"])
+            if method == "HEAD" and (cfg["json_check"] or cfg["keyword"]):
+                raise ApiError(400, "HEAD 不返回响应体，无法检查 JSON 或关键词")
+            try:
+                validate_expected(cfg["expected"])
+                validate_assertion(cfg["json_path"], cfg["json_expected"])
+            except ValueError as e:
+                raise ApiError(400, str(e)) from e
         return {
             "name": str(payload.get("name") or "").strip() or target,
             "type": mtype,
@@ -130,6 +155,8 @@ class MonitorApiMixin:
 
     def force_check(self, match, query, body):
         mid = int(match.group(1))
+        if not self.storage.get_monitor(mid):
+            raise ApiError(404, "监控不存在")
         started = self.scheduler.force_check(mid)
         return 200, {"started": started}
 
@@ -149,24 +176,11 @@ class MonitorApiMixin:
 
     # ---------- 仪表盘 ----------
 
-    @staticmethod
-    def _last_info(beats: list) -> dict:
-        """最近一跳的结构化探测结果（证书/域名到期）。
-
-        老库心跳没有 info 值（迁移补列默认 '{}'），坏 JSON 一律当空——这是
-        展示增强，不值得为它让整个 overview 挂掉。
-        """
-        if not beats:
-            return {}
-        try:
-            info = json.loads(beats[-1].get("info") or "{}")
-        except (TypeError, ValueError):
-            return {}
-        return info if isinstance(info, dict) else {}
-
     def overview(self, match, query, body):
         t = now_ms()
-        monitors = self.storage.list_monitors()
+        with self.storage.transaction():
+            monitors = self.storage.list_monitors()
+            expiry = self.storage.expiry_map(t)
         up24 = self.storage.uptime_map(t - 86_400_000)
         up7 = self.storage.uptime_map(t - 7 * 86_400_000)
         up30 = self.storage.uptime_map(t - 30 * 86_400_000)
@@ -182,18 +196,32 @@ class MonitorApiMixin:
                     down_count += 1
                 elif st["state"] == "degraded":
                     degraded_count += 1
+            observed = expiry.get(m["id"])
+            info = {}
+            track_expiry = m["type"] in ("http", "domain") or m["config"].get("tls")
+            if observed and track_expiry and not m["config"].get("ignore_tls"):
+                interval = _clamp(m["config"].get("interval"), 5, 86400, 60)
+                timeout = _clamp(m["config"].get("timeout"), 1, 300, 10)
+                observed["stale"] = (not m["active"] or not beats or st.get("delayed", False)
+                                     or observed["observed_at"] < beats[-1]["time"]
+                                     or t - observed["observed_at"] > 1000 * (2 * interval + timeout))
+                info["domain" if m["type"] == "domain" else "cert"] = observed
             out.append({
                 **m,
                 "state": st["state"],
+                "fails": st.get("fails", 0),
+                "checking": st.get("checking", False),
+                "delayed": st.get("delayed", False),
+                "next_check": st.get("next_check"),
+                "tls_error_host": st.get("tls_error_host"),
                 "latency": st["latency"],
                 "last_check": st["last_check"],
                 "message": st["message"],
                 "uptime": {"24h": up24.get(m["id"]), "7d": up7.get(m["id"]), "30d": up30.get(m["id"])},
                 "spark": [{"t": b["time"], "s": b["status"], "l": b["latency"]} for b in beats],
-                # 证书/域名到期等结构化结果（来自最近一次心跳），前端据此显示倒计时
-                **self._last_info(beats),
+                **info,
             })
-        overall = "down" if down_count else ("degraded" if degraded_count else "up")
+        overall = overall_state({m["state"] for m in out if m["active"]}) if out else "up"
         return 200, {
             "monitors": out,
             "incidents": self.storage.incidents(limit=15),

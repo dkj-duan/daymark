@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Checkbox, Input, Select, Tag, Tooltip } from 'antd';
+import { App as AntApp, Button, Checkbox, Input, InputNumber, Select, Tag, Tooltip } from 'antd';
 import {
   CameraOutlined, CloseCircleOutlined, DeleteOutlined, FolderOpenOutlined, HistoryOutlined,
-  PlayCircleOutlined, ReloadOutlined, SoundOutlined, StopOutlined, VideoCameraAddOutlined,
-  WindowsOutlined,
+  PauseCircleOutlined, PlayCircleOutlined, ReloadOutlined, SoundOutlined, VideoCameraAddOutlined,
+  WindowsOutlined, ZoomInOutlined, ScissorOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
@@ -12,12 +12,52 @@ import { prettyHotkey } from '../components/HotkeyInput.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import { fmtBytes } from './upload/constants.jsx';
+import { DeviceCheck, LivePreview, MuteButton, ScenePresets } from './record/SessionTools.jsx';
+import RecordingReview from './record/RecordingReview.jsx';
 import '../styles/record.css';
 
 const fmtDur = (ms) => {
-  const s = Math.max(0, Math.round((ms || 0) / 1000));
-  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  const s = Math.max(0, Math.floor((ms || 0) / 1000));
+  const parts = [Math.floor(s / 60) % 60, s % 60];
+  if (s >= 3600) parts.unshift(Math.floor(s / 3600));
+  return parts.map((n) => String(n).padStart(2, '0')).join(':');
 };
+
+function ZoomControl({ value = 0, available, onChange }) {
+  return (
+    <div className="rec-zoom">
+      <div className="rec-seg" role="group" aria-label="鼠标跟随放大">
+        {[0, 150, 200, 250].map((n) => (
+          <button key={n} type="button" className={value === n ? 'on' : ''}
+            disabled={n > 0 && available === false} aria-pressed={value === n}
+            onClick={() => onChange(n)}>{n ? `${n / 100}×` : '关闭'}</button>
+        ))}
+      </div>
+      <div className="rec-note">
+        {available === false ? '缺少 OpenCV 或 NumPy，暂时无法放大。'
+          : '点击后放大，静止 2 秒后回到全景。仅影响成片，保存时需渲染。'}
+      </div>
+    </div>
+  );
+}
+
+function AudioMeter({ track, refresh }) {
+  const name = track.kind === 'mic' ? '麦克风' : '扬声器';
+  const warning = track.state === 'failed' || track.state === 'stalled';
+  const peak = track.state === 'active' && track.db >= -2;
+  const label = { muted: '已静音', paused: '已暂停', starting: '连接中', failed: '采集失败', stalled: '无数据' }[track.state]
+    || (track.db <= -60 ? '无声' : `${track.db} dB`);
+  return (
+    <span className={`rec-meter${warning ? ' warn' : ''}`} title={`${name} · ${label}${peak ? ' · 接近满幅' : ''}`}>
+      {name}
+      <span className="rec-meter-track" aria-hidden="true">
+        <span style={{ width: `${(track.db + 60) * 100 / 60}%` }} />
+      </span>
+      <span>{peak && '↑ '}{label}</span>
+      <MuteButton track={track} refresh={refresh} />
+    </span>
+  );
+}
 
 const MODE_LABEL = { screen: '全屏', window: '窗口', region: '区域' };
 const fmtWhen = (ms) => (ms ? dayjs(ms).format('MM-DD HH:mm') : '');
@@ -117,12 +157,17 @@ export default function RecordPage() {
   const [winData, setWinData] = useState([]);
   const [winLoading, setWinLoading] = useState(false);
   const [mode, setMode] = useState('fullscreen');
+  const [review, setReview] = useState(null);
+  const [livePreview, setLivePreview] = useState(true);
   const [showLib, setShowLib] = useState(false);
   const [selMonitor, setSelMonitor] = useState(0);
   const [selHwnd, setSelHwnd] = useState(0);
   const [lib, setLib] = useState({ files: [], total: 0, total_bytes: 0 });
   const [libLoading, setLibLoading] = useState(false);
   const outDirTimer = useRef(null);
+  const pendingSettings = useRef({});
+  const requestId = useRef(0);
+  const wasActive = useRef(false);
   const modeRef = useRef('fullscreen');
 
   modeRef.current = mode;
@@ -174,6 +219,7 @@ export default function RecordPage() {
       const d = await api('GET', '/api/record/config');
       setCfg(d);
       setState(d.state || { state: 'idle' });
+      wasActive.current = !!d.state && d.state.state !== 'idle';
       setOutDir((prev) => prev || d.record?.output_dir || d.default_dir || '');
       setSelMonitor((prev) => (prev >= 0 ? prev : Math.max(0, d.record?.monitor ?? 0)));
       if (!(d.monitors || []).length) loadMonitors();
@@ -185,36 +231,49 @@ export default function RecordPage() {
   useEffect(() => { load(); loadMonitors(); loadLibrary(); }, [load, loadMonitors, loadLibrary]);
   useEffect(() => { if (mode === 'window') loadWindows(); }, [mode, loadWindows]);
 
-  useEffect(() => {
-    if (state.state === 'idle') return undefined;
-    let fails = 0;
-    const t = setInterval(async () => {
-      try {
-        const d = await api('GET', '/api/record/status');
-        fails = 0;
-        setState(d);
-        if (d.state !== 'idle') setShowLib(false);   // 热键开录：回到录制视图看状态
-        if (d.state === 'idle') {
-          if (d.check && d.check.ok === false) {
-            message.error('录制产物校验未通过：没有有效画面');
-          } else {
-            message.success('录制已保存 · 已打开所在目录');
-          }
-          loadLibrary();
-        }
-      } catch (e) {
-        // 轮询失败不许静默（对照 FilesPage/AutoPage 的口径）：连续 3 次
-        // 读不到状态就收尾报错——吞掉的话后端重启后界面永远停在「录制中」
-        fails += 1;
-        if (fails >= 3) {
-          clearInterval(t);
-          setState({ state: 'idle' });
-          message.error(`录制状态查询失败：${e?.message || '后端可能已重启'}，请到输出目录确认录像文件`);
-        }
+  const refreshStatus = useCallback(async () => {
+    const id = ++requestId.current;
+    const d = await api('GET', '/api/record/status');
+    if (id !== requestId.current) return;
+    setState(d);
+    if (d.state !== 'idle') {
+      setReview(null);
+      setShowLib(false);
+    } else if (wasActive.current) {
+      if (d.result === 'failed') {
+        message.error(d.note || '录制失败，请检查保存目录');
+      } else if (d.result === 'saved') {
+        if (d.note) message.info(d.note);
+        else message.success('录制已保存');
+        if (d.saved_file?.id) setReview(d.saved_file);
+        loadLibrary();
       }
-    }, 1000);
+    }
+    wasActive.current = d.state !== 'idle';
+  }, [message, loadLibrary]);
+
+  const configReady = !!cfg;
+  const tracking = state.state === 'recording' && !!state.zoom_percent;
+  useEffect(() => {
+    if (!configReady) return undefined;
+    let fails = 0;
+    let busy = false;
+    const t = setInterval(async () => {
+      if (busy || (document.hidden && state.state === 'idle')) return;
+      busy = true;
+      try {
+        await refreshStatus();
+        fails = 0;
+      } catch (e) {
+        if (++fails === 3 && state.state !== 'idle') {
+          message.error(`录制状态查询失败，正在重试。${e?.message || ''}`);
+        }
+      } finally {
+        busy = false;
+      }
+    }, state.state === 'idle' ? 2000 : tracking ? 200 : 500);
     return () => clearInterval(t);
-  }, [state.state, message, loadLibrary]);
+  }, [configReady, tracking, state.state, message, refreshStatus]);
 
   /* 首屏骨架防闪：/api/record/config 首次要探测 ffmpeg +
      枚举显示器截图，几百毫秒很正常；一旦铺出来至少停 460ms，不再眨眼 */
@@ -223,10 +282,13 @@ export default function RecordPage() {
   const patch = (fields) => setCfg((c) => ({ ...c, record: { ...c.record, ...fields } }));
   const persist = (fields) => {
     patch(fields);
+    Object.assign(pendingSettings.current, fields);
     clearTimeout(outDirTimer.current);
     outDirTimer.current = setTimeout(() => {
       // 保存失败至少要出声：静默吞掉会让参数「改了但没存上」变成玄学
-      api('POST', '/api/settings', { record: fields })
+      const record = pendingSettings.current;
+      pendingSettings.current = {};
+      api('POST', '/api/settings', { record })
         .catch((e) => message.error(`录制参数保存失败：${e?.message || '请稍后重试'}`));
     }, 400);
   };
@@ -248,16 +310,16 @@ export default function RecordPage() {
     persist({ output_dir: v });
   };
 
-  const onSpeaker = async (v) => {
-    if (!v) { persist({ speaker: false }); return; }
-    if (cfg.speaker_available) { persist({ speaker: true }); return; }
+  const onAudio = async (kind, v) => {
+    if (!v) { persist({ [kind]: false }); return; }
+    if (cfg.speaker_available) { persist({ [kind]: true }); return; }
     setSpkInstalling(true);
     try {
       const r = await api('POST', '/api/record/install-speaker', {});
       if (r.ok) {
         message.success(r.message || '扬声器采集组件安装成功');
-        setCfg((c) => ({ ...c, speaker_available: true }));
-        persist({ speaker: true });
+        await load();
+        persist({ [kind]: true });
       } else {
         message.error(r.message || '安装失败');
       }
@@ -281,8 +343,13 @@ export default function RecordPage() {
         mode: m === 'fullscreen' ? 'screen' : m,
         monitor: m === 'fullscreen' ? selMonitor : null,
         window_hwnd: m === 'window' ? selHwnd : 0,
+        dark: document.documentElement.dataset.theme === 'dark',
+        live_preview: livePreview,
+        review: true,
         fps: cfg.record.fps,
         delay: cfg.record.delay,
+        limit_sec: cfg.record.limit_sec || 0,
+        zoom_percent: cfg.record.zoom_percent || 0,
         mic: cfg.record.mic,
         mic_device: cfg.record.mic_device || '',
         speaker: !!cfg.record.speaker,
@@ -296,14 +363,9 @@ export default function RecordPage() {
         output_dir: outDir || '',
       };
       const res = await api('POST', '/api/record/start', body);
-      const stopTip = `${STOP_KEY_LABEL} 结束`;
-      message.success(res.state === 'selecting'
-        ? '请在屏幕上框选区域，点「开始录制」确认'
-        : cfg.record.delay > 0
-          ? `${cfg.record.delay} 秒后开始录制（${stopTip}）`
-          : `录制已开始（${stopTip}）`);
-      const d = await api('GET', '/api/record/status');
-      setState(d);
+      if (res.state === 'selecting') message.info('请在屏幕上框选区域，点「开始录制」确认');
+      wasActive.current = true;
+      await refreshStatus();
     } catch (e) {
       message.error(e.message || '无法开始录制');
     } finally {
@@ -311,11 +373,28 @@ export default function RecordPage() {
     }
   };
 
+  const changeZoom = async (zoom_percent) => {
+    try {
+      await api('POST', '/api/record/zoom', { zoom_percent });
+      await refreshStatus();
+    } catch (e) {
+      message.error(e.message || '切换跟随放大失败');
+    }
+  };
+
+  const togglePause = async () => {
+    try {
+      await api('POST', '/api/record/pause', { paused: state.state === 'recording' });
+      await refreshStatus();
+    } catch (e) {
+      message.error(e.message || '操作失败');
+    }
+  };
+
   const stop = async (discard) => {
     try {
       await api('POST', '/api/record/stop', { discard });
-      const d = await api('GET', '/api/record/status');
-      setState(d);
+      await refreshStatus();
     } catch (e) {
       message.error(e.message || '操作失败');
     }
@@ -396,7 +475,7 @@ export default function RecordPage() {
   const active = state.state !== 'idle';
   const r = cfg.record;
   const ffmpegOk = !!cfg.ffmpeg?.ok;
-  const canStart = !active && ffmpegOk;
+  const canStart = !active && ffmpegOk && !spkInstalling;
   // 编码下拉只列「这台 ffmpeg 编译进的」硬件编码器；能不能真跑由后端实测探测
   const hwList = (cfg.capture?.encoders || []).filter((e) => e !== 'libx264');
   const encoderOpts = [
@@ -417,11 +496,22 @@ export default function RecordPage() {
   const startHotkey = r.record_hotkey_enabled !== false
     ? prettyHotkey(r.record_hotkey || 'ctrl+alt+r')
     : '';
+  const live = ['recording', 'pausing', 'paused', 'resuming'].includes(state.state);
+  const paused = state.state === 'paused';
+  const source = mode === 'fullscreen' ? monData.find((m) => m.index === selMonitor)
+    : mode === 'window' ? winData.find((w) => w.hwnd === selHwnd) : null;
+  const [frameWidth, frameHeight] = state.frame_size || [];
+  const saving = state.state === 'finalizing';
+  const percent = saving ? state.zoom_progress : state.limit_sec && live
+    ? Math.min(100, state.elapsed_ms / (10 * state.limit_sec)) : null;
   const liveText = {
     selecting: '请在屏幕上框选录制区域',
-    countdown: `${Math.ceil((state.countdown_left_ms || 0) / 1000)} 秒后开始`,
-    recording: `录制中 ${fmtDur(state.elapsed_ms)}`,
-    finalizing: '正在保存…',
+    countdown: state.countdown_left_ms > 0 ? `${Math.ceil(state.countdown_left_ms / 1000)} 秒后开始` : '准备录制…',
+    recording: '录制中',
+    pausing: '正在暂停…',
+    paused: '已暂停',
+    resuming: '正在继续…',
+    finalizing: state.zoom_progress != null ? `正在渲染跟随放大 ${state.zoom_progress}%` : '正在保存…',
   }[state.state] || '';
   const SOURCE_LABEL = { ddagrab: '桌面复制', gdigrab: '兼容采集', pipe: '窗口跟踪', hwnd: '窗口跟踪' };
   const ENC_LABEL = { libx264: 'x264', h264_nvenc: 'NVENC', h264_amf: 'AMF', h264_qsv: 'QSV' };
@@ -430,7 +520,8 @@ export default function RecordPage() {
   const chainText = [
     chain.source ? `${SOURCE_LABEL[chain.source] || chain.source} · ${ENC_LABEL[chain.encoder] || chain.encoder || ''}` : '',
     state.segments ? `已写 ${state.segments} 段` : '',
-    state.note || '',
+    frameWidth ? `${frameWidth} × ${frameHeight}` : '',
+    chain.fps ? `${chain.fps} fps` : '',
   ].filter(Boolean).join(' · ');
 
   return (
@@ -438,11 +529,9 @@ export default function RecordPage() {
       <PageHead
         icon={<VideoCameraAddOutlined />}
         title="屏幕录制"
-        sub="全屏 / 窗口 / 区域 · 倒计时与悬浮条控制 · H.264 MP4"
-        acts={ffmpegOk
-          ? <Tag color="green" className="rec-engine-tag">FFmpeg 就绪</Tag>
-          : <Tag color="orange" className="rec-engine-tag">缺少 FFmpeg</Tag>}
-        tools={(
+        sub={active ? `${MODE_LABEL[state.mode] || '屏幕'}录制 · H.264 MP4` : '全屏 / 窗口 / 区域 · 倒计时与悬浮条控制 · H.264 MP4'}
+        acts={!active && <Tag className="rec-engine-tag">{ffmpegOk ? 'FFmpeg 就绪' : '缺少 FFmpeg'}</Tag>}
+        tools={!active && (
           <SegTabs
             items={[...MODES, LIB_TAB].map((m) => ({
               value: m.key, label: m.label, icon: m.icon, disabled: active,
@@ -455,23 +544,60 @@ export default function RecordPage() {
       />
 
       {active && (
-        <div className="rec-live">
-          <span className={`rec-live-dot ${state.state === 'recording' || state.state === 'finalizing' ? 'rec' : 'pick'}`} />
-          <b>{liveText}</b>
-          <span className="rec-live-spacer" />
-          {(state.state === 'countdown' || state.state === 'selecting') && (
-            <Button size="small" icon={<CloseCircleOutlined />} onClick={() => stop(true)}>取消</Button>
+        <section className="rec-session card">
+          <div className={`rec-live${paused ? ' paused' : ''}`}>
+            <div className="rec-clock">
+              <div className="rec-phase" role="status">
+                <span className={`rec-live-dot ${state.state === 'recording' ? 'rec' : 'pick'}`} />
+                {liveText}
+              </div>
+              {live && <div className="rec-elapsed">
+                {fmtDur(state.elapsed_ms)}
+                {!!state.limit_sec && <small> / {fmtDur(state.limit_sec * 1000)}</small>}
+              </div>}
+            </div>
+            {live && (
+              <div className="rec-commands">
+                <Button size="large" onClick={togglePause} type={paused ? 'primary' : 'default'}
+                  loading={!paused && state.state !== 'recording'}
+                  icon={paused ? <PlayCircleOutlined /> : <PauseCircleOutlined />}>
+                  {paused ? '继续' : '暂停'} <kbd>F9</kbd>
+                </Button>
+                <Button size="large" type={paused ? 'default' : 'primary'} icon={<span className="rec-stop-square" aria-hidden="true" />} onClick={() => stop(false)}>
+                  停止并保存 <kbd>{STOP_KEY_LABEL}</kbd>
+                </Button>
+              </div>
+            )}
+            {!live && !saving && <Button icon={<CloseCircleOutlined />} onClick={() => stop(false)}>取消</Button>}
+            {percent != null && <div className="rec-session-progress"><span style={{ width: `${percent}%` }} /></div>}
+          </div>
+          {live && (
+            <div className="rec-monitoring">
+              <div className="rec-focus">
+                <h3><ZoomInOutlined /> 鼠标跟随放大</h3>
+                <LivePreview enabled={state.preview_enabled && state.state === 'recording'}
+                  frameSize={state.frame_size} viewport={state.viewport} />
+                <ZoomControl value={state.zoom_percent} available={state.zoom_available} onChange={changeZoom} />
+              </div>
+              <div className="rec-details">
+                <h3><SoundOutlined /> 音频电平</h3>
+                {state.audio?.length ? state.audio.map((track) => <AudioMeter key={track.kind} track={track} refresh={refreshStatus} />)
+                  : <span className="rec-note">本次仅录制画面</span>}
+                <h3><VideoCameraAddOutlined /> 录制信息</h3>
+                <span>{chainText || '正在连接采集设备…'}</span>
+                <span>{state.limit_sec ? `再录 ${fmtDur(state.limit_sec * 1000 - state.elapsed_ms)} 自动保存` : '手动停止'}</span>
+                <span className="rec-note">在悬浮条点「画笔」标注，右键或 Esc 退出画笔。右键点击悬浮条清空笔迹。</span>
+              </div>
+            </div>
           )}
-          {state.state === 'recording' && (
-            <Button size="small" danger icon={<StopOutlined />} onClick={() => stop(false)}>停止</Button>
-          )}
-          {/* 这次实际用了哪条采集/编码链、有没有断过——出问题时不用猜，当场看得见 */}
-          {!!chainText && <span className="rec-chain">{chainText}</span>}
-          <span className="rec-live-hint">
-            <kbd>{STOP_KEY_LABEL}</kbd> 结束
-            {startHotkey ? <> · <kbd>{startHotkey}</kbd> 开关</> : null}
-          </span>
-        </div>
+          {state.note && <div className="rec-event">{state.note}</div>}
+          {state.output && <div className="rec-destination"><FolderOpenOutlined />
+            <span title={state.output}>{state.output}</span>
+          </div>}
+        </section>
+      )}
+      {!active && state.result === 'failed' && (
+        <div className="rec-failure" role="alert">{state.note}</div>
       )}
 
       {!ffmpegOk && (
@@ -486,7 +612,7 @@ export default function RecordPage() {
         </div>
       )}
 
-      {!showLib && (
+      {!showLib && !active && (
       <div className="rec-split">
         <section className="rec-preview card">
           <div className="rec-card-head">
@@ -520,7 +646,12 @@ export default function RecordPage() {
                       ? <img src={`data:image/jpeg;base64,${m.preview}`}
                           alt={`屏幕 ${m.index + 1}`} draggable={false} />
                       : <span className="rec-mon-fallback">{m.w}×{m.h}</span>}
-                    <span className="rec-mon-check" aria-hidden />
+                    <span className="rec-mon-check" aria-hidden>
+                      {selMonitor === m.index && <svg width="14" height="14" viewBox="0 0 16 16">
+                        <path d="M3.5 8 6.5 11 12.5 5" fill="none" stroke="currentColor"
+                          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>}
+                    </span>
                   </div>
                   <div className="rec-mon-cap">
                     <b>屏幕 {m.index + 1}{m.primary ? ' · 主屏' : ''}</b>
@@ -569,9 +700,20 @@ export default function RecordPage() {
         <section className="rec-config card">
           <div className="rec-card-head">
             <span className="rec-card-title">录制参数</span>
+            <DeviceCheck options={{ ...r, output_dir: outDir, width: source?.w, height: source?.h }} />
           </div>
 
           <div className="rec-fields">
+            <div className="rec-field">
+              <label>场景预设</label>
+              <ScenePresets record={r} onChange={persist} zoomAvailable={state.zoom_available} />
+              <div className="rec-note">调整帧率、画质、点击提示和跟随放大，保留当前音源</div>
+            </div>
+            <div className="rec-field">
+              <Checkbox checked={livePreview} onChange={(e) => setLivePreview(e.target.checked)}>
+                录制时显示实时预览
+              </Checkbox>
+            </div>
             <div className="rec-field">
               <label>倒计时</label>
               <div className="rec-seg">
@@ -582,6 +724,29 @@ export default function RecordPage() {
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="rec-field">
+              <label><ZoomInOutlined /> 鼠标跟随放大</label>
+              <ZoomControl value={r.zoom_percent} available={state.zoom_available}
+                onChange={(zoom_percent) => persist({ zoom_percent })} />
+            </div>
+
+            <div className="rec-field">
+              <label>自动停止</label>
+              <div className="rec-inline">
+                <Checkbox checked={!!r.limit_sec} disabled={active}
+                  onChange={(e) => persist({ limit_sec: e.target.checked ? 1800 : 0 })}>
+                  {r.limit_sec ? '录满' : '按时长停止并保存'}
+                </Checkbox>
+                {!!r.limit_sec && <>
+                  <InputNumber aria-label="录制分钟数" size="small" min={1} max={1440}
+                    precision={0} disabled={active} value={r.limit_sec / 60}
+                    onChange={(v) => { if (v) persist({ limit_sec: v * 60 }); }} />
+                  <span>分钟后保存</span>
+                </>}
+              </div>
+              {!!r.limit_sec && <div className="rec-note">倒计时和暂停时间不计入录制时长</div>}
             </div>
 
             <div className="rec-field">
@@ -637,7 +802,7 @@ export default function RecordPage() {
                 ))}
               </div>
               <div className="rec-note">
-                分段只在断电/程序被杀时少丢一点内容，成品仍是单个文件、合并不重编码
+                定时分段可减少意外中断时的损失。暂停时也会另存一段，最终合成一个 MP4。
               </div>
             </div>
 
@@ -646,23 +811,26 @@ export default function RecordPage() {
               <div className="rec-checks">
                 <Tooltip title={cfg.speaker_available ? '录制电脑播放的声音' : '首次使用需安装采集组件'}>
                   <Checkbox checked={!!r.speaker} disabled={active || spkInstalling}
-                    onChange={(e) => onSpeaker(e.target.checked)}>
+                    onChange={(e) => onAudio('speaker', e.target.checked)}>
                     {spkInstalling ? '扬声器（安装中…）' : '扬声器'}
                   </Checkbox>
                 </Tooltip>
-                <Checkbox checked={!!r.mic} disabled={active}
-                  onChange={(e) => persist({ mic: e.target.checked })}>
+                <Checkbox checked={!!r.mic} disabled={active || spkInstalling}
+                  onChange={(e) => onAudio('mic', e.target.checked)}>
                   麦克风
                 </Checkbox>
               </div>
-              {r.mic && (cfg.mic_devices || []).length > 1 && (
+              {r.mic && (cfg.mic_devices || []).length > 0 && (
                 <Select size="small" style={{ width: '100%' }}
+                  disabled={active} aria-label="麦克风设备"
                   value={r.mic_device || (cfg.mic_devices || [])[0]}
                   onChange={(v) => persist({ mic_device: v })}
                   options={(cfg.mic_devices || []).map((d) => ({ value: d, label: d }))} />
               )}
-              {r.mic && !(cfg.mic_devices || []).length && (
-                <div className="rec-note">未枚举到麦克风设备</div>
+              {r.mic && (!cfg.mic_devices?.length || (r.mic_device && !cfg.mic_devices.includes(r.mic_device))) && (
+                <div className="rec-note">麦克风不可用，请连接设备后刷新或重新选择
+                  <Button type="link" size="small" onClick={load} disabled={active}>刷新</Button>
+                </div>
               )}
             </div>
 
@@ -698,7 +866,7 @@ export default function RecordPage() {
             <Button type="primary" block size="large" className="rec-start"
               icon={<PlayCircleOutlined />} loading={starting}
               disabled={!canStart} onClick={start}>
-              {active ? '录制进行中' : '开始录制'}
+              开始录制
             </Button>
             <div className="rec-actions-hint">
               {!ffmpegOk && '请先安装 FFmpeg'}
@@ -706,11 +874,8 @@ export default function RecordPage() {
                 <>
                   {startHotkey
                     ? <>按 <kbd>{startHotkey}</kbd> 也可开始 · <kbd>{STOP_KEY_LABEL}</kbd> 结束 / 取消</>
-                    : <>按 <kbd>{STOP_KEY_LABEL}</kbd> 可随时结束 / 取消</>}
+                    : <><kbd>F9</kbd> 暂停 / 继续 · <kbd>{STOP_KEY_LABEL}</kbd> 结束 / 取消</>}
                 </>
-              )}
-              {ffmpegOk && active && (
-                <>按 <kbd>{STOP_KEY_LABEL}</kbd> 可随时结束 / 取消</>
               )}
             </div>
           </div>
@@ -718,7 +883,7 @@ export default function RecordPage() {
       </div>
       )}
 
-      {showLib && (
+      {showLib && !active && (
         <section className="rec-lib-screen">
         <div className="rec-lib card">
         <div className="rec-card-head">
@@ -751,6 +916,10 @@ export default function RecordPage() {
                 </span>
                 {!f.exists && <Tag className="rec-lib-tag">文件已不在</Tag>}
                 <span className="rec-lib-acts">
+                  <Tooltip title="预览与裁剪">
+                    <Button size="small" type="text" icon={<ScissorOutlined />} aria-label="预览与裁剪"
+                      disabled={!f.exists} onClick={() => setReview(f)} />
+                  </Tooltip>
                   <Tooltip title="用系统播放器打开">
                     <Button size="small" type="text" icon={<PlayCircleOutlined />}
                       disabled={!f.exists} onClick={() => openCapture(f)} />
@@ -771,6 +940,9 @@ export default function RecordPage() {
         </div>
         </section>
       )}
+      {review && <RecordingReview key={review.id} file={review} onClose={() => setReview(null)}
+        onOpen={() => openCapture(review)} onReveal={() => revealCapture(review)}
+        onSaved={(file) => { setReview(file); loadLibrary(); }} />}
     </div>
   );
 }

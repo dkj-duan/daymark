@@ -16,7 +16,7 @@ picker/overlay/capture 对 recorder 的引用走函数内懒导入（防 import 
 长录制的三条硬要求（都是设计约束，别再改回去）：
 ① 分段写盘（默认 5 分钟一段，碎片化 MP4）——进程被杀最多丢当前段；
 ② ffmpeg 意外退出自动续段重启，并在状态里留痕（不许静默变短）；
-③ 收尾只做 concat + 视频流 copy，不重编码——一小时的录像也是秒级。
+③ 普通收尾直接拷贝视频流，只有实际触发跟随放大时才渲染。
 
 录制与截图 OCR 互不持锁，但同一时刻全局只允许一个录制任务（_record_lock）。
 """
@@ -40,7 +40,7 @@ from .recorder import (RecordHotkey, _begin_countdown, _collect_wavs,
                        _last_cfg, _seg_dir_of, _start_cap_thread, _st, _storage,
                        _validate_rect, bind_storage, hotkey_cfg,
                        remember_last_cfg, reveal_in_explorer, start_record,
-                       status, stop_record)
+                       status, stop_record, set_paused, set_zoom)
 from .windows import (_DWMWA_CLOAKED, _DWMWA_EXTENDED_FRAME_BOUNDS,
                       _PW_RENDERFULLCONTENT, _WindowFrameGrabber,
                       _dwm_frame_bounds, _is_cloaked, _window_capture_size,
@@ -53,6 +53,6 @@ __all__ = [
     "capture_info", "desktop_rect", "hotkey_cfg", "list_windows",
     "mic_devices", "monitor_previews", "monitors", "pick_region",
     "remember_last_cfg", "reveal_in_explorer", "speaker_available",
-    "speaker_loopback", "start_record", "status", "stop_record",
+    "speaker_loopback", "start_record", "status", "stop_record", "set_paused", "set_zoom",
     "warm_capture_probe", "window_frame_rect", "window_rect",
 ]

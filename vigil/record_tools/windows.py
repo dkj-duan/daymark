@@ -50,10 +50,10 @@ def desktop_rect() -> dict:
     return {"x": vx, "y": vy, "w": w, "h": h}
 
 
-def monitor_previews(max_w: int = 480) -> list[dict]:
+def monitor_previews(max_w: int = 960) -> list[dict]:
     """每个显示器截一张缩略图（JPEG base64），供录制页屏幕列表展示。"""
     import base64
-    from PIL import ImageGrab
+    from PIL import Image, ImageGrab
     out = []
     for m in monitors():
         try:
@@ -62,9 +62,9 @@ def monitor_previews(max_w: int = 480) -> list[dict]:
             w, h = img.size
             scale = min(1.0, max_w / max(w, 1))
             if scale < 1.0:
-                img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
+                img = img.resize((round(w * scale), max(1, round(h * scale))), Image.Resampling.LANCZOS)
             buf = io.BytesIO()
-            img.convert("RGB").save(buf, format="JPEG", quality=80)
+            img.convert("RGB").save(buf, format="JPEG", quality=88)
             m = dict(m)
             m["preview"] = base64.b64encode(buf.getvalue()).decode("ascii")
             out.append(m)
@@ -202,6 +202,9 @@ def list_windows(with_icons: bool = True) -> list[dict]:
             item = {"hwnd": int(hwnd), "title": title[:120]}
             if with_icons:
                 item["icon"] = _window_icon_b64(int(hwnd))
+                bounds = _dwm_frame_bounds(int(hwnd))
+                if bounds:
+                    item.update(w=bounds[2] - bounds[0], h=bounds[3] - bounds[1])
             out.append(item)
         except Exception as e:
             log.debug("枚举窗口 %s 失败（跳过该窗口）：%s", hwnd, e)
@@ -400,7 +403,7 @@ class _WindowFrameGrabber:
 
 def _window_capture_thread(hwnd: int, w: int, h: int, fps: int,
                            stdin_w, stop_event: threading.Event,
-                           ready: threading.Event, grabber=None) -> None:
+                           ready: threading.Event, grabber=None, ink=None) -> None:
     """按墙钟节奏抓帧喂 ffmpeg rawvideo 管道。
 
     帧数对齐墙钟（慢一拍不补帧、重新对齐），保证输出时长与真实时长
@@ -429,6 +432,12 @@ def _window_capture_thread(hwnd: int, w: int, h: int, fps: int,
                 frame = None
             data = frame or last or black
             last = frame or last
+            if ink is not None and ink.strokes:
+                try:
+                    data = ink.apply(data, w, h)
+                except Exception:
+                    log.exception("窗口画笔渲染失败，保留原始帧")
+                    ink = None
             try:
                 stdin_w.write(data)
                 stdin_w.flush()

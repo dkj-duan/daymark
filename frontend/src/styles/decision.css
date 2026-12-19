@@ -1,292 +1,262 @@
-/* 决策器页（dc- 前缀）。
- *
- * 版面：页头（签切换）→ 满幅台面（物件是唯一主角）→ 台面底部一行答案 → 底部工作条。
- * 答案与提示共用台面底部那一行：没结果时是操作提示，出结果换成大字（固定高度，
- * 不会把物件顶得上下跳，物件再大也压不到它）。
- *
- * 视觉语言：台面跟随全局深色/浅色——一律吃令牌（--surface* / --border / --text / --gold），
- * 不写死任何一档颜色（上一版写死了深色台面，浅色主题下很突兀）。
- * 物件本身（金币 / 象牙骰 / 彩色盘）是「物件」，配色固定，但在两个主题下都要有足够的
- * 描边与投影，否则浅色背景上会糊成一片。
- *
- * 物件一律 SVG 画（齿边、珠点圈、弧形文字、钻孔点），CSS 只管：
- * 3D 层叠与透视、尺寸、静态过渡。动画时长只有一个真源：roll.js 的 DUR，
- * 由 JS 逐帧写 transform——这里出现第二套时长变量就会错帧。 */
-
-.app-content:has(.decision-screen) { overflow: hidden; }
-
+/* 决策器使用页面容器宽度切换布局，兼容侧栏收起和窄窗。 */
 .page.decision-screen {
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  min-height: 0;
+  font-variant-numeric: tabular-nums;
 }
-
-/* ---------- 台面：跟随全局深浅（不再是一块写死的深色） ---------- */
-.dc-stage {
-  --dc-gold: var(--gold);
-  flex: 1 1 auto;
-  min-height: 0;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 14px 22px 6px;
+.decision-screen .page-head-acts { width: auto; }
+.dc-audio { display: flex; gap: 10px; align-items: center; }
+.dc-audio .ant-slider { width: 84px; }
+.dc-audio .ant-btn { color: var(--text2); font-size: 13px; }
+.dc-audio [aria-pressed=true] { color: var(--primary); }
+.dc-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0,1fr) clamp(286px, 29%, 364px);
+  gap: 16px;
+  min-height: 465px;
+  max-height: 900px;
+}
+.dc-stage, .dc-settings {
+  border-radius: var(--radius-panel);
   border: 1px solid var(--border);
-  border-radius: 20px;
-  overflow: hidden;
-  background:
-    radial-gradient(78% 58% at 50% 36%, var(--surface-2) 0%, var(--surface-3) 62%, var(--surface-3) 100%);
+  box-shadow: var(--shadow-1);
+  background: var(--card);
+  min-width: 0;
 }
-/* 台面绒感 + 四周压暗：没有这一层就是一块纯色矩形（浅色下用极淡的墨色，别用白条纹） */
+.dc-stage {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: auto 1fr 64px auto;
+  justify-items: center;
+  padding: 24px 0 32px;
+  background: radial-gradient(ellipse at 50% 40%, var(--card) 0%, var(--surface-2) 51%, var(--primary-weak) 120%);
+}
 .dc-stage::before {
-  content: "";
+  content: '';
   position: absolute;
   inset: 0;
+  background: radial-gradient(circle, var(--text3) .8px, transparent 1px) center / 19px 19px;
+  opacity: .11;
   pointer-events: none;
-  background:
-    repeating-linear-gradient(45deg, rgba(15, 23, 42, .014) 0 2px, rgba(0, 0, 0, 0) 2px 4px),
-    radial-gradient(120% 80% at 50% 50%, rgba(0, 0, 0, 0) 56%, rgba(15, 23, 42, .07) 100%);
+  mask-image: radial-gradient(ellipse, transparent 26%, black 87%);
 }
-html[data-theme="dark"] .dc-stage::before {
-  background:
-    repeating-linear-gradient(45deg, rgba(255, 255, 255, .014) 0 2px, rgba(0, 0, 0, 0) 2px 4px),
-    radial-gradient(120% 80% at 50% 50%, rgba(0, 0, 0, 0) 50%, rgba(0, 0, 0, .5) 100%);
+.dc-stage .seg-tabs { z-index: 2; padding: 3px; border-radius: 14px; background: var(--surface-3); }
+.dc-stage .seg-tab { padding-inline: 22px; height: 36px; }
+.dc-object, .dc-presets button, .dc-go {
+  appearance: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  touch-action: manipulation;
 }
-.dc-coin-stage, .dc-dice-stage, .dc-wheel-stage {
+.dc-object {
   position: relative;
-  z-index: 1;
-  flex: 1 1 auto;
-  min-height: 0;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-}
-/* 答案与提示共用台面底部这一行：没结果时是提示，出结果换成大字。
-   固定高度 → 出结果不会把物件顶得上下跳，也保证永远不被物件压住 */
-.dc-answer {
-  flex: none;
-  width: 100%;
-  min-height: 66px;
-  display: flex;
-  align-items: baseline;
-  justify-content: center;
-  gap: 10px;
-}
-.dc-answer-main {
-  font-size: 34px;
-  font-weight: 800;
-  line-height: 1.1;
-  letter-spacing: .015em;
-  color: var(--text);
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  text-align: center;
-}
-.dc-answer-sub { font-size: 11.5px; letter-spacing: .18em; color: var(--gold); }
-.dc-answer.show { animation: dcResultIn var(--dur-slow) var(--ease-out) both; }
-.dc-hint { font-size: 11.5px; letter-spacing: .04em; color: var(--text3); }
-@keyframes dcResultIn {
-  from { opacity: 0; transform: translateY(var(--enter-y)) scale(.97); }
-  to { opacity: 1; transform: none; }
-}
-
-/* ---------- 硬币 ---------- */
-.dc-coin-hit {
-  --coin-r: 112px;
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
   width: 100%;
   display: grid;
   place-items: center;
-  cursor: pointer;
-  perspective: 1300px;
   outline: none;
+  container-type: size;
+  user-select: none;
 }
-.dc-coin-rest {
+.dc-object:disabled,.dc-go:disabled,.dc-presets button:disabled { cursor: default; }
+.dc-orbit {
+  --line: color-mix(in srgb, var(--primary) 15%, transparent);
+  width: min(81cqw, 84cqh, 490px);
+  aspect-ratio: 1;
+  position: absolute;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+}
+.dc-orbit::before,.dc-orbit::after {
+  content: '';
+  position: absolute;
+  inset: 8%;
+  border: 1px dashed var(--line);
+  border-radius: inherit;
+}
+.dc-orbit::after {
+  inset: -6%;
+  border: 0;
+  background: repeating-conic-gradient(var(--line) 0 .48deg, transparent .48deg 3deg);
+  mask-image: radial-gradient(closest-side, transparent 96%,black 96.5% 99%, transparent 99.5%);
+}
+.dc-orbit i {
+  position: absolute;
+  width: 7px; height: 7px; border-radius: 50%;
+  background: color-mix(in srgb, var(--primary) 42%, var(--card));
+  box-shadow: 0 0 0 4px var(--primary-weak);
+}
+.dc-orbit i:nth-child(1) { top: -4px; left: calc(50% - 3px); }
+.dc-orbit i:nth-child(2) { bottom: -4px; left: calc(50% - 3px); }
+.dc-orbit i:nth-child(3) { left: -4px; top: calc(50% - 3px); }
+.dc-orbit i:nth-child(4) { right: -4px; top: calc(50% - 3px); }
+.dc-object-wheel .dc-orbit { display: none; }
+.dc-model {
   position: relative;
-  width: calc(var(--coin-r) * 2);
-  height: calc(var(--coin-r) * 2);
+  animation: dc-in .36s var(--ease-out);
 }
-.dc-coin-tilt, .dc-coin-jump, .dc-coin, .dc-coin-rim { transform-style: preserve-3d; }
-.dc-coin-tilt {
-  width: 100%;
-  height: 100%;
-  transform: rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
-  transition: transform var(--dur) var(--ease);
+@media (prefers-reduced-motion: no-preference) {
+  .dc-model {
+    transform: perspective(1000px) rotateX(var(--pitch,0deg)) rotateY(var(--yaw,0deg));
+    transition: translate var(--dur) var(--ease-out),transform var(--dur-fast) var(--ease-out);
+  }
+  .dc-stage:has(.dc-reveal) .dc-orbit::before { animation: dc-wave .62s var(--ease-out); }
+  @keyframes dc-wave {
+    from { transform: scale(.78); border-style: solid; border-color: var(--primary); opacity: .6; }
+    to { transform: scale(1.22); opacity: 0; }
+  }
 }
-.dc-coin-jump { width: 100%; height: 100%; will-change: transform; }
-.dc-coin-hit:hover:not(.is-busy) .dc-coin-jump { translate: 0 -8px; }
-.dc-coin {
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .dc-object:hover:enabled .dc-model { translate: 0 -4px; }
+}
+@keyframes dc-in { from { opacity: 0; transform: translateY(8px) scale(.945); } }
+.dc-answer {
+  display: grid;
+  align-items: center;
+  max-width: 88%;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text3);
+  margin-bottom: 10px;
+}
+.dc-reveal {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  animation: dc-in var(--dur-slow) var(--ease-out);
+  min-width: 0;
+}
+.dc-reveal b { font-size: 26px; color: var(--text); line-height: 1.4; max-height: 2.8em; overflow: auto; overflow-wrap: anywhere; }
+.dc-reveal span { flex-shrink: 0; }
+.dc-go {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  background: var(--primary); color: white;
+  border-radius: 13px; padding: 0 22px; min-width: 206px; height: 48px;
+  font-size: 16px; font-weight: 600;
+  box-shadow: inset 0 1px 0 #ffffff42, 0 5px 14px color-mix(in srgb, var(--primary) 22%, transparent);
+  transition: transform var(--dur-fast),background var(--dur-fast);
+}
+.dc-go:hover:enabled { transform: translateY(-2px); background: var(--primary-hover); }
+.dc-go:active:enabled { transform: scale(.98); }
+.dc-go:disabled { opacity: .75; }
+.dc-stage .seg-tab.on:disabled { opacity: 1; }
+.dc-go kbd { margin-left: 8px; padding: 2px 6px; border: 1px solid #ffffff66; border-radius: 5px; font: 500 12px/1.2 system-ui; }
+.dc-settings { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; font-size: 13px; color: var(--text2); }
+.dc-settings section { padding: 22px; }
+.dc-section-title { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 650; color: var(--text); margin-bottom: 20px; }
+.dc-section-title > .anticon { color: var(--primary); font-size: 16px; }
+.dc-section-title .ant-btn { margin-left: auto; font-size: 12px; }
+.dc-option { display: grid; align-items: center; grid-template-columns: 28px auto 1fr; gap: 9px; margin-top: 12px; }
+.dc-option > span { display: grid; place-items: center; background: var(--primary-weak); color: var(--primary); border-radius: 50%; height: 28px; }
+.dc-option svg { width: 18px; height: 18px; }
+.dc-option input { margin-left: 4px; width: calc(100% - 4px); height: 37px; }
+.dc-caption, .dc-editor-foot { font-size: 12px; color: var(--text3); margin: 22px 0 10px; }
+.dc-presets { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+.dc-count { grid-template-columns: repeat(3, minmax(0,1fr)); }
+.dc-presets button { border: 1px solid var(--border); border-radius: 9px; height: 35px; font-size: 13px; transition: background var(--dur-fast); }
+.dc-presets button:hover:enabled { background: var(--hover); }
+.dc-presets [aria-pressed=true],.dc-presets [aria-pressed=true]:hover:enabled {
+  background: var(--primary-weak); color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 36%, var(--border)); font-weight: 600;
+}
+.dc-settings textarea.ant-input { margin-top: 12px; resize: vertical; max-height: 230px; line-height: 1.7; }
+.dc-editor-foot,.dc-split { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dc-editor-foot { margin: 8px 0 0; }
+.dc-editor-foot .ant-btn { font-size: 12px; }
+.dc-history { border-top: 1px solid var(--soft-border); }
+.dc-counter { padding: 1px 7px; font-size: 12px; color: var(--text3); background: var(--surface-3); border-radius: 6px; }
+.dc-split span { flex: none; }
+.dc-split b { font-weight: 650; color: var(--text); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.dc-distribution { height: 6px; background: var(--surface-3); border-radius: 4px; overflow: hidden; margin-top: 12px; }
+.dc-distribution i { display: block; height: 100%; background: var(--primary); transition: width var(--dur-slow) var(--ease); }
+.dc-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 20px; }
+.dc-trail small { color: var(--text3); font-size: 12px; }
+.dc-trail span {
+  padding: 5px 9px; border-radius: 8px; background: var(--surface-2); font-size: 12px;
+  max-width: 100%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+.dc-trail svg { width: 14px; height: 14px; vertical-align: -2px; margin-right: 5px; }
+.dc-trail span:first-child { background: var(--primary-weak); color: var(--primary); font-weight: 600; }
+
+/* 物体内部使用逻辑像素，舞台按宽高共同限制投影大小，给腾空留出余量。 */
+.dc-shadow {
+  position: absolute; left: 0; width: 100%; height: 14%; bottom: -15%; border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(25,54,109,.42), transparent); filter: blur(4px);
+}
+html[data-theme=dark] .dc-shadow { background: radial-gradient(closest-side,#000b,transparent); }
+.dc-coin-wrap {
+  --coin-r: 112px;
+  width: calc(2 * var(--coin-r)); height: calc(2 * var(--coin-r));
   position: relative;
-  width: 100%;
-  height: 100%;
-  will-change: transform;
+  scale: min(1.24, tan(atan2(54cqw,224px)),tan(atan2(56cqh,224px)));
+  perspective: 1150px;
 }
-.dc-coin-face { position: absolute; inset: 0; backface-visibility: hidden; }
-/* 反面必须 rotateX(180deg)——硬币绕 X 轴翻，用 rotateY 落定后字是倒的（契约测试钉住） */
+.dc-coin,.dc-coin-face,.dc-flute { position: absolute; inset: 0; }
+.dc-coin { transform-style: preserve-3d; transform: rotateX(-14deg); }
+.dc-coin-face { backface-visibility: hidden; border-radius: 50%; }
 .dc-coin-front { transform: translateZ(6px); }
 .dc-coin-back { transform: rotateX(180deg) translateZ(6px); }
-.dc-coin-svg { width: 100%; height: 100%; display: block; overflow: visible; }
-.dc-coin-rim { position: absolute; inset: 0; }
-.dc-coin-rim i {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  height: 12px;
-  border-radius: 1px;
-  background: linear-gradient(180deg, #ffe9ae 0%, #e0ab3e 26%, #a8701a 62%, #5f3d06 100%);
+.dc-coin-face::after {
+  position: absolute; inset: 0; content: ''; border-radius: 50%;
+  background: linear-gradient(125deg, transparent 33%, #fff3 48%, transparent 60%) var(--shine,50%) center/240% 100%;
 }
-.dc-coin-shadow {
-  position: absolute;
-  left: 50%;
-  bottom: -28px;
-  width: 236px;
-  height: 28px;
-  margin-left: -118px;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(0, 0, 0, .62), rgba(0, 0, 0, 0) 72%);
-  filter: blur(4px);
-  will-change: transform, opacity;
+.dc-face-art { width: 100%; height: 100%; display: block; }
+.dc-flute {
+  left: 50%; top: 50%; height: 12px;
+  background: repeating-linear-gradient(90deg, #a0b4cf 0px,#ecf4ff 1px,#7486a3 2px,#435775 3px);
 }
-
-/* ---------- 骰子 ---------- */
-.dc-dice-hit {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
-  width: 100%;
-  display: grid;
-  place-items: center;
-  padding: 30px 0;
-  cursor: pointer;
-  outline: none;
-}
-/* 每颗一列（视角 + 影子都在列内）：换行时影子不会与骰子错位。
-   行宽卡在「3 颗 + 两个间距」：3/4 视角下立方体投影比自身宽约 35%，
-   6 颗硬排一行会互相压住——真实反馈的截图就是这种。 */
 .dc-dice-row {
-  display: flex;
-  flex-wrap: wrap;
+  --edge: calc(2 * var(--dice-half));
+  display: flex; flex-wrap: wrap; gap: calc(.73 * var(--edge));
   justify-content: center;
-  align-items: flex-start;
-  gap: 40px 46px;
-  max-width: calc(3 * (var(--dice-half) * 2 + 46px));
+  width: calc((var(--cols) * 1.73 - .73) * var(--edge));
+  scale: min(1.1,tan(atan2(80cqw,calc(1.73 * var(--cols) * var(--edge)))),tan(atan2(93cqh, var(--clearance))));
 }
-.dc-dice-col {
-  position: relative;
-  width: calc(var(--dice-half) * 2);
-  height: calc(var(--dice-half) * 2 + 32px);
-  perspective: 900px;
+.dc-dice-slot { width: var(--edge); height: var(--edge); position: relative; perspective: 1050px; }
+.dc-dice-slot .dc-shadow { height: 46%; width: 150%; left: -25%; bottom: -48%; }
+.dc-view,.dc-jump,.dc-die,.dc-side,.dc-inner { position: absolute; inset: 0; transform-style: preserve-3d; }
+.dc-side,.dc-inner { backface-visibility: hidden; }
+.dc-inner { inset: 4%; background: #c5d7ee; }
+.dc-side {
+  border-radius: 9%; background: linear-gradient(136deg,#fff 5%,#f6f9ff 54%,#d9e7ff);
+  box-shadow: inset 0 0 0 1px #ffffffdc, inset 1px 1px 5px #fff, inset -2px -3px 6px #9bb3d16b;
 }
-.dc-dice-view, .dc-dice-jump, .dc-dice {
-  width: calc(var(--dice-half) * 2);
-  height: calc(var(--dice-half) * 2);
-  transform-style: preserve-3d;
+.dc-side::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: rgb(35 69 121 / var(--shade)); }
+.dc-wheel { display: block; width: min(83cqw,94cqh,476px); filter: drop-shadow(0 12px 8px rgba(21,56,109,.2)); }
+@container (max-width: 775px) {
+  .dc-layout { flex: none; grid-template-columns: 1fr; grid-template-rows: clamp(405px,60vh,640px) auto; max-height: none; min-height: 0; }
+  .dc-stage { padding-block: 16px 24px; }
+  .dc-settings { display: grid; overflow: visible; grid-template-columns: 1fr 1fr; }
+  .dc-history { border-top: none; border-left: 1px solid var(--border); }
+  .dc-settings section { min-width: 0; padding: 16px; }
 }
-.dc-dice { position: relative; will-change: transform; }
-.dc-dice-jump { will-change: transform; }
-/* 外表面只画朝向镜头的那一面（凸多面体这样排序才对）；
-   圆角必须小：17px 圆角会在六条棱上留出缝隙，剔除背面后从缝里能看见
-   后面的影子（真实反馈：静止时骰子底部一道灰带）。真骰子圆角也就在 8% 左右。 */
-.dc-die-face { position: absolute; inset: 0; border-radius: 8px; backface-visibility: hidden; }
-.dc-die-svg { width: 100%; height: 100%; display: block; overflow: visible; }
-.dc-dice-shadow {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  width: 100%;
-  height: 20px;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(0, 0, 0, .5), rgba(0, 0, 0, 0) 72%);
-  filter: blur(4px);
-  will-change: transform, opacity;
-  /* 3/4 视角下立方体的投影会伸出自己的盒子（不同落定角度伸出的量还不一样），
-     影子和它必然叠一点。放到负层：骰子永远盖住影子，重叠也看不出来。 */
-  z-index: -1;
+@container (max-width: 550px) {
+  .dc-settings { display: flex; }
+  .dc-history { border-top: 1px solid var(--border); border-left: none; }
+  .dc-stage .seg-tab { padding-inline: 9px; }
+  .dc-audio .ant-slider { width: 55px; }
 }
-
-/* ---------- 转盘（整块是 SVG，容器只负责尺寸与光标） ---------- */
-.dc-wheel-box {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
-  width: 100%;
-  display: grid;
-  place-items: center;
-  padding: 4px 0;
-  cursor: pointer;
-  outline: none;
+@media (max-height: 760px) {
+  .dc-stage { padding-block: 14px 18px; grid-template-rows: auto 1fr 52px auto; }
+  .dc-settings section { padding: 16px; }
+  .dc-section-title { margin-bottom: 12px; }
+  .dc-go { height: 42px; }
+  .dc-caption, .dc-trail { margin-top: 14px; }
+  .dc-answer { margin-bottom: 4px; }
+  .dc-reveal b { font-size: 20px; }
+  .dc-layout { min-height: 365px; }
 }
-/* aspect-ratio 的子项放在定高 flex 容器里必须 flex:none，否则会被压扁（比例失真的经典坑） */
-.dc-wheel-svg {
-  flex: none;
-  width: min(100%, 420px, 56vh);
-  height: auto;
-  aspect-ratio: 1 / 1;
-  display: block;
-  overflow: visible;
-  filter: drop-shadow(0 22px 34px rgba(0, 0, 0, .42));
-}
-/* 只有这一组在转；transform-origin 用 viewBox 口径，才不会绕着左上角甩 */
-.dc-wheel-disc {
-  transform-box: view-box;
-  transform-origin: 50% 50%;
-  will-change: transform;
-}
-.dc-wheel-needle {
-  transform-box: view-box;
-  transform-origin: 50% 6%;
-  will-change: transform;
-}
-/* 转盘各层的颜色全部吃主题令牌：盘缘=面板色、描边=边框色、指针=正文色、轴心字=主色。
-   扇区配色固定（物件），白字在深浅两档下都压得住。 */
-.dc-wheel-rim { fill: none; stroke: var(--card); }
-.dc-wheel-edge { fill: none; stroke: var(--border); }
-.dc-wheel-sector { stroke: var(--card); }
-.dc-wheel-win { fill: none; stroke: var(--text); }
-.dc-wheel-label { fill: #fff; }
-.dc-wheel-needle-body { fill: var(--text); stroke: var(--card); }
-.dc-wheel-needle-cap { fill: var(--card); stroke: var(--border); }
-.dc-wheel-needle-dot { fill: var(--text); }
-.dc-wheel-hub-bg { fill: var(--card); stroke: var(--border); }
-.dc-wheel-hub-text { fill: var(--primary); }
-
-/* ---------- 底部工作条：参数常驻、统计靠右 ---------- */
-.dc-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 58px;
-  padding: 10px 14px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--card);
-}
-.dc-bar-main { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
-.dc-bar-side { display: flex; align-items: center; gap: 10px; margin-left: auto; }
-.dc-bar-stats { font-size: 12.5px; color: var(--text2); white-space: nowrap; }
-.dc-bar-stats b { color: var(--text); font-variant-numeric: tabular-nums; }
-.dc-bar-note { font-size: 12px; color: var(--text3); }
-.dc-field { display: flex; align-items: center; gap: 7px; }
-.dc-field > span { font-size: 12px; color: var(--text2); white-space: nowrap; }
-.dc-w-sm { width: 132px; }
-.dc-w-num { width: 84px; }
-.dc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.dc-chips .ant-btn.on { color: var(--primary); border-color: var(--primary); background: var(--primary-weak); }
-.dc-pop { width: 260px; display: flex; flex-direction: column; gap: 8px; }
-.dc-pop textarea { font-family: inherit; line-height: 1.9; }
-.dc-pop-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--text3); }
-
 @media (prefers-reduced-motion: reduce) {
-  .dc-answer.show { animation: none; }
+  .dc-model,.dc-reveal { animation: none; }
+  .dc-go,.dc-distribution i { transition: none; }
 }

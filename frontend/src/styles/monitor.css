@@ -172,9 +172,12 @@ svg .chart-fail-band {
   animation: fadeUp var(--dur-slow) var(--ease) both;
 }
 .md-cert-hero {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px;
   margin-bottom: 8px;
 }
+.md-cert-hero .md-metric { padding-inline: 6px; }
+.md-cert-hero .md-metric-v { font-size: 16px; white-space: nowrap; }
+.md-detail .dot.retrying, .md-detail .dot.stale { background: var(--orange); }
 .md-panel-head { padding: 12px 18px 8px; }
 .md-panel-body { padding: 0 18px 14px; }
 /* 图表定高：完整展示模式下容器不再被拉伸，给曲线一个稳定舞台 */
@@ -207,74 +210,6 @@ svg .chart-fail-band {
 @media (max-width: 900px) {
   .md-grid { grid-template-columns: 1fr; }
   .md-hero-metrics { grid-template-columns: repeat(2, 1fr); }
-}
-
-/* ---------- 网站监听页 ---------- */
-/* 页头（标题 / overall-pill / FreshAt / 添加网站）与筛选工具条已统一到
-   components/PageHead.jsx：原 .sites-toolbar 已删除，筛选走 tools、状态徽标走 acts */
-.overall-pill {
-  display: inline-flex; align-items: center; gap: 7px;
-  font-size: 12.5px; font-weight: 600;
-  border-radius: 99px; padding: 5px 12px;
-}
-.sites-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 12px;
-  align-content: start;
-}
-.site-card {
-  padding: 14px 14px 10px;
-  cursor: pointer;
-  animation: fadeUp var(--dur-slow) var(--ease) both;
-  display: flex; flex-direction: column; gap: 12px;
-  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
-}
-.site-card:hover {
-  transform: translateY(-3px);
-  box-shadow: var(--shadow-2);
-  border-color: var(--primary-weak);
-}
-.site-card:focus-visible {
-  outline: 2px solid rgba(37, 99, 235, .45); outline-offset: 2px;
-}
-.site-card-top { display: flex; align-items: flex-start; gap: 11px; }
-.site-card-top .s-logo {
-  width: 40px; height: 40px; border-radius: 11px;
-  color: #fff; font-weight: 700; font-size: 15px;
-  display: grid; place-items: center; flex: none;
-}
-.site-card-info { flex: 1; min-width: 0; }
-.site-card-name {
-  font-size: 14px; font-weight: 700;
-  display: flex; align-items: center; gap: 8px;
-  min-width: 0;
-}
-.site-card-url {
-  font-size: 12px; color: var(--text3); margin-top: 2px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.site-card-state {
-  flex: none; display: flex; align-items: center; gap: 6px;
-  font-size: 12.5px; font-weight: 600;
-}
-.site-card-metrics {
-  display: grid; grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-}
-.metric {
-  background: var(--soft); border-radius: 8px;
-  padding: 7px 8px; text-align: center;
-}
-.metric-k { display: block; font-size: 11px; color: var(--text3); }
-.metric-v {
-  display: block; font-size: 13px; font-weight: 600;
-  font-variant-numeric: tabular-nums; margin-top: 2px;
-}
-.site-card-actions {
-  display: flex; justify-content: flex-end; gap: 2px;
-  border-top: 1px solid var(--border); padding-top: 6px;
-  margin-top: -2px;
 }
 
 @keyframes floatY {

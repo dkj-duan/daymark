@@ -44,6 +44,7 @@ class VideoFileHttpTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.scheduler.stop()
         cls.storage.close()
 
@@ -55,6 +56,19 @@ class VideoFileHttpTest(unittest.TestCase):
         status, hdrs = r.status, dict(r.getheaders())
         conn.close()
         return status, hdrs, data
+
+    def test_record_preview_by_library_id_only(self):
+        with tempfile.TemporaryDirectory() as custom:
+            path = os.path.join(custom, "take.mp4")
+            with open(path, "wb") as f:
+                f.write(b"0123456789")
+            self.storage.add_capture("take.mp4", path, 10, 1000)
+            status, headers, data = self._get("/api/record/file?id=take.mp4",
+                                              {"Range": "bytes=2-5"})
+            self.assertEqual((status, data), (206, b"2345"))
+            self.assertEqual(headers["Content-Range"], "bytes 2-5/10")
+            self.assertEqual(self._get("/api/record/file?path=take.mp4")[0], 404)
+        self.assertEqual(self._get("/api/record/file?id=take.mp4")[0], 404)
 
     def test_video_full_get(self):
         from urllib.parse import quote
@@ -107,6 +121,7 @@ class VideoImportHttpTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
         cls.scheduler.stop()
         cls.storage.close()
 

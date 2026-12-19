@@ -90,9 +90,14 @@ class RecordApiMixin:
             "region": body.get("region") if isinstance(body.get("region"), list) else None,
             "fps": body.get("fps"),
             "delay": body.get("delay"),
+            "zoom_percent": body.get("zoom_percent", saved.get("zoom_percent", 0)),
+            "limit_sec": body.get("limit_sec", saved.get("limit_sec", 0)),
             "mic": bool(body.get("mic")),
             "mic_device": str(body.get("mic_device") or ""),
             "speaker": bool(body.get("speaker")),
+            "live_preview": bool(body.get("live_preview")),
+            "review": bool(body.get("review")),
+            "dark": bool(body.get("dark")),
             "show_cursor": bool(body.get("show_cursor", True)),
             "show_click": bool(body.get("show_click", True)),
             "show_keys": bool(body.get("show_keys", True)),
@@ -102,7 +107,7 @@ class RecordApiMixin:
             "quality": str(body.get("quality") or saved.get("quality") or "balanced"),
             "segment_sec": int(body.get("segment_sec")
                                if body.get("segment_sec") is not None
-                               else saved.get("segment_sec") or 300),
+                               else saved.get("segment_sec", 300)),
             "output_dir": str(body.get("output_dir") or "").strip()[:500],
         }
         if not cfg["output_dir"]:
@@ -122,6 +127,72 @@ class RecordApiMixin:
         # 热键记住本次参数（区域坐标除外，热键触发时重新框选）
         rt.remember_last_cfg(cfg)
         return 200, r
+
+    def _record_ffmpeg(self):
+        from ..tools import video_tools
+        custom = str((self.storage.get_setting("videos", {}) or {}).get("ffmpeg_path") or "")
+        try:
+            return video_tools.find_ffmpeg(custom)
+        except video_tools.VideoToolsError:
+            return ""
+
+    def record_preflight(self, match, query, body):
+        from ..record_tools.services import preflight
+        directory = str(body.get("output_dir") or "").strip() or os.path.join(
+            os.path.dirname(self.storage.path), "records")
+        try:
+            return 200, {"checks": preflight(body, self._record_ffmpeg(), directory)}
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ApiError(400, "录制参数无效") from exc
+
+    def record_audio_test(self, match, query, body):
+        from ..record_tools import recorder
+        try:
+            return 200, recorder.test_sound(body.get("kind"), str(body.get("device") or ""))
+        except recorder.RecordError as exc:
+            raise ApiError(exc.status, exc.message) from exc
+
+    def record_mute(self, match, query, body):
+        from ..record_tools import recorder
+        try:
+            return 200, recorder.set_muted(body.get("kind"), body.get("muted"))
+        except recorder.RecordError as exc:
+            raise ApiError(exc.status, exc.message) from exc
+
+    def record_preview(self, match, query, body):
+        from ..record_tools import recorder
+        return 200, {"jpeg": recorder.live_image()}
+
+    def record_trim(self, match, query, body):
+        from ..record_tools import services, RecordError
+        from ..tools.video_tools import VideoToolsError
+        row = self._capture_or_404(body)
+        ffmpeg = self._record_ffmpeg()
+        if not ffmpeg:
+            raise ApiError(400, "未找到 FFmpeg")
+        try:
+            return 200, services.trim_capture(self.storage, row, body.get("start_ms"),
+                                              body.get("end_ms"), ffmpeg)
+        except (RecordError, VideoToolsError) as exc:
+            raise ApiError(exc.status, exc.message) from exc
+        except OSError as exc:
+            raise ApiError(500, f"裁剪失败，请检查保存目录和可用空间（{exc}）") from exc
+
+    def record_zoom(self, match, query, body):
+        from .. import record_tools as rt
+        try:
+            return 200, rt.set_zoom(body.get("zoom_percent"))
+        except rt.RecordError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def record_pause(self, match, query, body):
+        from .. import record_tools as rt
+        if not isinstance(body.get("paused"), bool):
+            raise ApiError(400, "请指定暂停或继续")
+        try:
+            return 200, rt.set_paused(body["paused"])
+        except rt.RecordError as e:
+            raise ApiError(e.status, e.message) from e
 
     def record_stop(self, match, query, body):
         from .. import record_tools as rt

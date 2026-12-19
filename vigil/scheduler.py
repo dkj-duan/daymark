@@ -117,7 +117,8 @@ _SCHED_CLOCK_SKEW_MS = 30_000
 class Runtime:
     """单个监控的运行时状态（与数据库记录分离，重启即重建）。"""
 
-    __slots__ = ("state", "fails", "next_run", "last_check", "latency", "message")
+    __slots__ = ("state", "fails", "next_run", "last_check", "latency", "message", "tls_error_host",
+                 "queued_at")
 
     def __init__(self, next_run: float):
         self.state = "pending"      # pending / up / degraded / down / paused
@@ -126,6 +127,8 @@ class Runtime:
         self.last_check = 0
         self.latency = None
         self.message = ""
+        self.tls_error_host = None
+        self.queued_at = None
 
 
 class Scheduler:
@@ -157,6 +160,9 @@ class Scheduler:
         self.notifier = notifier
         self.stop_event = stop_event
         self._pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=max_workers, thread_name_prefix="vigil-background")
+        # 慢同步、索引和自动化任务不能阻塞站点检查。
+        self._probe_pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=max_workers, thread_name_prefix="vigil-check")
         # 云同步走独立单线程池：快照/分片都是长任务，绝不挤占探测 worker，
         # 单 worker + pending 集合天然就是单飞（同一时刻最多一轮同步）
@@ -199,6 +205,7 @@ class Scheduler:
         except Exception:
             log.exception("收尾中断的自动化执行记录失败")
         self._thread = None
+        self._notice_pool = None
         self.memory = None           # MemoryService（屏幕记忆/时间追踪采集线程）
 
     # ---------- 生命周期 ----------
@@ -214,6 +221,9 @@ class Scheduler:
 
     def start(self):
         self.reload()
+        # 通知按入队顺序送出，慢 Webhook 和邮件不占用探测线程。
+        self._notice_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="vigil-notice")
         self._start_memory()
         self._thread = threading.Thread(target=self._loop, name="vigil-scheduler", daemon=True)
         self._thread.start()
@@ -221,6 +231,9 @@ class Scheduler:
     def stop(self):
         if self.memory is not None:
             self.memory.stop()
+        self._probe_pool.shutdown(wait=False, cancel_futures=True)
+        if self._notice_pool is not None:
+            self._notice_pool.shutdown(wait=False, cancel_futures=True)
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._sync_pool.shutdown(wait=False, cancel_futures=True)
         self.media_tasks.shutdown()
@@ -235,8 +248,8 @@ class Scheduler:
             log.exception("屏幕记忆采集服务启动失败")
 
     def refresh_soon(self):
-        """监控配置刚被增删改时调用，让主循环立刻同步一次。"""
-        self._last_reload = 0.0
+        """提交后立即同步，避免新增监控后手动检查找不到目标。"""
+        self.reload()
 
     # ---------- 配置同步 ----------
 
@@ -249,19 +262,17 @@ class Scheduler:
             for i, mon in enumerate(rows):
                 mid = mon["id"]
                 seen.add(mid)
+                previous = self.monitors.get(mid)
                 self.monitors[mid] = mon
                 rt = self.runtime.get(mid)
-                if rt is None:
-                    # 首次加入时错开首检时间，避免所有检查同时打出去
-                    rt = Runtime(next_run=now + 0.4 * (i % 20))
+                if rt is None or previous != mon:
+                    # 编辑后立即按新规则复查，替换对象以识别旧配置的在途响应。
+                    rt = Runtime(next_run=now if previous else now + 0.4 * (i % 20))
                     self.runtime[mid] = rt
-                    if mid in open_incidents:
-                        rt.state = "down"  # 重启前就在故障中，保持 down 以便发恢复通知
-                if not mon["active"]:
-                    rt.state = "paused"
-                elif rt.state == "paused":
-                    rt.state = "pending"
-                    rt.next_run = now
+                    if not mon["active"]:
+                        rt.state = "paused"
+                    elif mid in open_incidents:
+                        rt.state = "down"
             for mid in list(self.runtime):
                 if mid not in seen:
                     self.runtime.pop(mid, None)
@@ -276,18 +287,10 @@ class Scheduler:
                 now = time.time()
                 if now - self._last_reload >= self.RELOAD_EVERY:
                     self.reload()
-                due = []
                 with self._lock:
                     for mid, rt in self.runtime.items():
-                        mon = self.monitors.get(mid)
-                        if mon is None or rt.state == "paused" or mid in self._inflight:
-                            continue
-                        if rt.next_run <= now:
-                            rt.next_run = now + _interval_of(mon)  # 先推进，避免重复入队
-                            self._inflight.add(mid)
-                            due.append(mid)
-                for mid in due:
-                    self._pool.submit(self._run_check, mid)
+                        if rt.state != "paused" and rt.next_run <= now and mid not in self._inflight:
+                            self._queue_probe(mid, rt, now)
                 if now - self._last_prune >= self.PRUNE_EVERY:
                     self._prune()
                 if now - self._last_report_sync >= self.REPORT_SYNC_EVERY:
@@ -1017,72 +1020,101 @@ class Scheduler:
 
     # ---------- 执行检查 ----------
 
-    def _run_check(self, monitor_id: int):
+    def _queue_probe(self, mid: int, rt: Runtime, now: float):
+        """调用方持有 _lock。同一目标只允许一次排队或探测。"""
+        self._inflight.add(mid)
+        rt.queued_at = now
+        try:
+            self._probe_pool.submit(self._run_check, mid, rt)
+        except RuntimeError:
+            self._inflight.discard(mid)
+            rt.queued_at = None
+            return False
+        rt.next_run = now + _interval_of(self.monitors[mid])
+        return True
+
+    def _run_check(self, monitor_id: int, scheduled: Runtime):
         try:
             with self._lock:
-                mon = self.monitors.get(monitor_id)
-            if mon is not None:
-                try:
-                    result = checker.check(mon)
-                except Exception as e:  # 检查器自身异常也按故障处理
-                    result = checker.CheckResult(False, "down", 0, f"检查器异常：{e}")
-                self.apply_result(mon, result)
+                if self.runtime.get(monitor_id) is not scheduled or self.stop_event.is_set():
+                    return
+                mon = self.monitors[monitor_id]
+            try:
+                result = checker.check(mon)
+            except Exception as e:
+                log.exception("监控 %s 探测异常", monitor_id)
+                result = checker.CheckResult(False, "down", 0, f"检查器异常：{type(e).__name__}")
+            if not self.stop_event.is_set():
+                self.apply_result(mon, result, scheduled)
+        except Exception:
+            log.exception("监控 %s 检查结果处理失败", monitor_id)
         finally:
             with self._lock:
+                scheduled.queued_at = None
                 self._inflight.discard(monitor_id)
 
-    def apply_result(self, mon: dict, result: checker.CheckResult):
-        """把一次检查结果推进状态机。独立成方法便于单元测试。"""
+    def apply_result(self, mon: dict, result: checker.CheckResult, scheduled: Runtime = None):
+        """心跳、证书和故障在同一个事务中提交。发通知时不占用锁。"""
         mid = mon["id"]
         t = now_ms()
+        event = duration = None
+        active = mon.get("active")
+        hb = {"up": STATUS_UP, "degraded": STATUS_DEGRADED}.get(result.status, STATUS_DOWN)
+        # WHOIS 限流时没有取得有效期，不能据此关闭一个真实的域名故障。
+        inconclusive = mon["type"] == "domain" and result.ok and not result.info.get("domain")
         with self._lock:
             rt = self.runtime.get(mid)
-            if rt is None:
+            if rt is None or (scheduled is not None and scheduled is not rt):
                 return
-            prev = rt.state
+            state, fails = rt.state, rt.fails
+            with self.storage.transaction():
+                if self.storage.get_monitor(mid) != mon:
+                    return  # 暂停、删除或编辑已提交，调度器缓存尚未刷新
+                self.storage.insert_heartbeat(mid, t, hb, result.latency_ms,
+                                              result.message[:500], result.info)
+                if result.info:
+                    self.storage.observe_expiry(mon, t, result.info)
+                if active and inconclusive:
+                    if state != "down":
+                        state = "degraded"
+                elif active and result.ok:
+                    state, fails = result.status, 0
+                    if rt.state == "down":
+                        duration = self.storage.close_incidents(mid, t)
+                        if duration is not None:
+                            event = "up"
+                elif active:
+                    fails += 1
+                    if fails >= _retries_of(mon) and state != "down":
+                        state = "down"
+                        self.storage.open_incident(mid, t, result.message[:500])
+                        event = "down"
+
+            rt.state, rt.fails = state, fails
+            rt.tls_error_host = result.info.get("tls_error_host")
             rt.last_check = t
             rt.latency = result.latency_ms
             rt.message = result.message
-            recovered = False
-            if not mon.get("active"):
-                # 已暂停：心跳照记（见下），不动状态机
-                pass
-            elif result.ok:
-                rt.fails = 0
-                rt.state = result.status  # up / degraded
-                # prev 可能是 paused→pending 过来的 pending，不能只认 down：
-                # 故障中暂停再恢复时，要能关掉仍未闭合的事故
-                recovered = prev == "down" or bool(
-                    self.storage.open_incident_map().get(mid))
-            else:
-                rt.fails += 1
-                if rt.fails >= _retries_of(mon) and prev != "down":
-                    rt.state = "down"
-                # 未达重试次数：保持原状态（防抖）
+            rt.queued_at = None
+            retry = mon["config"].get("retry_interval", 0)
+            if active and not result.ok and state != "down" and retry:
+                rt.next_run = min(rt.next_run, time.time() + max(5, float(retry)))
 
-        # 心跳如实记录本次结果（失败就是失败，即便还没"判定"为故障）
-        if result.status == "up":
-            hb = STATUS_UP
-        elif result.status == "degraded":
-            hb = STATUS_DEGRADED
-        else:
-            hb = STATUS_DOWN
-        self.storage.insert_heartbeat(mid, t, hb, result.latency_ms, result.message[:500],
-                                      result.info)
-
-        if rt.state == "down" and prev != "down":
-            self.storage.open_incident(mid, t, result.message[:500])
-            self._notify(mon, "down", result.message, None)
-        elif result.ok and recovered:
-            duration = self.storage.close_incidents(mid, t)
-            self._notify(mon, "up", result.message, duration)
-        # 证书/域名临期提醒独立于 up/down：站点能访问，不代表证书没过期
-        if result.ok:
+        if event:
+            self._notify(mon, event, result.message, duration)
+        # HTTP 5xx 也可能已完成 TLS 握手。
+        if active and mon.get("notify") and (result.ok or result.info.get("cert")):
             self._maybe_notify_expiry(mon, result.info)
 
     def _notify(self, mon: dict, event: str, message: str, duration_ms):
         if not mon.get("notify"):
             return
+        if self._notice_pool is None:
+            self._deliver_notice(mon, event, message, duration_ms)
+        elif not self.stop_event.is_set():
+            self._notice_pool.submit(self._deliver_notice, mon, event, message, duration_ms)
+
+    def _deliver_notice(self, mon, event, message, duration_ms):
         try:
             self.notifier.send_state(mon, event, message, duration_ms)
         except Exception:
@@ -1212,21 +1244,30 @@ class Scheduler:
             rt = self.runtime.get(monitor_id)
             if rt is None:
                 return {"state": "pending", "latency": None, "last_check": 0, "message": "", "fails": 0}
-            return {"state": rt.state, "latency": rt.latency, "last_check": rt.last_check,
-                    "message": rt.message, "fails": rt.fails}
+            mon = self.monitors[monitor_id]
+            timeout = checker._num(mon["config"].get("timeout"), 10, 1, 300)
+            # 慢探测可能超过原定周期，刚返回的新结果仍然有效。
+            due = rt.queued_at if rt.queued_at is not None else rt.next_run
+            deadline = max(due, rt.last_check / 1000) + timeout + 5
+            delayed = rt.state != "paused" and time.time() > deadline
+            state = rt.state
+            if state not in ("down", "paused"):
+                if delayed:
+                    state = "stale"
+                elif rt.fails:
+                    state = "retrying"
+            return {"state": state, "latency": rt.latency, "last_check": rt.last_check,
+                    "message": rt.message, "fails": rt.fails, "tls_error_host": rt.tls_error_host,
+                    "checking": rt.queued_at is not None, "delayed": delayed,
+                    "next_check": int(rt.next_run * 1000) if mon["active"] else None}
 
     def force_check(self, monitor_id: int) -> bool:
-        """立即触发一次检查（手动）。返回是否成功入队。"""
+        """手动检查与定时检查共享队列。暂停期间手动检查只记录探测结果。"""
         with self._lock:
             rt = self.runtime.get(monitor_id)
-            mon = self.monitors.get(monitor_id)
-            if rt is None or mon is None or monitor_id in self._inflight:
+            if rt is None or monitor_id in self._inflight or self.stop_event.is_set():
                 return False
-            self._inflight.add(monitor_id)
-        self._pool.submit(self._run_check, monitor_id)
-        with self._lock:
-            rt.next_run = time.time() + _interval_of(mon)
-        return True
+            return self._queue_probe(monitor_id, rt, time.time())
 
     def dry_check(self, mtype: str, target: str, config: dict) -> checker.CheckResult:
         """只做一次探测，不落库、不通知（"测试"按钮用）。"""

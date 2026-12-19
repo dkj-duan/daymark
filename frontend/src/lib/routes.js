@@ -41,7 +41,7 @@ export const PAGES = {
   compare: { hash: '#/compare', label: '内容对比', icon: ico(DiffOutlined) },
   toolbox: { hash: '#/toolbox', label: '工具', tip: '工具箱', icon: ico(ToolOutlined) },
   git: { hash: '#/git', label: '仓库', tip: 'Git 项目', icon: ico(GithubOutlined) },
-  sites: { hash: '#/sites', label: '站点', tip: '网站监听', icon: ico(GlobalOutlined) },
+  sites: { hash: '#/sites', label: '站点', tip: '站点监控', icon: ico(GlobalOutlined) },
   ports: { hash: '#/ports', label: '端口监听', icon: ico(ApiOutlined) },
   upload: { hash: '#/upload', label: '文件上传', icon: ico(CloudUploadOutlined) },
   screenshot: { hash: '#/screenshot', label: '截图 OCR', icon: ico(CameraOutlined) },

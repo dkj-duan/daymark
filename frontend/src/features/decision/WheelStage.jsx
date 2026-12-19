@@ -1,136 +1,116 @@
-/** 转盘舞台：现代彩色盘面（SVG），**跟随全局深色/浅色**——
- *  盘缘、分隔线、轴心、指针全部吃主题令牌（--card / --border / --text / --primary），
- *  不再有一套写死的深色外壳，也不再是赌场那套黄铜灯泡。
- *
- *  分层的「谁在转」是真物理事件：只有扇区与字在转，指针、轴心、外环是静止机件。
- *  扇区用环带 path（不是 conic-gradient）：每片能各自受光、留白分隔、被选中时单独描边；
- *  文字沿弧线排（textPath），下半圈把轨道反着画，字才不会倒过来。
- *  角度由 wheelAngle 逐帧给（摩擦三次缓出），指针摆角 ∝ 瞬时角速度，
- *  咔哒声按指针压住的格号变化才响——盘慢它也慢。 */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { DUR, prefersReducedMotion, wheelAngle, wheelColor, wheelIndexOf, wheelSpin } from './roll.js';
-import { arcPath, ringWedgePath } from './svgBits.js';
+import React, { useId, useImperativeHandle, useRef } from 'react';
+import { DUR, wheelAngle, wheelIndexOf, wheelSpin } from './roll.js';
+import { ring, ringWedgePath } from './svgBits.js';
 import useMotion from './useMotion.js';
 
-const C = 200;
-const R_DISC = 168;
-const R_HUB = 40;
-const R_TEXT = 108;
+const colors = ['#2557bf', '#edf5ff', '#3c81ed', '#d6e8ff'];
+const shorten = (text, n) => {
+  const chars = Array.from(text);
+  return chars.length <= n ? text : chars.slice(0, n-1).join('')+'…';
+};
 
-export default function WheelStage({ items, onResult, play }) {
-  const [winner, setWinner] = useState(null);
-  const [spinning, setSpinning] = useState(false);
-  const rotRef = useRef(0);
-  const discRef = useRef(null);
-  const needleRef = useRef(null);
-  const reduced = prefersReducedMotion();
-  const motion = useMotion();
-
-  const n = items.length;
-  const seg = n ? 360 / n : 360;
-  const landed = winner !== null && !spinning;
-
-  useEffect(() => {
-    if (winner !== null && winner >= n) setWinner(null);
-  }, [n, winner]);
-
-  const spin = useCallback(() => {
-    if (n < 2 || motion.running.current) return;
-    const from = rotRef.current;
-    const got = wheelSpin(n, from, { turns: reduced ? 0 : 5 });
-    rotRef.current = got.rotation;
-    setWinner(null);
-    setSpinning(true);
-    let lastIdx = wheelIndexOf(((from % 360) + 360) % 360, n);
-    let prev = from;
-    let prevT = performance.now();
-    let wick = 0;
+export default function WheelStage({ items, winner, trigger, onStart, onResult, play }) {
+  const motion = useMotion(onStart);
+  const id = useId().replace(/[^a-z0-9]/gi,'');
+  const rotation = useRef(0);
+  const disc = useRef(null);
+  const needle = useRef(null);
+  const count = items.length;
+  const usable = count >= 2;
+  const labels = usable ? items : ['选项一', '选项二'];
+  const seg = 360 / labels.length;
+  useImperativeHandle(trigger, () => () => {
+    if (motion.active.current || !usable) return;
+    const { from, rotation: to, index } = wheelSpin(count, rotation.current, { turns: 4 });
+    let previous = wheelIndexOf(from, count);
+    let pulse = -1;
+    let sounded = -1;
+    const captions = count <= 6 ? disc.current.querySelectorAll('text') : [];
     motion.start({
       duration: DUR.wheel,
-      instant: reduced,
-      frame: (u) => {
-        const a = wheelAngle(u, from, got.rotation);
-        const now = performance.now();
-        const rate = (a - prev) / Math.max(1, now - prevT);
-        prev = a; prevT = now;
-        if (discRef.current) discRef.current.style.transform = `rotate(${a.toFixed(3)}deg)`;
-        const target = Math.max(0, Math.min(15, rate * 5.2));
-        wick += (target - wick) * 0.35;
-        if (needleRef.current) needleRef.current.style.transform = `rotate(${wick.toFixed(2)}deg)`;
-        const idx = wheelIndexOf(((a % 360) + 360) % 360, n);
-        if (idx !== lastIdx) { lastIdx = idx; play('tick'); }
+      launch: instant => { if (!instant) play('wind'); },
+      frame(u, instant) {
+        const angle = wheelAngle(u, from, to);
+        const now = wheelIndexOf(angle, count);
+        if (previous !== now && !instant) {
+          pulse = u;
+          previous = now;
+          if ((u-sounded) * DUR.wheel > 34) {
+            play('click', .59 + .32*u, 1.36-.45*u);
+            sounded = u;
+          }
+        }
+        const t = (u-pulse)*DUR.wheel/100;
+        const kick = !instant && t < 1 ? -15*Math.sin(t*Math.PI)*(1-t) : 0;
+        // 少量选项保持水平阅读，密集盘面沿半径排字。
+        captions.forEach((node, i) => {
+          node.setAttribute('transform', `rotate(${-angle-(i+.5)*seg} 200 94)`);
+        });
+        needle.current.setAttribute('transform', `rotate(${kick} 200 21)`);
+        disc.current.setAttribute('transform', `rotate(${angle} 200 200)`);
       },
-      done: () => {
-        if (discRef.current) discRef.current.style.transform = `rotate(${got.rotation}deg)`;
-        if (needleRef.current) needleRef.current.style.transform = 'rotate(0deg)';
-        setSpinning(false);
-        setWinner(got.index);
-        play('win');
-        onResult({ kind: 'wheel', index: got.index, count: n, label: items[got.index] });
+      done() {
+        rotation.current = to % 360;
+        play('chime', .82);
+        onResult({ kind: 'wheel', index, label: items[index], count });
       },
     });
-  }, [n, reduced, items, play, onResult, motion]);
+  });
 
-  const font = seg >= 30 ? 15 : seg >= 18 ? 13 : seg >= 10 ? 11 : 9.5;
-
+  const metal = `url(#${id}ring)`;
   return (
-    <div className="dc-wheel-stage">
-      <div className={`dc-wheel-box${spinning ? ' is-busy' : ''}`}
-        role="button" tabIndex={0} aria-label="转动转盘"
-        onClick={spin}
-        onKeyDown={(e) => {
-          if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); spin(); }
-        }}>
-        <svg viewBox="0 0 400 400" className="dc-wheel-svg" aria-hidden="true">
-          <defs>
-            {items.map((t, i) => {
-              const mid = i * seg + seg / 2;
-              const flip = mid > 90 && mid < 270;
-              const d = flip
-                ? arcPath(C, C, R_TEXT, mid + seg / 2 - 2.5, mid - seg / 2 + 2.5, 0)
-                : arcPath(C, C, R_TEXT, mid - seg / 2 + 2.5, mid + seg / 2 - 2.5, 1);
-              return <path key={`a${i}`} id={`dc-arc-${i}`} d={d} />;
-            })}
-          </defs>
-
-          {/* 静止：盘缘（面板色 + 边框色，随主题） */}
-          <circle cx={C} cy={C} r={R_DISC + 2} className="dc-wheel-rim" strokeWidth="8" />
-          <circle cx={C} cy={C} r={R_DISC + 6.5} className="dc-wheel-edge" strokeWidth="1.4" />
-
-          {/* 只有这一组在转 */}
-          <g className="dc-wheel-disc" ref={discRef}>
-            {items.map((t, i) => {
-              const a0 = i * seg + 1.1;
-              const a1 = (i + 1) * seg - 1.1;
-              const on = landed && winner === i;
-              const d = ringWedgePath(C, C, R_HUB + 4, R_DISC - 1, a0, a1);
-              return (
-                <g key={`${i}-${t}`}>
-                  <path d={d} className="dc-wheel-sector" fill={wheelColor(i)} strokeWidth="2.5" />
-                  {on ? <path d={d} className="dc-wheel-win" strokeWidth="3.5" /> : null}
-                  <text fontSize={font} fontWeight="800" letterSpacing="1.2" className="dc-wheel-label"
-                    opacity={landed && !on ? 0.55 : 1}>
-                    <textPath href={`#dc-arc-${i}`} startOffset="50%" textAnchor="middle">{t}</textPath>
-                  </text>
-                </g>
-              );
-            })}
-          </g>
-
-          {/* 静止机件：指针 + 轴心 */}
-          <g className="dc-wheel-needle" ref={needleRef}>
-            <path d={`M${C} 62 L${C - 13} 30 L${C + 13} 30 Z`} className="dc-wheel-needle-body" strokeWidth="2.4" />
-            <circle cx={C} cy="24" r="12" className="dc-wheel-needle-cap" strokeWidth="1.5" />
-            <circle cx={C} cy="24" r="4.5" className="dc-wheel-needle-dot" />
-          </g>
-          <g className="dc-wheel-hubg">
-            <circle cx={C} cy={C} r={R_HUB} className="dc-wheel-hub-bg" strokeWidth="1.5" />
-            <text x={C} y={C + 8} textAnchor="middle" fontSize="20" fontWeight="800" className="dc-wheel-hub-text">
-              {spinning ? '··' : '转'}
-            </text>
-          </g>
-        </svg>
-      </div>
-    </div>
+    <svg viewBox="0 0 400 400" className="dc-wheel" aria-hidden style={{opacity: usable ? 1 : .55}}>
+      <defs>
+        <linearGradient id={id+'ring'} x1=".1" y1=".05" x2=".9" y2=".88">
+          {['#899cb8','#fcfdff','#b0c3df','#fff','#9baeca','#e7f0ff'].map((color,i) =>
+            <stop key={i} offset={i/5} stopColor={color} />)}
+        </linearGradient>
+        <radialGradient id={id+'shade'}>
+          <stop offset=".18" stopColor="#092d78" stopOpacity=".23" />
+          <stop offset=".36" stopColor="#fff" stopOpacity=".08" />
+          <stop offset=".93" stopColor="#fff" stopOpacity="0" />
+          <stop offset="1" stopColor="#113167" stopOpacity=".23" />
+        </radialGradient>
+      </defs>
+      <circle cx="200" cy="204" r="188" fill="#7188ae" />
+      <circle cx="200" cy="200" r="188" fill={metal} stroke="#a3b7d3" />
+      <circle cx="200" cy="200" r="181" fill="#173873" stroke="#fff" />
+      <g ref={disc}>
+        {ring(72, (a, i) => <circle key={a} transform={`rotate(${a} 200 200)`} cx="200" cy="26"
+          r={i%3 ? 1.2 : 2.5} fill={i%3 ? '#99bdfc' : 'white'} />)}
+        <circle cx="200" cy="200" r="168" fill={metal} />
+        {labels.map((label, i) => {
+          const mid = (i+.5)*seg;
+          const fill = count%2 && i === count-1 ? '#5087cc' : colors[i%4];
+          const active = winner === i;
+          const fontSize = count > 10 ? 15 : count <= 6 && Array.from(label).length >= 4 ? 16 : 18;
+          return (
+            <g key={i}>
+              <title>{label}</title>
+              <path d={ringWedgePath(200,200,32,165,i*seg,(i+1)*seg)}
+                stroke="#fff" strokeWidth={active ? 3 : 1} fill={active ? '#174bc5' : fill} />
+              <g transform={`rotate(${mid} 200 200)`}>
+                <text x="200" y="94" textAnchor="middle" dominantBaseline="central"
+                  fontSize={fontSize} fontWeight="650" fill={i%2 && !active ? '#204897' : '#fff'}
+                  transform={count > 6 ? 'rotate(90 200 94)' : `rotate(${-mid-rotation.current} 200 94)`}>
+                  {shorten(label, count > 10 ? 7 : count > 6 ? 6 : count <= 4 ? 5 : 4)}
+                </text>
+                <circle cx="200" cy="47" r={active ? 5 : 3.2} fill={active ? '#fff' : metal} />
+              </g>
+            </g>
+          );
+        })}
+        <circle cx="200" cy="200" r="166" fill={`url(#${id}shade)`} />
+      </g>
+      <circle cx="200" cy="203" r="44" fill="#0d275f" fillOpacity=".26" />
+      <circle cx="200" cy="200" r="43" fill={metal} stroke="#fff" />
+      <circle cx="200" cy="200" r="35" fill="#fff" stroke="#9eb3d1" />
+      <text x="200" y="200" textAnchor="middle" dominantBaseline="central" fill="#2557bf" fontSize="24" fontWeight="750">转</text>
+      <g ref={needle}>
+        <path d="M184 23a16 16 0 1 1 32 0q0 6-16 36-16-30-16-36Z" fill="#173873" stroke="#fff" strokeWidth="3" />
+        <circle cx="200" cy="22" r="8" fill={metal} />
+        <circle cx="200" cy="22" r="3" fill="#4468a3" />
+      </g>
+    </svg>
   );
 }

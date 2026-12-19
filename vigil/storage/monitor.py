@@ -32,19 +32,24 @@ class MonitorStorageMixin:
 
     def update_monitor(self, monitor_id: int, **fields):
         """按传入的字段更新监控，config 传 dict 自动序列化。"""
-        self._patch_row(
-            "monitors", monitor_id, fields,
-            {"name": None, "type": None, "target": None,
-             "config": lambda v: json.dumps(v, ensure_ascii=False),
-             "notify": bool_int, "active": bool_int},
-            touch="updated_at")
+        with self.transaction():
+            old = self.get_monitor(monitor_id)
+            if old and any(k in fields and fields[k] != old[k] for k in ("type", "target")):
+                self._execute("DELETE FROM monitor_expiry WHERE monitor_id = ?", (monitor_id,))
+            self._patch_row(
+                "monitors", monitor_id, fields,
+                {"name": None, "type": None, "target": None,
+                 "config": lambda v: json.dumps(v, ensure_ascii=False),
+                 "notify": bool_int, "active": bool_int},
+                touch="updated_at")
 
     def delete_monitor(self, monitor_id: int):
         with self._lock:
+            self._db.execute("DELETE FROM monitor_expiry WHERE monitor_id = ?", (monitor_id,))
             self._db.execute("DELETE FROM heartbeats WHERE monitor_id = ?", (monitor_id,))
             self._db.execute("DELETE FROM incidents WHERE monitor_id = ?", (monitor_id,))
             self._db.execute("DELETE FROM monitors WHERE id = ?", (monitor_id,))
-            self._db.commit()
+            self._commit()
 
     def get_monitor(self, monitor_id: int):
         return self._fetch_one("SELECT * FROM monitors WHERE id = ?",
@@ -55,6 +60,49 @@ class MonitorStorageMixin:
                                mapper=self._row_to_monitor)
 
     # ---------- 心跳 ----------
+
+    @staticmethod
+    def _expiry_data(row):
+        try:
+            data = json.loads(row["data"])
+        except (ValueError, TypeError):
+            return {}
+        return data if isinstance(data, dict) and isinstance(data.get("expire_at"), int) else {}
+
+    def observe_expiry(self, mon: dict, time_ms: int, info: dict):
+        """仅比较同一入口的观测。超时、TLS 校验失败等不覆盖上一次有效值。"""
+        kind = "domain" if mon["type"] == "domain" else "cert"
+        current = info.get(kind)
+        if not isinstance(current, dict) or not isinstance(current.get("expire_at"), int):
+            return
+        mid = mon["id"]
+        with self.transaction():
+            # 慢探测返回时可能已删除或更换目标。
+            saved = self._fetch_one("SELECT type, target FROM monitors WHERE id = ?", (mid,))
+            if not saved or any(saved[k] != mon[k] for k in ("type", "target")):
+                return
+            row = self._fetch_one("SELECT * FROM monitor_expiry WHERE monitor_id = ?", (mid,))
+            if row and row["observed_at"] > time_ms:
+                return
+            previous = self._expiry_data(row) if row else {}
+            data = dict(current)
+            if previous and all(data.get(k) == previous.get(k) for k in ("host", "port", "name")):
+                if previous["expire_at"] != data["expire_at"]:
+                    data.update(previous_expire_at=previous["expire_at"], changed_at=time_ms)
+                elif "changed_at" in previous:
+                    data.update(previous_expire_at=previous["previous_expire_at"],
+                                changed_at=previous["changed_at"])
+            self._execute("INSERT OR REPLACE INTO monitor_expiry (monitor_id, observed_at, data) "
+                          "VALUES (?, ?, ?)", (mid, time_ms, json.dumps(data, ensure_ascii=False)))
+
+    def expiry_map(self, now: int):
+        observations = {}
+        for row in self._fetch_all("SELECT * FROM monitor_expiry"):
+            data = self._expiry_data(row)
+            if data:
+                data.update(observed_at=row["observed_at"], days=(data["expire_at"] - now) / 86_400_000)
+                observations[row["monitor_id"]] = data
+        return observations
 
     def insert_heartbeat(self, monitor_id: int, time_ms: int, status: int,
                          latency: float, msg: str = "", info: dict = None):
@@ -89,17 +137,13 @@ class MonitorStorageMixin:
             ") ORDER BY time ASC", (monitor_id, n))
 
     def recent_beats_all(self, n: int = 30):
-        """所有监控各自最近 n 条心跳（用窗口函数一次查完），按监控分组、组内升序。
-
-        info 原样带出（JSON 字符串）：overview 只解析每组的最后一条，
-        用来展示证书/域名到期这类结构化结果。
-        """
+        """按索引截取每个监控最近 n 条心跳，避免轮询时对整张历史表排序。"""
         rows = self._fetch_all(
-            "SELECT monitor_id, time, status, latency, msg, info FROM ("
-            "  SELECT monitor_id, time, status, latency, msg, info,"
-            "         ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY time DESC) AS rn"
-            "  FROM heartbeats"
-            ") WHERE rn <= ? ORDER BY monitor_id, time ASC", (n,))
+            "SELECT b.monitor_id, b.time, b.status, b.latency, b.msg, b.info "
+            "FROM monitors m CROSS JOIN heartbeats b WHERE b.id IN ("
+            "  SELECT id FROM heartbeats WHERE monitor_id=m.id "
+            "  ORDER BY time DESC, id DESC LIMIT ?"
+            ") ORDER BY b.monitor_id, b.time, b.id", (n,))
         grouped = {}
         for r in rows:
             grouped.setdefault(r["monitor_id"], []).append(r)
@@ -135,7 +179,7 @@ class MonitorStorageMixin:
             self._db.execute(
                 "UPDATE incidents SET end_time = ? WHERE monitor_id = ? AND end_time IS NULL",
                 (time_ms, monitor_id))
-            self._db.commit()
+            self._commit()
             return time_ms - min(r["start_time"] for r in rows)
 
     def open_incident_map(self):
@@ -154,4 +198,3 @@ class MonitorStorageMixin:
         sql += " ORDER BY i.start_time DESC LIMIT ?"
         args.append(limit)
         return self._fetch_all(sql, args)
-

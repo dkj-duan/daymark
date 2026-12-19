@@ -1,202 +1,114 @@
-/** 硬币舞台：SVG 浮雕币面（外圈齿边 + 凸起边环 + 珠点圈 + 上弧小字 + 中央大字刻字）+ 3D 厚度。
- *  动画由 roll.js 的 coinPose 逐帧驱动：蓄力下压 → 抛物线抛起 + 空中匀速翻 →
- *  落地小弹一次 → 面内衰减晃两下定住；影子收缩与高度同一个 h 派生，天然同步。
- *  结果不在这里显示——交给 DecisionResult 弹窗（物件下方的一切都可能被硬币压住）。
- *  悬停时整枚硬币跟随鼠标视差轻倾（金属物件的「有重量」感）。 */
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { COIN_BACK, DUR, coinNextRotation, coinPose, flipCoin, prefersReducedMotion } from './roll.js';
-import { arcPath, polar, ring } from './svgBits.js';
+import React, { useId, useImperativeHandle, useRef } from 'react';
+import { COIN_HITS, DUR, coinNextRotation, coinPose, flipCoin } from './roll.js';
+import { ring } from './svgBits.js';
 import useMotion from './useMotion.js';
 
-const R = 112;             // 半径，与 decision.css 的 --coin-r 同值
-const RIM_SEGS = 28;
-const LIGHT_AT = -135;     // 高光方位（左上），齿边按角度算明暗
+const R = 112;
+const flutes = ring(64, (a) => ({
+  width: 2 * R * Math.tan(Math.PI / 64) + .5,
+  transform: `translate(-50%, -50%) rotate(${a}deg) translateY(-${R-.25}px) rotateX(90deg)`,
+  opacity: .8 + .2 * Math.cos(a * Math.PI / 90),
+}));
 
-const RIM = ring(RIM_SEGS, (a) => {
-  const d = Math.cos(((a - LIGHT_AT) * Math.PI) / 180);
-  return {
-    a,
-    w: ((2 * Math.PI * R) / RIM_SEGS + 1.4).toFixed(2),
-    bright: (0.34 + 0.72 * Math.max(0, d)).toFixed(3),
-  };
-});
-
-const METAL = {
-  front: {
-    face: ['#fff4d6', '#f3ca6e', '#dda336', '#b4781c', '#7f4f0a'],
-    edge: ['#d79f34', '#5f3a04'],
-    ink: '#5f3a04',
-    hi: 'rgba(255,246,214,.8)',
-    bead: 'rgba(120,74,6,.5)',
-    reed: 'rgba(92,56,4,.5)',
-  },
-  back: {
-    face: ['#ffffff', '#e8eef7', '#c3cfdf', '#93a3b9', '#5e6f8a'],
-    edge: ['#a9b8cc', '#41506a'],
-    ink: '#2f4258',
-    hi: 'rgba(255,255,255,.9)',
-    bead: 'rgba(70,90,116,.42)',
-    reed: 'rgba(60,78,102,.45)',
-  },
-};
-
-/** 一枚币面（viewBox 200×200，圆心 100,100）。
- *  刻字一律「浅色在下、深色在上」= 凹进去的浮雕（反过来就成了凸字）。 */
-function CoinFace({ kind, tag, label }) {
-  const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const m = METAL[kind];
-  const size = label.length <= 2 ? 42 : label.length <= 4 ? 32 : label.length <= 6 ? 25 : 20;
-  const baseY = 104 + size * 0.35;
+export function FaceMark({ back }) {
   return (
-    <svg viewBox="0 0 200 200" className="dc-coin-svg" aria-hidden="true">
-      <defs>
-        <linearGradient id={`f${uid}`} x1="16%" y1="8%" x2="84%" y2="94%">
-          <stop offset="0%" stopColor={m.face[0]} />
-          <stop offset="28%" stopColor={m.face[1]} />
-          <stop offset="56%" stopColor={m.face[2]} />
-          <stop offset="82%" stopColor={m.face[3]} />
-          <stop offset="100%" stopColor={m.face[4]} />
-        </linearGradient>
-        <linearGradient id={`e${uid}`} x1="10%" y1="6%" x2="90%" y2="96%">
-          <stop offset="0%" stopColor={m.edge[0]} />
-          <stop offset="100%" stopColor={m.edge[1]} />
-        </linearGradient>
-        <radialGradient id={`s${uid}`} cx="31%" cy="23%" r="54%">
-          <stop offset="0%" stopColor="rgba(255,255,255,.55)" />
-          <stop offset="55%" stopColor="rgba(255,255,255,.1)" />
-          <stop offset="100%" stopColor="rgba(255,255,255,0)" />
-        </radialGradient>
-        <path id={`a${uid}`} d={arcPath(100, 100, 60, -76, 76)} />
-      </defs>
-
-      {/* 外圈：深色金属底 + 64 道齿边 */}
-      <circle cx="100" cy="100" r="99" fill={`url(#e${uid})`} />
-      <g stroke={m.reed} strokeWidth="1.7">
-        {ring(64, (a) => {
-          const [x0, y0] = polar(100, 100, 92.5, a);
-          const [x1, y1] = polar(100, 100, 99, a);
-          return <line key={a} x1={x0.toFixed(2)} y1={y0.toFixed(2)} x2={x1.toFixed(2)} y2={y1.toFixed(2)} />;
-        })}
-      </g>
-      {/* 币面 + 斜切边环：一道亮线一道暗线才读得出「凸起」，只有一条就是贴纸 */}
-      <circle cx="100" cy="100" r="92.5" fill={`url(#f${uid})`} />
-      <circle cx="100" cy="100" r="92.5" fill="none" stroke="rgba(255,255,255,.45)" strokeWidth="1.3" />
-      <circle cx="100" cy="100" r="85" fill="none" stroke={m.reed} strokeWidth="1" />
-      <g fill={m.bead}>
-        {ring(30, (a) => {
-          const [x, y] = polar(100, 100, 78, a);
-          return <circle key={a} cx={x.toFixed(2)} cy={y.toFixed(2)} r="2.2" />;
-        })}
-      </g>
-      <circle cx="100" cy="100" r="70" fill="none" stroke={m.reed} strokeWidth="1" />
-
-      <g fontSize="12" letterSpacing="5.5" textAnchor="middle" fontWeight="700">
-        <text fill={m.hi} y="1.4"><textPath href={`#a${uid}`} startOffset="50%">{tag}</textPath></text>
-        <text fill={m.ink}><textPath href={`#a${uid}`} startOffset="50%">{tag}</textPath></text>
-      </g>
-      <text fontWeight="800" letterSpacing="1" fill={m.hi} x="100" y={baseY + 1.6} fontSize={size} textAnchor="middle">{label}</text>
-      <text fontWeight="800" letterSpacing="1" fill={m.ink} x="100" y={baseY} fontSize={size} textAnchor="middle">{label}</text>
-      <g>
-        <circle cx="76" cy="150" r="2" fill={m.bead} />
-        <text x="100" y="154" fontSize="11" textAnchor="middle" fill={m.ink}>✦</text>
-        <circle cx="124" cy="150" r="2" fill={m.bead} />
-      </g>
-      <circle cx="100" cy="100" r="92.5" fill={`url(#s${uid})`} />
+    <svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
+      {back ? <>
+        <path d="M22 22A12 12 0 0 1 10 5a12.2 12.2 0 1 0 17 16 11 11 0 0 1-5 1Z" />
+        <path d="m21 4 1.5 5.5L28 11l-5.5 1.5L21 18l-1.5-5.5L14 11l5.5-1.5Z" />
+      </> : <>
+        <circle cx="16" cy="16" r="7" />
+        {ring(12, (a, i) => <path key={a} transform={`rotate(${a} 16 16)`}
+          d={`M16 6V${i % 3 ? 3 : 1.5}`} stroke="currentColor" strokeLinecap="round" strokeWidth="2" />)}
+      </>}
     </svg>
   );
 }
 
-export default function CoinStage({ faces, onResult, play }) {
-  const [tossing, setTossing] = useState(false);
-  const rotRef = useRef(0);
-  const jumpRef = useRef(null);
-  const coinRef = useRef(null);
-  const shadowRef = useRef(null);
-  const tiltRef = useRef(null);
-  const reduced = useMemo(prefersReducedMotion, []);
-  const motion = useMotion();
+function CoinFace({ back, label }) {
+  const id = useId().replace(/[^a-z0-9]/gi, '');
+  const metal = `url(#${id}metal)`;
+  const ink = back ? '#284d93' : '#f3f8ff';
+  const count = Array.from(label).length;
+  const size = Math.min(48, 133 / Math.max(1, count));
+  return (
+    <svg viewBox="0 0 224 224" className="dc-face-art" aria-hidden>
+      <defs>
+        <linearGradient id={id+'metal'} x1="12%" y1="4%" x2="90%" y2="95%">
+          {['#768aa9','#f9fdff','#b4c6de','#fbfdff','#8ba2c4','#f4f9ff','#6980a5'].map((color,i) =>
+            <stop key={i} offset={i/6} stopColor={color} />)}
+        </linearGradient>
+        <radialGradient id={id+'body'} cx=".34" cy=".18" r=".87">
+          <stop stopColor={back ? '#ffffff' : '#518ffb'} />
+          <stop offset=".65" stopColor={back ? '#e6efff' : '#2563e0'} />
+          <stop offset="1" stopColor={back ? '#b1c7e9' : '#153d9b'} />
+        </radialGradient>
+      </defs>
+      <circle cx="112" cy="112" r="111.5" fill={metal} stroke="#839bc1" />
+      <circle cx="112" cy="112" r="109" fill="none" stroke="white" strokeOpacity=".8" />
+      <circle cx="112" cy="112" r="105" stroke="#748db5" fill="none" />
+      <circle cx="112" cy="112" r="101.5" fill={`url(#${id}body)`} stroke="#3d5886" strokeWidth="2" />
+      {ring(100, (a, i) => <path key={i} transform={`rotate(${a} 112 112)`}
+        d={i%5 ? 'M112 15v3' : 'M112 14v7'} stroke={ink} strokeOpacity=".8" strokeWidth={i%5 ? 1 : 1.6} />)}
+      <circle cx="112" cy="112" r="87.5" stroke={ink} strokeWidth=".9" strokeOpacity=".62" fill="none" />
+      <circle cx="112" cy="112" r="84" stroke={ink} strokeWidth=".45" strokeOpacity=".45" fill="none" />
+      {[1,-1].map((sign) => <g key={sign} transform={`translate(112 112) scale(${sign} 1)`} fill={ink} opacity=".87">
+        <path d="M-7 70Q-47 63-61 26" stroke={ink} strokeWidth="1" fill="none" />
+        {Array.from({ length: 6 }, (_,i) =>
+          <path key={i} transform={`rotate(${13+i*9})`} d="M0 69Q-6 64-12 65Q-9 70 0 69 M0 69Q-4 75-12 75Q-8 69 0 69" />)}
+        <path d="M-58-46h33M-49-41h16" stroke={ink} strokeWidth=".9" />
+      </g>)}
+      <svg x="94" y="47" width="36" height="36" color={ink}><FaceMark back={back} /></svg>
+      <path d="M112 169l3 7 7 3-7 3-3 7-3-7-7-3 7-3Z" fill={ink} />
+      <g fontSize={size} fontWeight="800" textAnchor="middle" dominantBaseline="central">
+        <text x="112" y="115" fill={back ? 'white' : '#103985'}>{label}</text>
+        <text x="112" y="112.5" fill={ink}>{label}</text>
+      </g>
+    </svg>
+  );
+}
 
-  const paint = useCallback((u, from, to) => {
-    const p = coinPose(u, from, to);
-    if (jumpRef.current) jumpRef.current.style.transform = `translateY(${p.y.toFixed(2)}px) scale(${p.squash.toFixed(3)})`;
-    if (coinRef.current) coinRef.current.style.transform = `rotateZ(${p.rock.toFixed(2)}deg) rotateX(${p.spin.toFixed(2)}deg)`;
-    if (shadowRef.current) {
-      shadowRef.current.style.transform = `scale(${(1 - 0.4 * p.h).toFixed(3)}, ${(1 - 0.3 * p.h).toFixed(3)})`;
-      shadowRef.current.style.opacity = (1 - 0.62 * p.h).toFixed(3);
-    }
-  }, []);
-
-  const toss = useCallback(() => {
-    if (motion.running.current) return;
-    const got = flipCoin();
-    const from = rotRef.current;
-    const to = coinNextRotation(from, got, { turns: 5 });
-    rotRef.current = to;
-    setTossing(true);
-    play('coin');
+export default function CoinStage({ faces, trigger, onStart, onResult, play }) {
+  const model = useRef(null);
+  const shadow = useRef(null);
+  const angle = useRef(0);
+  const motion = useMotion(onStart);
+  useImperativeHandle(trigger, () => () => {
+    if (motion.active.current) return;
+    const face = flipCoin();
+    const from = angle.current;
+    const to = coinNextRotation(from, face, { turns: 2 });
+    let hit = 0;
     motion.start({
       duration: DUR.coin,
-      instant: reduced,
-      frame: (u) => paint(u, from, to),
-      done: () => {
-        setTossing(false);
-        play('land');
-        onResult({ kind: 'coin', face: got, label: faces[got] });
+      launch: instant => play(instant ? 'silver' : 'flip'),
+      frame(u, instant) {
+        const p = coinPose(u, from, to);
+        const lift = -p.h * 46 + p.press * 4;
+        model.current.style.transform = `translate(${p.drift}px, ${lift}%) rotateZ(${p.bank}deg) rotateX(${p.spin-14}deg) rotateY(${p.rock}deg)`;
+        model.current.style.setProperty('--shine', `${50 + 44 * Math.sin(p.spin*Math.PI/180)}%`);
+        shadow.current.style.transform = `scale(${1-.45*p.h})`;
+        shadow.current.style.opacity = 1-.7*p.h;
+        while (!instant && u >= COIN_HITS[hit]) {
+          play('silver', [.85, .43, .21][hit], 1+.09*hit);
+          hit++;
+        }
+      },
+      done() {
+        angle.current = face * 180;
+        onResult({ kind: 'coin', face, label: faces[face] });
       },
     });
-  }, [motion, reduced, play, onResult, faces, paint]);
-
-
-  // 视差倾角直接写 CSS 变量：每帧 setState 会让整枚硬币跟着重渲染
-  const onMove = (e) => {
-    const el = tiltRef.current;
-    if (!el || reduced || motion.running.current) return;
-    const b = el.getBoundingClientRect();
-    el.style.setProperty('--tilt-x', `${(-((e.clientY - b.top) / b.height - 0.5) * 14).toFixed(2)}deg`);
-    el.style.setProperty('--tilt-y', `${(((e.clientX - b.left) / b.width - 0.5) * 16).toFixed(2)}deg`);
-  };
-  const onLeave = () => {
-    const el = tiltRef.current;
-    if (el) { el.style.setProperty('--tilt-x', '0deg'); el.style.setProperty('--tilt-y', '0deg'); }
-  };
-
-  useEffect(() => { paint(0, 0, 0); }, [paint]);
+  });
 
   return (
-    <div className="dc-coin-stage">
-      <div
-        className={`dc-coin-hit${tossing ? ' is-busy' : ''}`}
-        role="button" tabIndex={0} aria-label="抛硬币"
-        onClick={toss}
-        onKeyDown={(e) => {
-          if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toss(); }
-        }}
-        onMouseMove={onMove} onMouseLeave={onLeave}
-      >
-        <div className="dc-coin-rest">
-          <i className="dc-coin-shadow" ref={shadowRef} aria-hidden />
-          <div className="dc-coin-tilt" ref={tiltRef}>
-            <div className="dc-coin-jump" ref={jumpRef}>
-              <div className="dc-coin" ref={coinRef}>
-                <div className="dc-coin-face dc-coin-front">
-                  <CoinFace kind="front" tag="正面" label={faces[0]} />
-                </div>
-                <div className="dc-coin-face dc-coin-back">
-                  <CoinFace kind="back" tag="反面" label={faces[1]} />
-                </div>
-                <div className="dc-coin-rim" aria-hidden>
-                  {RIM.map((s) => (
-                    <i key={s.a} style={{
-                      width: `${s.w}px`,
-                      transform: `translate(-50%, -50%) rotate(${s.a}deg) translateY(-${R}px) rotateX(90deg)`,
-                      filter: `brightness(${s.bright})`,
-                    }} />
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+    <div className="dc-coin-wrap">
+      <i ref={shadow} className="dc-shadow" />
+      <div className="dc-coin" ref={model}>
+        {faces.map((label, i) => <div key={i} className={`dc-coin-face dc-coin-${i ? 'back' : 'front'}`}>
+          <CoinFace back={!!i} label={label} />
+        </div>)}
+        {flutes.map((style, i) => <i className="dc-flute" key={i} style={style} />)}
       </div>
     </div>
   );

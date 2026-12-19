@@ -402,11 +402,22 @@ def list_segments(seg_dir: str) -> list[str]:
     """按序号取已完成段（段号可能跳号：重启续录时接着编号）。"""
     if not os.path.isdir(seg_dir):
         return []
-    out = []
-    for name in os.listdir(seg_dir):
-        if name.startswith("seg-") and name.endswith(".mp4"):
-            out.append(os.path.join(seg_dir, name))
-    return sorted(out)
+    try:
+        names = os.listdir(seg_dir)
+    except FileNotFoundError:  # 状态轮询可能恰逢收尾清理
+        return []
+    paths = [os.path.join(seg_dir, n) for n in names
+             if n.startswith("seg-") and n.endswith(".mp4") and n[4:-4].isdigit()]
+    return sorted(paths, key=segment_number)
+
+
+def segment_number(path: str) -> int:
+    return int(os.path.basename(path)[4:-4])
+
+
+def next_segment_number(seg_dir: str) -> int:
+    segments = list_segments(seg_dir)
+    return segment_number(segments[-1]) + 1 if segments else 0
 
 
 def concat_list_text(segments: list[str]) -> str:
@@ -465,14 +476,18 @@ def atempo_chain(tempo: float) -> list[str]:
 def build_finalize_cmd(ffmpeg: str, video_input: str, out_path: str,
                        audio_plan: list[dict] | None = None, *,
                        concat: bool = True,
-                       duration_sec: float = 0.0) -> list[str]:
-    """段文件（或单个视频）+ 音频 → 成品：**视频流 copy，不重编码**，
-    一小时的录制也是秒级。
+                       duration_sec: float = 0.0,
+                       raw_video: tuple | None = None) -> list[str]:
+    """默认拷贝视频流，启用跟随放大且产生镜头运动时编码渲染后的 BGR 帧。
 
     音频必须重编（WAV→AAC），但音频编码比视频快两个数量级，不构成等待。
     duration_sec>0 时按视频时长封口——音频线程停得比视频晚半秒是常态。"""
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
-    if concat:
+    if raw_video:
+        w, h, fps, encoder, quality = raw_video
+        cmd += ["-f", "rawvideo", "-pix_fmt", "bgr24", "-video_size", f"{w}x{h}",
+                "-framerate", str(fps), "-i", video_input]
+    elif concat:
         cmd += ["-f", "concat", "-safe", "0", "-i", video_input]
     else:
         cmd += ["-i", video_input]
@@ -484,7 +499,11 @@ def build_finalize_cmd(ffmpeg: str, video_input: str, out_path: str,
         cmd += ["-filter_complex", af, "-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
     else:
         cmd += ["-an"]
-    cmd += ["-c:v", "copy", "-movflags", "+faststart", "-f", "mp4"]
+    if raw_video:
+        cmd += encoder_args(encoder, quality, fps) + ["-pix_fmt", "yuv420p"]
+    else:
+        cmd += ["-c:v", "copy"]
+    cmd += ["-movflags", "+faststart", "-f", "mp4"]
     # ^ -f mp4 必须显式写：成品先写到 out_path+".mux" 再原子替换，
     # 那个文件名没有可识别扩展名，ffmpeg 会直接报「选不出输出格式」（实测）
     if duration_sec and float(duration_sec) > 0:

@@ -101,47 +101,154 @@
   gap: 10px;
   padding: 10px 14px;
   border-radius: 12px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
-.rec-live {
-  border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent);
-  background: var(--primary-weak);
+/* 录制期间只保留可操作的设置，按钮和计时始终位于最上方。 */
+.rec-session {
+  width: min(100%, 900px);
+  margin: clamp(0px, 4vh, 40px) auto 0;
+  flex: none;
+  overflow: hidden;
   color: var(--text);
 }
-.rec-live b { font-weight: 600; }
+.rec-session .rec-live {
+  position: relative;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 20px;
+  padding: 24px 30px;
+  border-radius: 0;
+  background: var(--card);
+  border-bottom: 1px solid var(--soft-border);
+}
+.rec-phase { color: var(--text2); display: flex; gap: 10px; align-items: center; font-weight: 600; }
+.rec-elapsed {
+  margin-top: 6px;
+  font: 600 clamp(32px, 4vw, 48px)/1.1 "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.04em;
+}
+.rec-elapsed small { font-size: .48em; color: var(--text3); letter-spacing: 0; }
+.rec-live.paused .rec-clock { color: var(--text2); }
+.rec-commands { display: flex; gap: 12px; flex-wrap: wrap; }
+.rec-commands .ant-btn { font-size: 14px; font-weight: 600; border-radius: 10px; }
+.rec-stop-square { display: inline-block; vertical-align: middle; width: 11px; height: 11px; border-radius: 2px; background: currentColor; }
+.rec-commands kbd {
+  padding: 1px 4px;
+  font: 500 12px/1.25 "Segoe UI", system-ui, sans-serif;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  opacity: .75;
+}
+.rec-session-progress { position: absolute; inset: auto 0 0; height: 3px; background: var(--surface-3); }
+.rec-session-progress span { display: block; height: 100%; background: var(--primary); transition: width var(--dur-slow) var(--ease); }
+.rec-live.paused .rec-session-progress span { background: var(--text3); }
+.rec-monitoring {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  font-size: 13px;
+  color: var(--text2);
+}
+.rec-monitoring h3 { margin: 0; font-size: 14px; color: var(--text); }
+.rec-monitoring h3 .anticon { color: var(--primary); margin-right: 5px; }
+.rec-focus, .rec-details { display: flex; flex-direction: column; gap: 16px; padding: 24px 30px; min-width: 0; }
+.rec-details { border-left: 1px solid var(--soft-border); }
+.rec-details h3:not(:first-child) { border-top: 1px solid var(--soft-border); padding-top: 20px; margin-top: 4px; }
+.rec-zoom { display: flex; flex-direction: column; gap: 8px; }
+.rec-zoom .rec-seg { display: grid; grid-template-columns: repeat(4, 1fr); width: 100%; }
+.rec-zoom .rec-seg button { min-width: 0; padding-inline: 2px; }
+.rec-framing {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  color: var(--text3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.rec-view {
+  position: relative;
+  width: min(62%, 248px);
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 6px;
+  background: radial-gradient(var(--border) 1px, transparent 1px) 0 0/9px 9px var(--surface-3);
+}
+.rec-view-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--primary);
+  border-radius: 6px;
+  color: var(--primary);
+  background: var(--primary-weak);
+  display: grid;
+  place-items: center;
+  transition: top .2s linear, left .2s linear, width .2s linear, height .2s linear;
+}
+.rec-view-box span { font: 18px/1 monospace; }
+.rec-destination, .rec-event {
+  padding: 14px 30px;
+  color: var(--text3);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  border-top: 1px solid var(--soft-border);
+}
+.rec-destination span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; user-select: text; }
+.rec-event { color: var(--text2); background: var(--surface-2); }
+@media (max-width: 960px) {
+  .rec-session { margin-top: 0; }
+  .rec-session .rec-live, .rec-focus, .rec-details, .rec-destination { padding: 16px; }
+}
+@media (max-width: 740px) {
+  .rec-monitoring { grid-template-columns: 1fr; }
+  .rec-details { border-left: 0; border-top: 1px solid var(--soft-border); }
+}
+.rec-failure {
+  padding: 8px 14px;
+  color: var(--red);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .rec-live-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   flex: none;
 }
-.rec-live-dot.pick { background: var(--orange); }
+.rec-live-dot.pick { background: var(--text3); }
 .rec-live-dot.rec {
-  background: var(--red);
+  background: var(--primary);
   animation: rec-blink 1s var(--ease) infinite;
 }
 @keyframes rec-blink { 50% { opacity: 0.25; } }
-.rec-live-spacer { flex: 1; }
-.rec-live-hint {
-  font-size: 11.5px;
-  color: var(--text3);
+.rec-meter {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text2);
 }
-/* 实际采集链与中断提示：状态条里的一行小字，出问题当场能看见 */
-.rec-chain {
-  font-size: 11.5px;
-  color: var(--text3);
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--surface-3);
-  white-space: nowrap;
+.rec-meter.warn { color: var(--red); }
+.rec-meter > span:last-of-type { min-width: 46px; }
+.rec-meter > button { min-width: 72px; }
+.rec-meter-track {
+  flex: 1;
+  height: 7px;
+  border-radius: 4px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 46%;
+  background: var(--soft-border);
 }
-
+.rec-meter-track > span {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  transition: width var(--dur-fast) var(--ease-out);
+}
 .rec-install {
-  border: 1px dashed color-mix(in srgb, var(--orange) 55%, transparent);
-  background: var(--orange-bg);
+  border: 1px dashed var(--border);
+  background: var(--surface-2);
   color: var(--text);
   justify-content: space-between;
   flex-wrap: wrap;
@@ -188,7 +295,7 @@
   border-bottom: 1px solid var(--soft-border);
 }
 .rec-card-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--text);
 }
@@ -260,6 +367,9 @@
   font-size: 13px;
 }
 .rec-mon-check {
+  display: grid;
+  place-items: center;
+  color: #fff;
   position: absolute;
   top: 8px;
   right: 8px;
@@ -275,17 +385,6 @@
   background: var(--primary);
   border-color: #fff;
 }
-.rec-mon.on .rec-mon-check::after {
-  content: '';
-  position: absolute;
-  left: 4px;
-  top: 1px;
-  width: 5px;
-  height: 9px;
-  border: solid #fff;
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
-}
 .rec-mon-cap {
   display: flex;
   align-items: center;
@@ -294,13 +393,13 @@
   padding: 10px 12px;
 }
 .rec-mon-cap b {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text);
 }
 .rec-mon.on .rec-mon-cap b { color: var(--primary); }
 .rec-mon-cap i {
   font-style: normal;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text3);
   font-variant-numeric: tabular-nums;
 }
@@ -355,7 +454,7 @@
 .rec-win-title {
   flex: 1;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -406,7 +505,7 @@
   flex: none;
   padding: 10px 16px;
   border-top: 1px solid var(--soft-border);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text3);
 }
 
@@ -416,7 +515,7 @@
   align-items: center;
   justify-content: center;
   color: var(--text3);
-  font-size: 12.5px;
+  font-size: 13px;
   padding: 28px 12px;
 }
 
@@ -465,7 +564,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--text2);
-  font-size: 12.5px;
+  font-size: 13px;
   font-family: inherit;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
@@ -497,12 +596,12 @@
 }
 .rec-inline .ant-select { flex: 0 1 auto; min-width: 108px; }
 .rec-checks .ant-checkbox-wrapper {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text);
 }
 
 .rec-note {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text3);
   line-height: 1.55;
 }
@@ -534,11 +633,10 @@
 }
 .rec-actions-hint {
   text-align: center;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text3);
 }
-.rec-actions-hint kbd,
-.rec-live-hint kbd {
+.rec-actions-hint kbd {
   display: inline-block;
   min-width: 18px;
   padding: 1px 6px;
@@ -565,7 +663,7 @@
 .rec-lib-stats {
   margin-left: auto;
   margin-right: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text3);
   white-space: nowrap;
 }
@@ -609,14 +707,14 @@
   gap: 2px;
 }
 .rec-lib-name {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .rec-lib-meta {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text3);
 }
 .rec-lib-tag {
@@ -648,3 +746,28 @@
   max-height: none;
   overflow-y: auto;
 }
+
+.rec-view img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.rec-view img + .rec-view-box { background: transparent; box-shadow: 0 0 0 300px color-mix(in srgb, var(--card) 48%, transparent); }
+.rec-checks, .rec-review {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--text2);
+  padding-top: 8px;
+}
+.rec-check {
+  display: grid;
+  grid-template-columns: 16px 64px 1fr;
+  gap: 10px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.rec-check strong { color: var(--text); }
+.rec-check .anticon-check-circle { color: var(--primary); }
+.rec-checks audio { width: 100%; }
+.rec-tool-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.rec-review-name { color: var(--text2); overflow-wrap: anywhere; }
+.rec-review video { width: 100%; max-height: 48vh; background: var(--surface-3); border-radius: 8px; }
+.rec-review .ant-slider { margin-block: 0; }
+.rec-review > .rec-tool-actions:last-child { justify-content: flex-end; }

@@ -252,6 +252,8 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
         m = re.match(r"^/api/notes/export/([0-9a-f]{32})/download$", path)
         if m and method == "GET":
             return self._note_export_download(m.group(1))
+        if path == "/api/record/file" and method == "GET":
+            return self._record_file(query)
         # 本地视频预览：按绝对路径流式返回（含 Range，WebView2 拖进度条需要）
         if path == "/api/videos/file" and method == "GET":
             return self._video_file(query)

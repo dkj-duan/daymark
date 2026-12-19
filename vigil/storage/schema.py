@@ -28,6 +28,13 @@ CREATE TABLE IF NOT EXISTS heartbeats (
 );
 CREATE INDEX IF NOT EXISTS idx_hb_monitor_time ON heartbeats (monitor_id, time);
 
+-- 独立于心跳保留期，每个监控仅保留最近一次有效观测和上一次到期日。
+CREATE TABLE IF NOT EXISTS monitor_expiry (
+    monitor_id INTEGER PRIMARY KEY,
+    observed_at INTEGER NOT NULL,
+    data TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS incidents (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     monitor_id INTEGER NOT NULL,

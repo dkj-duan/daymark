@@ -52,7 +52,7 @@ const ACTIONS = [
   { id: 'go-auto', title: '打开自动化任务', sub: '定时取数 · AI 生成报告并提交', icon: <ThunderboltOutlined />, href: '#/auto' },
   { id: 'go-ip', title: '打开 IP 工具', sub: '内网 / 公网 / 延迟 / DNS 出口', icon: <WifiOutlined />, href: '#/ip' },
   { id: 'go-ports', title: '打开端口监听', sub: '进程 · 端口 · CPU / 内存', icon: <ApiOutlined />, href: '#/ports' },
-  { id: 'go-sites', title: '打开网站监听', sub: '服务状态', icon: <GlobalOutlined />, href: '#/sites' },
+  { id: 'go-sites', title: '打开站点监控', sub: '服务状态', icon: <GlobalOutlined />, href: '#/sites' },
   { id: 'go-screenshot', title: '打开截图 OCR', sub: '框选标注 · 离线识字 · 钉桌面', icon: <CameraOutlined />, href: '#/screenshot' },
   { id: 'go-record', title: '打开屏幕录制', sub: '全屏 / 窗口 / 区域 · 录制文件库', icon: <VideoCameraAddOutlined />, href: '#/record' },
   { id: 'go-memory', title: '打开屏幕记忆', sub: '搜索看过的画面 · 时间分布', icon: <HistoryOutlined />, href: '#/memory' },
@@ -147,7 +147,7 @@ export default function CommandPalette({ open, onClose, go }) {
       for (const m of (d.monitors || []).slice(0, 3)) {
         out.push({
           id: `mon-${m.id}`, type: 'monitor', title: m.name || m.target,
-          sub: '网站监听', icon: <GlobalOutlined />, detail: m.target,
+          sub: '站点监控', icon: <GlobalOutlined />, detail: m.target,
           // 直达监控详情（与启动器同一口径）；落到列表还要再找一次
           href: `#/m/${m.id}`,
         });

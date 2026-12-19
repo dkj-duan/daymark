@@ -14,15 +14,6 @@ export function polar(cx, cy, r, deg) {
 
 const n = (v) => Number(v.toFixed(2));
 
-/** 圆弧路径（给 textPath 当轨道用）。sweep=0 是逆时针——下半圈的标签要把轨道
- *  反着画，字才不会倒过来。 */
-export function arcPath(cx, cy, r, from, to, sweep = 1) {
-  const [x0, y0] = polar(cx, cy, r, from);
-  const [x1, y1] = polar(cx, cy, r, to);
-  const large = Math.abs(to - from) > 180 ? 1 : 0;
-  return `M ${n(x0)} ${n(y0)} A ${n(r)} ${n(r)} 0 ${large} ${sweep} ${n(x1)} ${n(y1)}`;
-}
-
 /** 环带扇形（圆环上的一片）：转盘扇区用这个——中间要留给轴心，
  *  而且每片能单独受光、单独描边（conic-gradient 做不到） */
 export function ringWedgePath(cx, cy, r0, r1, from, to) {

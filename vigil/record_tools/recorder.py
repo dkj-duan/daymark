@@ -10,7 +10,8 @@ import time
 from ..tools import record_capture as cap
 from ._base import (_DISK_CHECK_SEC, _MAX_RESTARTS, _MIN_FREE_BYTES, _MIN_FREE_SEC,
                     RecordError, log)
-from . import picker
+from . import ink, picker, preview, services, zoom
+from ..settings_contract import zoom_percent
 from .capture import (_audio_wav_writer, build_ffmpeg_cmd, mic_devices,
                       speaker_available, _cleanup_temp_files, _ffmpeg_errlog_path,
                       _pipeline_for, _probe_duration_ms,
@@ -21,12 +22,12 @@ from .windows import (desktop_rect, monitors, window_rect, _dwm_frame_bounds,
 
 
 _record_lock = threading.RLock()
-_st: dict = {"state": "idle", "proc": None, "out_path": "", "started_at": 0,
+_st: dict = {"state": "idle", "proc": None, "out_path": "", "active_since": None, "elapsed": 0.0,
              "abort": None, "ui_q": None, "ui_thread": None, "meta": {},
-             "tmp_path": "", "errlog": None, "errlog_path": None,
+             "wav_specs": [], "errlog_path": None,
              "last_check": None,
-             # 长录制守护用：段目录、下一段序号、重启次数、是否收到停止请求
-             "seg_dir": "", "seg_next": 0, "restarts": 0, "stopping": False,
+             # 长录制守护用：段目录、重启次数、是否收到停止请求
+             "seg_dir": "", "restarts": 0, "stopping": False,
              "pipeline": {}, "note": ""}
 _storage = None
 
@@ -37,11 +38,138 @@ def bind_storage(storage) -> None:
     _storage = storage
 
 
+_LIVE = ("recording", "pausing", "paused", "resuming")
+
+
+def _elapsed(st: dict) -> float:
+    start = st.get("active_since")
+    return st.get("elapsed", 0.0) + (time.monotonic() - start if start is not None else 0)
+
+
+def _freeze(st: dict) -> None:
+    if st.get("active_since") is not None and st.get("tracks"):
+        st["tracks"][-1].duration = time.monotonic() - st["active_since"]
+    st["elapsed"] = _elapsed(st)
+    st["active_since"] = None
+    for spec in st.get("wav_specs") or []:
+        spec["take"] = None
+
+
+def _clock_snapshot() -> tuple[str, int]:
+    """悬浮条每帧读取，不扫描磁盘。"""
+    with _record_lock:
+        return _st["state"], int(_elapsed(_st) * 1000)
+
+
+def set_zoom(percent) -> dict:
+    with _record_lock:
+        if _st["state"] not in _LIVE:
+            raise RecordError("当前没有正在录制的任务", 409)
+        if percent != zoom_percent(percent):
+            raise RecordError("请选择支持的放大倍数")
+        if percent and not _st["zoom_available"]:
+            raise RecordError("智能放大需要 OpenCV 和 NumPy")
+        _st["zoom_percent"] = int(percent)
+        return {"ok": True, "zoom_percent": int(percent)}
+
+
+def _sample_zoom(pos, clicked, held):
+    with _record_lock:
+        if _st["state"] == "recording" and _st.get("tracks"):
+            track = _st["tracks"][-1]
+            if _st["zoom_percent"] or track.view != zoom.FULL:
+                track.sample(time.monotonic() - _st["active_since"],
+                             _st["zoom_percent"], pos, clicked, held)
+
+
+def _bar_status():
+    with _record_lock:
+        phase = _st["state"]
+        meters = [_audio_status(s, phase) for s in _st.get("wav_specs") or []]
+        return (phase, int(_elapsed(_st)), _st.get("zoom_percent", 0), meters)
+
+
+def set_paused(paused: bool) -> dict:
+    """只提交状态变更。进程的启停始终由采集线程串行执行。"""
+    with _record_lock:
+        st = _st
+        if st["state"] not in _LIVE:
+            raise RecordError("当前没有正在录制的任务", 409)
+        if paused and st["state"] == "recording":
+            _freeze(st)
+            st["state"] = "pausing"
+        elif not paused and st["state"] == "paused":
+            st["state"] = "resuming"
+        st["wake"].set()
+        return {"ok": True, "state": st["state"]}
+
+
+def test_sound(kind, device):
+    with _record_lock:
+        if _st["state"] != "idle" or _st.get("testing"):
+            raise RecordError("正在录制或试音，请稍后再试", 409)
+        _st["testing"] = True
+    try:
+        return services.audio_sample(kind, device)
+    finally:
+        with _record_lock:
+            _st["testing"] = False
+
+
+def set_muted(kind, muted):
+    if not isinstance(muted, bool):
+        raise RecordError("请指定静音状态")
+    with _record_lock:
+        if _st["state"] not in _LIVE:
+            raise RecordError("当前没有正在录制的任务", 409)
+        for spec in _st["wav_specs"]:
+            if spec["kind"] == kind:
+                spec["muted"] = muted
+                return {"ok": True, "muted": muted}
+        raise RecordError("本次未开启该音源")
+
+
+def live_image():
+    with _record_lock:
+        source = _st.get("preview") if _st["state"] == "recording" else None
+    return source.image() if source else None
+
+
+def _audio_status(spec, phase):
+    take, updated, db = spec.get("meter", (None, 0, -60))
+    if not spec["thread"].is_alive():
+        state = "failed"
+    elif spec.get("muted"):
+        state = "muted"
+    elif phase != "recording":
+        state = "paused"
+    elif take == spec["take"] and time.monotonic() - updated < 2:
+        state = "active"
+    elif time.monotonic() - spec["take"] < 2:
+        state = "starting"
+    else:
+        state = "stalled"
+    return {"kind": spec["kind"], "state": state, "muted": bool(spec.get("muted")),
+            "db": db if state == "active" else -60}
+
+
 def status() -> dict:
     with _record_lock:
         st = _st["state"]
-        out = {"state": st, "elapsed_ms": 0,
-               "output": _st["out_path"] if st in ("recording", "finalizing") else "",
+        out = {"state": st, "elapsed_ms": int(_elapsed(_st) * 1000) if st in _LIVE else 0,
+               "zoom_percent": _st.get("zoom_percent", 0),
+               "frame_size": _st.get("frame_size") if st in _LIVE else None,
+               "zoom_available": _st["zoom_available"] if st in _LIVE else zoom.available(),
+               "zoom_progress": _st.get("zoom_progress") if st == "finalizing" else None,
+               "viewport": (_st["tracks"][-1].view if st == "recording" and _st.get("tracks")
+                            else zoom.FULL),
+               "limit_sec": (_st.get("meta") or {}).get("limit_sec", 0),
+               "result": _st.get("result"),
+               "saved_file": _st.get("saved_file") if st == "idle" else None,
+               "preview_enabled": bool(_st.get("preview")) and st in _LIVE,
+               "audio": [_audio_status(spec, st) for spec in _st.get("wav_specs") or []]
+                        if st in _LIVE else [],
+               "output": _st["out_path"] if st in (*_LIVE, "finalizing") else "",
                "mode": (_st.get("meta") or {}).get("mode", ""),
                "check": _st.get("last_check"),
                # 采集链与守护状态：用户要能看见「现在用的是哪条链、断过没有」，
@@ -54,8 +182,6 @@ def status() -> dict:
         if st == "countdown":
             out["countdown_left_ms"] = max(
                 0, int((_st["countdown_until"] - time.time()) * 1000))
-        elif st == "recording" and _st["started_at"]:
-            out["elapsed_ms"] = int((time.time() - _st["started_at"]) * 1000)
         return out
 
 
@@ -108,7 +234,7 @@ def _output_path(output_dir: str) -> str:
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     path = os.path.join(d, f"daymark-rec-{ts}.mp4")
     i = 2
-    while os.path.exists(path):
+    while os.path.exists(path) or os.path.exists(_seg_dir_of(path, 0)) or os.path.exists(path + ".mux"):
         path = os.path.join(d, f"daymark-rec-{ts}-{i}.mp4")
         i += 1
     return path
@@ -137,8 +263,8 @@ def _warm_encoder_for_start(ffmpeg: str, cfg: dict) -> None:
 def start_record(cfg: dict, ffmpeg: str) -> dict:
     """开始录制。mode=region 且未带 region 时先弹框选遮罩（返回 selecting）。"""
     with _record_lock:
-        if _st["state"] != "idle":
-            raise RecordError("已有录制任务进行中", 409)
+        if _st["state"] != "idle" or _st.get("testing"):
+            raise RecordError("已有录制或试音任务进行中", 409)
         if not ffmpeg:
             raise RecordError("未找到 FFmpeg：请到「视频处理」页一键安装")
         threading.Thread(target=_warm_encoder_for_start,
@@ -150,11 +276,13 @@ def start_record(cfg: dict, ffmpeg: str) -> dict:
         delay = max(0, min(30, int(cfg.get("delay") or 0)))
         mic = bool(cfg.get("mic"))
         mic_device = str(cfg.get("mic_device") or "").strip()
-        if mic and not mic_device:
+        if mic:
             devs = mic_devices(ffmpeg)
             if not devs:
-                raise RecordError("未枚举到麦克风设备（dshow）")
-            mic_device = devs[0]
+                raise RecordError("未找到麦克风，请检查设备或安装声音采集组件")
+            if mic_device and mic_device not in devs:
+                raise RecordError("所选麦克风不可用，请重新选择")
+            mic_device = mic_device or devs[0]
         speaker = bool(cfg.get("speaker"))
         if speaker and not speaker_available():
             raise RecordError("扬声器采集组件未安装：录制页勾选「扬声器」会自动安装")
@@ -164,27 +292,42 @@ def start_record(cfg: dict, ffmpeg: str) -> dict:
             if not window_hwnd or not ctypes.windll.user32.IsWindow(
                     ctypes.c_void_p(window_hwnd)):
                 raise RecordError("目标窗口已关闭，请重新选择窗口")
-        meta = {"mode": str(cfg.get("mode") or "screen"), "fps": fps,
+        try:
+            limit = max(0, min(86400, int(cfg.get("limit_sec") or 0)))
+        except (ValueError, TypeError, OverflowError) as e:
+            raise RecordError("录制时长应为秒数") from e
+        percent = zoom_percent(cfg.get("zoom_percent"))
+        if percent and not zoom.available():
+            raise RecordError("智能放大需要 OpenCV 和 NumPy，请安装组件或关闭放大")
+        meta = {"limit_sec": limit, "mode": str(cfg.get("mode") or "screen"), "fps": fps,
                 "delay": delay, "mic": mic, "mic_device": mic_device,
                 "window_hwnd": window_hwnd,
                 "speaker": speaker,
+                "live_preview": bool(cfg.get("live_preview", False)),
+                "review": bool(cfg.get("review", False)),
+                "dark": bool(cfg.get("dark", False)),
                 "show_cursor": bool(cfg.get("show_cursor", True)),
                 "show_click": bool(cfg.get("show_click", True)),
                 "show_keys": bool(cfg.get("show_keys", True)),
                 "engine": str(cfg.get("engine") or "auto"),
                 "encoder": str(cfg.get("encoder") or "auto"),
                 "quality": str(cfg.get("quality") or "balanced"),
-                "segment_sec": int(cfg.get("segment_sec") or
-                                   cap.DEFAULT_SEGMENT_SEC),
+                "segment_sec": max(0, int(cfg.get("segment_sec", cap.DEFAULT_SEGMENT_SEC))),
                 "output_dir": str(cfg.get("output_dir") or "")}
-        _st["meta"] = meta
+        meta["ink"] = ink.Ink()
+        _st.update(meta=meta, last_check=None, result=None, saved_file=None, preview=None, note="", pipeline={},
+                   seg_dir="", restarts=0, errlog_path=None, wav_specs=[],
+                   out_path="", proc=None, cap_thread=None, cap_stop=None,
+                   video_pipe=False, elapsed=0.0, active_since=None, stopping=False,
+                   zoom_percent=percent, zoom_available=zoom.available(), zoom_progress=None,
+                   tracks=[], wake=threading.Event(), discard=False)
         _st["ffmpeg"] = ffmpeg
 
         if meta["mode"] == "region" and not cfg.get("region"):
             # 先弹框选遮罩，确认后由 _pick_region_flow 继续
             _st["state"] = "selecting"
             _st["abort"] = threading.Event()
-            threading.Thread(target=picker._pick_region_flow, name="vigil-record-pick",
+            threading.Thread(target=picker._pick_region_flow, args=(_st["abort"],), name="vigil-record-pick",
                              daemon=True).start()
             return {"ok": True, "state": "selecting"}
 
@@ -201,15 +344,21 @@ def _seg_dir_of(out_path: str, segment_sec: int) -> str:
 def _launch_capture(ffmpeg: str, out_path: str, meta: dict, pipeline: dict,
                     seg_start: int, errlog) -> subprocess.Popen:
     """起一个采集进程；分段模式下从 seg_start 号接着写。"""
-    cmd = build_ffmpeg_cmd(ffmpeg, out_path, src=pipeline["src"],
+    # 关闭定时分段时，每次暂停或重启仍单独写一段，不能覆盖前面录好的内容。
+    target = out_path if pipeline["segment_sec"] else os.path.join(
+        _seg_dir_of(out_path, 0), f"seg-{seg_start:03d}.mp4")
+    cmd = build_ffmpeg_cmd(ffmpeg, target, src=pipeline["src"],
                            encoder=pipeline["encoder"],
                            quality=pipeline["quality"],
                            fps=int(meta.get("fps") or 30),
                            segment_sec=pipeline["segment_sec"],
                            start_number=seg_start)
+    if meta.get("live_preview"):
+        cmd += preview.output_args(pipeline["src"])
     log.debug("采集命令：%s", subprocess.list2cmdline(cmd))
     return subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errlog,
+        cmd, stdin=subprocess.PIPE, stderr=errlog,
+        stdout=subprocess.PIPE if meta.get("live_preview") else subprocess.DEVNULL,
         creationflags=0x08000000 if os.name == "nt" else 0)
 
 
@@ -225,19 +374,30 @@ def _start_cap_thread(pipeline: dict, meta: dict, proc, st) -> None:
         args=(hwnd, pipeline["src"]["w"], pipeline["src"]["h"],
               int(meta.get("fps") or 30), proc.stdin, st["cap_stop"],
               threading.Event()),
+        kwargs={"ink": meta.get("ink")},
         name="vigil-rec-cap", daemon=True)
     st["cap_thread"].start()
 
 
 def _disk_watch(out_path: str, meta: dict, pipeline: dict,
                 stop_ev: threading.Event, low_ev: threading.Event) -> None:
-    """磁盘守卫：剩余空间撑不到下一秒就提前收尾，别把成片写成半个坏文件。"""
+    """预留一份成片的空间，避免录完才发现无法合并。"""
     fps = int(meta.get("fps") or 30)
-    while not stop_ev.wait(_DISK_CHECK_SEC):
-        free = cap.free_bytes(out_path)
-        sec = cap.seconds_until_full_disk(pipeline["src"], fps,
-                                          pipeline["quality"], out_path)
+    bitrate = cap.estimate_bitrate(pipeline["src"], fps, pipeline["quality"])
+    while not stop_ev.is_set():
+        free = cap.free_bytes(os.path.dirname(out_path))
+        reserve = 0
+        for path in cap.list_segments(_seg_dir_of(out_path, 0)):
+            try:
+                reserve += os.path.getsize(path)
+            except OSError:
+                continue
+        if meta.get("speaker") or meta.get("mic"):
+            reserve += int(_elapsed(_st) * 24000)
+        free -= reserve
+        sec = free * 8 / max(1, bitrate)
         if free >= _MIN_FREE_BYTES and sec >= _MIN_FREE_SEC:
+            stop_ev.wait(_DISK_CHECK_SEC)
             continue
         log.warning("磁盘空间不足（剩余 %.1f MB，约够录 %.0f 秒），主动收尾",
                     free / 1048576, sec)
@@ -249,7 +409,7 @@ def _graceful_stop(proc, st) -> None:
     """优雅收尾：管道输入下 'q' 只是像素字节，要关 stdin；其余发 'q'。"""
     try:
         if st.get("video_pipe"):
-            proc.stdin.close()
+            st["cap_stop"].set()  # 抓帧线程退出时关闭 stdin，避免与写入抢锁
         else:
             proc.stdin.write(b"q")
             proc.stdin.flush()
@@ -266,75 +426,115 @@ def _graceful_stop(proc, st) -> None:
 
 
 def _content_ready(out_path: str, st, seg_sec: int) -> bool:
-    """有没有可交付的内容：分段看段数，单文件看大小。"""
-    if seg_sec:
-        return bool(cap.list_segments(st.get("seg_dir") or ""))
-    return os.path.exists(out_path) and os.path.getsize(out_path) > 1024
+    return bool(cap.list_segments(st.get("seg_dir") or ""))
+
+
+def _start_take(ffmpeg, out_path, meta, pipeline, errlog, st):
+    """持锁启动一段，共享同一套采集源和编码参数。"""
+    number = cap.next_segment_number(st["seg_dir"])
+    proc = _launch_capture(ffmpeg, out_path, meta, pipeline, number, errlog)
+    st["proc"] = proc
+    st["preview"] = None
+    if meta.get("live_preview"):
+        st["preview"] = preview.LivePreview()
+        st["preview"].start(proc.stdout)
+    _start_cap_thread(pipeline, meta, proc, st)
+    st["tracks"].append(zoom.ZoomTrack(number))
+    st["active_since"] = time.monotonic()
+    for spec in st["wav_specs"]:
+        spec["take"] = st["active_since"]
+    st["state"] = "recording"
+
+
+def _end_take(st):
+    proc = st["proc"]
+    if proc is None:
+        return
+    if proc.poll() is None:
+        if st["discard"]:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                log.warning("丢弃时未能确认采集进程退出", exc_info=True)
+        else:
+            _graceful_stop(proc, st)
+    if st.get("cap_thread"):
+        st["cap_stop"].set()
+        st["cap_thread"].join(2)
+    st["proc"] = None
 
 
 def _run_capture(ffmpeg: str, out_path: str, meta: dict, pipeline: dict,
                  errlog, st) -> tuple[float, int, str]:
-    """采集主循环：跑完返回 (t0, 录制毫秒, 需要告诉用户的说明)。
-
-    两条长录制保障都在这里：
-    ① 进程意外退出（驱动抽风、DDA 被别的程序抢走、OOM）→ 自动重启接着录，
-       段号往后排；重启上限内都不算失败，但说明会挂到状态上（不许静默变短）；
-    ② 磁盘不足 → 守卫线程置标记，这里主动收尾保已有内容。"""
+    """采集线程独占子进程。主动暂停、停止和异常退出分开处理。"""
     t0 = time.time()
-    st["started_at"] = t0
-    restarts = 0
-    note = ""
-    stop_ev = threading.Event()
-    low_ev = threading.Event()
-    guard = threading.Thread(target=_disk_watch,
-                             args=(out_path, meta, pipeline, stop_ev, low_ev),
-                             name="vigil-record-disk", daemon=True)
-    guard.start()
-    proc = st["proc"]
+    stop_ev, low_ev = threading.Event(), threading.Event()
+    threading.Thread(target=_disk_watch, args=(out_path, meta, pipeline, stop_ev, low_ev),
+                     name="vigil-record-disk", daemon=True).start()
+    limit = meta.get("limit_sec", 0)
     try:
         while True:
-            code = proc.wait()
-            if st.get("stopping") or st.get("discard"):
-                break
-            if low_ev.is_set():
-                note = "磁盘空间不足，已提前收尾保存"
-                break
-            if restarts >= _MAX_RESTARTS:
-                note = f"采集进程反复退出（已重试 {restarts} 次），已保存此前内容"
-                log.error("采集进程反复退出，停止重试：退出码 %s", code)
-                break
-            restarts += 1
-            st["restarts"] = restarts
-            # 当场就把话挂到状态上：用户正在录，"刚才断过一次"不能等收尾才说
-            note = f"采集中断过 {restarts} 次，已自动续录"
-            st["note"] = note
-            log.warning("采集进程意外退出（码 %s），第 %d 次自动续录", code, restarts)
-            seg_start = len(cap.list_segments(st.get("seg_dir") or ""))
-            try:
-                proc = _launch_capture(ffmpeg, out_path, meta, pipeline,
-                                       seg_start, errlog)
-                st["proc"] = proc
-                _start_cap_thread(pipeline, meta, proc, st)
-            except OSError:
-                log.exception("采集进程重启失败，按已录内容收尾")
-                break
+            with _record_lock:
+                st["wake"].clear()
+                if st["stopping"]:
+                    break
+                if low_ev.is_set():
+                    st["note"] = "磁盘空间不足，已提前停止录制"
+                    break
+                if limit and _elapsed(st) >= limit:
+                    st["note"] = (st["note"] + " 已达到设定时长，自动停止录制").strip()
+                    break
+                phase = st["state"]
+                if phase == "recording" and st["proc"].poll() is not None:
+                    _freeze(st)
+                    if st["restarts"] >= _MAX_RESTARTS:
+                        st["note"] = "采集反复中断，已停止重试"
+                        break
+                    st["restarts"] += 1
+                    st["note"] = f'采集中断过 {st["restarts"]} 次，已自动续录'
+                    if meta.get("live_preview"):
+                        meta["live_preview"] = False
+                        st["note"] += "，已关闭实时预览以保护录制"
+                    log.warning(st["note"])
+                    phase = "resuming"
+                    st["state"] = phase
+            if phase in ("pausing", "resuming"):
+                _end_take(st)
+                with _record_lock:
+                    if st["stopping"]:
+                        break
+                    if phase == "pausing":
+                        st["state"] = "paused"
+                    else:
+                        try:
+                            _start_take(ffmpeg, out_path, meta, pipeline, errlog, st)
+                        except OSError:
+                            log.exception("采集进程重启失败")
+                            st["note"] = "无法继续录制，已停止"
+                            break
+                continue
+            st["wake"].wait(0.1)
     finally:
         stop_ev.set()
-    duration = int((time.time() - t0) * 1000)
-    return t0, duration, note
+        with _record_lock:
+            _freeze(st)
+            st["state"] = "finalizing"
+            st["abort"].set()
+        _end_take(st)
+    return t0, int(st["elapsed"] * 1000), st["note"]
 
 
 def _collect_wavs(st, t0: float, vdur: float) -> list[dict]:
-    """量出各路 WAV 的开头偏移与漂移倍率（收尾对齐用）。"""
+    """按有效视频时长校正 WAV 的漂移，设备中断时保留原音速。"""
     import wave as _wave
     out: list[dict] = []
     for spec in st.get("wav_specs") or []:
         path = spec["path"]
-        if not (os.path.exists(path) and os.path.getsize(path) > 44):
+        if spec["thread"].is_alive() or not (os.path.exists(path) and os.path.getsize(path) > 44):
             log.warning("音轨缺失或为空，成片将不带这一路：%s", path)
             continue
-        first_ts = spec.get("first_ts") or (t0 - 0.001)
-        offset = round(max(0.0, t0 - first_ts), 3)     # >0：音频比视频早开始
+        offset = 0.0  # 预热和暂停期间不写入 WAV
         try:
             with _wave.open(path, "rb") as w:
                 wdur = w.getnframes() / max(1, w.getframerate())
@@ -343,7 +543,9 @@ def _collect_wavs(st, t0: float, vdur: float) -> list[dict]:
             wdur = 0.0
         tempo = 1.0
         content = wdur - offset
-        if content > 0.5 and vdur > 0.5:
+        if spec.get("interrupted"):
+            st["note"] = (st["note"] + " 录制中音频设备断开，声音可能不完整").strip()
+        elif content > 0.5 and vdur > 0.5:
             tempo = max(0.25, min(4.0, content / max(0.1, vdur)))
         out.append({"path": path, "offset": offset, "tempo": tempo})
     return out
@@ -351,90 +553,84 @@ def _collect_wavs(st, t0: float, vdur: float) -> list[dict]:
 
 def _finalize_record(ffmpeg: str, out_path: str, st, meta: dict, t0: float,
                      duration: int, pipeline: dict) -> bool:
-    """段文件 + WAV → 成品：**视频流 copy，不重编码**，一小时的录像也是秒级。
-
-    点击高亮/按键气泡改到录制过程中实时画在注解层上（见 _record_ui_thread），
-    以前收尾 overlay 要整条重编码，长录像等几分钟——那条路已经删了。"""
-    seg_sec = int(pipeline.get("segment_sec") or 0)
-    segments: list[str] = []
-    dropped: list[str] = []
-    if seg_sec:
-        # 逐段探一次时长：被 kill 的那一段往往连 fragment 头都没写完，
-        # 留着它 concat 会整体失败（实测），必须当场挑出去
-        for seg in cap.list_segments(st.get("seg_dir") or _seg_dir_of(out_path, seg_sec)):
-            dur_ms = _probe_duration_ms(ffmpeg, seg)
-            if dur_ms > 100:
-                segments.append(seg)
-            else:
-                dropped.append(seg)
-    for spec in st.get("wav_specs") or []:
-        try:
-            spec["thread"].join(3)      # WAV 关掉才有正确头
-        except Exception:
-            log.warning("音频线程未在 3 秒内退出，继续收尾", exc_info=True)
-    cap_thread = st.get("cap_thread")
-    if cap_thread is not None:
-        if st.get("cap_stop"):
-            st["cap_stop"].set()
-        cap_thread.join(2)
+    """只有镜头实际移动时才渲染。渲染失败回退原画，复用同一份音轨。"""
+    segments = []
+    timings = []
+    vdur = 0.0
+    dropped = 0
+    for seg in cap.list_segments(st["seg_dir"]):
+        ms = _probe_duration_ms(ffmpeg, seg)
+        if ms > 0:
+            segments.append(seg)
+            timings.append((seg, ms / 1000))
+            vdur += ms / 1000
+        else:
+            dropped += 1
+    if not segments:
+        return False
     if dropped:
-        log.warning("中断导致 %d 段不可用（已跳过）：%s",
-                    len(dropped), [os.path.basename(p) for p in dropped])
-        with _record_lock:
-            st["note"] = (f"中断丢了 {len(dropped)} 段（约 "
-                          f"{len(dropped) * int(seg_sec)} 秒内），其余已保存")
-    # 视频总时长：分段就逐段累加（也是漂移校正的分母），单文件直接探
-    if segments:
-        vdur = sum(_probe_duration_ms(ffmpeg, s) for s in segments) / 1000.0
-    else:
-        vdur = _probe_duration_ms(ffmpeg, out_path) / 1000.0
+        st["note"] = f"已跳过 {dropped} 个无法读取的片段"
+    st["expected_ms"] = int(vdur * 1000)
     wavs = _collect_wavs(st, t0, vdur)
+    st["expect_audio"] = bool(wavs)
     tmp_out = out_path + ".mux"
-    if segments:
-        list_path = os.path.join(st.get("seg_dir") or os.path.dirname(out_path),
-                                 "concat.txt")
-        with open(list_path, "w", encoding="utf-8") as fh:
-            fh.write(cap.concat_list_text(segments))
-        cmd = cap.build_finalize_cmd(ffmpeg, list_path, tmp_out, wavs,
-                                     duration_sec=vdur)
-    else:
-        cmd = cap.build_finalize_cmd(ffmpeg, out_path, tmp_out, wavs,
-                                     concat=False, duration_sec=vdur)
+    if len(wavs) < len(st.get("wav_specs") or []):
+        st["note"] = (st["note"] + " 部分声音未录入，请检查音频设备").strip()
+    list_path = os.path.join(st["seg_dir"], "concat.txt")
+    with open(list_path, "w", encoding="utf-8") as fh:
+        fh.write(cap.concat_list_text(segments))
+    needs_zoom = any(track.frames for track in st.get("tracks", []))
+    if needs_zoom and dropped:
+        st["note"] += "，时间轴不完整，已回退到原画"
+    if needs_zoom and not dropped:
+        st["zoom_progress"] = 0
+        try:
+            zoom.render(ffmpeg, timings, st["tracks"], tmp_out, wavs, pipeline, meta["fps"],
+                        lambda value: st.update(zoom_progress=value))
+            check = _validate_output(ffmpeg, tmp_out)
+            if (not check["ok"] or check["duration_ms"] + 500 < st["expected_ms"]
+                    or (wavs and not check["has_audio"])):
+                raise RecordError("放大成片校验失败")
+            os.replace(tmp_out, out_path)
+            st["last_check"] = check
+            return True
+        except Exception:
+            log.exception("智能放大失败，回退到原画")
+            st["note"] = (st["note"] + " 智能放大失败，已回退到原画").strip()
+        finally:
+            st["zoom_progress"] = None
+    cmd = cap.build_finalize_cmd(ffmpeg, list_path, tmp_out, wavs, duration_sec=vdur)
     log.info("收尾合成：%d 段 / %d 路音频，视频流 copy（不重编码）",
              len(segments) or 1, len(wavs))
     rem = subprocess.run(cmd, capture_output=True, timeout=600,
                          creationflags=0x08000000 if os.name == "nt" else 0)
     if rem.returncode == 0 and os.path.exists(tmp_out):
         os.replace(tmp_out, out_path)
-        for wv in wavs:
-            try:
-                os.remove(wv["path"])
-            except OSError:
-                log.warning("临时 WAV 清理失败：%s", wv["path"], exc_info=True)
-        _remove_seg_dir(st.get("seg_dir") or "")
         return True
     log.warning("收尾合成失败（%s）：%s", rem.returncode,
                 (rem.stderr or b"").decode("gbk", "replace")[:300])
-    if segments:
-        # 合成失败也不能丢内容：挑**最大**那段直接当成品交还给用户
-        # （丢帧/重启后段大小差很多，第一段往往不是最长的那段）
-        biggest = max(segments, key=lambda p: os.path.getsize(p))
-        try:
-            os.replace(biggest, out_path)
-            _remove_seg_dir(st.get("seg_dir") or "")
-            with _record_lock:
-                st["note"] = "分段合并失败，已保留其中最长的一段"
-            return True
-        except OSError:
-            log.exception("段文件转存成品失败：%s", biggest)
+    # 保留完整素材和 concat 清单，不能用单段冒充合并成功。
     return False
+
+
+def _join_audio(st):
+    for spec in st.get("wav_specs") or []:
+        spec["thread"].join(3)
+        if spec["thread"].is_alive():
+            log.warning("音频线程未及时退出：%s", spec["kind"])
 
 
 def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
     """持锁调用。起唯一 UI 线程（倒计时遮罩 + 悬浮条 + 操作注解层共用一个
     Tcl 解释器），到点拉起 ffmpeg。"""
     meta = _st["meta"]
-    out_path = _output_path(meta.get("output_dir"))
+    try:
+        out_path = _output_path(meta.get("output_dir"))
+        seg_dir = _seg_dir_of(out_path, meta["segment_sec"])
+        os.makedirs(seg_dir, exist_ok=False)
+    except OSError as e:
+        raise RecordError(f"无法创建录制目录，请检查保存位置和权限（{e}）") from e
+    _st["seg_dir"] = seg_dir
     deadline = time.time() + delay
     _st.update({"out_path": out_path, "rect": rect, "state": "countdown",
                 "countdown_until": deadline, "discard": False,
@@ -459,9 +655,8 @@ def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
                        ("mic", meta.get("mic"))):
         if not want:
             continue
-        spec = {"kind": kind, "first_ts": None}
-        spec["path"] = os.path.join(os.path.dirname(out_path),
-                                    f"daymark-rec-audio-{kind}.wav")
+        spec = {"kind": kind, "take": None, "device": meta.get("mic_device")}
+        spec["path"] = os.path.join(seg_dir, f"{kind}.wav")
         spec["ready"] = threading.Event()
         spec["thread"] = threading.Thread(target=_audio_wav_writer,
                                           args=(spec, abort),
@@ -470,36 +665,20 @@ def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
         wav_specs.append(spec)
     for spec in wav_specs:
         spec["thread"].start()
-    for spec in wav_specs:
-        spec["ready"].wait(3)   # 预热等待（init 慢也不阻塞视频启动）
     _st["wav_specs"] = wav_specs
 
     def worker():
         st = _st
+        errlog = None
+        result = "cancelled"
         try:
-            # 倒计时（可被取消打断）；UI 线程按 deadline 走字
-            while time.time() < deadline:
-                if abort.is_set():
-                    break
-                time.sleep(0.1)
-            if abort.is_set():
-                _cleanup_temp_files(out_path, st.get("wav_specs"),
-                                    st.get("errlog_path"))
-                with _record_lock:
-                    st["state"] = "idle"
-                cmd_q.put({"cmd": "close"})
+            for spec in wav_specs:
+                spec["ready"].wait(3)
+            if abort.wait(max(0, deadline - time.time())):
                 return
-            # 先收全屏遮罩再起采集，避免录进去一两帧遮罩
             cmd_q.put({"cmd": "hide-mask"})
-            if delay > 0:
-                time.sleep(0.35)
-                if abort.is_set():
-                    _cleanup_temp_files(out_path, st.get("wav_specs"),
-                                        st.get("errlog_path"))
-                    with _record_lock:
-                        st["state"] = "idle"
-                    cmd_q.put({"cmd": "close"})
-                    return
+            if delay > 0 and abort.wait(0.35):
+                return
             # 拉起 ffmpeg（音频 WAV 已在倒计时期间并行录制）。
             # 描边/悬浮条走 WDA_EXCLUDEFROMCAPTURE，采集整框原生分辨率（2K/4K 不缩水）
             ffmpeg = st.get("ffmpeg")
@@ -518,105 +697,74 @@ def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
                 except Exception as e:
                     log.warning("取窗口尺寸失败（%s），回落 gdigrab hwnd", e)
             pipeline = _pipeline_for(ffmpeg, meta, st["rect"], capture_size)
-            seg_sec = int(pipeline["segment_sec"] or 0)
             with _record_lock:
+                if abort.is_set():
+                    return
+                result = "failed"
                 st["pipeline"] = pipeline["info"]
-                st["seg_dir"] = _seg_dir_of(out_path, seg_sec) if seg_sec else ""
-                st["seg_next"] = 0
-                st["restarts"] = 0
-                st["note"] = ""
-                st["stopping"] = False
-            if seg_sec:
-                os.makedirs(st["seg_dir"], exist_ok=True)
-            errlog_path = _ffmpeg_errlog_path(out_path)
-            errlog = open(errlog_path, "w", encoding="utf-8")
-            auds = [s2 for s2 in st.get("wav_specs") or [] if s2["ready"].is_set()]
-            log.info("开始录制：%dx%d @%d,%d → %s（音频 %s 路，采集链 %s）",
-                     w, h, x, y, out_path, len(auds), pipeline["info"])
-            proc = _launch_capture(ffmpeg, out_path, meta, pipeline, 0, errlog)
-            with _record_lock:
-                st["proc"] = proc
-                st["errlog"] = errlog
-                st["errlog_path"] = errlog_path
-                st["state"] = "recording"
-                _start_cap_thread(pipeline, meta, proc, st)
+                st["frame_size"] = tuple(v & ~1 for v in (capture_size or (w, h)))
+                st["errlog_path"] = _ffmpeg_errlog_path(out_path)
+                errlog = open(st["errlog_path"], "w", encoding="utf-8")
+                _start_take(ffmpeg, out_path, meta, pipeline, errlog, st)
             # UI：撤遮罩、条转计时，并按设置叠操作注解层（同一解释器）
             cmd_q.put({"cmd": "recording", "meta": meta,
-                       "rect": (x, y, w, h), "origin": video_origin})
-            t0, duration, note = _run_capture(ffmpeg, out_path, meta, pipeline,
-                                              errlog, st)
-            with _record_lock:
-                st["note"] = note
-            # stop_record 会与这里并发清状态：时长/落库判断只用本地值，
-            # started_at 被清零不能当"没录过"
-            discard = bool(st.get("discard"))
-            ok = _content_ready(out_path, st, seg_sec)
-            log.info("收尾：内容就绪=%s discard=%s", ok, discard)
+                       "rect": (x, y, w, h), "origin": video_origin, "size": capture_size or (w, h)})
+            t0, duration, _ = _run_capture(ffmpeg, out_path, meta, pipeline, errlog, st)
+            _join_audio(st)
+            discard = st["discard"]
+            if discard:
+                result = "cancelled"
+                return
+            ok = _content_ready(out_path, st, pipeline["segment_sec"])
+            if not ok or not _finalize_record(ffmpeg, out_path, st, meta, t0, duration, pipeline):
+                return
+            check = st.get("last_check") or _validate_output(ffmpeg, out_path)
+            st["last_check"] = check
+            ok = (check["ok"] and check["duration_ms"] + 500 >= st["expected_ms"]
+                  and (not st["expect_audio"] or check["has_audio"]))
             if ok and not discard:
-                ok = _finalize_record(ffmpeg, out_path, st, meta, t0, duration,
-                                      pipeline)
-            elif discard:
-                errlog = st.get("errlog")
-                if errlog:
-                    try:
-                        errlog.close()
-                    except Exception as e:
-                        log.debug("关闭 ffmpeg errlog 失败（忽略）：%s", e)
-                    st["errlog"] = None
-                _cleanup_temp_files(out_path, st.get("wav_specs"),
-                                    st.get("errlog_path"))
-                st["errlog_path"] = None
-            log.info("收尾完成：ok=%s", ok)
-            errlog = st.get("errlog")
-            if errlog:
-                try:
-                    errlog.close()
-                except Exception as e:
-                    log.debug("关闭 ffmpeg errlog 失败（忽略）：%s", e)
-                st["errlog"] = None
-            with _record_lock:
-                st["state"], st["proc"] = "idle", None
-                st["started_at"] = 0
-            # 成功保存 → 立刻自动打开所在目录（不等产物校验：校验要解码
-            # 整条片子，长录像会拖十几秒，目录早开早见文件）
-            if ok and not discard:
-                reveal_in_explorer(out_path)
-            # 产物校验：视频帧数/音轨——有声音没画面的事故必须当场暴露
-            check = None
-            if ok and not discard:
-                check = _validate_output(ffmpeg, out_path)
-                if check.get("ok"):
-                    log.info("录制校验通过：%s（%d 帧）",
-                             out_path, check.get("video_frames", 0))
-                    # 成功则不留 ffmpeg 日志（在 logs/，也不污染录像目录）
-                    elp = st.get("errlog_path")
-                    if elp and os.path.exists(elp):
-                        try:
-                            os.remove(elp)
-                        except OSError:
-                            pass
-                    st["errlog_path"] = None
-                else:
-                    log.warning("录制产物异常：%s（stderr 日志 %s）",
-                                check, st.get("errlog_path"))
-                with _record_lock:
-                    st["last_check"] = check
-            cmd_q.put({"cmd": "close"})
-            if ok and not discard:
+                result = "saved"
+                if not meta["review"]:
+                    reveal_in_explorer(out_path)
                 if _storage is not None:
                     try:
-                        _storage.add_capture(
-                            os.path.basename(out_path), out_path,
-                            os.path.getsize(out_path), duration,
-                            (st["meta"] or {}).get("mode") or "screen")
+                        st["saved_file"] = _storage.add_capture(
+                            os.path.basename(out_path), out_path, os.path.getsize(out_path),
+                            check.get("duration_ms") or duration, meta["mode"])
                     except Exception:
                         log.exception("录制历史落库失败")
-                    log.info("录制完成：%s（%s）", out_path, f"{duration/1000:.1f}s")
+                        st["note"] = "成片已保存，但未能写入录制文件列表"
+            else:
+                st["note"] = "成片校验未通过"
         except Exception:
+            result = "failed"
             log.exception("录制线程异常")
-            with _record_lock:
-                st["state"] = "idle"
+        finally:
+            abort.set()
             cmd_q.put({"cmd": "close"})
+            if st.get("proc") is not None:
+                _end_take(st)
+            if result == "failed":
+                _join_audio(st)
+            if errlog:
+                errlog.close()
+            if result == "cancelled":
+                if not errlog:
+                    _join_audio(st)
+                _cleanup_temp_files(out_path, wav_specs, st.get("errlog_path"))
+            elif result == "saved":
+                _remove_seg_dir(seg_dir)
+                try:
+                    os.remove(st["errlog_path"])
+                except OSError:
+                    pass
+            else:
+                st["note"] = (st["note"] + f" 未能生成完整录像，请检查素材目录 {seg_dir}").strip()
+            meta_ink = st["meta"].get("ink")
+            if meta_ink:
+                meta_ink.clear()
+            with _record_lock:
+                st.update(state="idle", proc=None, result=result, seg_dir="", active_since=None, tracks=[], preview=None)
 
     threading.Thread(target=worker, name="vigil-record", daemon=True).start()
     return {"ok": True, "state": "countdown", "delay": delay}
@@ -643,54 +791,27 @@ def reveal_in_explorer(path: str) -> bool:
 
 
 def stop_record(discard: bool = False) -> dict:
-    """停止/取消。recording 状态：向 stdin 发 'q' 让 ffmpeg 优雅收尾写 mp4
-    尾帧——纯视频管线（音频已分离为 WAV）下 'q' 可靠；失效再 kill 兜底。
-
-    discard 语义：countdown/selecting 阶段 = 放弃启动；recording 阶段 =
-    丢弃已录内容（kill 进程并删文件）。"""
+    """提交停止请求，暂停期间也能保存。由 worker 完成退出和清理再释放任务。"""
     with _record_lock:
         st = _st
         state = st["state"]
-        if state == "idle":
-            return {"ok": True, "state": "idle"}
-        if state == "finalizing":
-            # 混流收尾中，忽略再次停止，避免删掉半成品
-            return {"ok": True, "state": "finalizing"}
-        st["discard"] = discard
+        if state in ("idle", "finalizing"):
+            return {"ok": True, "state": state}
         if st.get("abort"):
             st["abort"].set()
-        proc = st.get("proc")
-        out_path = st.get("out_path") or ""
-        if state == "recording" and proc is not None:
-            # 先立 stopping 标记：worker 的重启守护靠它区分「用户停」与
-            # 「进程抽风」，漏了就会在停止后又被拉起一段
-            st["stopping"] = True
-            if discard:
-                try:
-                    proc.kill()
-                except Exception:
-                    log.warning("丢弃时 kill 采集进程失败", exc_info=True)
-            else:
-                _graceful_stop(proc, st)
-        st["proc"] = None
-        if discard or state != "recording":
-            st["state"] = "idle"
-            st["started_at"] = 0
-            if st.get("ui_q"):
-                st["ui_q"].put({"cmd": "close"})
-            # 取消/丢弃，或尚未真正开录（倒计时/框选）→ 清中间产物
-            _cleanup_temp_files(out_path, st.get("wav_specs"),
-                                st.get("errlog_path"))
-            st["errlog_path"] = None
-            log.info("录制%s", "已取消" if discard else "已放弃启动")
+        if state == "selecting" or (state == "countdown" and not st.get("abort")):
+            if state == "countdown":
+                _cleanup_temp_files(st["out_path"], st.get("wav_specs"), st.get("errlog_path"))
+            st.update(state="idle", result="cancelled")
             return {"ok": True, "state": "idle", "file": ""}
-        # 正在录制且保留：进入混流收尾，由 worker 完成后再 idle
-        # （过早 idle 会让前端以为成品已就绪，音轨还没混上）
+        _freeze(st)
+        st["discard"] = discard or state == "countdown"
+        st["stopping"] = True
         st["state"] = "finalizing"
-        if st.get("ui_q"):
-            st["ui_q"].put({"cmd": "close"})
-        log.info("录制已停止，正在混流收尾")
-        return {"ok": True, "state": "finalizing", "file": out_path}
+        if st.get("wake"):
+            st["wake"].set()
+        return {"ok": True, "state": "finalizing",
+                "file": "" if st["discard"] else st["out_path"]}
 
 
 def _default_records_dir() -> str:
@@ -711,10 +832,13 @@ def hotkey_cfg() -> dict:
     base = record_view(_storage.get_setting("record", {})) if _storage is not None else {}
     cfg = {
         "mode": base.get("mode") or "screen",
+        "dark": bool(_storage and (_storage.get_setting("app", {}) or {}).get("theme") == "dark"),
         "monitor": base.get("monitor"),
         "window_hwnd": base.get("window_hwnd") or 0,
         "fps": base.get("fps") or 30,
         "delay": base.get("delay") or 0,
+        "zoom_percent": base.get("zoom_percent", 0),
+        "limit_sec": base.get("limit_sec", 0),
         "mic": bool(base.get("mic")),
         "mic_device": base.get("mic_device") or "",
         "speaker": bool(base.get("speaker")),
@@ -724,10 +848,12 @@ def hotkey_cfg() -> dict:
         "engine": base.get("engine") or "auto",
         "encoder": base.get("encoder") or "auto",
         "quality": base.get("quality") or "balanced",
-        "segment_sec": base.get("segment_sec") or cap.DEFAULT_SEGMENT_SEC,
+        "segment_sec": base.get("segment_sec", cap.DEFAULT_SEGMENT_SEC),
         "output_dir": base.get("output_dir") or _default_records_dir(),
     }
-    cfg.update({k: v for k, v in _last_cfg.items() if v not in (None, "", 0)})
+    # 仅模式和所选目标属于页面临时状态，声音、时长等设置可能已再次更改。
+    cfg.update({k: v for k, v in _last_cfg.items()
+                if k in ("mode", "monitor", "window_hwnd")})
     if cfg.get("mode") == "region":
         cfg.pop("region", None)   # 热键触发时重新框选
     return cfg
@@ -751,7 +877,7 @@ class RecordHotkey:
                 log.warning("录制热键：%s", e.message)
         else:
             # 录制中 = 停止并保存；倒计时/框选 = 放弃启动（否则会残留 WAV）
-            stop_record(discard=_st["state"] != "recording")
+            stop_record()
 
 
 _last_cfg: dict = {}

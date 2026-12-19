@@ -847,6 +847,9 @@ def run_ffmpeg(
                     del stderr_tail[: len(stderr_tail) - 40]
         except Exception as e:
             log.debug("读取 ffmpeg stderr 失败（进程可能已退出）：%s", e)
+        finally:
+            if proc.stderr:
+                proc.stderr.close()
 
     t_err = threading.Thread(target=_drain_stderr, daemon=True)
     t_err.start()

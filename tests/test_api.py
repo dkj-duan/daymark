@@ -351,6 +351,9 @@ class ApiTest(unittest.TestCase):
 class IntegrationTest(unittest.TestCase):
     """起真实调度线程，验证 添加→自动检查→心跳落库 全链路。"""
 
+    # 只启动监控链路，避免日历联网预热在内存库关闭后仍尝试写入。
+    @mock.patch.object(Scheduler, "_calendar_warmup", new=lambda self: None)
+    @mock.patch.object(Scheduler, "_start_memory", new=lambda self: None)
     def test_full_loop(self):
         fx = Fixture()
         fx.start()

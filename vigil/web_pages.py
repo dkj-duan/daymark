@@ -25,7 +25,8 @@ CONTENT_TYPES = {
 
 BADGE_TEXT = {"up": ("UP", "#16a34a"), "degraded": ("SLOW", "#d97706"),
               "down": ("DOWN", "#dc2626"), "paused": ("PAUSED", "#64748b"),
-              "pending": ("INIT", "#2563eb")}
+              "pending": ("INIT", "#2563eb"), "retrying": ("RETRY", "#d97706"),
+              "stale": ("STALE", "#d97706")}
 
 def quick_page_html() -> str:
     """全局热键速记页：优先后端构建产物 static/quick.html（Ant Design）。"""
