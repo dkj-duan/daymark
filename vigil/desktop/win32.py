@@ -761,7 +761,7 @@ def _raise_popup(u32, hwnd):
         log.debug("设置热键小窗置顶失败")
 
 
-def _force_topmost(win_target):
+def _force_topmost(win_target, *, focus_after_show=None, is_current=None):
     """热键呼出的小窗：屏幕居中 + 置顶 + 抢到前台键盘焦点。
 
     做三件事（缺一不可）：
@@ -772,7 +772,8 @@ def _force_topmost(win_target):
     - 激活：呼出时焦点通常在别的应用，交给 _steal_foreground 抢前台键盘
       焦点（前台锁下 SetForegroundWindow 静默失败是常态，它带校验与重试），
       再由 _focus_page_input 把 DOM 焦点钉到输入框——这样输入框不用鼠标
-      点击就能直接打字。
+      点击就能直接打字。无默认输入框的窗口可传 focus_after_show，在显示后
+      自行聚焦。is_current 用于取消已经关闭或被替换的窗口的唤起任务。
     """
     import ctypes
     import time as _time
@@ -812,6 +813,8 @@ def _force_topmost(win_target):
                 log.debug("显示小窗失败（窗口可能已销毁）", exc_info=True)
 
         for _ in range(60):  # 最多等 3 秒句柄就绪
+            if is_current and not is_current():
+                return
             raw = window_hwnd(win_target)
             if not raw:
                 _time.sleep(0.05)
@@ -831,18 +834,26 @@ def _force_topmost(win_target):
                 # 先移动隐藏窗；显示必须走 pywebview，才能唤醒 WebView2。
                 u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), x, y, 0, 0, 0x0011)
             _reveal()
+            if is_current and not is_current():
+                return
             _raise_popup(u32, hwnd)
             # 前台锁下 SetForegroundWindow 静默失败是常态（窗口弹出来了、打字还
             # 落在别的程序上），必须校验重试，见 _steal_foreground
             if not _steal_foreground(raw):
                 log.debug("小窗未抢到前台焦点（前台可能被高权限/全屏程序锁住）")
+            if is_current and not is_current():
+                return
             _raise_popup(u32, hwnd)
+            if focus_after_show:
+                focus_after_show(win_target, raw)
+                return
             # 顶层前台 ≠ 浏览器控件有焦点：hide→show 复用后 WebView2 焦点
             # 丢失，按键停在顶层窗，页面键盘监听全哑——必须推进子控件
             _focus_webview_child(raw)
             _focus_page_input(win_target)  # DOM 焦点再钉一次输入框
             return
         # 3 秒还没等到句柄：兜底也要把窗显示出来，别让热键看起来毫无反应
-        _reveal()
+        if not is_current or is_current():
+            _reveal()
 
     threading.Thread(target=_poll, name="vigil-popup-summon", daemon=True).start()

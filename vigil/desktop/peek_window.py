@@ -18,8 +18,24 @@ import threading
 import time
 
 from .. import peek as peek_mod
+from . import win32
 
 log = logging.getLogger("vigil.desktop.peek")
+
+
+def _focus_control(win, hwnd):
+    """在拥有控件的 WinForms 线程把键盘交给 WebView2。"""
+    native = win.native
+
+    def apply():
+        if not native.IsDisposed and native.Visible and win32._foreground_hwnd() == hwnd:
+            native.webview.Focus()
+
+    if native.InvokeRequired:
+        from System import Action
+        native.Invoke(Action(apply))
+    else:
+        apply()
 
 
 class PeekPopup:
@@ -41,9 +57,6 @@ class PeekPopup:
         return self._feature.key
 
     def show(self, foreground=None):
-        # 注册自己的句柄：peek_context 据此放行「前台是预览窗」的空格
-        # （媒体播放暂停归页面，钩子绝不吃）
-        self._register_own_hwnd()
         paths = peek_mod.selected_files(foreground)
         if not paths:
             # 钩子层已确认在资源管理器文件列表里——这里拿不到多半是选中为空
@@ -55,10 +68,12 @@ class PeekPopup:
             same = (peek_mod.CURRENT.get("path") == path
                     and peek_mod.CURRENT.get("paths", []) == paths)
             peek_mod.CURRENT.update(path=path, paths=paths, index=0, at=time.time())
-            onscreen = self._win is not None
-        if onscreen and same:
-            # 同文件且在屏：空格在 Explorer 侧本无副作用，吞掉即止
-            # （收起只留 Esc；换文件才刷新）
+            win = self._win
+        if win is not None and same:
+            # 用户回到资源管理器再次呼出同一文件，保留原来的播放位置。
+            hwnd = win32.window_hwnd(win)
+            if hwnd and self._win is win and win32._steal_foreground(hwnd):
+                self._focus_preview(win, hwnd)
             return
         self._rebuild()
 
@@ -90,25 +105,48 @@ class PeekPopup:
                     peek_mod.set_own_hwnd(None)
 
             def _loaded():
-                if not self._feature.resizable:
+                if self._win is not win or not self._feature.resizable:
                     return
-                from .win32 import install_frameless_resize, window_hwnd
-                hwnd = window_hwnd(win)
+                hwnd = win32.window_hwnd(win)
                 if hwnd:
-                    install_frameless_resize(hwnd)
+                    win32.install_frameless_resize(hwnd)
 
             win.events.closed += _closed
             win.events.loaded += _loaded
         # show/居中/置顶/前台焦点都在 _force_topmost 的线程里做
-        self._force_topmost(win)
+        self._force_topmost(win, focus_after_show=self._focus_preview,
+                            is_current=lambda: self._win is win)
 
-    def _register_own_hwnd(self):
-        try:
-            from .win32 import window_hwnd
-            peek_mod.set_own_hwnd(
-                window_hwnd(self._win) if self._win else None)
-        except Exception:
-            log.debug("注册预览窗句柄失败", exc_info=True)
+    def _focus_preview(self, win, hwnd):
+        """显示和导航完成的顺序不固定。只在本窗仍处于前台时校验键盘焦点。"""
+        def active():
+            return self._win is win and win32._foreground_hwnd() == hwnd
+
+        if not active():
+            return
+        peek_mod.set_own_hwnd(hwnd)
+        # pywebview 创建隐藏窗时会先 Show 再 Hide，首次 Shown 的焦点可能已丢失。
+        # 等待只发生在唤起线程，不能在 WinForms 线程同步执行 JS。
+        for delay in (0, 0.05, 0.12, 0.25):
+            if delay:
+                time.sleep(delay)
+            if not active():
+                return
+            try:
+                _focus_control(win, hwnd)
+            except Exception:
+                log.debug("无法聚焦原生 WebView 控件", exc_info=True)
+                if active():
+                    win32._focus_webview_child(hwnd)
+            # 首次导航慢时不提前耗尽重试次数。
+            if not win.events.loaded.wait(5) or not active():
+                return
+            try:
+                if win.evaluate_js("document.hasFocus()"):
+                    return
+            except Exception:
+                log.debug("校验预览页焦点失败", exc_info=True)
+        log.debug("预览页未确认键盘焦点")
 
     def _destroy_locked(self):
         win = self._win
