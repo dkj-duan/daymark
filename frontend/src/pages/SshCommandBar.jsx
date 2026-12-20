@@ -20,9 +20,19 @@ const loadHist = () => {
  * **只点「历史」才出面板**（聚焦不自动弹，避免抢输入）；点条目填入，
  * Esc 关闭；面板开着时 ↑↓ 移动、Enter 填入、输入即过滤。
  */
-export default function SshCommandBar({ sessionId, snips = [], sendToTerminal }) {
+export default function SshCommandBar({ sessionId, sessionName, drafts, snips = [], sendToTerminal }) {
   const { message, modal } = AntApp.useApp();
-  const [val, setVal] = useState('');
+  const [val, setValue] = useState(() => drafts?.current.get(sessionId) || '');
+  const current = useRef(true);
+  useEffect(() => {
+    current.current = true;
+    return () => { current.current = false; };
+  }, []);
+  const setVal = text => {
+    if (text) drafts?.current.set(sessionId, text);
+    else drafts?.current.delete(sessionId);
+    setValue(text);
+  };
   const [hist, setHist] = useState(loadHist);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);   // 键盘高亮的联想要目（列表下标，-1 = 无）
@@ -55,6 +65,10 @@ export default function SshCommandBar({ sessionId, snips = [], sendToTerminal })
     guardedSend({
       api, modal, command: t,
       send: (cmd) => {
+        if (!current.current) {
+          message.warning('会话已切换，命令未发送');
+          return;
+        }
         sendToTerminal(`${cmd}\n`);
         pushHist(cmd);
         setVal('');
@@ -138,6 +152,7 @@ export default function SshCommandBar({ sessionId, snips = [], sendToTerminal })
      不许劫持 Enter（否则鼠标路过面板时按 Enter 会把候选覆盖掉用户刚敲的命令、
      还发不出去——旧版 Enter 恒为「发送」，这是不能回退的主路径）。 */
   const onKeyDown = (e) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') { clearCloseTimer(); setOpen(false); setActive(-1); kbNav.current = false; return; }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return;
     if (!canSug) {
@@ -168,7 +183,7 @@ export default function SshCommandBar({ sessionId, snips = [], sendToTerminal })
       <Input.TextArea
         ref={inputRef}
         value={val}
-        placeholder="输入命令，Enter 发送到终端（可复用快捷命令与历史）"
+        placeholder={`输入命令，Enter 发送到 ${sessionName || '当前终端'}`}
         autoSize={{ minRows: 1, maxRows: 4 }}
         disabled={!sessionId}
         onChange={(e) => setVal(e.target.value)}

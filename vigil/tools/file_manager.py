@@ -18,7 +18,6 @@ py7zr（7z 清单预览，缺包给安装提示）；Office 文本提取复用 t
 - 复制 / 移动 / 改名遇重名自动加「 (2)」后缀，绝不覆盖任何现有文件。
 """
 import csv
-import io
 import logging
 import lzma
 import os
@@ -28,6 +27,8 @@ import tarfile
 import time
 import zipfile
 import xml.etree.ElementTree as ET
+
+from . import preview_data
 
 log = logging.getLogger("vigil.files")
 
@@ -345,7 +346,7 @@ def list_dir(path) -> dict:
 # ---------- 预览：类型注册表与读取 ----------
 
 _IMAGE_EXTS = frozenset((".jpg", ".jpeg", ".jfif", ".png", ".gif", ".webp", ".bmp",
-                         ".svg", ".ico", ".avif"))
+                         ".svg", ".ico", ".avif", ".tif", ".tiff", ".psd", ".tga"))
 _VIDEO_EXTS = frozenset((".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi",
                          ".flv", ".wmv"))
 _AUDIO_EXTS = frozenset((".mp3", ".m4a", ".wav", ".aac", ".flac", ".opus", ".ogg",
@@ -354,7 +355,7 @@ _MARKDOWN_EXTS = frozenset((".md", ".markdown"))
 _OFFICE_EXTS = frozenset((".docx", ".xlsx", ".pptx"))
 _ARCHIVE_EXTS = frozenset((".zip", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2",
                            ".xz", ".txz", ".7z"))
-_TABLE_EXTS = frozenset((".csv", ".tsv", ".tab"))
+_TABLE_EXTS = frozenset((".csv", ".tsv", ".tab", ".jsonl", ".ndjson"))
 # 注意：.ts 在这里按「代码」走（文件页里 TypeScript 比 mpegts 常见得多），
 # 与视频处理页的媒体注册表口径不同——两处服务的场景不同，各自为准。
 _TEXT_EXTS = frozenset((
@@ -366,6 +367,8 @@ _TEXT_EXTS = frozenset((
     ".psm1", ".psd1", ".cmd", ".properties", ".gradle", ".groovy", ".tex", ".graphql",
     ".gql", ".proto", ".srt", ".ass", ".ssa", ".vtt", ".eml", ".ipynb", ".diff", ".patch",
     ".cmake", ".mk", ".reg", ".nfo", ".env", ".gitignore",
+    ".jsonc", ".har", ".ics", ".http", ".rest", ".rst",
+    ".tf", ".tfvars", ".hcl", ".less", ".scss", ".sass",
 ))
 # splitext 对「纯点文件」返回空扩展（".env" / ".gitignore"），无扩展名的
 # Dockerfile / LICENSE 同理——这些只能按 basename 认，别指望 _TEXT_EXTS。
@@ -388,6 +391,8 @@ _MIME = {
     ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp",
     ".bmp": "image/bmp", ".svg": "image/svg+xml", ".ico": "image/x-icon",
     ".avif": "image/avif",
+    ".tif": "image/tiff", ".tiff": "image/tiff", ".tga": "image/x-tga",
+    ".psd": "image/vnd.adobe.photoshop",
     ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
     ".mov": "video/quicktime", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo",
     ".flv": "video/x-flv", ".wmv": "video/x-ms-wmv",
@@ -521,21 +526,32 @@ def _decode_text(raw: bytes) -> tuple:
     return raw.decode("utf-8", "replace"), "utf-8"
 
 
-def _plain_text_preview(full: str) -> dict:
-    size = os.path.getsize(full)
+def _plain_text_preview(full: str, tail: bool = False) -> dict:
     try:
-        with open(full, "rb") as f:
-            raw = f.read(TEXT_MAX_BYTES + 4)
-    except OSError as e:
+        text, encoding, size = preview_data.text_window(full, TEXT_MAX_BYTES, tail, _decode_text)
+    except (OSError, ValueError) as e:
         raise FileManagerError(400, f"读取失败：{e}") from e
-    truncated = len(raw) > TEXT_MAX_BYTES or size > TEXT_MAX_BYTES
-    raw = raw[:TEXT_MAX_BYTES]
-    # 二进制嗅探：UTF-16（有其 BOM）的 ASCII 文本满是 \0，必须放行 BOM 开头的
-    if raw[:2] not in (b"\xff\xfe", b"\xfe\xff") and b"\0" in raw[:8192]:
-        raise FileManagerError(400, "这是一个二进制文件，无法按文本预览")
-    text, encoding = _decode_text(raw)
     return {"kind": kind_of(full), "text": text, "encoding": encoding,
-            "truncated": truncated, "size": size, "note": ""}
+            "truncated": size > TEXT_MAX_BYTES, "size": size, "note": ""}
+
+
+def check_office_budget(full, *, rich=False):
+    """在前端排版或后端 XML 解析之前，按解压后的大小限制工作量。"""
+    if os.path.getsize(full) > 30 * 1024 * 1024:
+        raise FileManagerError(400, "文件超过排版预览上限")
+    try:
+        with zipfile.ZipFile(full) as archive:
+            parts = archive.infolist()
+            xml_size = sum(i.file_size for i in parts if i.filename.lower().endswith((".xml", ".rels")))
+            if (len(parts) > 5000 or xml_size > 16 * 1024 * 1024
+                    or sum(i.file_size for i in parts) > 128 * 1024 * 1024):
+                raise FileManagerError(400, "文档解压后过大，请用默认程序打开")
+            if rich and (xml_size > 4 * 1024 * 1024 or sum(
+                    i.filename.startswith("ppt/slides/slide") and i.filename.endswith(".xml")
+                    for i in parts) > 60):
+                raise FileManagerError(400, "复杂文档仅显示提取文本")
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise FileManagerError(400, "文档格式无效或已加密") from exc
 
 
 def _office_text_preview(full: str) -> dict:
@@ -548,6 +564,7 @@ def _office_text_preview(full: str) -> dict:
     ext = os.path.splitext(full)[1].lower()
     extractor = {".docx": extract_docx_text, ".pptx": extract_pptx_text,
                  ".xlsx": extract_xlsx_text}[ext]
+    check_office_budget(full)
     try:
         text = extractor(full)
     except CompareError as e:
@@ -558,7 +575,7 @@ def _office_text_preview(full: str) -> dict:
             "note": "提取文本预览（非原始排版），完整内容请用默认程序打开"}
 
 
-def read_text_preview(path) -> dict:
+def read_text_preview(path, *, tail=False) -> dict:
     """文本类预览：纯文本 / Markdown / CSV 直接读，Office 走 OOXML 提取。"""
     full = resolve_file(path)
     kind = kind_of(full)
@@ -566,7 +583,7 @@ def read_text_preview(path) -> dict:
         return _office_text_preview(full)
     if kind not in ("text", "markdown", "table"):
         raise FileManagerError(400, "该文件类型不支持文本预览")
-    return _plain_text_preview(full)
+    return _plain_text_preview(full, tail)
 
 
 XLSX_RENDER_MAX = 20 * 1024 * 1024   # xlsx 网格预览的源文件大小上限
@@ -583,6 +600,7 @@ def read_xlsx_preview(path) -> dict:
         mb = XLSX_RENDER_MAX // (1024 * 1024)
         raise FileManagerError(400, f"表格超过 {mb}MB，暂不支持网格预览，可「打开」查看")
     from .compare import CompareError, xlsx_sheets
+    check_office_budget(full)
     try:
         sheets = xlsx_sheets(full)
     except (zipfile.BadZipFile, ET.ParseError) as e:
@@ -618,52 +636,24 @@ def _sniff_delimiter(text: str, full: str) -> str:
         return default
 
 
-def read_table_preview(path) -> dict:
-    """CSV/TSV 表格预览：编码复用 _decode_text，分隔符嗅探失败按扩展名回落。
-
-    只保留前 TABLE_PREVIEW_ROWS 行 / TABLE_PREVIEW_COLS 列进回包，总行数照报——
-    大表整包塞给前端会把浮层拖死（与 xlsx 网格同一套上限口径）。
-    """
+def read_table_preview(path, *, sample=False) -> dict:
+    """界面仅解析前缀。需要准确总行数的 CSV 调用方保留原来的整表计数。"""
     full = resolve_file(path)
     if kind_of(full) != "table":
         raise FileManagerError(400, "该文件类型不支持表格预览")
-    size = os.path.getsize(full)
-    if size > TABLE_MAX_BYTES:
-        mb = TABLE_MAX_BYTES // (1024 * 1024)
-        raise FileManagerError(400, f"表格超过 {mb}MB，暂不支持网格预览，可「打开」查看")
+    json_lines = full.lower().endswith((".jsonl", ".ndjson"))
+    count_all = not sample and not json_lines
+    limit = TABLE_MAX_BYTES if count_all else preview_data.TABLE_SAMPLE
+    if count_all and os.path.getsize(full) > limit:
+        raise FileManagerError(400, f"表格超过 {limit // (1024 * 1024)}MB，无法统计全部行数")
     try:
-        with open(full, "rb") as f:
-            raw = f.read(TABLE_MAX_BYTES)
-    except OSError as e:
-        raise FileManagerError(400, f"读取失败：{e}") from e
-    if raw[:2] not in (b"\xff\xfe", b"\xfe\xff") and b"\0" in raw[:8192]:
-        raise FileManagerError(400, "这是一个二进制文件，无法按表格预览")
-    text, encoding = _decode_text(raw)
-    delimiter = _sniff_delimiter(text, full)
-    total = 0
-    cols = 0
-    rows = []
-    try:
-        for cells in csv.reader(io.StringIO(text), delimiter=delimiter):
-            total += 1
-            cols = max(cols, len(cells))
-            if len(rows) < TABLE_PREVIEW_ROWS:
-                rows.append({"n": total, "cells": cells[:TABLE_PREVIEW_COLS]})
-    except csv.Error as e:
-        raise FileManagerError(400, f"CSV 解析失败：{e}") from e
-    name = "CSV" if delimiter == "," else ("TSV" if delimiter == "\t" else "表格")
-    return {
-        "sheets": [{
-            "name": name,
-            "cols": min(cols, TABLE_PREVIEW_COLS),
-            "rows": rows,
-            "total_rows": total,
-            "truncated": total > TABLE_PREVIEW_ROWS or cols > TABLE_PREVIEW_COLS,
-        }],
-        "sheet_total": 1,
-        "delimiter": delimiter,
-        "encoding": encoding,
-    }
+        text, encoding, size = preview_data.text_window(full, limit, False, _decode_text)
+        delimiter = None if json_lines else _sniff_delimiter(text, full)
+        sheet = preview_data.table_sample(text, delimiter, size > limit, TABLE_PREVIEW_ROWS,
+                                          TABLE_PREVIEW_COLS, count_all=count_all)
+    except (csv.Error, OSError, ValueError, RecursionError) as exc:
+        raise FileManagerError(400, f"表格解析失败：{exc}") from exc
+    return {"sheets": [sheet], "sheet_total": 1, "delimiter": delimiter, "encoding": encoding}
 
 
 # ---------- 压缩包清单（zip / tar 系 / gz / bz2 / xz / 7z） ----------
@@ -864,7 +854,10 @@ def render_pdf_page(path, page: int = 1, zoom: float = 1.5) -> tuple:
         if pages <= 0:
             raise FileManagerError(400, "PDF 没有可渲染的页面")
         page = max(1, min(int(page or 1), pages))
-        pix = doc.load_page(page - 1).get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        target = doc.load_page(page - 1)
+        width, height = max(target.rect.width, 1), max(target.rect.height, 1)
+        zoom = min(zoom, (8000000 / (width * height)) ** 0.5, 8192 / max(width, height))
+        pix = target.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
         return pix.tobytes("png"), pages
     except FileManagerError:
         raise

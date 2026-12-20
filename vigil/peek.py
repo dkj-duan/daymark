@@ -18,10 +18,15 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import threading
+import time
 
 log = logging.getLogger("vigil.peek")
 
 CURRENT: dict = {"path": "", "paths": [], "index": 0, "at": 0.0}
+_SEQUENCE_LOCK = threading.RLock()
+_SEQUENCE_LIMIT = 20000
+_sequence_cache = None
 
 # 关闭回调：桌面壳注入（PeekPopup 的隐藏复用 hide）；预览页的 Esc/空格
 # 走 HTTP /api/peek/dismiss → 这里 → hide——fetch 不经过 WebView 输入
@@ -111,7 +116,7 @@ def classify(path: str) -> str:
     file_manager.kind_of 为准（载荷里给，FmPreview 的注册表）。text
     吸收 fm 的 markdown/table——空格触发不需要区分渲染形态。"""
     ext = os.path.splitext(path)[1].lower()
-    if ext in _IMAGE_EXTS:
+    if ext in _IMAGE_EXTS or ext in (".tif", ".tiff", ".psd", ".tga"):
         return "image"
     if ext == ".pdf":
         return "pdf"
@@ -119,7 +124,8 @@ def classify(path: str) -> str:
         return "video"
     if ext in _AUDIO_EXTS:
         return "audio"
-    if ext in _TEXT_EXTS or ext in (".csv", ".tsv", ".srt", ".ass"):
+    if ext in _TEXT_EXTS or ext in (".csv", ".tsv", ".srt", ".ass", ".jsonl", ".ndjson",
+                                     ".ipynb", ".eml", ".jsonc", ".har", ".ics", ".http"):
         return "text"
     if ext in (".docx", ".xlsx", ".pptx"):
         return "office"
@@ -311,36 +317,56 @@ def neighbor(path: str, listing: list[str], direction: int) -> str | None:
 
 
 def file_sequence() -> list[str]:
-    """当前预览可切换序列：多选时仅限已选项，否则取同目录文件。"""
+    """多选只浏览选中项。单选复用目录快照，切换时不再逐文件 stat。"""
+    global _sequence_cache
     path = CURRENT.get("path") or ""
-    if not path or not os.path.isfile(path):
+    if not path:
         return []
-    paths = [p for p in CURRENT.get("paths", []) if os.path.isfile(p)]
+    paths = CURRENT.get("paths", [])
     if len(paths) > 1:
-        return paths
+        return list(paths)
     parent = os.path.dirname(path)
     try:
-        listing = [os.path.join(parent, name) for name in os.listdir(parent)
-                   if os.path.isfile(os.path.join(parent, name))]
+        key = (parent, os.stat(parent).st_mtime_ns)
+        with _SEQUENCE_LOCK:
+            if _sequence_cache and _sequence_cache[0] == key:
+                return _sequence_cache[1]
+            listing = []
+            with os.scandir(parent) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= _SEQUENCE_LIMIT:
+                        # 不展示不完整的目录顺序。仍允许用户多选后浏览指定文件。
+                        _sequence_cache = key, []
+                        return []
+                    try:
+                        if entry.is_file(follow_symlinks=False):
+                            listing.append(entry.path)
+                    except OSError:
+                        continue
+            listing.sort(key=str.casefold)
+            _sequence_cache = key, listing
+            return listing
     except OSError:
         log.warning("读取预览目录失败：%s", parent, exc_info=True)
         return [path]
-    return sorted(listing, key=lambda item: os.path.basename(item).casefold())
 
 
-def step_file(direction: int) -> str | None:
-    """取当前可切换序列的邻项；首尾停住，由调用方登记新文件权限。"""
-    path = CURRENT.get("path") or ""
-    paths = file_sequence()
-    try:
+def step_file(direction: int, distance: int = 1) -> str | None:
+    """相邻连按合并成一次移动，只给最终选中的文件登记读取权限。"""
+    with _SEQUENCE_LOCK:
+        path = CURRENT.get("path") or ""
+        paths = file_sequence()
+        if path != CURRENT.get("path") or path not in paths:
+            return None
         index = paths.index(path)
-    except ValueError:
-        index = int(CURRENT.get("index", 0))
-    target = index + (1 if direction > 0 else -1)
-    if not 0 <= target < len(paths):
-        return None
-    CURRENT.update(index=target)
-    return paths[target]
+        step = 1 if direction > 0 else -1
+        target = max(0, min(len(paths) - 1, index + step * distance))
+        while 0 <= target < len(paths) and not os.path.isfile(paths[target]):
+            target += step
+        if not 0 <= target < len(paths) or target == index or CURRENT.get("path") != path:
+            return None
+        CURRENT.update(index=target, path=paths[target], at=time.time())
+        return paths[target]
 
 
 def selected_files(foreground: int | None = None) -> list[str]:

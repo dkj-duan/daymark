@@ -1,0 +1,126 @@
+/* SSH 主机库和分屏沿用应用的浅色、深色主题。 */
+.ssh-main { container: sshmain / inline-size; }
+.ssh-main.sh-browsing > :is(.ssh-term-area,.ssh-statusbar,.ssh-panel,.ssh-cmdbar-slot,.ssh-term-search,.ssh-topbar) { display: none; }
+.sh-library { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 12px; }
+.sh-notice { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--text2); }
+.sh-browser, .sh-start {
+  flex: 1; min-height: 0; display: flex; overflow: hidden;
+  background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+}
+.sh-start { flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+.sh-start-icon, .sh-glyph {
+  display: grid; place-items: center; color: var(--primary); background: var(--primary-weak);
+  border-radius: 10px; width: 36px; height: 36px; flex: none; font-size: 18px;
+}
+.sh-start-icon { width: 58px; height: 58px; font-size: 26px; border-radius: 17px; }
+.sh-start h2 { margin: 18px 0 0; font-size: 18px; }
+.sh-start p { margin: 8px 0 20px; max-width: 340px; color: var(--text2); line-height: 1.8; }
+.sh-nav {
+  flex: 0 0 clamp(154px, 18%, 212px); padding: 16px 10px; background: var(--surface-2);
+  border-right: 1px solid var(--soft-border);
+}
+.sh-nav button, .sh-recents button, .sh-host-name, .sh-pane-title > button:first-child {
+  font: inherit; border: 0; background: none; cursor: pointer; color: inherit; text-align: left;
+}
+.sh-nav button {
+  width: 100%; display: flex; align-items: center; gap: 9px; padding: 0 11px;
+  height: 38px; margin-bottom: 3px; border-radius: 9px; font-size: 13px; color: var(--text2);
+}
+.sh-nav button > span:nth-child(2), .sh-host-name, .sh-host-name > *, .sh-recents button span:nth-child(2),
+.sh-recents b, .sh-host-row > span, .sh-pane-title b {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.sh-nav button:hover, .sh-host-row:not(.sh-labels):hover { background: var(--hover); }
+.sh-nav button[aria-pressed=true] { color: var(--primary); font-weight: 600; background: var(--primary-weak); }
+.sh-nav button small { margin-left: auto; font-variant-numeric: tabular-nums; font-size: 12px; }
+.sh-nav-title { margin: 16px 8px 6px; padding: 16px 4px 5px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text3); }
+.sh-nav .sh-folder-select { display: none; }
+.sh-listing { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.sh-list-tools { display: flex; align-items: center; gap: 14px; padding: 18px 22px 16px; border-bottom: 1px solid var(--soft-border); }
+.sh-list-tools .search-input { max-width: 370px; flex: 1; }
+.sh-list-tools .ant-select { margin-left: auto; min-width: 136px; }
+.sh-host-scroll { flex: 1; padding: 0 22px 18px; }
+.sh-host-scroll h3 { display: flex; align-items: center; font-size: 14px; gap: 8px; margin: 20px 0 12px; font-weight: 650; }
+.sh-host-scroll h3 .anticon { color: var(--primary); }
+.sh-host-scroll h3 small { font-weight: 400; color: var(--text3); }
+.sh-recents { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
+.sh-recents button {
+  display: flex; gap: 12px; align-items: center; padding: 16px 14px;
+  border: 1px solid var(--border); border-radius: 12px; transition: background .16s, border-color .16s;
+}
+.sh-recents button:hover { background: var(--primary-weak); border-color: var(--primary); }
+.sh-recents button > .anticon { margin-left: auto; color: var(--text3); }
+.sh-recents button:hover > .anticon, .sh-host-name:hover b, .sh-host-row .ant-btn[aria-pressed=true] { color: var(--primary); }
+.sh-host-row .ant-btn[aria-pressed=false] { color: var(--text3); }
+.sh-recents b, .sh-host-name b { font-size: 13.5px; color: var(--text); display: block; font-weight: 600; }
+.sh-recents small, .sh-host-name small { display: block; font-size: 12px; color: var(--text3); margin-top: 4px; }
+.sh-table { border-radius: 11px; border: 1px solid var(--border); overflow: hidden; }
+.sh-host-row {
+  display: grid; grid-template-columns: 24px minmax(160px,2fr) minmax(68px,.85fr) 86px 107px 88px;
+  align-items: center; gap: 10px; color: var(--text2); font-size: 12.5px;
+  padding: 10px 12px; min-height: 68px; border-bottom: 1px solid var(--soft-border);
+}
+.sh-host-row:last-child { border-bottom: none; }
+.sh-host-row > div { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.sh-host-name { padding: 0; }
+.sh-host-name em { font-style: normal; margin-left: 8px; color: var(--green); font-weight: 500; font-size: 11px; }
+.sh-labels { color: var(--text3); background: var(--surface-2); font-size: 12px; min-height: 38px; }
+.sh-labels span:last-child { padding-left: 12px; }
+.ssh-term-area.sh-panes {
+  display: grid; padding: 0; overflow: hidden;
+  grid-template-areas: "first"; grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr);
+}
+.sh-panes.columns { grid-template-areas: "first divider second"; grid-template-columns: minmax(0,var(--sh-first)) 6px minmax(0,var(--sh-second)); }
+.sh-panes.rows { grid-template-areas: "first" "divider" "second"; grid-template-rows: minmax(0,var(--sh-first)) 6px minmax(0,var(--sh-second)); }
+.sh-pane { min-height: 0; min-width: 0; overflow: hidden; }
+.sh-pane:not([hidden]) { display: flex; flex-direction: column; }
+.sh-pane .ssh-term { margin: 8px 10px; overflow: hidden; }
+.sh-pane .xterm { min-width: 0; width: 100%; }
+.sh-divider { grid-area: divider; background: var(--border); touch-action: none; cursor: col-resize; }
+.rows .sh-divider { cursor: row-resize; }
+.sh-divider:is(:hover,:focus-visible,:active) { background: var(--primary); }
+.sh-pane-title {
+  display: flex; align-items: center; background: var(--surface-2); padding: 3px 8px;
+  color: var(--text2); font-size: 12px; border-bottom: 1px solid var(--border);
+}
+.current .sh-pane-title { color: var(--primary); background: var(--primary-weak); box-shadow: inset 3px 0 var(--primary); }
+.sh-pane-title > button:first-child { min-width: 0; flex: 1; display: flex; align-items: center; gap: 8px; }
+.sh-pane-title .ant-btn { color: inherit; }
+.sh-pane-title b { font-weight: 600; }
+.ssh-main .ssh-tab-dot.live { box-shadow: none; }
+.ssh-main .ssh-tab-list { scrollbar-width: thin; }
+.ssh-tab-list .ssh-tab-add { position: sticky; right: 0; background: var(--surface-2); }
+.ssh-main .ssh-statusbar .sb-name { max-width: 33%; overflow: hidden; text-overflow: ellipsis; }
+.ssh-screen:not(.dock-collapsed) .ssh-main:not(.sf-expanded):has(.sh-panes.rows) .ssh-panel { max-height: clamp(140px, 28%, 360px); min-height: 140px; }
+.sh-panes.rows .ssh-term { margin-block: 4px; }
+.ssh-main:has(.sh-panes.rows) .ssh-sftp-empty { flex-direction: row; flex-wrap: wrap; padding: 8px; gap: 6px; }
+.ssh-main:has(.sh-panes.rows) .ssh-sftp-empty .ico { font-size: 18px; }
+@container sshmain (max-width: 990px) {
+  .sh-host-row { grid-template-columns: 24px minmax(140px,2fr) 1fr 96px 86px; }
+  .sh-host-row > :nth-child(4) { display: none; }
+  .sh-recents button { gap: 8px; padding: 12px; }
+  .sh-recents button > .anticon { display: none; }
+  .sh-host-scroll { padding-inline: 14px; }
+  .sh-list-tools { padding: 14px; }
+}
+@container sshmain (max-width: 790px) {
+  .sh-browser { flex-direction: column; }
+  .sh-nav { display: flex; flex: none; align-items: center; flex-wrap: wrap; padding: 8px; gap: 6px; border-right: none; }
+  .sh-nav button { width: auto; flex: none; margin: 0; }
+  .sh-folder-list { display: none; }
+  .sh-nav .sh-folder-select { display: inline-flex; margin-left: auto; width: 136px; }
+  .sh-listing { min-height: 0; }
+  .ssh-statusbar .sb-hint { display: none; }
+}
+@container sshmain (max-width: 575px) {
+  .sh-nav button { padding: 0 6px; gap: 4px; }
+  .sh-nav button small { display: none; }
+  .sh-nav .sh-folder-select { width: 115px; }
+  .sh-host-row { grid-template-columns: 24px minmax(0,1fr) 82px; }
+  .sh-host-row > :is(:nth-child(3),:nth-child(5)) { display: none; }
+  .sh-recents { display: flex; overflow-x: auto; }
+  .sh-recents button { flex: none; max-width: 210px; }
+  .ssh-main .ssh-topbar { flex-wrap: wrap; }
+  .ssh-main .ssh-tab-list { flex-basis: 100%; }
+  .ssh-main .ssh-workspace-tools { border: 0; padding: 4px; flex-wrap: wrap; }
+}

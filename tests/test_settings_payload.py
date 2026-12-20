@@ -47,10 +47,10 @@ class SettingsPayloadContractTest(unittest.TestCase):
     def test_scene_controls_are_attached_to_feature_pages(self):
         placements = {
             "pages/SshAiPanel.jsx": 'scene="ssh"',
-            "components/NoteAiBar.jsx": 'scene="notes"',
+            "pages/NotesTab.jsx": 'scene="notes"',
             "pages/TrendingPage.jsx": 'scene="github"',
             "pages/ScreenshotPage.jsx": 'scene="translate"',
-            "pages/AutoPage.jsx": 'scene="auto"',
+            "features/auto/ChatDock.jsx": 'scene="auto"',
             "features/reports/ReportWorkbench.jsx": 'scene="report"',
             "pages/DevlogPage.jsx": 'scene="devlog"',
         }

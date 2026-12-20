@@ -10,7 +10,7 @@ import { bindTermContextMenu } from '../features/ssh/termCopy.js';
    表现为终端空白、打字无效）；send/resize 经父级 ref 转发，避免依赖变更重建。
    配色来自共用的 sshTermTheme（创建时取一次，之后由 watchTermTheme 跟随主题刷新）。 */
 export default function SshTermView({
-  sid, active, onReady, onDispose, sendRef, resizeRef, onContextMenu,
+  sid, active, fontSize = 13, onReady, onDispose, sendRef, resizeRef, onContextMenu,
 }) {
   const boxRef = useRef(null);
   const scheduleFitRef = useRef(null);
@@ -23,7 +23,7 @@ export default function SshTermView({
   useEffect(() => {
     const term = new Terminal({
       fontFamily: 'ui-monospace, Consolas, "Courier New", monospace',
-      fontSize: 13, cursorBlink: true,
+      fontSize, cursorBlink: true,
       theme: termTheme(getStoredTheme()),
       scrollback: 5000,
       allowProposedApi: true, // xterm 6 的官方搜索扩展用它注册匹配标记。
@@ -37,6 +37,23 @@ export default function SshTermView({
     //（vim/htop 按错误行列渲染）。fit 后主动把当前行列发给后端。
     let frame = 0;
     let lastSize = '';
+    let latest = null;
+    let resizing = false;
+    let disposed = false;
+    // 快速拖动分隔条时每个 PTY 只允许一个请求在途，下一次只发送最新尺寸。
+    const resize = async () => {
+      if (resizing) return;
+      resizing = true;
+      try {
+        while (!disposed && latest) {
+          const { cols, rows } = latest;
+          latest = null;
+          await resizeRef.current?.(sid, cols, rows);
+        }
+      } finally {
+        resizing = false;
+      }
+    };
     const sync = () => {
       if (frame) return;
       frame = requestAnimationFrame(() => {
@@ -47,7 +64,8 @@ export default function SshTermView({
         const size = `${term.cols}x${term.rows}`;
         if (size === lastSize) return;
         lastSize = size;
-        resizeRef.current?.(sid, term.cols, term.rows);
+        latest = { cols: term.cols, rows: term.rows };
+        void resize();
       });
     };
     scheduleFitRef.current = sync;
@@ -66,6 +84,7 @@ export default function SshTermView({
       boxRef.current, () => termRef.current,
       (payload) => ctxRef.current?.({ ...payload, sid }));
     return () => {
+      disposed = true;
       unbindCtx();
       unwatchTheme();
       ro.disconnect();
@@ -78,8 +97,9 @@ export default function SshTermView({
   }, []);   // 仅挂载一次
 
   useEffect(() => {
+    if (termRef.current) termRef.current.options.fontSize = fontSize;
     if (active) scheduleFitRef.current?.();
-  }, [active]);
+  }, [active, fontSize]);
 
   return <div ref={boxRef} className={`ssh-term${active ? ' active' : ''}`} />;
 }

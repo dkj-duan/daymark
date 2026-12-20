@@ -658,7 +658,6 @@
   user-select: none;
 }
 
-.auto-aibar-send { flex: 0 0 auto; }
 
 /* 折叠胶囊：与面板共用 dock 的底边线，所以它俩在同一个位置交接 */
 .auto-aibar-collapsed {
@@ -723,30 +722,6 @@
   to { opacity: 1; }
 }
 
-/* 思考过程：默认折叠成一行，点开看灰字原文（流式期间实时增长） */
-.auto-chat-think { margin-bottom: 4px; }
-.auto-chat-think-btn {
-  border: none;
-  background: none;
-  cursor: pointer;
-  padding: 0;
-  font-size: 11.5px;
-  color: var(--text3);
-}
-.auto-chat-think-btn:hover { color: var(--primary); }
-.auto-chat-think-body {
-  margin-top: 4px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  background: var(--surface-3);
-  color: var(--text3);
-  font-size: 11.5px;
-  line-height: 1.6;
-  max-height: 150px;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
 
 /* 会话区：消息流在面板中间自己滚（max-height 定死，超出才出滚动条） */
 .auto-chat {
@@ -841,26 +816,6 @@
 }
 .auto-chat-jump:hover { border-color: var(--primary); }
 
-/* 还没出正文时的「在打字」指示：三个点依次起落 */
-.auto-chat-typing {
-  display: inline-flex;
-  align-items: center;
-  color: var(--text3);
-}
-.auto-chat-typing i {
-  width: 4px;
-  height: 4px;
-  margin-left: 4px;
-  border-radius: 50%;
-  background: currentColor;
-  animation: autoTyping 1s var(--ease) infinite alternate;
-}
-.auto-chat-typing i:nth-child(2) { animation-delay: .16s; }
-.auto-chat-typing i:nth-child(3) { animation-delay: .32s; }
-@keyframes autoTyping {
-  from { opacity: .25; transform: translateY(0); }
-  to { opacity: 1; transform: translateY(-2px); }
-}
 
 /* AI 回复走全站共用 Markdown 渲染（AiText）——气泡内自包含一份 md 样式
    （.ai-text 基础样式在 shared styles，自动化页不引它，这里按需补全） */
@@ -896,19 +851,6 @@
 }
 .auto-chat-msg .ai-text a { color: var(--primary); }
 
-.auto-chat-tag {
-  display: inline-block;
-  margin-top: 6px;
-  font-style: normal;
-  font-size: 10.5px;
-  color: var(--green);
-  border: 1px solid var(--green);
-  border-radius: 999px;
-  padding: 0 6px;
-  line-height: 1.6;
-  white-space: nowrap;
-  vertical-align: 1px;
-}
 
 /* 跑完的收尾条：画布顶部中央的「运行状态位」——运行中是 HUD，跑完同位换成它。
    完成反馈只留这一处（应用内通知卡已删，系统级提醒走 deliver.notify 渠道），

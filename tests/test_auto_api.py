@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -62,6 +63,192 @@ class AutoApiTest(unittest.TestCase):
         body.update(overrides)
         _, data = self.call("POST", "/api/auto/tasks/save", body)
         return data["task"]
+
+    def test_check_reads_only_local_fetch_and_never_overwrites(self):
+        # 测试数据库直接位于系统 TEMP，另建一个真实可写、未受保护的输出目录。
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as folder:
+            path = pathlib.Path(folder) / "keep.txt"
+            path.write_text("original", encoding="utf-8")
+            graph = {"nodes": [
+                {"id": "a", "type": "local_fetch", "params": {"source": "sqlite", "sql": "SELECT 123456789"}},
+                {"id": "b", "type": "save_file", "params": {"path": str(path)}},
+                {"id": "c", "type": "notify", "params": {"content_mode": "fixed", "content": "demo"}},
+            ], "edges": [{"from": "a", "to": "b"}]}
+            with mock.patch("vigil.auto_engine._exec_notify") as notify:
+                _, result = self.call("POST", "/api/auto/check", {"graph": graph})
+            notify.assert_not_called()
+            self.assertTrue(result["ok"])
+            self.assertEqual(path.read_text(encoding="utf-8"), "original")
+            self.assertNotIn("123456789", str(result))
+            self.assertEqual(self.storage.list_auto_runs(), [])
+
+    def test_check_invalid_fields_without_network(self):
+        graph = {"nodes": [{"id": "x", "type": "http_fetch", "params": {"url": "invalid"}},
+                           {"id": "s", "type": "save_file", "params": {}}]}
+        with mock.patch("vigil.auto_engine._exec_http") as request:
+            _, result = self.call("POST", "/api/auto/check", {"graph": graph})
+        request.assert_not_called()
+        self.assertFalse(result["ok"])
+        self.assertEqual([c["status"] for c in result["checks"]], ["failed", "failed"])
+
+    def test_weekdays_and_indirect_cycle(self):
+        a = self._create(schedule={"kind": "weekdays", "time": "18:15"})
+        self.assertEqual(a["schedule"]["kind"], "weekdays")
+        b = self._create(schedule={"kind": "chain", "task_id": a["id"]})
+        with self.assertRaisesRegex(ApiError, "循环"):
+            self._create(id=a["id"], schedule={"kind": "chain", "task_id": b["id"]})
+
+    def test_generated_http_keeps_local_headers_only_on_same_url(self):
+        for changed in (False, True):
+            original = {"url": "https://example.org/a", "headers": "Authorization: local-secret"}
+            base = {"nodes": [{"id": "api", "type": "http_fetch", "params": original}]}
+            target = "https://example.org/b" if changed else original["url"]
+            graph = {"nodes": [{"id": "api", "type": "http_fetch", "params": {"url": target}}]}
+            emit = {"id": "1", "function": {"name": "emit_graph", "arguments": json.dumps(graph)}}
+            with mock.patch("vigil.reports.llm_tool_turn", side_effect=[
+                    ({"tool_calls": [emit]}, None), ({"content": "候选方案"}, None)]) as turn, \
+                    mock.patch("vigil.settings_contract.llm_config", return_value={"api_key": "stub"}):
+                _, start = self.call("POST", "/api/auto/flow-chat", {
+                    "mode": "generate", "base_graph": base,
+                    "messages": [{"role": "user", "content": "更新接口"}]})
+                result = self._poll_compile(start["job_id"])
+            self.assertNotIn("local-secret", str(turn.call_args_list))
+            params = result["graph"]["nodes"][0]["params"]
+            self.assertEqual(params["headers"], "" if changed else original["headers"])
+
+    def test_chat_stream_pause_resume_and_stop(self):
+        for finish in ("resume", "stop", "expire"):
+            waiting = threading.Event()
+            release = threading.Event()
+            consumed = threading.Event()
+
+            def packets():
+                for word in ("第一段", "第二段"):
+                    delta = {"choices": [{"delta": {"content": word}}]}
+                    yield ("data: " + json.dumps(delta)).encode()
+                    if word == "第一段":
+                        waiting.set()
+                        release.wait(4)
+                yield b"data: [DONE]"
+
+            @contextmanager
+            def response(base, config, body, timeout):
+                self.assertTrue(body["stream"])
+                self.assertNotIn("tools", body)
+                try:
+                    yield packets()
+                finally:
+                    consumed.set()
+
+            with mock.patch("vigil.reports._open_chat", side_effect=response) as opened, \
+                    mock.patch("vigil.settings_contract.llm_config", return_value={"api_key": "stub"}):
+                _, start = self.call("POST", "/api/auto/flow-chat", {
+                    "mode": "discuss", "messages": [{"role": "user", "content": "建议"}]})
+                self.assertTrue(waiting.wait(3))
+                job = start["job_id"]
+                def control(action):
+                    return self.call("POST", "/api/auto/flow-chat/control",
+                                     {"job_id": job, "action": action})[1]
+                with mock.patch("vigil.api.auto._PAUSE_SECONDS", 0.25 if finish == "expire" else 300):
+                    self.assertTrue(control("pause")["paused"])
+                release.set()
+                self.assertFalse(consumed.wait(0.1))
+                _, state = self.call("GET", "/api/auto/compile/status", query={"job_id": [job]})
+                self.assertEqual(state["draft"], "第一段")
+                self.assertTrue(state["paused"])
+                if finish != "expire":
+                    control(finish)
+                self.assertTrue(consumed.wait(2))
+                result = self._poll_compile(job)
+                self.assertEqual(opened.call_count, 1)
+                if finish == "resume":
+                    self.assertEqual(result["reply"], "第一段第二段")
+                else:
+                    self.assertEqual(result["status"], "cancelled")
+                    if finish == "expire":
+                        self.assertIn("暂停超过", result["error"])
+                    self.assertFalse(result["graph"])
+                    self.assertEqual(len(self.storage.auto_chat_msgs(start["session_id"])), 1)
+
+    def test_chat_status_subscription_reports_tool_progress_without_raw_arguments(self):
+        waiting, release = threading.Event(), threading.Event()
+        graph = {"nodes": [{"id": "source", "type": "local_fetch",
+                            "params": {"source": "sqlite", "sql": "SELECT 235711"}}]}
+
+        def packets():
+            raw = json.dumps(graph)
+            for section in (raw[:-1], raw[-1:]):
+                tool = {"index": 0, "function": {"arguments": section}}
+                if len(section) > 1:
+                    tool["function"]["name"] = "emit_graph"
+                yield ("data: " + json.dumps({"choices": [{"delta": {"tool_calls": [tool]}}]})).encode()
+                waiting.set()
+                release.wait(3)
+            yield b"data: [DONE]"
+
+        @contextmanager
+        def response(base, config, body, timeout):
+            if len(body["messages"]) == 2:
+                yield packets()
+            else:
+                yield [b'data: {"choices":[{"delta":{"content":"done"}}]}', b'data: [DONE]']
+
+        with mock.patch("vigil.reports._open_chat", side_effect=response), \
+                mock.patch("vigil.settings_contract.llm_config", return_value={"api_key": "stub"}):
+            _, start = self.call("POST", "/api/auto/flow-chat", {
+                "mode": "generate", "messages": [{"role": "user", "content": "生成"}]})
+            self.assertTrue(waiting.wait(3))
+            job = start["job_id"]
+            _, state = self.call("GET", "/api/auto/compile/status", query={"job_id": [job]})
+            self.assertEqual(state["state"], "building")
+            self.assertGreater(state["argument_chars"], 1)
+            self.assertNotIn("235711", str(state))
+            release.set()
+            _, update = self.call("GET", "/api/auto/compile/status",
+                                  query={"job_id": [job], "since": [str(state["revision"])]})
+            self.assertGreater(update["revision"], state["revision"])
+            result = self._poll_compile(job)
+            self.assertEqual(result["reply"], "done")
+            self.assertTrue(result["graph"]["nodes"])
+
+    def test_file_excerpt_is_transient_and_does_not_trigger_local_fetch(self):
+        graph = {"nodes": [{"id": "a", "type": "local_fetch",
+                            "params": {"source": "sqlite", "sql": "SELECT 1"}}]}
+        emit = {"id": "1", "function": {"name": "emit_graph", "arguments": json.dumps(graph)}}
+        with mock.patch("vigil.reports.llm_tool_turn", side_effect=[
+                ({"tool_calls": [emit]}, None), ({"content": "检查字段"}, None)]) as model, \
+                mock.patch("vigil.settings_contract.llm_config", return_value={"api_key": "stub"}), \
+                mock.patch("vigil.auto_engine.execute_graph") as execute:
+            _, start = self.call("POST", "/api/auto/flow-chat", {
+                "mode": "generate", "messages": [{"role": "user", "content": "分析样本"}],
+                "files": [{"name": "demo.csv", "text": "sample-field-777"}]})
+            result = self._poll_compile(start["job_id"])
+        execute.assert_not_called()
+        self.assertEqual(result["status"], "done")
+        self.assertIn("sample-field-777", str(model.call_args_list[0].args[0]))
+        self.assertNotIn("sample-field-777", str(self.storage.auto_chat_msgs(start["session_id"])))
+        self.assertNotIn("sample-field-777", str(result))
+
+    def test_chat_rejects_invalid_attachments_before_creation(self):
+        for name, text in [("../test.txt", "demo"), (".env", "demo"), ("foo.txt", "a"*6001),
+                           ("a.txt", "-----BEGIN PRIVATE KEY-----"), ("test.txt", "a\0b")]:
+            with self.assertRaises(ApiError):
+                self.call("POST", "/api/auto/flow-chat", {
+                    "messages": [{"role": "user", "content": "分析"}],
+                    "files": [{"name": name, "text": text}]})
+        self.assertFalse(self.storage.auto_chat_list(None))
+
+    def test_discussion_does_not_submit_or_read(self):
+        with mock.patch("vigil.reports.llm_tool_turn", return_value=(
+                {"content": "方案", "tool_calls": [{"function": {"name": "emit_graph"}}]}, None)) as turn, \
+                mock.patch("vigil.settings_contract.llm_config", return_value={"api_key": "stub"}), \
+                mock.patch("vigil.auto_engine.execute_graph") as execute:
+            _, start = self.call("POST", "/api/auto/flow-chat", {
+                "mode": "discuss", "messages": [{"role": "user", "content": "先不要开始执行"}]})
+            result = self._poll_compile(start["job_id"])
+        self.assertEqual(result["reply"], "方案")
+        self.assertEqual(turn.call_args.kwargs["tools"], [])
+        execute.assert_not_called()
 
     # ---------- CRUD ----------
 
@@ -756,6 +943,7 @@ class AutoPagePayloadContractTest(unittest.TestCase):
 
     PAGE = (pathlib.Path(__file__).resolve().parent.parent
             / "frontend" / "src" / "pages" / "AutoPage.jsx")
+    FEATURES = PAGE.parents[1] / "features" / "auto"
 
     def test_save_payload_sends_deliver_notify(self):
         src = self.PAGE.read_text(encoding="utf-8")
@@ -780,13 +968,18 @@ class AutoPagePayloadContractTest(unittest.TestCase):
                       "链式调度没进前端（保存不上 chain）")
         self.assertIn("apply-repair", src,
                       "自愈固化的 apply-repair 调用没进前端")
-        self.assertIn("flow-chat", src,
+        stream = (self.FEATURES / "useFlowStream.js").read_text(encoding="utf-8")
+        self.assertIn("useFlowStream(message)", src)
+        self.assertIn("/api/auto/flow-chat/control", stream)
+        self.assertIn("api('POST', '/api/auto/flow-chat',", stream,
                       "对话式编排的 flow-chat 调用没进前端")
 
     def test_payload_covers_chat_history_switching(self):
         """历史会话回看的接线：列表接口 + 按 session_id 载入，缺一旧会话就找不回。"""
         src = self.PAGE.read_text(encoding="utf-8")
-        self.assertIn("/api/auto/chats", src,
+        dock = (self.FEATURES / "ChatDock.jsx").read_text(encoding="utf-8")
+        self.assertIn("onOpen={openChatSession}", src)
+        self.assertIn("/api/auto/chats", dock,
                       "历史会话列表没接线（新对话后旧会话没入口回看）")
         self.assertIn("session_id=${sid}", src,
                       "按 session_id 载入指定会话没接线（切不回历史段）")

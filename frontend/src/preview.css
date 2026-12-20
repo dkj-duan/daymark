@@ -1,145 +1,17 @@
-/* Quick Look 预览小窗壳：渲染主体复用 files.css 的 FmPreview 全套样式，
-   这里只负责窗口级布局与 Quick Look 风格的信息条。
-   独立全量包：变量自带深浅两档（ThemeRoot 写 html[data-theme]）。 */
+/* 独立 WebView 入口，与主窗共用预览组件和主题变量。 */
 .pk-root {
-  --pk-bg: #FDFDFC;
-  --pk-card: rgba(255, 255, 255, 0.86);
-  --pk-text: #1d2129;
-  --pk-sub: #657184;
-  --pk-border: #e5eaf2;
-  --pk-shadow: 0 8px 24px rgba(22, 34, 58, .075);
-  height: 100vh;
-  overflow: hidden;
-  background: var(--pk-bg);
-  color: var(--pk-text);
+  --soft: var(--surface-3); --surface: var(--card);
+  --card: #fff; --bg: #fdfdfc; --surface-2: #f5f7fb; --surface-3: #edf1f7;
+  --primary: #2864f0; --primary-weak: #edf3ff; --border: #dfe5ef; --soft-border: #e5eaf2;
+  --text: #1d2129; --text2: #526079; --text3: #657184; --hover: var(--surface-2);
+  height: 100dvh; overflow: hidden; display: flex;
   font-family: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
-  display: flex;
-  flex-direction: column;
-  position: relative;
+  color: var(--text); background: var(--card);
 }
 html[data-theme='dark'] .pk-root {
-  --pk-bg: #181818;
-  --pk-card: rgba(30, 33, 39, 0.92);
-  --pk-text: #eff1f5;
-  --pk-sub: #929aa8;
-  --pk-border: #30353e;
-  --pk-shadow: 0 8px 24px rgba(0, 0, 0, .28);
+  --card: #1a1b1e; --bg: #151618; --surface-2: #22252b; --surface-3: #292e36;
+  --primary: #82aaff; --primary-weak: #203454; --border: #393e47; --soft-border: #30353e;
+  --text: #eff1f5; --text2: #c5cddc; --text3: #9ca8bb;
 }
-
-/* 顶栏：悬浮毛玻璃信息条，压在内容上方；鼠标静止 2.5s 自动隐去，
-   动鼠标立即回来——Quick Look 的「界面让位给内容」 */
-.pk-bar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  background: var(--pk-card);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--pk-border);
-  box-shadow: var(--pk-shadow);
-  cursor: grab;
-  transition: opacity var(--dur, 0.22s) ease, transform var(--dur, 0.22s) ease;
-}
-.pk-root.pk-idle .pk-bar {
-  opacity: 0;
-  transform: translateY(-6px);
-  pointer-events: none;
-}
-.pk-root.pk-idle .pk-nav { opacity: 0; pointer-events: none; }
-.pk-name {
-  font-weight: 600;
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: min(42%, 420px);
-}
-.pk-dim { font-size: 12px; color: var(--pk-sub); white-space: nowrap; }
-.pk-count {
-  flex: none;
-  padding: 3px 8px;
-  border: 1px solid var(--pk-border);
-  border-radius: 999px;
-  color: var(--pk-sub);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-.pk-tip { margin-left: auto; font-size: 11px; color: var(--pk-sub); white-space: nowrap; opacity: 0.85; }
-.pk-nav {
-  display: grid;
-  place-items: center;
-  color: var(--pk-text);
-  background: var(--pk-card);
-  border: 1px solid var(--pk-border);
-  box-shadow: var(--pk-shadow);
-  cursor: pointer;
-  transition: color .16s ease, background-color .16s ease, opacity .2s ease, transform .16s ease;
-}
-.pk-nav:not(:disabled):hover {
-  color: #fff;
-  background: #2864f0;
-  border-color: #2864f0;
-}
-.pk-nav:not(:disabled):active { transform: scale(.94); }
-.pk-nav:focus-visible {
-  outline: 2px solid #2864f0;
-  outline-offset: 2px;
-}
-.pk-nav {
-  position: absolute;
-  z-index: 9;
-  top: 50%;
-  width: 38px;
-  height: 48px;
-  border-radius: 14px;
-  opacity: .55;
-  transform: translateY(-50%);
-  font-size: 15px;
-}
-.pk-nav:hover { opacity: 1; }
-.pk-nav:disabled { opacity: .18; cursor: default; }
-.pk-nav-prev { left: 12px; }
-.pk-nav-next { right: 12px; }
-
-/* FmPreview 吃满整窗（顶栏悬浮，不再占一行高度）；
-   正文顶部留出信息条高度——否则刚打开时 .pk-bar 盖住前几行 */
-.pk-root .fm-prev { height: 100%; display: flex; flex-direction: column; border: 0; }
-.pk-root .fm-prev-body {
-  flex: 1 1 0;
-  min-height: 0;
-  padding-top: 42px;
-}
-.pk-root.pk-idle .fm-prev-body { padding-top: 10px; }
-
-.pk-empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: var(--pk-sub);
-  font-size: 13px;
-  text-align: center;
-  padding: 20px;
-}
-.pk-empty-hint { font-size: 12px; }
-
-@media (max-width: 560px) {
-  .pk-bar { gap: 7px; padding: 8px 9px; }
-  .pk-name { max-width: 44%; }
-  .pk-tip { display: none; }
-  .pk-nav { width: 32px; height: 42px; }
-  .pk-nav-prev { left: 7px; }
-  .pk-nav-next { right: 7px; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pk-bar, .pk-nav { transition: none; }
-}
+.pk-root .pv-head { cursor: grab; }
+.pk-root .pv-head:active { cursor: grabbing; }

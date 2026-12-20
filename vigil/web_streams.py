@@ -685,6 +685,25 @@ class FileStreamsMixin:
             return self._send_json(403, {"error": "路径未放行：请先在文件页浏览该文件所在目录"})
         if not os.path.isfile(full):
             return self._send_json(404, {"error": "文件不存在"})
+        if query.get("preview") == ["office"]:
+            try:
+                file_manager.check_office_budget(full, rich=True)
+            except file_manager.FileManagerError as exc:
+                return self._send_json(exc.status, {"error": exc.message})
+        if query.get("preview") == ["image"]:
+            from .tools.preview_data import image_preview
+            try:
+                data = image_preview(full)
+            except Exception as exc:
+                return self._send_json(400, {"error": f"图片预览失败：{exc}"})
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self._user_content_headers("image/png")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         size = os.path.getsize(full)
 
         start, end, partial = 0, size - 1, False

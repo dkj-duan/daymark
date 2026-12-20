@@ -27,7 +27,8 @@ export function Markdown({ text, q }) {
     if (list) { out.push(<ul key={out.length}>{list}</ul>); list = null; }
     if (ordered) { out.push(<ol key={out.length}>{ordered}</ol>); ordered = null; }
   };
-  for (const raw of lines) {
+  for (let line = 0; line < lines.length; line++) {
+    const raw = lines[line];
     if (code) {
       if (raw.trim().startsWith('```')) {
         out.push(<pre key={out.length}><code><Hi text={code.join('\n')} q={q} /></code></pre>);
@@ -67,13 +68,20 @@ export function Markdown({ text, q }) {
       const H = ['h1', 'h2', 'h3', 'h4'][Math.min(3, h[1].length - 1)];
       out.push(React.createElement(H, { key: out.length, dangerouslySetInnerHTML: { __html: inline(h[2], q) } }));
     } else if (s.startsWith('|') && s.endsWith('|')) {
-      const cells = s.slice(1, -1).split('|').map((c) => c.trim());
-      if (cells.every((c) => /^:?-{3,}:?$/.test(c))) continue;
-      out.push(
-        <table key={out.length}><tbody>
-          <tr>{cells.map((c, i) => <th key={i} dangerouslySetInnerHTML={{ __html: inline(c, q) }} />)}</tr>
-        </tbody></table>,
-      );
+      // 连续表格行共享一套列宽，分隔线后的内容用数据单元格。
+      const rows = [];
+      let row = s;
+      while (row.startsWith('|') && row.endsWith('|')) {
+        const cells = row.slice(1, -1).split('|').map(c => c.trim());
+        if (!cells.every(c => /^:?-{3,}:?$/.test(c))) {
+          const Cell = rows.length ? 'td' : 'th';
+          rows.push(<tr key={rows.length}>{cells.map((c, i) =>
+            <Cell key={i} dangerouslySetInnerHTML={{ __html: inline(c, q) }} />)}</tr>);
+        }
+        row = lines[line + 1]?.trim() || '';
+        if (row.startsWith('|') && row.endsWith('|')) line++;
+      }
+      if (rows.length) out.push(<table key={out.length}><tbody>{rows}</tbody></table>);
     } else if (s.startsWith('>')) {
       out.push(<blockquote key={out.length} dangerouslySetInnerHTML={{ __html: inline(s.replace(/^>\s*/, ''), q) }} />);
     } else if (s === '---' || s === '***') {

@@ -76,8 +76,7 @@ export default function SshCommandCards({
                   onClick={() => guardedSend({
                     api, modal, command: cmd,
                     send: (t) => {
-                      sendToTerminal(t);
-                      message.success('已发送到终端');
+                      if (sendToTerminal(t) !== false) message.success('已发送到终端');
                     },
                   })} />
               </Tooltip>

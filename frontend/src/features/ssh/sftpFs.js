@@ -110,3 +110,19 @@ export function resolveRemoteAddress(input, current) {
   if (address.startsWith('/')) return normRemote(address);
   return normRemote(joinRemote(current, address));
 }
+
+// 只有服务端成功返回的真实路径才进入历史。失败和被中止的请求不移动游标。
+export function visitDirectory(history = { paths: [], index: -1 }, path, step = 0) {
+  const { paths, index } = history;
+  if (paths[index] === path) return history;
+  if (step && paths[index + step] === path) return { paths, index: index + step };
+  const next = [...paths.slice(0, index + 1), path].slice(-50);
+  return { paths: next, index: next.length - 1 };
+}
+
+export function pathSegments(path) {
+  const parts = path.split('/').filter(Boolean);
+  return [{ name: '/', path: '/' }, ...parts.map((name, i) => ({
+    name, path: '/' + parts.slice(0, i + 1).join('/'),
+  }))];
+}

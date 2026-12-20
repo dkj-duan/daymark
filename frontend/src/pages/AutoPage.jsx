@@ -22,26 +22,27 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import {
-  ArrowLeftOutlined, ArrowUpOutlined, ClockCircleOutlined, CloseOutlined,
-  DeleteOutlined, DownOutlined, HistoryOutlined, MoreOutlined,
-  PlayCircleOutlined, PlusOutlined, RedoOutlined, ReloadOutlined, RobotOutlined,
-  ThunderboltOutlined,
+  ArrowLeftOutlined, ClockCircleOutlined, CloseOutlined,
+  DeleteOutlined, HistoryOutlined, MoreOutlined,
+  PlayCircleOutlined, PlusOutlined, RedoOutlined, ReloadOutlined,
+  ThunderboltOutlined, UndoOutlined, CopyOutlined, CheckCircleOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { fmtAgo, fmtDuration } from '../lib/util.js';
 import { PageError, PageLoadingDeferred } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
-import AiModelControl from '../components/AiModelControl.jsx';
+import ChatDock from '../features/auto/ChatDock.jsx';
+import useFlowStream from '../features/auto/useFlowStream.js';
 import AutoCanvas from '../components/AutoCanvas.jsx';
-import AiText from '../components/AiText.jsx';
 import AutoNodePanel from '../components/AutoNodePanel.jsx';
 import AutoHistoryModal from '../components/AutoHistoryModal.jsx';
 import AutoRunView, { triggerText } from '../components/AutoRunView.jsx';
 
-const POLL_MS = 600;
-const POLL_MAX_MISSES = 3;
-const CHAT_IDLE_MS = 120000;              // 编排「毫无进展」多久才算卡住
-const CHAT_HARD_CAP_MS = 15 * 60 * 1000;  // 总上限：深度思考单轮实测就要 117~164 秒
+import { dueLabel, filteredTasks, scheduleHint } from '../features/auto/automation.js';
+import { TaskFilters, TaskStart } from '../features/auto/TaskStart.jsx';
+import { CheckResult, FlowReview } from '../features/auto/FlowReview.jsx';
+import '../styles/auto-workspace.css';
+
 const RUN_POLL_MS = 2000;
 const RUN_POLL_FAIL_MAX = 3;                // 连续读不到 3 次就收尾
 const RUN_POLL_MAX_MS = 30 * 60 * 1000;     // 单次执行最长等待 30 分钟
@@ -73,27 +74,9 @@ function scheduleText(schedule, tasks) {
   }
   if (kind === 'interval') return `每 ${schedule?.hours ?? 24} 小时`;
   const time = schedule?.time || '09:00';
-  if (kind === 'weekly') return `每周${WEEKDAYS[schedule?.day ?? 0]} ${time}`;
+  if (kind === 'weekly') return `每${WEEKDAYS[schedule?.day ?? 0]} ${time}`;
+  if (kind === 'weekdays') return `周一至周五 ${time}`;
   return `每天 ${time}`;
-}
-
-/** 今天这个时刻已经过去、而本周期还没跑过 → 今天不会再有定时执行。
- *  「新建任务不参与补跑」后这是正常状态（等明天/下周），但用户会以为
- *  「保存了怎么还没跑」，所以要在调度气泡里点明。（口径与
- *  `vigil/scheduler._missed_today` + `last_run >= due_ms` 一致。） */
-function todayDuePassed(task) {
-  const schedule = task?.schedule || {};
-  const kind = schedule.kind || 'daily';
-  if (kind !== 'daily' && kind !== 'weekly') return false;
-  if (kind === 'weekly' && Number(schedule.day ?? 0) !== (new Date().getDay() + 6) % 7) {
-    return false;                       // 今天不是它的星期几
-  }
-  const [hh, mm] = String(schedule.time || '09:00').split(':').map((n) => parseInt(n, 10));
-  const due = new Date();
-  due.setHours(hh || 0, mm || 0, 0, 0);
-  if (Date.now() < due.getTime()) return false;
-  const last = Number(task?.lastRun || 0);
-  return !(last && last >= due.getTime());
 }
 
 const sleep = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
@@ -110,6 +93,23 @@ export default function AutoPage({ route }) {
   const [dirty, setDirty] = useState(false);
   const [selectedId, setSelectedId] = useState(null);  // 选中节点：高亮 + 检查器
 
+  const [options, setOptions] = useState({ search: '', filter: 'all', sort: 'recent' });
+  const [proposal, setProposal] = useState(null);
+  const [candidate, setCandidate] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const [checkResult, setCheckResult] = useState(null);
+  const [seed, setSeed] = useState('');
+  const [clock, setClock] = useState(Date.now);
+  const workId = useRef(0);
+  const chatEpoch = useRef(0);
+  const graphVersion = useRef(0);
+  const undo = useRef([]);
+  const redo = useRef([]);
+  const grouping = useRef({});
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 30000);
+    return () => { window.clearInterval(timer); workId.current++; chatEpoch.current++; };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
@@ -125,11 +125,10 @@ export default function AutoPage({ route }) {
 
   // AI 对话式编排：会话由前端持有，每轮带 base_graph（画布是图的真源）
   const [chatMsgs, setChatMsgs] = useState([]);
-  const [chatDraft, setChatDraft] = useState('');   // 模型本轮正在说的（流式草稿）
+  const { stream, resetStream, controls } = useFlowStream(message);
+  const chatBusy = controls.busy;
   const [chatSessionId, setChatSessionId] = useState(null); // 落库会话 id
   const chatSessionTaskRef = useRef(null);  // 当前会话归属的任务（跨任务别串线）
-  const [chatThink, setChatThink] = useState('');   // 模型思考过程（流式展示）
-  const [thinkOpen, setThinkOpen] = useState(false);
   const [chatFolded, setChatFolded] = useState(
     () => localStorage.getItem('vigil_auto_chat_fold') === '1');
   /** 折叠状态要落库（下次进详情跟随上次的选择），所以只有一个写入口。 */
@@ -139,8 +138,6 @@ export default function AutoPage({ route }) {
   }, []);
   const toggleFold = useCallback(() => applyFold(!chatFolded), [applyFold, chatFolded]);
   const [chatInput, setChatInput] = useState('');
-  const [chatBusy, setChatBusy] = useState(false);
-  const chatRef = useRef(null);
 
   const [activeRun, setActiveRun] = useState(null);   // 进行中/最近一次：驱动画布状态点
   const [runId, setRunId] = useState(null);
@@ -150,10 +147,29 @@ export default function AutoPage({ route }) {
   const [resultOpen, setResultOpen] = useState(false);
   const [historyTask, setHistoryTask] = useState(null);  // 历史弹窗对应的任务
 
+  const resetWorkspace = useCallback(() => {
+    workId.current++;
+    chatEpoch.current++;
+    graphVersion.current++;
+    undo.current = [];
+    redo.current = [];
+    grouping.current = {};
+    setProposal(null);
+    setCandidate(null);
+    setChecking(false);
+    setCheckResult(null);
+    resetStream();
+    setChatSessionId(null);
+    chatSessionTaskRef.current = null;
+    setSavedAt(0);
+    setSaveErr('');
+    setSeed('');
+  }, [resetStream]);
   const applyTask = useCallback((task) => {
+    resetWorkspace();
     changeVerRef.current += 1;
     setCurrent({
-      id: task.id || null,
+      id: task.id || null, created_at: task.created_at || Date.now(),
       name: task.name || '',
       goal: task.goal || '',
       schedule: task.schedule && task.schedule.kind ? task.schedule : DAILY_SCHEDULE,
@@ -168,7 +184,7 @@ export default function AutoPage({ route }) {
     setDirty(false);
     setSaveState('saved');
     setSelectedId(null);
-  }, []);
+  }, [resetWorkspace]);
 
   const loadAll = useCallback(async (keepId) => {
     setLoading(true);
@@ -283,13 +299,48 @@ export default function AutoPage({ route }) {
     setSaveState('dirty');
   }, []);
 
-  const handleGraphChange = useCallback((nextNodes, nextEdges) => {
+  const handleGraphChange = useCallback((nextNodes, nextEdges, group = '') => {
+    const time = Date.now();
+    if (group !== 'restore') {
+      if (!group || group !== grouping.current.key || time - grouping.current.time > 650) {
+        undo.current = [...undo.current.slice(-39), { nodes, edges }];
+      }
+      redo.current = [];
+    }
+    graphVersion.current++;
+    grouping.current = { key: group, time };
+    setCandidate(null);
+    setCheckResult(null);
     setNodes(nextNodes);
     setEdges(nextEdges);
     changeVerRef.current += 1;
     setDirty(true);
     setSaveState('dirty');
-  }, []);
+  }, [nodes, edges]);
+
+  const restore = useCallback((forward = false) => {
+    const from = forward ? redo : undo;
+    const to = forward ? undo : redo;
+    const snapshot = from.current.pop();
+    if (!snapshot) return;
+    to.current.push({ nodes, edges });
+    setSelectedId(null);
+    handleGraphChange(snapshot.nodes, snapshot.edges, 'restore');
+  }, [nodes, edges, handleGraphChange]);
+
+  const checkFlow = async () => {
+    const key = workId.current;
+    const version = graphVersion.current;
+    setChecking(true);
+    try {
+      const result = await api('POST', '/api/auto/check', { graph: { nodes, edges } });
+      if (key !== workId.current) return;
+      if (version === graphVersion.current) setCheckResult(result);
+      else message.info('流程已修改，请重新检查');
+    } catch (e) {
+      if (key === workId.current) message.error(e.message || '检查失败');
+    } finally { if (key === workId.current) setChecking(false); }
+  };
 
   // ---------- 自动保存 ----------
 
@@ -306,10 +357,12 @@ export default function AutoPage({ route }) {
     }
     savingRef.current = true;
     const ver = changeVerRef.current;
+    const key = workId.current;
     setSaveState('saving');
     try {
       const res = await api('POST', '/api/auto/tasks/save', {
         id: current.id || undefined,
+        chat_session_id: !current.id ? chatSessionId || undefined : undefined,
         name,
         goal: current.goal || '',
         graph: { nodes, edges },
@@ -319,6 +372,8 @@ export default function AutoPage({ route }) {
         enabled: current.enabled,
       });
       api('GET', '/api/auto/tasks').then((t) => setTasks(t.tasks || [])).catch(() => {});
+      if (key !== workId.current) return null;
+      if (!current.id && chatSessionId) chatSessionTaskRef.current = res.task.id;
       // 保存期间内容又变了：只领回 id，画布保持本地版（下一轮防抖再存）
       if (!current.id) setCurrent((c) => (c ? { ...c, id: res.task.id } : c));
       if (changeVerRef.current === ver) {
@@ -333,6 +388,7 @@ export default function AutoPage({ route }) {
       }
       return res.task;
     } catch (err) {
+      if (key !== workId.current) return null;
       setSaveState('error');
       // 原因挂到状态字上（超限/成环这些是带数字的具体提示，只标红等于没说）
       setSaveErr(err.message || '保存失败');
@@ -345,16 +401,16 @@ export default function AutoPage({ route }) {
         window.setTimeout(() => doSaveRef.current?.(true), 50);
       }
     }
-  }, [current, nodes, edges, message]);
+  }, [current, chatSessionId, nodes, edges, message]);
   doSaveRef.current = doSave;
 
   // 改动后防抖自动保存；没名字的草稿先不存（起名即存）
   useEffect(() => {
-    if (!dirty) return undefined;
+    if (!dirty || view !== 'detail' || !nodes.length) return undefined;
     if (!(current?.name || '').trim()) return undefined;
     const timer = window.setTimeout(() => { doSaveRef.current?.(true); }, AUTOSAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [dirty, nodes, edges, current]);
+  }, [dirty, nodes, edges, current, view]);
 
   /** 运行/返回前冲刷：等在途保存结束，再把当前改动存掉。 */
   const flushSave = useCallback(async () => {
@@ -378,6 +434,9 @@ export default function AutoPage({ route }) {
 
   const leaveDetail = useCallback(() => {
     clearLinkedHash();
+    resetWorkspace();
+    setCurrent(null);
+    setDirty(false);
     setView('browse');
     setSelectedId(null);
     setRunId(null);
@@ -385,7 +444,7 @@ export default function AutoPage({ route }) {
     setResultRun(null);
     setResultOpen(false);
     loadAll();
-  }, [loadAll, clearLinkedHash]);
+  }, [loadAll, clearLinkedHash, resetWorkspace]);
 
   const openTask = useCallback((task) => {
     applyTask(task);
@@ -418,27 +477,19 @@ export default function AutoPage({ route }) {
     if (deepRunId) setRunId(deepRunId);
   }, [loading, loadError, route?.taskId, route?.runId, tasks, openTask, message]);
 
-  const startDraft = useCallback(() => {
-    setCurrent({ id: null, name: '', goal: '', schedule: DAILY_SCHEDULE,
-                 deliver: { notify: 'failure' }, enabled: true,
-                 lastStatus: '', lastRun: 0 });
-    setNodes([]);
-    setEdges([]);
-    setDirty(false);
-    setSaveState('dirty');
-    changeVerRef.current += 1;
-    setSelectedId(null);
-    setRunId(null);
-    setActiveRun(null);
-    setResultRun(null);
-    setResultOpen(false);
-    setChatMsgs([]);
-    setChatInput('');
-    setView('detail');
-  }, []);
+  const startDraft = useCallback((task = {}, request = '') => {
+    openTask({ ...task, enabled: false, deliver: { notify: 'failure' } });
+    if (task.graph?.nodes?.length) { setDirty(true); setSaveState('dirty'); }
+    applyFold(!request && !!task.graph?.nodes?.length);
+    setSeed(request);
+  }, [openTask, applyFold]);
 
   const backToList = useCallback(async () => {
-    if (dirty) {
+    if (chatBusy && !await askConfirm('返回列表会停止本轮 AI 编排，确认返回？')) return;
+    if (dirty && !nodes.length) {
+      if (!await askConfirm(current?.id ? '画布已清空，返回将保留上次保存的流程。确认返回？'
+        : '当前草稿还没有流程，返回会放弃草稿，确认返回？')) return;
+    } else if (dirty) {
       if ((current?.name || '').trim()) {
         const task = await flushSave();
         if (!task) return;                       // 保存失败：留在工作台，状态字已标红
@@ -447,13 +498,18 @@ export default function AutoPage({ route }) {
       }
     }
     leaveDetail();
-  }, [dirty, current, flushSave, askConfirm, leaveDetail]);
+  }, [dirty, current, nodes.length, flushSave, askConfirm, leaveDetail, chatBusy]);
 
   // Esc 分层返回：先收检查器，再返回任务列表。
   // 弹窗/气泡/下拉打开时 Esc 归 antd；正在输入（输入框/文本域）时不触发。
   useEffect(() => {
     if (view !== 'detail') return undefined;
     function onKey(event) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z'
+          && !event.target.closest?.('input,textarea,[contenteditable=true],.ant-modal,.ant-popover')
+          && !proposal && !resultOpen && !checkResult) {
+        event.preventDefault(); restore(event.shiftKey); return;
+      }
       if (event.key !== 'Escape') return;
       const target = event.target;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
@@ -476,43 +532,9 @@ export default function AutoPage({ route }) {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [view, selectedId, backToList]);
+  }, [view, selectedId, backToList, restore, proposal, resultOpen, checkResult]);
 
   // ---------- AI 对话式编排 ----------
-
-  /** 会话滚动到底（新消息/流式草稿/输入中跟读）。
-   *  只在「本来就贴着底」时跟——用户往上翻看旧对话时，流式每 400ms 一次的
-   *  草稿更新会把他一次次拽回底部；离底后给一枚「回到最新」自己决定何时下去。 */
-  const chatStickRef = useRef(true);
-  const [chatAtBottom, setChatAtBottom] = useState(true);
-  const [chatAway, setChatAway] = useState(0);
-  const chatSeenRef = useRef(0);
-  const onChatScroll = useCallback(() => {
-    const el = chatRef.current;
-    if (!el) return;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-    chatStickRef.current = near;
-    setChatAtBottom(near);
-  }, []);
-  useEffect(() => {
-    const el = chatRef.current;
-    if (el && chatStickRef.current) el.scrollTop = el.scrollHeight;
-  }, [chatMsgs, chatBusy, chatDraft]);
-  // 计数只统计「离开底部之后」的真新增：别把首屏载入的历史算成「N 条新消息」
-  useEffect(() => {
-    const cur = chatMsgs.length;
-    const prev = chatSeenRef.current;
-    chatSeenRef.current = cur;
-    if (chatAtBottom) { setChatAway(0); return; }
-    if (cur > prev) setChatAway((n) => n + (cur - prev));
-  }, [chatMsgs.length, chatAtBottom]);
-  const jumpToLatest = useCallback(() => {
-    chatStickRef.current = true;
-    setChatAtBottom(true);
-    setChatAway(0);
-    const el = chatRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, []);
 
   // 会话历史落库：进详情 / 切任务时载入该任务最近的编排会话。
   // 「刚保存出 task_id、会话还没挂上」的窗口期不拉取（保留内存里的，
@@ -520,12 +542,17 @@ export default function AutoPage({ route }) {
   const chatLoadedRef = useRef(null);
   useEffect(() => {
     const tid = current?.id || null;
+    if (tid && chatSessionTaskRef.current === tid && chatSessionId) {
+      chatLoadedRef.current = tid;
+      return;
+    }
+    const epoch = chatEpoch.current;
     if (chatLoadedRef.current === tid) return;
     chatLoadedRef.current = tid;
     if (!tid) { setChatSessionId(null); setChatMsgs([]); return; }
     let alive = true;
     api('GET', `/api/auto/chat?task_id=${tid}`).then((d) => {
-      if (!alive || !d.session) return;
+      if (!alive || epoch !== chatEpoch.current || !d.session) return;
       setChatSessionId(d.session.id);
       chatSessionTaskRef.current = tid;
       setChatMsgs((d.messages || []).map((m) => ({
@@ -534,126 +561,86 @@ export default function AutoPage({ route }) {
       })));
     }).catch(() => { /* 载不进来就先用内存那份，别挡住画布 */ });
     return () => { alive = false; };
-  }, [current?.id]);
+  }, [current?.id, chatSessionId]);
 
-  const sendChat = useCallback(async (raw) => {
-    // 允许直接传文本（「开始执行」快捷键）；事件对象/无参时用输入框内容
-    const text = (typeof raw === 'string' ? raw : chatInput).trim();
+  const sendChat = useCallback(async (raw, mode = 'discuss', files = []) => {
+    const text = raw.trim();
     if (!text || chatBusy) return;
-    const history = [...chatMsgs, { role: 'user', content: text }];
-    const firstMsg = chatMsgs.length === 0;
+    const epoch = ++chatEpoch.current;
+    const version = graphVersion.current;
+    const history = [...chatMsgs.filter(m => !m.isErr), { role: 'user', content: text, files: files.map(f => f.name) }];
     setChatMsgs(history);
     setChatInput('');
-    setChatBusy(true);
-    chatStickRef.current = true;   // 自己发的消息一定要看到，之后才按贴底状态决定跟不跟
-    setChatAtBottom(true);
-    setChatAway(0);
-    const started = Date.now();
     try {
-      // 首句话即任务目标（节点级「AI 帮你写」要拿它当上下文）
-      if (firstMsg) patchCurrent({ goal: text });
-      const start = await api('POST', '/api/auto/flow-chat', {
-        messages: history,
+      if (!chatMsgs.length && !current?.goal) patchCurrent({ goal: text.slice(0, 2000) });
+      const st = await stream({
+        messages: history.map(({ role, content }) => ({ role, content })), mode, files,
         name: current?.name || '',
-        base_graph: nodes.length ? { nodes, edges } : undefined,
-        // 会话归属：只有「当前任务 == 会话归属的任务」才带 session_id，
-        // 否则让后端按 task_id 另开/复用——别把 A 任务的对话接到 B 任务上
-        session_id: chatSessionTaskRef.current === (current?.id ?? null)
-          ? (chatSessionId || undefined) : undefined,
+        base_graph: candidate?.graph || (nodes.length ? { nodes, edges } : undefined),
+        session_id: chatSessionTaskRef.current === (current?.id ?? null) ? chatSessionId || undefined : undefined,
         task_id: current?.id || undefined,
+      }, start => {
+        if (epoch !== chatEpoch.current) return;
+        setChatSessionId(start.session_id || null);
+        chatSessionTaskRef.current = current?.id ?? null;
       });
-      setChatSessionId(start.session_id || null);
-      chatSessionTaskRef.current = current?.id ?? null;
-      const jobId = start.job_id;
-      let misses = 0;
-      let beatKey = '';
-      let lastBeat = started;
-      for (;;) {
-        await sleep(POLL_MS);
-        let st;
-        try {
-          st = await api('GET', `/api/auto/compile/status?job_id=${encodeURIComponent(jobId)}`);
-          misses = 0;
-        } catch (err) {
-          misses += 1;
-          if (misses >= POLL_MAX_MISSES) {
-            setChatMsgs((prev) => [...prev, {
-              role: 'assistant', isErr: true,
-              content: `${err.message || '进度查询失败'}（编排可能仍在后台进行，稍后可重试）`,
-            }]);
-            return;
-          }
-          continue;
-        }
-        // 深度思考一轮实测 117~164 秒、整段对话可到 4 分钟以上：按「有没有新进展」
-        // 判卡死，不按固定总时长——草稿/阶段/轮次任一变化都算还在动
-        const beat = `${st.state}|${st.turn}|${(st.draft || '').length}|${st.reasoning_chars || 0}`;
-        if (beat !== beatKey) {
-          beatKey = beat;
-          lastBeat = Date.now();
-        }
-        if (st.draft) setChatDraft(st.draft);
-        setChatThink(st.reasoning || '');
-        if (st.status === 'done') {
-          setChatDraft('');
-          setChatThink('');
-          const applied = !!(st.graph && Array.isArray(st.graph.nodes)
-                             && st.graph.nodes.length);
-          setChatMsgs((prev) => [...prev, {
-            role: 'assistant', content: st.reply || '已处理。', applied,
-          }]);
-          if (applied) {
-            setNodes(st.graph.nodes || []);
-            setEdges(st.graph.edges || []);
-            setSelectedId(null);
-            setDirty(true);
-            setSaveState('dirty');
-            message.success('流程已更新并通过试跑校验');
-          }
-          return;
-        }
-        if (st.status === 'error') {
-          setChatDraft('');
-          setChatThink('');
-          setChatMsgs((prev) => [...prev, {
-            role: 'assistant', isErr: true,
-            content: st.error || '编排失败，请换个说法再试',
-          }]);
-          return;
-        }
-        if (Date.now() - lastBeat > CHAT_IDLE_MS || Date.now() - started > CHAT_HARD_CAP_MS) {
-          setChatDraft('');
-          setChatThink('');
-          setChatMsgs((prev) => [...prev, {
-            role: 'assistant', isErr: true,
-            content: '编排长时间没有新进展，已停止等待（后台可能仍在跑，可稍后重试或换个说法）',
-          }]);
-          return;
-        }
+      if (!st || epoch !== chatEpoch.current) return;
+      if (st.status !== 'done') {
+        const partial = st.status === 'cancelled' && st.draft ? st.draft + '\n\n' : '';
+        throw new Error(partial + (st.error || '本轮编排未完成'));
       }
+      const applied = !!st.graph?.nodes?.length;
+      setChatMsgs(prev => [...prev, { role: 'assistant', content: st.reply || '已处理。', applied }]);
+      if (!applied) return;
+      if (version !== graphVersion.current) {
+        message.warning('生成期间画布已修改，已保留手动编辑，请基于新画布重新生成');
+        return;
+      }
+      const suggested = scheduleHint(text);
+      const schedule = !current?.id && !current?.enabled && !nodes.length
+        ? suggested || candidate?.schedule || scheduleHint(current?.goal || '') : null;
+      setProposal({ base: { nodes, edges }, graph: st.graph, title: text, version, schedule,
+        structureOnly: files.length > 0, useSchedule: !!schedule && (!!suggested || candidate?.useSchedule !== false),
+        scheduleLabel: schedule && scheduleText(schedule) });
+      setCandidate(null);
     } catch (err) {
-      setChatMsgs((prev) => [...prev, {
-        role: 'assistant', isErr: true, content: err.message || '编排失败',
-      }]);
-    } finally {
-      setChatBusy(false);
-      setChatDraft('');
-      setChatThink('');
+      if (epoch !== chatEpoch.current) return;
+      setChatMsgs(prev => [...prev, { role: 'assistant', isErr: true, content: err.message || '编排失败' }]);
     }
-  }, [chatInput, chatBusy, chatMsgs, chatSessionId, current?.id, current?.name,
-      nodes, edges, patchCurrent, message]);
+  }, [chatBusy, chatMsgs, chatSessionId, current?.id, current?.name, current?.goal,
+      nodes, edges, patchCurrent, message, candidate, current?.enabled, stream]);
 
-  /** 「开始执行」快捷键：等价于说执行指令——模型必须交图并过试跑。 */
-  const startExecute = useCallback(() => {
-    sendChat('开始执行，按我们刚才讨论确认的方案提交完整流程图；'
-             + '还没确认的细节用合理默认值补全，把待确认点写进 notes。');
-  }, [sendChat]);
+  useEffect(() => {
+    if (!seed) return;
+    setSeed('');
+    sendChat(seed, 'generate');
+  }, [seed, sendChat]);
+
+  const accept = () => {
+    if (proposal.version !== graphVersion.current) {
+      message.warning('画布已更新，请重新生成');
+      setProposal(null);
+      return;
+    }
+    if (!current.name.trim()) {
+      patchCurrent({ name: (current.goal || proposal.title).split(/[，。\n]/)[0].slice(0, 24) || '新任务' });
+    }
+    if (proposal.useSchedule) patchCurrent({ schedule: proposal.schedule });
+    handleGraphChange(proposal.graph.nodes, proposal.graph.edges);
+    setSelectedId(null);
+    setProposal(null);
+    applyFold(true);
+    message.success('已应用，可撤销本次修改');
+  };
 
   /** 开一段新会话：旧的留在库里可回看，画布与输入立即清爽。 */
   const newChat = useCallback(async () => {
+    setCandidate(null);
+    const epoch = ++chatEpoch.current;
     try {
       const d = await api('POST', '/api/auto/chat/new',
                           { task_id: current?.id || undefined });
+      if (epoch !== chatEpoch.current) return;
       setChatSessionId(d.session_id || null);
       chatSessionTaskRef.current = current?.id ?? null;
       chatLoadedRef.current = current?.id ?? null;
@@ -663,23 +650,13 @@ export default function AutoPage({ route }) {
     }
   }, [current?.id, message]);
 
-  /* 历史会话回看：「新对话」开新段后，旧段全靠这个列表找回（没有入口时
-     旧会话等于丢了——2026-10 真实反馈「会话历史怎么看不到了」）。
-     列表在弹层打开时才拉，切到某段即整段载入。 */
-  const [histOpen, setHistOpen] = useState(false);
-  const [chatSessions, setChatSessions] = useState(null);
-  const loadChatSessions = useCallback(async () => {
-    if (!current?.id) return;
-    try {
-      const d = await api('GET', `/api/auto/chats?task_id=${current.id}`);
-      setChatSessions(d.sessions || []);
-    } catch { setChatSessions([]); }
-  }, [current?.id]);
   const openChatSession = useCallback(async (sid) => {
+    setCandidate(null);
+    const epoch = ++chatEpoch.current;
     try {
       const d = await api('GET',
         `/api/auto/chat?task_id=${current?.id}&session_id=${sid}`);
-      if (!d.session) return;
+      if (!d.session || epoch !== chatEpoch.current) return;
       setChatSessionId(d.session.id);
       chatSessionTaskRef.current = current?.id ?? null;
       chatLoadedRef.current = current?.id ?? null;
@@ -700,7 +677,7 @@ export default function AutoPage({ route }) {
     try {
       // 运行读的是库里的任务——先把未保存的改动冲刷掉再启动
       const task = (current?.id && !dirty) ? current : await flushSave();
-      if (!task?.id) { message.warning('先给任务起个名字'); return; }
+      if (!task?.id) { message.warning(current?.name?.trim() ? '保存未完成，请检查保存状态' : '先给任务起个名字'); return; }
       const res = await api('POST', '/api/auto/tasks/run', { id: task.id });
       setResultRun(null);
       setResultOpen(false);
@@ -768,69 +745,64 @@ export default function AutoPage({ route }) {
 
   // ---------- 检查器回写 ----------
 
-  const patchNode = useCallback((patch) => {
-    setNodes((prev) => prev.map((n) => (
-      n.id === selectedId ? { ...n, ...patch } : n)));
-    changeVerRef.current += 1;
-    setDirty(true);
-    setSaveState('dirty');
-  }, [selectedId]);
-
-  const deleteSelectedNode = useCallback(() => {
-    setNodes((prev) => prev.filter((n) => n.id !== selectedId));
-    setEdges((prev) => prev.filter((e) => e.from !== selectedId && e.to !== selectedId));
+  const renderedVersion = graphVersion.current;
+  const patchNode = patch => {
+    if (renderedVersion !== graphVersion.current) {
+      message.info('画布已更新，已跳过过期的参数修改');
+      return false;
+    }
+    handleGraphChange(nodes.map(n => n.id === selectedId ? { ...n, ...patch } : n), edges, 'edit-' + selectedId);
+    return true;
+  };
+  const deleteSelectedNode = () => {
+    handleGraphChange(nodes.filter(n => n.id !== selectedId),
+      edges.filter(e => e.from !== selectedId && e.to !== selectedId));
     setSelectedId(null);
-    changeVerRef.current += 1;
-    setDirty(true);
-    setSaveState('dirty');
-  }, [selectedId]);
+  };
 
+  const shownTasks = useMemo(() => filteredTasks(tasks, options.search, options.filter, options.sort), [tasks, options]);
   if (loading) return <PageLoadingDeferred minHeight={280} />;
   if (loadError) return <PageError description={loadError} onRetry={() => loadAll()} />;
 
   // ==================== 列表页 ====================
   if (view === 'browse') {
-    const enabledCount = tasks.filter((t) => t.enabled).length;
     return (
       <div className="auto-screen auto-browse">
         <PageHead
           icon={<ThunderboltOutlined />}
           title="自动化任务"
-          sub="一句话编排 · 定时执行 · 逐节点留痕"
+          sub="编排流程，按计划执行"
           acts={(
             <>
               <Tooltip title="刷新">
                 <Button icon={<ReloadOutlined />} onClick={() => loadAll()} />
               </Tooltip>
-              <Button type="primary" icon={<PlusOutlined />} onClick={startDraft}>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => startDraft()}>
                 新建任务
               </Button>
             </>
           )}
-          stats={(
-            <span>{tasks.length} 个任务 · {enabledCount} 个启用</span>
-          )}
         />
 
-        {!tasks.length ? (
+        <TaskStart onDraft={startDraft} onPlan={text => startDraft({}, text)} />
+        <TaskFilters tasks={tasks} options={options} setOptions={setOptions} />
+        {!shownTasks.length ? (
           <div className="auto-browse-empty">
-            <div className="auto-browse-empty-title">还没有自动化任务</div>
-            <div className="auto-browse-empty-sub">
-              用一句话描述你想要什么，AI 编译成节点图，之后每天按时替你跑
-            </div>
-            <Button type="primary" icon={<PlusOutlined />}
-              onClick={startDraft}>新建第一个任务</Button>
+            <div className="auto-browse-empty-title">{tasks.length ? '没有匹配的任务' : '选择模板，或让 AI 生成第一个流程'}</div>
+            {tasks.length
+              ? <Button type="link" onClick={() => setOptions({ ...options, search: '', filter: 'all' })}>清除筛选</Button>
+              : <div className="auto-browse-empty-sub">新任务默认仅手动运行，检查后可开启调度</div>}
           </div>
         ) : (
           <div className="auto-grid">
-            {tasks.map((task) => (
+            {shownTasks.map((task) => (
               <div
                 key={task.id}
                 className="auto-card"
                 role="button"
                 tabIndex={0}
                 onClick={() => openTask(task)}
-                onKeyDown={(e) => { if (e.key === 'Enter') openTask(task); }}
+                onKeyDown={(e) => { if (e.target === e.currentTarget && e.key === 'Enter') openTask(task); }}
               >
                 <div className="auto-card-top">
                   <span className="auto-dot" style={{
@@ -863,6 +835,9 @@ export default function AutoPage({ route }) {
                   ) : <span>· 未运行过</span>}
                 </div>
 
+                <div className="au-next"><ClockCircleOutlined /> {dueLabel(task, clock)}
+                  <span>{task.graph?.nodes?.length || 0} 个节点</span>
+                </div>
                 {task.goal ? <div className="auto-card-goal">{task.goal}</div> : null}
 
                 {task.stats?.runs ? (
@@ -884,6 +859,23 @@ export default function AutoPage({ route }) {
                     {RUN_TEXT[task.last_status] || '未运行'}
                   </Tag>
                   <span className="auto-card-foot-gap" />
+                  <Button type="text" size="small" icon={<CopyOutlined />} title="复制流程和调度，默认不启用"
+                    aria-label="复制任务" onClick={e => {
+                      e.stopPropagation();
+                      startDraft({ name: task.name.slice(0, 115) + ' 副本', goal: task.goal,
+                        graph: task.graph, schedule: task.schedule });
+                    }} />
+                  <Button size="small" type="text" icon={<PlayCircleOutlined />} disabled={!task.graph?.nodes?.length || starting}
+                    onClick={async e => {
+                      e.stopPropagation();
+                      const key = workId.current;
+                      setStarting(true);
+                      try {
+                        const res = await api('POST', '/api/auto/tasks/run', { id: task.id });
+                        if (key === workId.current) { openTask(task); setRunId(res.run_id); applyFold(true); }
+                      } catch (err) { message.error(err.message || '启动失败'); }
+                      finally { setStarting(false); }
+                    }}>运行</Button>
                   <span className="auto-card-hist"
                     role="button"
                     tabIndex={-1}
@@ -951,6 +943,7 @@ export default function AutoPage({ route }) {
       <div className="auto-sched-row">
         <Segmented size="small" value={current?.schedule?.kind || 'daily'}
           options={[{ label: '每天', value: 'daily' },
+            { label: '周一至周五', value: 'weekdays' },
             { label: '每周', value: 'weekly' },
             { label: '间隔', value: 'interval' },
             { label: '链式', value: 'chain' }]}
@@ -986,12 +979,12 @@ export default function AutoPage({ route }) {
             onChange={(hours) => patchCurrent({
               schedule: { kind: 'interval', hours: hours || 24 },
             })} />
-        ) : (
+        ) : current?.schedule?.kind === 'chain' ? null : (
           /* 时刻用选择器，别让人手敲「09:00」——手写框能存进任何字符串，
              还得靠后端 _valid_schedule 兜底报错 */
           <TimePicker size="small" className="auto-sched-time" format="HH:mm"
             allowClear={false}
-            value={dayjs(current?.schedule?.time || '09:00', 'HH:mm')}
+            value={dayjs('2000-01-01T' + (current?.schedule?.time || '09:00'))}
             onChange={(v) => patchCurrent({
               schedule: { ...(current?.schedule || DAILY_SCHEDULE),
                           time: (v || dayjs('09:00', 'HH:mm')).format('HH:mm') },
@@ -1015,12 +1008,7 @@ export default function AutoPage({ route }) {
           onChange={(enabled) => patchCurrent({ enabled })} />
         {!current?.enabled ? <span className="auto-sched-hint">停用后不再定时执行</span> : null}
       </div>
-      {current?.enabled && todayDuePassed(current) ? (
-        <div className="auto-sched-note">
-          今天 {current?.schedule?.time || '09:00'} 已经过了，这次不补跑——首次自动执行
-          在明天这个时刻（想立刻验证就点「立即运行」）
-        </div>
-      ) : null}
+      {current?.enabled && <div className="auto-sched-note">{dueLabel(current, clock)} · 应用需保持运行</div>}
     </div>
   );
 
@@ -1035,13 +1023,16 @@ export default function AutoPage({ route }) {
         <input
           className="auto-work-name"
           value={current?.name || ''}
-          placeholder="任务名称"
+          placeholder="任务名称" maxLength={120} aria-label="任务名称"
           size={Math.min(24, Math.max(6, (current?.name || '').length + 1))}
           onChange={(e) => patchCurrent({ name: e.target.value })}
         />
         <span className="auto-work-meta">{lastText}</span>
         <span className="auto-work-gap" />
-        <AiModelControl scene="auto" />
+        <Button type="text" size="small" title="撤销画布修改 (Ctrl+Z)" aria-label="撤销" icon={<UndoOutlined />}
+          disabled={!undo.current.length} onClick={() => restore()} />
+        <Button type="text" size="small" title="重做 (Ctrl+Shift+Z)" aria-label="重做" icon={<RedoOutlined />}
+          disabled={!redo.current.length} onClick={() => restore(true)} />
         <span className={`auto-work-save${saveState === 'error' ? ' is-err' : ''}`}
           title={saveState === 'error' ? (saveErr || '保存失败，点击重试') : undefined}
           onClick={saveState === 'error' ? () => doSaveRef.current?.() : undefined}
@@ -1062,7 +1053,9 @@ export default function AutoPage({ route }) {
           onClick={() => setHistoryTask({ id: current.id, name: current.name })}>
           历史
         </Button>
-        <Button type="primary" icon={<PlayCircleOutlined />}
+        <Button icon={<CheckCircleOutlined />} aria-label="检查流程" disabled={!hasFlow} loading={checking}
+          title="校验参数并试读本地数据，不执行写入和外部请求" onClick={checkFlow}>检查流程</Button>
+        <Button type="primary" icon={<PlayCircleOutlined />} aria-label="立即运行" disabled={!hasFlow || activeRun?.status === 'running'}
           loading={starting} onClick={runNow}>
           立即运行
         </Button>
@@ -1139,6 +1132,10 @@ export default function AutoPage({ route }) {
                   固化自愈参数（{fixCount}）
                 </Button>
               )}
+              {resultRun.status === 'failed' && <Button size="small" onClick={() => {
+                setChatInput(('请定位这次执行失败的原因，并给出最小修复方案。' + (resultRun.error || '')).slice(0, 2000));
+                applyFold(false);
+              }}>AI 排查</Button>}
               <Button size="small" type="primary" onClick={() => setResultOpen(true)}>
                 查看结果
               </Button>
@@ -1149,164 +1146,18 @@ export default function AutoPage({ route }) {
             </section>
           )}
 
-          {/* AI 对话式编排：面板与折叠胶囊**同时挂载**，靠 .is-folded 切显隐——
-              开合才有来有回的过渡动画，输入草稿也不会随折叠被重建。
-              会话落库（切页/重启不丢）；思考过程流式可展开；点画布空白处自动收起。 */}
-          <div className={`auto-dock${chatFolded ? ' is-folded' : ''}`}>
-            <div className="auto-aibar">
-              <div className="auto-aibar-head">
-                <span className="auto-aibar-badge"><RobotOutlined /></span>
-                <span className="auto-aibar-title">AI 编排</span>
-                {chatMsgs.length > 0 && (
-                  <span className="auto-aibar-count">{chatMsgs.length} 条对话</span>
-                )}
-                <span className="auto-aibar-spacer" />
-                {current?.id && (
-                  <Popover key={`hist-${current.id}`} open={histOpen}
-                    onOpenChange={(o) => { setHistOpen(o); if (o) loadChatSessions(); }}
-                    trigger="click" placement="topRight"
-                    content={
-                      <div className="auto-chat-hist">
-                        {chatSessions === null && (
-                          <div className="auto-chat-hist-empty">加载中…</div>
-                        )}
-                        {chatSessions?.length === 0 && (
-                          <div className="auto-chat-hist-empty">还没有历史会话</div>
-                        )}
-                        {(chatSessions || []).map((s) => (
-                          <button type="button" key={s.id}
-                            className={`auto-chat-hist-item${s.id === chatSessionId ? ' on' : ''}`}
-                            onClick={() => { setHistOpen(false); openChatSession(s.id); }}>
-                            <span className="auto-chat-hist-when">{fmtAgo(s.updated_at)}</span>
-                            <span className="auto-chat-hist-n">{s.msg_count} 条</span>
-                            <span className="auto-chat-hist-ex">{s.excerpt || '（空会话）'}</span>
-                          </button>
-                        ))}
-                      </div>
-                    }>
-                    <Button type="text" size="small" icon={<HistoryOutlined />}
-                            title="回看这个任务的历史编排会话">
-                      历史
-                    </Button>
-                  </Popover>
-                )}
-                {chatMsgs.length > 0 && (
-                  <Button type="text" size="small" onClick={newChat}
-                          title="开一段新会话（旧的可在「历史」里回看）">
-                    新对话
-                  </Button>
-                )}
-                <Button type="text" size="small" className="auto-aibar-fold"
-                        icon={<DownOutlined />} onClick={toggleFold}
-                        title="收起成底部胶囊（对话自动保存）" />
-              </div>
-
-              {(chatMsgs.length > 0 || chatBusy) && (
-                <div className="auto-chat" ref={chatRef} onScroll={onChatScroll}>
-                  {chatMsgs.map((m, index) => (
-                    <div key={index}
-                      className={`auto-chat-msg ${m.role}${m.isErr ? ' is-err' : ''}`}>
-                      {m.role === 'assistant' && (
-                        <span className="auto-chat-ava"><RobotOutlined /></span>
-                      )}
-                      {m.role === 'assistant' ? (
-                        // AI 回复走全站共用 Markdown 渲染（**加粗**/列表/代码不再裸露）；
-                        // 错误也装同一只气泡，只是红字——别出现第二种气泡
-                        <span className="auto-chat-bubble">
-                          {m.isErr ? m.content : (
-                            <>
-                              <AiText text={m.content} />
-                              {m.applied ? (
-                                <em className="auto-chat-tag">已更新画布 · 试跑通过</em>
-                              ) : null}
-                            </>
-                          )}
-                        </span>
-                      ) : (
-                        <span>{m.content}</span>
-                      )}
-                    </div>
-                  ))}
-                  {chatBusy && (
-                    <div className="auto-chat-msg assistant pending">
-                      <span className="auto-chat-ava"><RobotOutlined /></span>
-                      <span className="auto-chat-bubble">
-                        {chatThink ? (
-                          // 思考过程流式展示（默认折叠，点开看灰字原文）
-                          <div className="auto-chat-think">
-                            <button type="button" className="auto-chat-think-btn"
-                                    onClick={() => setThinkOpen((v) => !v)}>
-                              深度思考 · {chatThink.length} 字 {thinkOpen ? '▾' : '▸'}
-                            </button>
-                            {thinkOpen && (
-                              <div className="auto-chat-think-body">{chatThink}</div>
-                            )}
-                          </div>
-                        ) : null}
-                        {chatDraft ? (
-                          // 流式草稿：模型边想边说的正文实时打字
-                          <AiText text={chatDraft} streaming />
-                        ) : (
-                          <span className="auto-chat-typing">
-                            正在看图和讨论方案<i /><i /><i />
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                  )}
-                  {!chatAtBottom && (
-                    <button type="button" className="auto-chat-jump"
-                            onClick={jumpToLatest} title="跳到最新一条">
-                      <DownOutlined />
-                      {chatAway > 0 ? `${chatAway} 条新消息 · 回到最新` : '回到最新'}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="auto-aibar-input">
-                <Input.TextArea
-                  value={chatInput}
-                  placeholder={hasFlow
-                    ? '先聊方案：说想怎么改，确认后再点「开始执行」'
-                    : '描述你想要的流程：先和我对齐方案，确认后我一生成就把图画出来'}
-                  autoSize={{ minRows: 1, maxRows: 5 }}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  onPressEnter={(e) => {
-                    if (!e.shiftKey) { e.preventDefault(); sendChat(); }
-                  }}
-                  disabled={chatBusy}
-                />
-              </div>
-              <div className="auto-aibar-foot">
-                <Button size="small" icon={<RobotOutlined />} disabled={chatBusy}
-                        onClick={startExecute}
-                        title="让 AI 立即按讨论好的方案提交完整流程图（自动试跑）">
-                  开始执行
-                </Button>
-                <span className="auto-aibar-tip">
-                  Enter 发送 · Shift+Enter 换行 · 对话自动保存
-                </span>
-                <Button className="auto-aibar-send" shape="circle" type="primary"
-                        icon={<ArrowUpOutlined />} loading={chatBusy}
-                        disabled={!chatInput.trim()}
-                        onClick={sendChat} title="发送（Enter）" />
-              </div>
-            </div>
-
-            <button type="button" className="auto-aibar-collapsed" onClick={toggleFold}
-                    title={chatBusy ? '正在编排…' : '展开 AI 编排对话'}>
-              <RobotOutlined className="auto-aibar-ico" />
-              AI 编排{chatBusy ? ' · 正在编排'
-                : (chatMsgs.length ? ` · ${chatMsgs.length} 条对话` : '')}
-              {chatBusy && <i className="auto-aibar-dot" />}
-            </button>
-          </div>
+          <ChatDock key={workId.current} {...controls} taskId={current?.id}
+            sessionId={chatSessionId} messages={chatMsgs} input={chatInput} setInput={setChatInput}
+            onSend={sendChat} onNew={newChat} onOpen={openChatSession}
+            folded={chatFolded} onFold={toggleFold} hasFlow={hasFlow} candidate={candidate}
+            onReview={() => { setProposal(candidate); setCandidate(null); }}
+            onDiscard={() => setCandidate(null)} />
 
           {/* 节点检查器：唯一编辑入口，选中即开、点空白处即关；
               悬浮在画布右缘，拖动画布/节点期间自动隐藏 */}
           {selectedNode && selectedSpec && (
             <AutoNodePanel
+              key={selectedNode.id}
               node={selectedNode}
               spec={selectedSpec}
               graph={{ nodes, edges }}
@@ -1320,6 +1171,21 @@ export default function AutoPage({ route }) {
         </div>
       </div>
 
+      <FlowReview proposal={proposal} types={types} enabled={current?.enabled} onApply={accept}
+        onSchedule={useSchedule => setProposal(prev => ({ ...prev, useSchedule }))}
+        onClose={() => setProposal(null)} onRefine={() => {
+          setCandidate(proposal);
+          setChatInput('');
+          setProposal(null);
+          applyFold(false);
+        }} />
+      <CheckResult result={checkResult} onClose={() => setCheckResult(null)}
+        onSelect={id => { setCheckResult(null); applyFold(true); setSelectedId(id); }}
+        onAssist={errors => {
+          setChatInput(('请分析以下检查问题，给出最小修改方案，保留其他节点。\n' +
+            errors.map(e => e.title + ' · ' + e.error).join('\n')).slice(0, 2000));
+          setCheckResult(null); applyFold(false);
+        }} />
       {/* 最终结果弹窗：失败时可直接「从失败处继续」（复用已算出的节点产出） */}
       <Modal
         title={(

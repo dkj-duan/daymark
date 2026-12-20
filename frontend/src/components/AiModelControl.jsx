@@ -26,8 +26,10 @@ const PROFILE_PRESETS = {
   persona_style: ['结论先行、简洁清晰', '正式书面、客观准确', '技术细节充分', '轻松口语、易读易懂'],
 };
 
-function selectOptions(values, unit = '') {
-  return values.map((value) => ({
+function selectOptions(values, unit = '', current) {
+  const choices = current > 0 && !values.includes(current)
+    ? [...values, current].sort((a, b) => a - b) : values;
+  return choices.map((value) => ({
     value, label: value === 0 ? '使用默认' : `${value.toLocaleString()}${unit}`,
   }));
 }
@@ -74,7 +76,8 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
   const [settings, setSettings] = useState(null);
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
-  const useDialog = scene === 'report' || scene === 'devlog';
+  const isAutomation = scene === 'auto';
+  const useDialog = isAutomation || scene === 'report' || scene === 'devlog';
   const config = sceneConfig(settings, scene, kind);
   const [draft, setDraft] = useState(config);
   const connections = settings?.llm?.connections || [];
@@ -184,8 +187,8 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
   };
 
   const label = selectedModel || (connections.length ? '选择模型' : '未配置模型');
-  const content = (
-    <div className={`ai-model-control-popover${useDialog ? ' ai-model-control-modal-content' : ''}`}>
+  const modelFields = (
+    <>
       <div className="ai-model-control-heading">当前功能使用的模型</div>
       <Select
         className="w-full"
@@ -263,23 +266,6 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
           </label>
         </>
       )}
-      {scene === 'auto' && (
-        <div className="ai-model-control-limits">
-          { [['timeout_sec', '请求超时（秒）'],
-            ['flow_turns', '编排轮次'], ['tool_calls', '查证工具次数'],
-            ['tool_turns', '查证轮次'], ['max_repairs', '自愈次数'],
-            ['max_nodes', '节点上限'], ['max_edges', '连线上限']]
-            .map(([key, label]) => (
-              <div className="ai-model-control-row" key={key}>
-                <span>{label}</span>
-                <Select value={draft[key] ?? 0}
-                  options={selectOptions(AUTO_LIMIT_OPTIONS[key], key === 'timeout_sec' ? ' 秒' : ' 次')}
-                  onChange={(value) => setDraft((old) => ({ ...old, [key]: value }))} />
-              </div>
-            ))}
-          <span className="ai-model-control-hint">填 0 使用自动化引擎内置值。</span>
-        </div>
-      )}
       {['ssh', 'auto', 'report'].includes(scene) && (
         <>
           {contextWindow > 0 && (
@@ -293,13 +279,40 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
             <Select value={draft.compress_at || 0}
               options={[
                 { value: 0, label: '按窗口自动（80%）' },
-                ...selectOptions([16000, 32000, 64000, 128000, 256000, 512000, 1000000], ' tokens'),
+                ...selectOptions([16000, 32000, 64000, 128000, 256000, 512000, 1000000], ' tokens', draft.compress_at),
               ]}
               onChange={(value) => setDraft((old) => ({ ...old, compress_at: value }))} />
           </div>
-          <span className="ai-model-control-hint">0 表示按已登记的模型上下文窗口 80% 自动压缩；未登记窗口时不压缩。</span>
+          <span className="ai-model-control-hint">默认在模型上下文达到 80% 时压缩，未登记窗口时不自动压缩。</span>
         </>
       )}
+    </>
+  );
+
+  const content = (
+    <div className={`ai-model-control-popover${useDialog ? ' ai-model-control-modal-content' : ''}`}>
+      {isAutomation ? (
+        <div className="ai-auto-columns">
+          <div className="ai-auto-model">{modelFields}</div>
+          <div className="ai-model-control-limits">
+            <div className="ai-model-control-heading">编排与执行上限</div>
+            {[
+              ['timeout_sec', '请求超时', ' 秒'],
+              ['flow_turns', '编排轮次'], ['tool_calls', '查证工具次数'],
+              ['tool_turns', '查证轮次'], ['max_repairs', '自愈次数'],
+              ['max_nodes', '节点上限', ' 个'], ['max_edges', '连线上限', ' 个'],
+            ].map(([key, label, unit = ' 次']) => (
+                <div className="ai-model-control-row" key={key}>
+                  <span>{label}</span>
+                  <Select value={draft[key] ?? 0}
+                    options={selectOptions(AUTO_LIMIT_OPTIONS[key], unit, draft[key])}
+                    onChange={(value) => setDraft((old) => ({ ...old, [key]: value }))} />
+                </div>
+              ))}
+            <span className="ai-model-control-hint">选择「使用默认」可恢复自动化引擎的内置限制。</span>
+          </div>
+        </div>
+      ) : modelFields}
       {(scene === 'report' || scene === 'devlog') && (
         <>
           {[
@@ -353,10 +366,12 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
             placeholder="留空时使用内置提示词" />
         </label>
       )}
-      <Button type="primary" block loading={saving} disabled={!settings}
-        onClick={() => savePatch(draft)}>
-        保存本功能的 AI 设置
-      </Button>
+      {!isAutomation && (
+        <Button type="primary" block loading={saving} disabled={!settings}
+          onClick={() => savePatch(draft)}>
+          保存本功能的 AI 设置
+        </Button>
+      )}
       {!connections.length && (
         <p className="ai-model-control-empty">请先到设置 → AI 设置添加厂商连接和模型。</p>
       )}
@@ -375,12 +390,21 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
       <>
         {trigger}
         <Modal
-          className="ai-model-control-dialog"
-          title={scene === 'devlog' ? '记录 AI 设置' : '报告 AI 设置'}
+          className={`ai-model-control-dialog${isAutomation ? ' ai-auto-dialog' : ''}`}
+          title={isAutomation ? '自动化 AI 设置' : scene === 'devlog' ? '记录 AI 设置' : '报告 AI 设置'}
           open={open}
-          onCancel={() => setOpen(false)}
-          footer={null}
-          width={720}
+          centered
+          onCancel={() => {
+            if (isAutomation) setDraft(config);
+            setOpen(false);
+          }}
+          footer={isAutomation ? undefined : null}
+          okText="保存设置"
+          cancelText="取消"
+          confirmLoading={saving}
+          okButtonProps={{ disabled: !settings }}
+          onOk={() => savePatch(draft)}
+          width={isAutomation ? 780 : 720}
           destroyOnClose
         >
           {content}

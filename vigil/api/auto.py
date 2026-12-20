@@ -38,17 +38,69 @@ _COMPILE_JOBS: dict = {}
 _COMPILE_LOCK = threading.Lock()
 _JOB_TTL_SEC = 1800
 _JOB_MAX = 20
+_PAUSE_SECONDS = 300
+
+
+def _publish(job):
+    """持有 _COMPILE_LOCK 时调用。唤醒当前任务的状态订阅者和暂停中的工作线程。"""
+    job["revision"] += 1
+    job["changed"].notify_all()
+
+
+def _cancel(job, reason="已停止编排"):
+    job.update(status="cancelled", paused=False, error=reason)
+    _publish(job)
+
+
+def _expire_pause(job):
+    if job.get("paused") and time.monotonic() >= job["pause_until"]:
+        _cancel(job, "暂停超过 5 分钟，已停止编排")
+
+
+def _can_advance(job):
+    """在同一把锁内等待和检查，避免停止之后仍提交回复或候选图。"""
+    while job["paused"]:
+        job["changed"].wait(max(0, job["pause_until"] - time.monotonic()))
+        _expire_pause(job)
+    return job["status"] == "running"
+
+
+def _file_context(items):
+    """只接收用户已预览的文本片段，不在服务端解析或打开客户端路径。"""
+    from .. import auto_graph
+    if not isinstance(items, list) or len(items) > 3:
+        raise ApiError(400, "每次最多添加 3 个文件")
+    files = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ApiError(400, "无效的附件")
+        name, text = item.get("name"), item.get("text")
+        if (not isinstance(name, str) or not name.strip() or len(name) > 180
+                or re.search(r"[\\/:\x00-\x1f]", name)
+                or re.search(r"(?i)(^\.env\b|^id_(rsa|ed25519)|\.(pem|key|pfx|p12|db|sqlite3?)$)", name)
+                or auto_graph.path_is_sensitive(name)):
+            raise ApiError(400, "请移除敏感文件或无效文件名")
+        if (not isinstance(text, str) or not text.strip() or len(text) > 6000
+                or "\x00" in text or re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", text)):
+            raise ApiError(400, "仅支持非空文本摘录，每份最多 6000 字，不能包含私钥")
+        files.append({"name": name, "text": text})
+    return files
 
 
 def _prune_compile_jobs():
     """调用方须已持锁：清过期、封顶条数，防字典无限膨胀。"""
     now = time.time()
-    for key in [k for k, v in _COMPILE_JOBS.items()
-                if now - v["created"] > _JOB_TTL_SEC]:
+    for key, job in sorted(_COMPILE_JOBS.items(), key=lambda pair: pair[1]["created"]):
+        if now - job["created"] <= _JOB_TTL_SEC:
+            if len(_COMPILE_JOBS) < _JOB_MAX:
+                break
+            if job["status"] == "running":
+                continue
+        if "changed" in job and job["status"] == "running":
+            _cancel(job, "编排已过期")
         del _COMPILE_JOBS[key]
-    while len(_COMPILE_JOBS) > _JOB_MAX:
-        oldest = min(_COMPILE_JOBS, key=lambda k: _COMPILE_JOBS[k]["created"])
-        del _COMPILE_JOBS[oldest]
+    if len(_COMPILE_JOBS) >= _JOB_MAX:
+        raise ApiError(429, "正在处理的编排过多，请稍后再试")
 
 
 def _fail_running_steps(job):
@@ -100,8 +152,8 @@ def _merge_deliver(old, incoming) -> dict:
 def _valid_schedule(raw) -> dict:
     src = raw if isinstance(raw, dict) else {}
     kind = str(src.get("kind") or "daily").strip()
-    if kind not in ("daily", "weekly", "interval", "chain"):
-        raise ApiError(400, "调度类型只支持 daily / weekly / interval / 链式")
+    if kind not in ("daily", "weekdays", "weekly", "interval", "chain"):
+        raise ApiError(400, "请选择每天、周一至周五、每周、间隔或链式调度")
     if kind == "chain":
         ref = _clamp_int(src.get("task_id"), 1, 10 ** 9, 0)
         if not ref:
@@ -186,8 +238,18 @@ class AutoApiMixin:
             own_id = _clamp_int(body.get("id"), 1, 10 ** 9, 0)
             if own_id and ref == own_id:
                 raise ApiError(400, "不能把链式调度的上游任务设成自己")
-            if not self.storage.get_auto_task(ref):
-                raise ApiError(400, "链式调度的上游任务不存在")
+            seen = {own_id} if own_id else set()
+            while ref:
+                if ref in seen:
+                    raise ApiError(400, "链式调度形成循环，请更换上游任务")
+                seen.add(ref)
+                parent = self.storage.get_auto_task(ref)
+                if not parent:
+                    raise ApiError(400, "链式调度的上游任务不存在")
+                upstream = parent.get("schedule") or {}
+                if upstream.get("kind") != "chain":
+                    break
+                ref = upstream.get("task_id")
 
         graph_given = "graph" in body
         graph = {}
@@ -216,6 +278,8 @@ class AutoApiMixin:
             task_id = self.storage.add_auto_task(
                 name, goal, sources=[], schedule=schedule, deliver=deliver,
                 enabled=bool(body.get("enabled", True)), graph=graph)
+            if body.get("chat_session_id"):
+                self.storage.auto_chat_touch(_clamp_int(body["chat_session_id"], 1, 10 ** 9, 0), task_id)
         task = self.storage.get_auto_task(task_id)
         task["deliver"] = _mask_deliver(task["deliver"])
         return 200, {"ok": True, "task": task}
@@ -290,6 +354,10 @@ class AutoApiMixin:
         """
         from .. import auto_engine
 
+        mode = body.get("mode", "auto")
+        if mode not in ("auto", "discuss", "generate"):
+            raise ApiError(400, "无效的编排模式")
+        files = _file_context(body.get("files", []))
         history = body.get("messages")
         if not isinstance(history, list) or not history:
             raise ApiError(400, "缺少对话内容")
@@ -313,8 +381,12 @@ class AutoApiMixin:
         # 落过，别把整段 history 重存一遍。
         task_id = _clamp_int(body.get("task_id"), 1, 10 ** 9, 0) or None
         session_id = _clamp_int(body.get("session_id"), 1, 10 ** 9, 0)
-        if not session_id:
-            sess = self.storage.auto_chat_latest(task_id)
+        if session_id:
+            sess = self.storage.auto_chat_session(session_id)
+            if not sess or sess["task_id"] not in (None, task_id):
+                raise ApiError(400, "编排会话与当前任务不匹配")
+        else:
+            sess = self.storage.auto_chat_latest(task_id) if task_id else None
             session_id = (sess["id"] if sess
                           else self.storage.auto_chat_create(task_id))
         self.storage.auto_chat_touch(session_id, task_id)
@@ -323,9 +395,9 @@ class AutoApiMixin:
         job_id = uuid.uuid4().hex
         job = {"status": "running", "steps": [], "created": time.time(),
                "graph": {}, "notes": "", "error": "", "reply": "",
-               # 流式草稿 + 思考过程：模型还没说完的正文与 reasoning（思考截 12000 字，
-               # 只进内存 job，不落库不进历史）
-               "draft": "", "reasoning": "", "reasoning_chars": 0,
+               "changed": threading.Condition(_COMPILE_LOCK), "revision": 0,
+               "paused": False, "pause_until": 0,
+               "draft": "", "reasoning_chars": 0, "argument_chars": 0,
                "state": "", "turn": 0}
         with _COMPILE_LOCK:
             _prune_compile_jobs()
@@ -334,35 +406,47 @@ class AutoApiMixin:
         storage = self.storage
 
         def _work():
+            def checkpoint():
+                with _COMPILE_LOCK:
+                    return _can_advance(job)
+
             def on_progress(**kw):
                 state = str(kw.get("state") or "")
                 with _COMPILE_LOCK:
+                    if not _can_advance(job):
+                        return
                     if state == "thinking":       # 新一轮开始，上一轮草稿作废
                         job["draft"] = ""
-                        job["reasoning"] = ""
+                        job["argument_chars"] = 0
                         job["reasoning_chars"] = 0
                     elif state == "nudge":        # 催办重跑，同理
-                        job["draft"] = "（正在整理成节点图…）"
-                        job["reasoning"] = ""
+                        job["draft"] = ""
                     if kw.get("text") is not None:
                         job["draft"] = kw["text"]
-                    if kw.get("reasoning") is not None:
-                        job["reasoning"] = kw["reasoning"]
+                    if kw.get("argument_chars") is not None:
+                        job["argument_chars"] = kw["argument_chars"]
                     if kw.get("reasoning_chars") is not None:
                         job["reasoning_chars"] = kw["reasoning_chars"]
                     job["state"] = state
                     job["turn"] = int(kw.get("turn") or job.get("turn") or 0)
+                    _publish(job)
             try:
                 result = auto_engine.flow_chat_turn(
                     storage, cleaned, name=name, base_graph=base_graph,
-                    on_progress=on_progress, chat_key=f"auto:{session_id}")
+                    on_progress=on_progress, chat_key=f"auto:{session_id}", mode=mode,
+                    files=files, checkpoint=checkpoint)
             except Exception as exc:  # noqa: BLE001 - job 线程兜底
                 log.exception("对话编排 job 异常")
                 with _COMPILE_LOCK:
+                    if not _can_advance(job):
+                        return
                     _fail_running_steps(job)
                     job.update(status="error", error=f"对话编排失败：{exc}")
+                    _publish(job)
                 return
             with _COMPILE_LOCK:
+                if not _can_advance(job):
+                    return
                 job["draft"] = ""
                 err = str(result.get("error") or "")
                 reply = str(result.get("reply") or "")
@@ -378,10 +462,31 @@ class AutoApiMixin:
                 else:
                     job.update(status="done", graph=graph, reply=reply,
                                notes=reply)
+                _publish(job)
 
         threading.Thread(target=_work, name=f"auto-flowchat-{job_id[:6]}",
                          daemon=True).start()
         return 200, {"job_id": job_id, "session_id": session_id}
+
+    def auto_flow_control(self, match, query, body):
+        """暂停消费增量、继续原请求或停止本轮，不影响已保存的任务。"""
+        action = body.get("action")
+        if action not in ("pause", "resume", "stop"):
+            raise ApiError(400, "无效的编排操作")
+        with _COMPILE_LOCK:
+            job = _COMPILE_JOBS.get(str(body.get("job_id") or ""))
+            if not job or "changed" not in job:
+                raise ApiError(404, "找不到本轮编排")
+            _expire_pause(job)
+            if job["status"] == "running":
+                if action == "stop":
+                    _cancel(job)
+                elif job["paused"] != (action == "pause"):
+                    job["paused"] = action == "pause"
+                    job["pause_until"] = time.monotonic() + _PAUSE_SECONDS
+                    _publish(job)
+            return 200, {"status": job["status"], "paused": job["paused"],
+                         "revision": job["revision"]}
 
     def auto_chat_get(self, match, query, body):
         """GET /api/auto/chat?task_id=N：取该任务最近的编排会话与消息。
@@ -435,14 +540,22 @@ class AutoApiMixin:
             job = _COMPILE_JOBS.get(job_id)
             if not job:
                 raise ApiError(404, "编译任务不存在或已过期，请重新生成")
+            _expire_pause(job)
+            if "changed" in job and "since" in query:
+                since = _clamp_int(query["since"][0], -1, 10**9, -1)
+                job["changed"].wait_for(
+                    lambda: job["revision"] != since or job["status"] != "running",
+                    timeout=1.5)
             return 200, {
                 "status": job["status"],
+                "revision": job.get("revision", 0),
+                "paused": job.get("paused", False),
+                "argument_chars": job.get("argument_chars", 0),
                 "steps": [dict(s) for s in job["steps"]],
                 "graph": job["graph"],
                 "notes": job["notes"],
                 "reply": job.get("reply", ""),
                 "draft": job.get("draft", ""),
-                "reasoning": job.get("reasoning", ""),
                 "reasoning_chars": job.get("reasoning_chars", 0),
                 "state": job.get("state", ""),
                 "turn": job.get("turn", 0),
@@ -477,6 +590,14 @@ class AutoApiMixin:
         if result.get("error"):
             raise ApiError(400, result["error"])
         return 200, {"params": result.get("params") or {}}
+
+    def auto_check(self, match, query, body):
+        from .. import auto_engine, auto_graph
+        try:
+            graph = auto_graph.normalize(body.get("graph"), auto_engine.graph_limits(self.storage))
+        except auto_graph.GraphInvalid as exc:
+            raise ApiError(400, f"流程不合法：{exc}") from None
+        return 200, auto_engine.check_graph(self.storage, graph)
 
     def auto_run_node(self, match, query, body):
         """单步执行：按当前画布的图只跑到 target_id（含其上游），**不落库**。

@@ -788,6 +788,8 @@ class Scheduler:
                              task_id, task.get("name"), hours)
                     self._submit_auto(task_id)
                     continue
+                if kind == "weekdays" and now.weekday() >= 5:
+                    continue
                 if kind == "weekly":
                     try:
                         want_day = int(schedule.get("day", 0))

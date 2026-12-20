@@ -1,6 +1,7 @@
 /* 远端目录按会话保存，只有该会话最新一次请求可以更新目录。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api.js';
+import { visitDirectory } from './sftpFs.js';
 
 export function useSftpListing(sessionId, enabled) {
   const [snapshots, setSnapshots] = useState({});
@@ -8,20 +9,23 @@ export function useSftpListing(sessionId, enabled) {
   latest.current = snapshots;
   const requests = useRef(new Map());
 
-  const load = useCallback(async (sid, path = '') => {
+  const load = useCallback(async (sid, path = '', step = 0) => {
     if (!sid) return;
     requests.current.get(sid)?.abort();
     const controller = new AbortController();
     requests.current.set(sid, controller);
-    setSnapshots((old) => ({ ...old, [sid]: { list: old[sid]?.list, busy: true } }));
+    setSnapshots((old) => ({ ...old, [sid]: { list: old[sid]?.list, history: old[sid]?.history, busy: true } }));
     const params = new URLSearchParams({ session_id: sid, path });
     try {
       const list = await api('GET', `/api/ssh/sftp/list?${params}`, undefined, { signal: controller.signal });
-      if (!controller.signal.aborted) setSnapshots((old) => ({ ...old, [sid]: { list } }));
+      if (!controller.signal.aborted) setSnapshots((old) => ({
+        ...old, [sid]: { list, history: visitDirectory(old[sid]?.history, list.path, step) },
+      }));
     } catch (error) {
       if (!controller.signal.aborted) {
         setSnapshots((old) => ({
-          ...old, [sid]: { list: old[sid]?.list, failedPath: path, error: error.message || '目录读取失败' },
+          ...old, [sid]: { list: old[sid]?.list, history: old[sid]?.history, failedPath: path,
+            failedStep: step, error: error.message || '目录读取失败' },
         }));
       }
     } finally {
@@ -46,9 +50,9 @@ export function useSftpListing(sessionId, enabled) {
     setSnapshots(({ [sid]: ignored, ...remaining }) => remaining);
   }, []);
   const refresh = useCallback((sid, { onlyLoaded = false } = {}) => {
-    const { list, failedPath } = latest.current[sid] || {};
+    const { list, failedPath, failedStep } = latest.current[sid] || {};
     if (!requests.current.has(sid) && (list || !onlyLoaded)) {
-      load(sid, onlyLoaded ? list?.path : failedPath ?? list?.path);
+      load(sid, onlyLoaded ? list?.path : failedPath ?? list?.path, onlyLoaded ? 0 : failedStep);
     }
   }, [load]);
 

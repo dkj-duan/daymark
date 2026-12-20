@@ -479,81 +479,6 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   background-color: var(--term-bg) !important;
 }
 
-/* 未连接：主机列表居中成一张卡片（连接后收起，把整个舞台还给终端） */
-.ssh-pick {
-  position: absolute;
-  inset: 14px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.ssh-pick-card {
-  width: min(760px, 100%);
-  max-height: 100%;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 16px 18px;
-  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
-  border-radius: 14px;
-  background: var(--card);
-  box-shadow: var(--shadow-1, 0 8px 24px rgba(16, 24, 40, 0.08));
-}
-.ssh-pick-head { flex: none; display: flex; align-items: center; gap: 10px; }
-.ssh-pick-ico {
-  flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  background: var(--primary-weak);
-  color: var(--primary);
-  font-size: 16px;
-}
-.ssh-pick-tt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.ssh-pick-tt b { font-size: 14px; font-weight: 700; color: var(--text); }
-.ssh-pick-tt span { font-size: 11.5px; color: var(--text3); }
-.ssh-pick-install {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 7px 10px;
-  border: 1px solid color-mix(in srgb, var(--orange) 25%, var(--border));
-  border-radius: 9px;
-  background: var(--orange-bg);
-  color: var(--text2);
-  font-size: 11.5px;
-}
-.ssh-pick-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 0; }
-.ssh-pick-empty {
-  min-height: 180px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 24px;
-  border: 1px dashed var(--border);
-  border-radius: 12px;
-  background: var(--soft);
-  text-align: center;
-  color: var(--text3);
-}
-.ssh-pick-empty .anticon { font-size: 32px; opacity: 0.5; }
-.ssh-pick-empty b { font-size: 14px; color: var(--text); }
-.ssh-pick-empty span { font-size: 12px; line-height: 1.7; max-width: 420px; }
-.ssh-pick-foot {
-  flex: none;
-  padding-top: 8px;
-  border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.1));
-  font-size: 10.5px;
-  color: var(--text3);
-}
-
 /* ---------- ＋ 服务器选择器（弹层）：同一批服务器连点即多开 ---------- */
 .ssh-hostpick {
   width: 396px;
@@ -906,54 +831,6 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 }
 .ssh-sftp-chmod .chmod-apply .ant-radio-wrapper {
   font-size: 12.5px;
-}
-
-/* ---------- AI 悬浮球（EyeTracker 白底圆角方块，无胶囊无文字） ---------- */
-.ssh-ai-fab {
-  position: absolute;
-  right: 18px;
-  bottom: 18px;
-  width: 52px;
-  height: 52px;
-  padding: 0;
-  border: none;
-  cursor: grab;
-  background: var(--card, #fff);
-  display: grid;
-  place-items: center;
-  border-radius: 15px;
-  /* 外阴影：白球浮在页面上更立体（拖到浅色区域也看得清） */
-  box-shadow: 0 3px 10px rgba(16, 24, 40, 0.10),
-              0 0 0 1px rgba(16, 24, 40, 0.06);
-  transition: transform var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease),
-              box-shadow var(--dur-fast) var(--ease);
-  z-index: 20;
-  touch-action: none;
-}
-.ssh-ai-fab.dragging {
-  cursor: grabbing;
-  transform: none !important;
-  box-shadow: 0 6px 16px rgba(16, 24, 40, 0.16),
-              0 0 0 1px rgba(16, 24, 40, 0.08);
-}
-/* .eyt 默认是 200×200 的「墙」画框；嵌进按钮/头像时画框收成球本身。
-   drop-shadow 让白球从页面底色上浮起来（阴影贴合方块轮廓）。 */
-.ssh-ai-fab .eyt {
-  width: var(--eyt-size, 44px);
-  height: var(--eyt-size, 44px);
-}
-.ssh-ai-fab:hover { transform: translateY(-2px) scale(1.04); }
-.ssh-ai-fab.dragging:hover { transform: none; }
-
-/* 球体固定白底深眼（两主题一致的白底圆角方块徽标）：
-   默认填充跟随 --card，深色模式下近黑球会隐入深色终端背景 */
-.ssh-ai-fab .eyt-body { fill: #ffffff; }
-.ssh-ai-fab .eyt-eye { fill: #1d2129; }
-.ssh-ai-fab:active { transform: scale(0.96); }
-.ssh-ai-fab.hide, .ssh-ai-fab[aria-hidden="true"] {
-  opacity: 0;
-  transform: scale(0.8);
-  pointer-events: none;
 }
 
 /* ---------- AI 运维助手：右侧常驻分栏（方案 A，替代旧悬浮聊天窗） ---------- */
@@ -1817,7 +1694,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   border-top: 1px solid var(--soft-border, rgba(128, 128, 128, .12)); padding-top: 6px;
 }
 
-/* ---- 报错感知提示条 / 选中即问浮标 / 悬浮球报警脉冲 ---- */
+/* ---- 报错感知提示条 ---- */
 .ssh-ai-alert {
   position: absolute; right: 18px; bottom: 96px; z-index: 60;
   display: flex; align-items: center; gap: 8px; max-width: 380px;
@@ -1833,7 +1710,6 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   display: block; margin-top: 2px; font-style: normal; font-size: 10.5px;
   color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.ssh-ai-fab.alert { animation: fabAlert 1.6s var(--ease) infinite; }
 
 /* ---------- 终端右键菜单（复制 / 粘贴 / 问 AI / 解释这段） ---------- */
 .ssh-ctx-menu {
@@ -1854,11 +1730,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   color: var(--text3); opacity: .5; cursor: default;
 }
 .ssh-ctx-sep { height: 1px; margin: 4px 6px; background: var(--border); }
-.ssh-ai-fab.alert { animation: fabAlert 1.6s var(--ease) infinite; }
-@keyframes fabAlert {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--red, #dc2626) 45%, transparent); }
-  60% { box-shadow: 0 0 0 14px transparent; }
-}
+
 
 /* ---------- 文件页签：双栏文件管理器（目录树 + 文件表格） ---------- */
 .ssh-fm-bar {

@@ -1,0 +1,95 @@
+/* 文件工作区。放大时只隐藏终端容器，PTY 和滚动记录保留。 */
+.ssh-main.sf-expanded > :is(.ssh-term-area,.ssh-term-search,.ssh-cmdbar-slot),
+.sf-expanded .ssh-dock-resizer, .ssh-fm-tree-wrap[hidden] { display: none; }
+.ssh-screen:not(.dock-collapsed) .ssh-main.sf-expanded .ssh-panel {
+  flex: 1; min-height: 0; max-height: none;
+}
+.sf-expanded .ssh-dock-body { padding: 12px; }
+.sf-expanded .ssh-fm-row { height: 35px; }
+.sf-expanded .ssh-fm-thead, .sf-expanded .ssh-fm-col-t { height: 32px; }
+.sf-context, .sf-navigation, .sf-crumbs, .sf-thinking {
+  display: flex; gap: 2px; align-items: center; min-width: 0;
+}
+.sf-context { margin-left: auto; }
+.ssh-dock-head .sf-context + .ant-btn { margin-left: 0; }
+.sf-count { color: var(--text3); font-size: 12px; margin-right: 8px; white-space: nowrap; }
+.sf-context .ant-btn:not(:disabled):hover, .sf-pinned { color: var(--primary); }
+.sf-context .ant-btn { font-size: 12px; }
+.ssh-fm-bar { gap: 5px; flex-wrap: nowrap; }
+.ssh-fm-bar .ssh-fm-address { flex: 1; min-width: 0; gap: 1px; }
+.ssh-fm-address > .ant-btn { border-radius: 6px; }
+.sf-crumbs {
+  flex: 1; overflow-x: auto; scrollbar-width: none; cursor: text;
+  color: var(--text3); height: 26px;
+}
+.sf-crumbs::-webkit-scrollbar { display: none; }
+.sf-crumbs > .anticon { font-size: 9px; }
+.sf-crumbs button {
+  flex: none; max-width: 180px; border: 0; background: transparent; border-radius: 5px;
+  font: inherit; font-size: 12px; color: var(--text2); cursor: pointer; padding: 3px 6px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sf-crumbs button[aria-current] { color: var(--text); font-weight: 600; }
+.sf-crumbs button:not(:disabled):hover { background: var(--primary-weak); color: var(--primary); }
+.sf-pin { display: block; max-width: min(50vw,360px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sf-pins .ant-dropdown-menu { overflow-y: auto; max-height: 45vh; }
+.ssh-fm-main { position: relative; }
+.ssh-fm-rows[aria-busy="true"] { opacity: .62; pointer-events: none; }
+.sf-loading { display: grid; gap: 14px; padding: 10px 12px; }
+.sf-loading i { height: 12px; width: 55%; background: var(--surface-3); border-radius: 5px; }
+.sf-loading i:nth-child(2) { width: 36%; }
+.sf-loading i:last-child { width: 45%; }
+.ssh-fm-row.act { box-shadow: inset 2px 0 var(--primary); }
+.ssh-fm-row.act .c-name .nm { font-weight: 500; }
+.ssh-fm-row .c-name .ico { flex: none; }
+.sf-review { display: grid; gap: 10px; padding-block: 6px; font-size: 13px; }
+.sf-file-path { overflow-wrap: anywhere; padding: 8px 10px; color: var(--text2); background: var(--surface-2); border-radius: 7px; }
+.sf-review small { color: var(--text2); font-size: 12px; }
+.sf-review #sf-excerpt { max-height: 32vh; font: 12px/1.65 Consolas, monospace; }
+.sf-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.sf-thinking { gap: 8px; color: var(--text2); }
+.ssh-ai-starters .ant-btn { min-height: 40px; padding: 6px 9px; font-size: 12px; }
+.ssh-ai-panel .ssh-ai-title { min-width: 0; }
+.ssh-ai-panel .ssh-ai-title b { white-space: nowrap; }
+.sf-ai-tools {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 12px; border-bottom: 1px solid var(--border);
+}
+.sf-ai-tools .ant-btn { border-radius: 7px; color: var(--text2); font-size: 12px; }
+.sf-ai-tools > .ant-btn:first-child { max-width: calc(100% - 90px); }
+.sf-ai-tools .ant-space, .sf-ai-tools .ant-space-item:last-child {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+@container sshmain (max-width: 560px) {
+  .sf-count { display: none; }
+  .sf-context .ant-btn { padding-inline: 5px; gap: 0; }
+  .sf-context .ant-btn > span:not(.ant-btn-icon) { display: none; }
+}
+@container sftp-pane (max-width: 670px) {
+  .ssh-fm-acts .ant-btn { padding-inline: 5px; gap: 0; }
+  .ssh-fm-acts .ant-btn > span:not(.ant-btn-icon) { display: none; }
+  .ssh-fm-bar, .sf-navigation { gap: 2px; }
+}
+@container sftp-pane (max-width: 460px) {
+  .sf-tree-toggle { display: none; }
+  .ssh-fm-bar .ssh-fm-address { padding-left: 2px; }
+  .sf-navigation .ant-btn:nth-child(3) { display: none; }
+  .ssh-fm-row, .ssh-fm-thead { grid-template-columns: minmax(0, 1fr) 68px; }
+  .ssh-fm-row .c-time, .ssh-fm-thead .c-time { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ssh-fm-rows, .sf-expanded .ssh-fm-body, .ssh-fm-tree-wrap:not([hidden]),
+  .ssh-ai-list .bubble-row:last-child, .ssh-ai-attachment { animation: sf-in 160ms var(--ease-out); }
+  .ssh-ai-panel.open { animation: sf-slide 190ms var(--ease-out); }
+  .sf-loading { animation: sf-shimmer 1s ease-in-out infinite alternate; }
+  .ssh-fm-row .ico, .ssh-fm-bar .ant-btn, .sf-context .ant-btn { transition: transform 130ms var(--ease-out), background 130ms; }
+  .ssh-fm-row.act .ico { transform: translateX(2px); }
+  .ssh-fm-bar .ant-btn:not(:disabled):active, .sf-context .ant-btn:not(:disabled):active { transform: scale(.95); }
+}
+@keyframes sf-in { from { opacity: .3; transform: translateY(4px); } }
+@keyframes sf-slide { from { opacity: 0; transform: translateX(12px); } }
+@keyframes sf-shimmer { from { opacity: .45; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .ssh-screen :is(.ssh-ai-panel,.ssh-panel,.ssh-dock-ind,.ssh-fm-row,.ssh-ai-panel .dot-pulse i,
+    .ssh-fm-bar .anticon-spin,.ssh-ai-panel .cursor) { transition: none; animation: none; }
+}

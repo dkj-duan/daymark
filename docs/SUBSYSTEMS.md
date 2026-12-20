@@ -169,7 +169,10 @@
 - 节点类型：取数 / 本地命令 / 脚本 / AI 生成 / 条件分支 / HTTP / 写文件 / 通知等。
 - 安全：`auto_graph.command_reject_reason` 是危险命令判定的**唯一实现**，落图与执行两道门都调它；工作目录拒写凭据区与日迹数据目录。
 - 自愈：失败重试耗尽后把「错误 + 参数 + 上游摘要」喂模型出修正参数，过 `clean_params` + 危险命令闸才重跑一次。
-- 聊天式编排：`auto_chat_sessions` / `auto_chat_msgs`；只有「开始执行」类措辞才提交图。
+- 编排会话使用 `auto_chat_sessions` / `auto_chat_msgs`。前端显式传 `discuss` 只讨论，或传 `generate` 生成候选图，经用户审核应用后自动保存。旧调用方可省略模式，沿用 `auto`。传给模型的结构化节点参数剔除 HTTP 请求头。
+- `POST /api/auto/check` 先规范化流程并逐节点检查参数。检查和编排试跑均只执行 `local_fetch`，禁用自动修复。带摘录的编排只校验结构，附件由前端读取，作为当轮输入附加在历史压缩之后。单步调试会实际执行选中节点及其上游。
+- 模型输出由 `llm_tool_turn` 读取 SSE。前端通过 `GET /api/auto/compile/status?job_id=…&since=…` 长轮询新版本，`POST /api/auto/flow-chat/control` 接收 `job_id` 和 `action`（`pause`、`resume`、`stop`）。暂停在模型分片与步骤边界生效，超过 300 秒自动取消。
+- 前端新建、复制任务默认关闭调度。`weekdays` 按本地周一至周五运行，`chain` 保存时沿上游检查直接和间接循环。
 
 ## D2. GitHub 热榜与 AI 找项目
 
@@ -206,7 +209,11 @@
 - `vigil/ssh_tools.py`：paramiko 会话（`invoke_shell` PTY）、终端输出长轮询、SFTP、端口转发（本地/远程）、主机密钥 TOFU。
 - 终端字节流：`bytearray + Condition`，API 用 `since` 增量拉；全屏/Ctrl+R 走原始字节，Tab 补全走 shell。
 - 会话只在内存；关闭即断；保活 `set_keepalive(30)`。
-- 前端 `features/ssh/`：多标签终端、SFTP 面板、转发表单、AI 助手（`ssh_ai_*` 三张表记会话与记忆）。
+- 前端 `features/ssh/` 包含主机库、多标签双窗格终端、SFTP 面板、转发表单和 AI 助手（`ssh_ai_*` 三张表记会话与记忆）。
+- `workspace.js` 按会话 ID 管理选中、分屏、换位和关闭。`TerminalPanes.jsx` 调整网格布局时保留各自的 xterm 实例，`SshTermView.jsx` 串行发送 PTY 尺寸变化，等待期间只保留最新尺寸。
+- 收藏的主机 ID、字号和分屏比例写入 localStorage。sessionStorage 存放窗格方向及会话 ID，恢复时与后端存活会话核对。命令草稿仅保存在 SSH 页面内存，关闭会话或离开页面即清除。
+- `useSftpListing` 按会话保存最近 50 次目录导航，成功读取后才更新历史。目录收藏按主机标识写入 localStorage。放大面板时隐藏终端，后台会话继续运行。
+- SFTP 文件解读通过 `POST /api/ssh/ai/file-preview` 读取文件头。用户确认后，`POST /api/ssh/ai` 的 `file_excerpt` 字段只接收编辑过的片段，禁止同时提交文件路径、终端输出、快照或对话历史。问题和回复沿用现有存档逻辑，模型回复可能引用片段内容。
 - 远端文件编辑：双击 = 内置编辑器（CodeMirror，Ctrl+S 写回）；右键 = 系统编辑器打开 + 保存自动回传。只接 UTF-8 文本 / 2MB 内，写回带 mtime 冲突检测、临时文件 + posix-rename 原子替换并保留权限；系统编辑器由 `sftp-edit-watch` 线程监听本地副本（稳定一拍再传），前端轮询 `edit/watches` 提示。
 - 数据：`ssh_hosts` `ssh_snips` `ssh_ai_sessions` `ssh_ai_messages` `ssh_ai_memory` `ssh_forwards`。
 
@@ -306,6 +313,10 @@
 - 超大文件走 `vigil/tools/json_tools.py`：逐块读逐字符写，内存与文件大小无关；同目录临时文件 + `os.replace` 原子替换；自动产物不覆盖已有文件（追加 `(1)`）。
 
 ## F6. 文件管理与本地搜索索引
+
+- 文件页和空格小窗共用 `features/files/PreviewFrame.jsx` 与 `FmPreview.jsx`。切换时立即更新标题，连续操作停下 80 毫秒后加载目标内容。关闭或换页会取消尚未完成的预览请求。
+- `vigil/tools/preview_data.py` 按需读取文本开头或末尾 512 KiB，查找只覆盖当前摘录。CSV、TSV 和 JSON Lines 最多取开头 1 MiB，展示至多 300 行和 40 列。TIFF、TGA 和 PSD 提供静态缩略图。
+- `vigil/peek.py` 优先使用多选列表，单选时按目录修改时间缓存排序结果。目录超过 2 万项时跳过同目录翻阅，仍可多选预览。读取授权只授予实际预览的文件。
 
 - `vigil/tools/file_manager.py`：目录浏览 / 预览读取 / 新建 / 改名 / 复制 / 移动 / 回收站删除（业务层，不含 HTTP 与放行名单）。
 - `vigil/file_index.py`：目录扫描 / 增量同步 / 中文拼音 / 语法查询（`ext:` `size:` `mtime:` `path:` `内容:`）；扫描单飞（`try_begin_scan/end_scan`）避免并发全盘扫。

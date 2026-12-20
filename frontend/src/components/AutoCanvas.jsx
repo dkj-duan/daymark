@@ -289,6 +289,7 @@ export default function AutoCanvas({
       if (!drag.moved && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
         drag.moved = true;
       }
+      if (!drag.moved) return;
       const k = drag.k || 1;
       onChange(
         nodes.map((n) =>
@@ -296,7 +297,7 @@ export default function AutoCanvas({
             ? { ...n, x: Math.round(drag.ox + dx / k), y: Math.round(drag.oy + dy / k) }
             : n,
         ),
-        edges,
+        edges, 'move-' + drag.id,
       );
     }
     function onUp() {

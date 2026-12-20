@@ -737,7 +737,8 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None,
 
 def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                   temperature=None, max_tokens=None, on_content=None,
-                  on_reasoning=None, meta: dict | None = None) -> tuple:
+                  on_reasoning=None, meta: dict | None = None,
+                  checkpoint=None, on_arguments=None) -> tuple:
     """带 tools 的单轮调用：内部走 SSE 流式。
 
     非流式要等整段产出生成完才回包——bible/细纲这类上万 token 的大 JSON
@@ -746,8 +747,9 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
     on_reasoning(累计思考) 逐块回调（思考实时可见，别让界面像卡死）。
     返回 (message | None, 错误 | None)；message 为 OpenAI 兼容
     {"role":"assistant","content":str|None,"tool_calls":[...]}。
-    tools 为空时退化为普通 llm_call（只回 content），调用方零分支。"""
-    if not tools:
+    无工具且未要求增量回调时，保留普通 llm_call 的兼容路径。
+    checkpoint 在流读取和重试前检查暂停/取消，返回 False 即停止。"""
+    if not tools and not (on_content or on_reasoning or checkpoint):
         text, err = llm_call(messages, cfg, temperature=temperature,
                              max_tokens=max_tokens, meta=meta)
         if err:
@@ -768,8 +770,7 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
         "temperature": params["temperature"],
         "max_tokens": params["max_tokens"],
         "stream": True,
-        "tools": tools,
-        "tool_choice": "auto",
+        **({"tools": tools, "tool_choice": "auto"} if tools else {}),
         **_thinking_block(cfg),
     }
     t0 = time.monotonic()
@@ -779,12 +780,16 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
     last_err = None
     for attempt in range(2):
         try:
+            if checkpoint and not checkpoint():
+                return None, "已停止编排"
             content_parts: list = []
             reason_parts: list = []
             tool_acc: dict = {}
             finish_reason = None      # 撞输出上限时是 "length"：参数的 JSON 会被切断
             with _open_chat(base, cfg, body, params["timeout"]) as resp:
                 for raw in resp:
+                    if checkpoint and not checkpoint():
+                        return None, "已停止编排"
                     line = raw.decode("utf-8", "replace").strip()
                     if not line.startswith("data:"):
                         continue
@@ -832,6 +837,8 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                             acc["function"]["name"] += fn["name"]
                         if fn.get("arguments"):
                             acc["function"]["arguments"] += fn["arguments"]
+                            if on_arguments:
+                                on_arguments(len(acc["function"]["arguments"]))
             tool_calls = []
             for k in sorted(tool_acc):
                 acc = tool_acc[k]
@@ -864,7 +871,8 @@ def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                     messages, {**(cfg or {}), "thinking": False},
                     tools=tools, temperature=temperature,
                     max_tokens=max_tokens, on_content=on_content,
-                    on_reasoning=on_reasoning)
+                    on_reasoning=on_reasoning, meta=meta,
+                    checkpoint=checkpoint, on_arguments=on_arguments)
             return None, "LLM 返回为空"
         except Exception as e:
             last_err = e

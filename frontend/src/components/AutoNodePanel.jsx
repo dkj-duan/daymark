@@ -166,9 +166,9 @@ export default function AutoNodePanel({
         upstream: upNodes,
         goal: goal || '',
       });
-      onPatch({ params: res.params || {} });
+      if (onPatch({ params: res.params || {} }) === false) return;
       setTestRes(null);
-      message.success('已按你的描述填好参数，检查一下或单步试跑');
+      message.success('已填好参数，请检查后再执行');
     } catch (err) {
       message.error(err.message || '生成失败');
     } finally {
@@ -515,6 +515,7 @@ export default function AutoNodePanel({
           <Button danger size="small" icon={<DeleteOutlined />}>删除节点</Button>
         </Popconfirm>
         <Button size="small" icon={<PlayCircleOutlined />}
+          title="实际执行本节点及其上游，可能写入文件、运行命令或发送请求"
           loading={testBusy} onClick={runOnce}>
           单步执行
         </Button>

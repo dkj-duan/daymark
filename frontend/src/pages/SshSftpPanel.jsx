@@ -4,7 +4,8 @@ import {
   Radio, Tooltip,
 } from 'antd';
 import {
-  ArrowUpOutlined, DeleteOutlined, DownloadOutlined, EditOutlined,
+  CopyOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, RobotOutlined,
+  MenuFoldOutlined, MenuUnfoldOutlined, UploadOutlined,
   CaretDownOutlined, CaretUpOutlined,
   FileAddOutlined, FolderAddOutlined, FolderFilled,
   FolderOpenOutlined, InboxOutlined, KeyOutlined, PlusOutlined,
@@ -14,11 +15,13 @@ import { api } from '../lib/api.js';
 import SshFileTree from '../features/ssh/SshFileTree.jsx';
 import { SftpActionDialog, SftpNameDialog } from '../features/ssh/SftpActionDialog.jsx';
 import SftpAddressBar from '../features/ssh/SftpAddressBar.jsx';
+import { readPref, writePref } from '../features/ssh/workspace.js';
+import { writeClipboard } from '../features/ssh/termCopy.js';
 import { nativePaths, stageDroppedItems } from '../features/ssh/dropStage.js';
 import { FileTypeIcon } from '../lib/fileIcons.jsx';
 import {
   bitsToMode, fmtMode, fmtModeFull, fmtMtime, fmtSize, joinRemote,
-  looksLikePath, modeToBits, normRemote, parentRemote, sortRemoteFiles, typeLabel,
+  looksLikePath, modeToBits, normRemote, sortRemoteFiles, typeLabel,
 } from '../features/ssh/sftpFs.js';
 
 /** 速度：字节/秒 → 「1.8 MB/s」 */
@@ -61,11 +64,13 @@ function FileSortButton({ column, label, sort, onSort }) {
 export default function SshSftpPanel({
   list, busy, error, connected, sessionId,
   onNavigate, onReload, onDropPaths, dragOver, onDragStateChange,
-  onEditFile, onSelectionChange, onDownload,
+  onEditFile, onSelectionChange, onDownload, onUploadFiles, onUploadFolder,
+  history, hostKey, onAnalyze,
 }) {
   const { message, modal } = AntApp.useApp();
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState(null);
+  const [tree, setTree] = useState(() => readPref('fileTree', true));
   const [nameTarget, setNameTarget] = useState(null);
   const [activeName, setActiveName] = useState('');
   const [selectedNames, setSelectedNames] = useState([]);
@@ -78,7 +83,7 @@ export default function SshSftpPanel({
   const onReloadRef = useRef(onReload);
   onReloadRef.current = onReload;
   const curPath = normRemote(list?.path || '/');
-  const entries = list?.entries || [];
+  const entries = useMemo(() => list?.entries || [], [list]);
   const canAct = connected && !!list && !busy;
 
   // 换目录时清空过滤与选中，避免残留
@@ -100,9 +105,10 @@ export default function SshSftpPanel({
     return sort ? sortRemoteFiles(matching, sort.key, sort.direction) : matching;
   }, [entries, query, sort]);
 
+  const selected = useMemo(() => new Set(selectedNames), [selectedNames]);
   const selectedEntries = useMemo(() => (canAct
-    ? visible.filter((entry) => selectedNames.includes(entry.name)) : []),
-  [canAct, visible, selectedNames]);
+    ? visible.filter((entry) => selected.has(entry.name)) : []),
+  [canAct, visible, selected]);
 
   useEffect(() => {
     onSelectionChange?.(selectedEntries);
@@ -409,12 +415,14 @@ export default function SshSftpPanel({
           });
         } else {
           items.push({ key: 'open', icon: <EditOutlined />, label: '在线编辑' });
+          items.push({ key: 'analyze', icon: <RobotOutlined />, label: 'AI 解读文件…' });
           items.push({
             key: 'edit', icon: <EditOutlined />,
             label: '用系统编辑器打开（自动回传）',
           });
         }
         items.push(download);
+        items.push({ key: 'copy', icon: <CopyOutlined />, label: '复制完整路径' });
         items.push({
           key: 'rename', icon: <EditOutlined />, label: '重命名…',
         });
@@ -437,6 +445,12 @@ export default function SshSftpPanel({
       if (key === 'del') { askDelete(targetEntries); return; }
       if (targetEntries.length > 1) return;
       if (key === 'open') { selectOpen(entry); return; }
+      if (key === 'analyze') { onAnalyze(entry); return; }
+      if (key === 'copy') {
+        writeClipboard(joinRemote(curPath, entry.name)).then(ok => (
+          ok ? message.success('路径已复制') : message.warning('写入剪贴板失败')));
+        return;
+      }
       if (key === 'edit' && !entry.is_dir) { openSystemEdit(entry); return; }
       if (key === 'rename') { openRename(entry); return; }
       if (key === 'chmod') { openChmod(entry); return; }
@@ -460,13 +474,22 @@ export default function SshSftpPanel({
       onDrop={handleDrop}
     >
       <div className="ssh-fm-bar">
-        <Button size="small" type="text" icon={<ArrowUpOutlined />} disabled={!canAct || curPath === '/'}
-          title="上一级目录" aria-label="上一级目录" onClick={() => onNavigate(parentRemote(curPath))} />
+        <Button className="sf-tree-toggle" size="small" type="text"
+          icon={tree ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />} aria-expanded={tree}
+          title={tree ? '隐藏目录树' : '显示目录树'} aria-label={tree ? '隐藏目录树' : '显示目录树'}
+          onClick={() => { setTree(!tree); writePref('fileTree', !tree); }} />
         <SftpAddressBar path={curPath} query={query} onFilter={setQuery}
+          history={history} hostKey={hostKey} busy={busy}
           onFilterEnter={submitSearch} onNavigate={onNavigate} connected={connected} />
         <div className="ssh-fm-acts" role="toolbar" aria-label="远程目录操作">
-          <Button size="small" type="text" icon={<ReloadOutlined />} title="刷新远程目录"
+          <Button size="small" type="text" icon={<ReloadOutlined spin={busy} />} title="刷新远程目录"
             disabled={!connected || busy} onClick={onReload} aria-label="刷新远程目录" />
+          <Dropdown trigger={['click']} disabled={!canAct} menu={{ items: [
+            { key: 'file', label: '上传文件', onClick: () => onUploadFiles() },
+            { key: 'folder', label: '上传文件夹', onClick: () => onUploadFolder() },
+          ] }}>
+            <Button size="small" icon={<UploadOutlined />} aria-label="上传" title="上传" disabled={!canAct}>上传</Button>
+          </Dropdown>
           <Dropdown trigger={['click']} menu={menuFor(null)} disabled={!canAct}>
             <Button size="small" icon={<PlusOutlined />} aria-label="新建">新建</Button>
           </Dropdown>
@@ -480,7 +503,7 @@ export default function SshSftpPanel({
       <div className="ssh-fm-workspace">
       {/* 文件浏览区：目录树 + 文件列表 */}
       <div className="ssh-fm-body">
-        <div className="ssh-fm-tree-wrap">
+        <div className="ssh-fm-tree-wrap" hidden={!tree}>
           <div className="ssh-fm-col-t">目录</div>
           <SshFileTree
             sessionId={sessionId}
@@ -507,7 +530,7 @@ export default function SshSftpPanel({
             disabled={!canAct}
             getPopupContainer={() => document.body}
           >
-            <div className="ssh-fm-rows ssh-scroll" onKeyDown={(event) => {
+            <div key={curPath} className="ssh-fm-rows ssh-scroll" aria-busy={busy} onKeyDown={(event) => {
               if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
                 event.preventDefault();
                 const names = visible.map((entry) => entry.name);
@@ -523,8 +546,8 @@ export default function SshSftpPanel({
                 selectionAnchor.current = '';
               }
             }}>
-              {busy ? (
-                <div className="ssh-sftp-empty">读取中…</div>
+              {busy && !list ? (
+                <div className="sf-loading" role="status" aria-label="正在读取目录"><i /><i /><i /></div>
               ) : error && !list ? null : !entries.length ? (
                 <div className="ssh-sftp-empty">
                   {dragOver ? (
@@ -537,7 +560,7 @@ export default function SshSftpPanel({
                       <FolderFilled className="ico" />
                       <span>
                         {connected
-                          ? '目录为空 · 可在右侧上传文件或新建目录'
+                          ? '目录为空，可拖入文件或点击上传'
                           : '连接后可浏览远端文件'}
                       </span>
                     </>
@@ -560,18 +583,18 @@ export default function SshSftpPanel({
                     onContextMenu={(ev) => { ev.stopPropagation(); selectContextEntry(e); }}>
                   <Dropdown
                     trigger={['contextMenu']}
-                    menu={menuFor(e, selectedNames.includes(e.name) ? selectedEntries : [e])}
+                    menu={menuFor(e, selected.has(e.name) ? selectedEntries : [e])}
                     overlayClassName="ssh-sftp-ctx-menu"
                     disabled={!canAct}
                     getPopupContainer={() => document.body}
                   >
                     <div
-                      className={`ssh-fm-row${e.is_dir ? ' dir' : ''}${selectedNames.includes(e.name) ? ' act' : ''}`}
-                      role="button" tabIndex={canAct ? 0 : -1} aria-pressed={selectedNames.includes(e.name)}
-                      aria-selected={selectedNames.includes(e.name)}
+                      className={`ssh-fm-row${e.is_dir ? ' dir' : ''}${selected.has(e.name) ? ' act' : ''}`}
+                      role="button" tabIndex={canAct ? 0 : -1} aria-pressed={selected.has(e.name)}
                       onClick={(event) => selectEntry(e, event)}
                       onDoubleClick={() => selectOpen(e)}
                       onKeyDown={(event) => {
+                        if (!canAct) return;
                         if (event.key === ' ' && (event.ctrlKey || event.metaKey)) {
                           event.preventDefault();
                           selectEntry(e, { ctrlKey: true });

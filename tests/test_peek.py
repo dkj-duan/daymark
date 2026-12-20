@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -137,7 +138,41 @@ class PeekApiTest(unittest.TestCase):
         self.addCleanup(self.scheduler.stop)
         self.api = Api(self.storage, self.scheduler, self.scheduler.notifier,
                        self_port=8686)
-        self.addCleanup(peek.CURRENT.update, path="", at=0.0)
+        self.addCleanup(peek.CURRENT.update, path="", paths=[], index=0, at=0.0)
+
+    def test_fast_metadata_skips_directory_and_key_repeat_reuses_listing(self):
+        root = os.path.join(self.tmp.name, "sequence")
+        os.mkdir(root)
+        files = [os.path.join(root, f"{i}.txt") for i in range(8)]
+        for path in files:
+            with open(path, "wb"):
+                pass
+        peek.CURRENT.update(path=files[0], paths=[files[0]])
+        with mock.patch("vigil.peek.os.scandir", wraps=os.scandir) as scan:
+            _, meta = self.api.peek_current(None, {"fast": ["1"]}, {})
+            self.assertEqual(meta["path"], files[0])
+            scan.assert_not_called()
+            _, current = self.api.peek_current(None, {}, {})
+            self.assertEqual(current["total"], 8)
+            _, target = self.api.peek_step(None, {"count": ["5"]}, {})
+            self.assertEqual(target["path"], files[5])
+            self.assertEqual(target["position"], 6)
+            self.assertEqual(scan.call_count, 1)
+            os.remove(files[-1])
+            os.utime(root, (1000000000, 1000000000))
+            _, refreshed = self.api.peek_current(None, {}, {})
+            self.assertEqual(refreshed["total"], 7)
+            self.assertEqual(scan.call_count, 2)
+
+    def test_multiselect_preserves_order_and_skips_deleted_files(self):
+        paths = [os.path.join(self.tmp.name, n) for n in ("z.txt", "gone.txt", "a.txt")]
+        for name in (paths[0], paths[2]):
+            with open(name, "wb"):
+                pass
+        peek.CURRENT.update(path=paths[0], paths=paths)
+        self.assertEqual(peek.step_file(1), paths[2])
+        self.assertIsNone(peek.step_file(1))
+        self.assertEqual(peek.step_file(-1), paths[0])
 
     def test_current_with_text_file(self):
         """载荷是 path_info 形状（FmPreview 直接吃）；文本内容经
@@ -237,9 +272,11 @@ class PeekApiTest(unittest.TestCase):
         thread = __import__("threading").Thread(target=server.serve_forever,
                                                 daemon=True)
         thread.start()
+        self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         port = server.server_address[1]
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(conn.close)
         conn.request("GET", "/api/files/raw?path=" + quote(p))
         resp = conn.getresponse()
         self.assertEqual(resp.status, 200)

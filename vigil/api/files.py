@@ -142,7 +142,7 @@ class FilesApiMixin:
         full = self._clean_or_error((query.get("path") or [""])[0])
         self._reject_read(full)
         try:
-            return 200, fm.read_text_preview(full)
+            return 200, fm.read_text_preview(full, tail=query.get("tail") == ["1"])
         except fm.FileManagerError as e:
             raise ApiError(e.status, e.message) from e
 
@@ -162,7 +162,7 @@ class FilesApiMixin:
         full = self._clean_or_error((query.get("path") or [""])[0])
         self._reject_read(full)
         try:
-            return 200, fm.read_table_preview(full)
+            return 200, fm.read_table_preview(full, sample=True)
         except fm.FileManagerError as e:
             raise ApiError(e.status, e.message) from e
 
@@ -773,7 +773,7 @@ class FilesApiMixin:
         FileStreamsMixin.allow_user_path(full)
         info = fm.path_info(full)
         info["ok"] = True
-        paths = peek_mod.file_sequence()
+        paths = [] if query.get("fast") == ["1"] else peek_mod.file_sequence()
         info["position"] = paths.index(full) + 1 if full in paths else 1
         info["total"] = len(paths) if len(paths) > 1 else 0
         # FmPreview 的媒体窗格按 ext 判断走 <video>/<audio>，URL 统一给
@@ -792,10 +792,13 @@ class FilesApiMixin:
         from ..tools import file_manager as fm
         from ..web_streams import FileStreamsMixin
         direction = 1 if str((query.get("dir") or ["next"])[0]) != "prev" else -1
-        nxt = peek_mod.step_file(direction)
+        try:
+            distance = min(100, max(1, int((query.get("count") or ["1"])[0])))
+        except (ValueError, TypeError):
+            distance = 1
+        nxt = peek_mod.step_file(direction, distance)
         if not nxt:
             return 200, {"ok": True, "edge": True}
-        peek_mod.CURRENT.update(path=nxt, at=__import__("time").time())
         full = os.path.abspath(nxt)
         FileStreamsMixin.allow_user_path(full)
         info = fm.path_info(full)

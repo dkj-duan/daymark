@@ -74,6 +74,20 @@ class AutoSchedulerTest(unittest.TestCase):
 
     # ---------- 到点判定 ----------
 
+    def test_weekdays_excludes_weekend(self):
+        self._task(kind="weekdays")
+        now = datetime.datetime.now()
+        saturday = now + datetime.timedelta(days=(5 - now.weekday()) % 7)
+        monday = saturday + datetime.timedelta(days=2)
+        with mock.patch("vigil.scheduler.datetime.datetime") as clock, \
+                mock.patch.object(self.scheduler, "_submit_auto") as submit:
+            clock.now.return_value = saturday
+            self.scheduler._check_auto_tasks()
+            submit.assert_not_called()
+            clock.now.return_value = monday
+            self.scheduler._check_auto_tasks()
+            submit.assert_called_once()
+
     def test_due_task_enqueued_once(self):
         self._task()
         with mock.patch.object(self.scheduler._pool, "submit") as submit:

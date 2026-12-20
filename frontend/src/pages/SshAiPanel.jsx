@@ -7,6 +7,7 @@ import {
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
 import SshAiComposer from '../features/ssh/SshAiComposer.jsx';
+import SshFileReview from '../features/ssh/SshFileReview.jsx';
 import SshCommandCards from '../components/SshCommandCards.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
 
@@ -20,7 +21,8 @@ const SshAiMessage = React.memo(function SshAiMessage({
         <span className={`st${item.status === 'error' ? ' err' : ''}`}>
           {item.status === 'running' ? '执行中…'
             : item.status === 'capturing' ? '等待输出…'
-              : item.status === 'error' ? '执行失败' : '✓ 已回传分析'}
+              : item.status === 'error' ? '执行失败'
+                : item.status === 'cancelled' ? '已取消回传' : '✓ 已采集输出'}
         </span>
       </div>
     );
@@ -34,12 +36,14 @@ const SshAiMessage = React.memo(function SshAiMessage({
             <div className="think-body">{item.reasoning}</div>
           </details>
         ) : null}
-        {item.role === 'assistant'
+        {item.streaming && !item.content && !item.reasoning
+          ? <span className="sf-thinking" role="status"><span className="dot-pulse"><i /><i /><i /></span>正在分析…</span>
+          : item.role === 'assistant'
           ? <SshCommandCards
             text={item.content}
             sendToTerminal={sendToTerminal}
-            terminalReady={terminalReady}
-            onRunAnalyze={terminalReady ? onRunAnalyze : undefined}
+            terminalReady={terminalReady && !item.streaming && !item.error}
+            onRunAnalyze={terminalReady && !item.streaming && !item.error ? onRunAnalyze : undefined}
             onAskImpact={onAskImpact}
           />
           : <span className="txt">{item.content}</span>}
@@ -63,15 +67,20 @@ const SshAiMessage = React.memo(function SshAiMessage({
 export default function SshAiPanel({
   open, onOpenChange, sessionId, sessionLabel,
   hostKey, hostLabel, llmHasKey, sendToTerminal, go, getSelection,
-  askReq, sessionDown,
+  askReq, sessionDown, drafts, terminalVisible = true,
 }) {
   const { message } = AntApp.useApp();
   const [chat, setChat] = useState([]);                // [{role, content, reasoning?, error?, streaming?}]
-  const [aiInput, setAiInput] = useState('');
+  const [aiInput, setAiInput] = useState(() => drafts?.current.get(sessionId)?.input || '');
   const [aiBusy, setAiBusy] = useState(false);
-  const [aiCtx, setAiCtx] = useState(true);            // 附终端输出
+  const [aiCtx, setAiCtx] = useState(() => drafts?.current.get(sessionId)?.screen ?? true);
+  useEffect(() => {
+    if (sessionId) drafts?.current.set(sessionId, { input: aiInput, screen: aiCtx });
+  }, [aiInput, aiCtx, sessionId, drafts]);
   const [aiSnap, setAiSnap] = useState(false);         // 附体检快照（整机只读命令采集）
   const [aiFile, setAiFile] = useState('');            // 附远端文件（开头约 8KB）
+  const [review, setReview] = useState('');
+  const historyRequest = useRef(0);
   const [memory, setMemory] = useState([]);            // 主机画像 + 全局偏好
   const [memDraft, setMemDraft] = useState('');
   const [memScope, setMemScope] = useState('host');    // host 本机画像 | global 全局偏好
@@ -174,7 +183,7 @@ export default function SshAiPanel({
     let alive = true;
     (async () => {
       const list = await loadHist();
-      if (!alive || !list.length || chatSidRef.current) return;
+      if (!alive || !list.length || chatSidRef.current || sending.current || historyRequest.current) return;
       await openSession(list[0].id);
     })();
     return () => { alive = false; };
@@ -189,6 +198,9 @@ export default function SshAiPanel({
 
   const newChat = () => {
     if (aiBusy) { message.warning('回复生成中，请稍候再操作'); return; }
+    historyRequest.current++;
+    setAiFile('');
+    setAiSnap(false);
     setChat([]);
     setChatSid(null);
     setView('chat');
@@ -197,10 +209,12 @@ export default function SshAiPanel({
   };
 
   const openSession = async (id) => {
-    if (aiBusy) { message.warning('回复生成中，请稍候再切换'); return; }
+    if (sending.current) { message.warning('回复生成中，请稍候再切换'); return; }
+    const request = ++historyRequest.current;
     try {
       const d = await api('GET',
         `/api/ssh/ai/session/messages?session_id=${id}`);
+      if (request !== historyRequest.current || sending.current) return;
       setChat((d.messages || []).map((m) => ({
         role: m.role,
         content: m.content,
@@ -346,25 +360,33 @@ export default function SshAiPanel({
   };
 
   /* ---------- 执行回传闭环：「发送并分析」（AI 与终端联动的核心） ---------- */
-  const runAnalyze = async (cmd, onStage) => {
+  const target = React.useMemo(() => ({}), [open, sessionId, sessionDown, chatSid, terminalVisible]);
+  const runAnalyze = async (cmd, onStage, expected) => {
+    if (!open || !sessionId || !terminalVisible || sessionDown || target !== expected) {
+      message.warning('目标已切换，未发送命令');
+      throw new Error('SSH target changed');
+    }
     // 执行记录进对话流（本地标记行，不进存档——分析提问里已带完整信息）
-    const execRow = { role: 'exec', content: cmd, status: 'running' };
+    const execRow = { role: 'exec', content: cmd, status: 'capturing' };
     setChat((prev) => [...prev, execRow]);
     const updateRow = (patch) => setChat((prev) => prev.map((m) => (
       m === execRow ? { ...m, ...patch } : m)));
-    sendToTerminal(`${cmd}\n`);
+    // run-capture 在对应的 PTY 上执行一次命令并采集输出，不能再向 input 写入。
     onStage?.('capturing');
-    updateRow({ status: 'capturing' });
     let out = '';
     try {
       const r = await api('POST', '/api/ssh/run-capture',
         { session_id: sessionId, command: cmd });
       out = String(r.output || '');
-      updateRow({ status: 'done' });
     } catch (e) {
       updateRow({ status: 'error' });
       throw e;
     }
+    if (runAnalyzeRef.current?.target !== expected) {
+      updateRow({ status: 'cancelled' });
+      throw new Error('SSH target changed');
+    }
+    updateRow({ status: 'done' });
     onStage?.('analyzing');
     await sendAi({
       prompt: '我刚在终端执行了这条命令，请结合输出分析：结果是否正常、'
@@ -372,10 +394,15 @@ export default function SshAiPanel({
         + cmd + '\n```\n输出（可能截断）：\n```\n' + out.slice(-12000) + '\n```',
     });
   };
-  runAnalyzeRef.current = runAnalyze;
-  const runAnalyzeMessage = useCallback((cmd, onStage) => (
-    runAnalyzeRef.current?.(cmd, onStage)
-  ), []);
+  React.useLayoutEffect(() => {
+    runAnalyzeRef.current = { target, runAnalyze };
+    return () => { runAnalyzeRef.current = null; };
+  });
+  const runAnalyzeMessage = useCallback(async (cmd, onStage) => {
+    const current = runAnalyzeRef.current;
+    if (!current) throw new Error('SSH panel closed');
+    return current.runAnalyze(cmd, onStage, target);
+  }, [target]);
 
   /* ---------- AI 视野预览：这次提问 AI 实际会看到什么 ---------- */
   const loadCtx = async () => {
@@ -404,7 +431,10 @@ export default function SshAiPanel({
   /* 外部唤起：SshPage 的「选中即问 / 报错感知」经 askReq 驱动（n 变一次触发一次） */
   useEffect(() => {
     if (!askReq?.n) return;
-    if (askReq.mode === 'fill') {
+    setView('chat');
+    if (askReq.mode === 'file') {
+      setReview(askReq.path);
+    } else if (askReq.mode === 'fill') {
       setAiInput((prev) => (prev ? `${prev}\n` : '') + askReq.text);
       setTimeout(() => aiInputRef.current?.focus(), 80);
     } else {
@@ -442,17 +472,20 @@ export default function SshAiPanel({
     }
     // 条数上限与后端 SSH_HISTORY_MAX 对齐：谁该退出上下文由「设置 → AI 设置 →
     // 会话上下文」的预算决定（超临界会压成摘要），别在这里再掐一次小的
-    const history = chat.filter((m) => !m.error).slice(-60)
+    historyRequest.current++;
+    const reviewing = opt.excerpt != null;
+    const history = reviewing ? [] : chat.filter((m) => !m.error && m.role !== 'exec').slice(-60)
       .map((m) => ({ role: m.role, content: m.content }));
-    setChat((prev) => [...prev,
-      { role: 'user', content: prompt },
-      { role: 'assistant', content: '', reasoning: '', streaming: true }]);
+    const reply = { role: 'assistant', content: '', reasoning: '', streaming: true };
+    const updateReply = patch => setChat(prev => prev.map(m => m.streaming ? { ...m, ...patch } : m));
+    setChat((prev) => [...(reviewing ? [] : prev), { role: 'user', content: prompt }, reply]);
+    if (reviewing) { setAiFile(''); setAiSnap(false); setAiCtx(false); }
     if (opt.prompt == null) setAiInput('');
     sending.current = true;
     setAiBusy(true);
     stickRef.current = true;   // 主动提问后恢复贴底跟滚
     // 存档用户消息（首条消息会建会话拿回 session_id）；流式中间态不落库
-    let sid = await saveMsg(chatSid, { role: 'user', content: prompt });
+    let sid = await saveMsg(reviewing ? null : chatSid, { role: 'user', content: prompt });
     setChatSid(sid);
     try {
       const d = await api('POST', '/api/ssh/ai', {
@@ -461,35 +494,24 @@ export default function SshAiPanel({
         session_id: sessionId,
         chat_session: sid || '',
         host_key: hostKey || '',
-        include_screen: aiCtx && !!sessionId,
-        include_snapshot: snap && !!sessionId,
-        include_file: fpath && sessionId ? fpath : undefined,
+        include_screen: !reviewing && aiCtx && !!sessionId,
+        include_snapshot: !reviewing && snap && !!sessionId,
+        include_file: !reviewing && fpath && sessionId ? fpath : undefined,
+        file_excerpt: opt.excerpt,
       });
       // 流式轮询 job：增量刷新最后一条 assistant 消息（正文 + 思考过程）
       let finalText = ''; let finalReason = ''; let finalErr = false;
       for (;;) {
         const r = await api('GET',
           `/api/ssh/ai/result?job_id=${encodeURIComponent(d.job_id)}`);
-        setChat((prev) => prev.map((m, i) => (
-          i === prev.length - 1 && m.role === 'assistant'
-            ? { ...m, content: r.text || m.content, reasoning: r.reasoning || '' }
-            : m)));
         if (r.done) {
           finalText = r.error ? `AI 出错：${r.error}` : (r.text || '');
           finalReason = r.reasoning || '';
           finalErr = !!r.error;
-          if (r.error) {
-            setChat((prev) => prev.map((m, i) => (
-              i === prev.length - 1
-                ? { ...m, error: true, streaming: false,
-                    content: `AI 出错：${r.error}` }
-                : m)));
-          } else {
-            setChat((prev) => prev.map((m, i) => (
-              i === prev.length - 1 ? { ...m, streaming: false } : m)));
-          }
+          updateReply({ content: finalText, reasoning: finalReason, error: finalErr, streaming: false });
           break;
         }
+        updateReply({ content: r.text || '', reasoning: r.reasoning || '' });
         await new Promise((res) => setTimeout(res, 250));   // 250ms 轮询，流式更跟手
       }
       // 终态落库（含 reasoning/error）；流式中间态不落；空回复且非错误不落（防 400）
@@ -501,8 +523,7 @@ export default function SshAiPanel({
         setChatSid(sid);
       }
     } catch (e) {
-      setChat((prev) => [...prev,
-        { role: 'assistant', content: e.message || 'AI 调用失败', error: true }]);
+      updateReply({ content: e.message || 'AI 调用失败', error: true, streaming: false });
       sid = await saveMsg(sid, {
         role: 'assistant', content: e.message || 'AI 调用失败', error: true,
       });
@@ -540,6 +561,9 @@ export default function SshAiPanel({
         event.stopPropagation();
         onOpenChange(false);
       }}>
+      {open && review && <SshFileReview sessionId={sessionId} sessionLabel={sessionLabel}
+        path={review} busy={aiBusy} onCancel={() => setReview('')}
+        onSend={(prompt, excerpt) => { setReview(''); sendAi({ prompt, excerpt }); }} />}
       <div className="ssh-ai-head">
         <span className="ssh-ai-avatar">
           <RobotOutlined />
@@ -548,7 +572,6 @@ export default function SshAiPanel({
           <b>AI 运维助手</b>
           <span title={sessionLabel || '未连接终端'}>{sessionLabel || '未连接终端'}</span>
         </div>
-        <AiModelControl scene="ssh" />
         <Popover trigger="click" placement="bottomRight" content={memPopover}
           onOpenChange={(visible) => { if (visible) loadMemory(); }}>
           <Button size="small" type="text" icon={<BookOutlined />} title="主机画像和全局偏好" aria-label="主机画像和全局偏好" />
@@ -563,6 +586,10 @@ export default function SshAiPanel({
           icon={<CloseOutlined />} onClick={() => onOpenChange(false)}
           title="关闭 AI 助手" aria-label="关闭 AI 助手" />
       </div>
+      {view === 'chat' && <div className="sf-ai-tools">
+        <AiModelControl scene="ssh" />
+        <Button size="small" type="text" icon={<PlusOutlined />} disabled={aiBusy} onClick={newChat}>新对话</Button>
+      </div>}
       {view === 'hist' ? (
         <div className="ssh-ai-hist ssh-scroll">
           <div className="ssh-ai-hist-top">
@@ -616,7 +643,7 @@ export default function SshAiPanel({
                 key={i}
                 item={item}
                 sendToTerminal={sendToTerminal}
-                terminalReady={!!sessionId}
+                terminalReady={!!sessionId && terminalVisible && !sessionDown}
                 onRunAnalyze={runAnalyzeMessage}
                 onAskImpact={askImpact}
                 onRemember={rememberMessage}
@@ -625,13 +652,6 @@ export default function SshAiPanel({
             {sessionDown && (
               <div className="sys-row">
                 ⚠ 会话已断开——对话与分析继续可用，重连后可接着操作终端
-              </div>
-            )}
-            {aiBusy && !chat.some((m) => m.streaming) && (
-              <div className="bubble-row assistant">
-                <div className="bubble typing">
-                  <span className="dot-pulse"><i /><i /><i /></span>思考中…
-                </div>
               </div>
             )}
           </div>

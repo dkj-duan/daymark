@@ -40,8 +40,8 @@
   min-height: 0;
   overflow: auto;
 }
-.ai-model-control-dialog .ant-modal-body::-webkit-scrollbar,
-.ai-model-control-dialog textarea::-webkit-scrollbar {
+.ai-model-control-dialog:not(.ai-auto-dialog) .ant-modal-body::-webkit-scrollbar,
+.ai-model-control-dialog:not(.ai-auto-dialog) textarea::-webkit-scrollbar {
   display: none;
   width: 0;
   height: 0;
@@ -67,6 +67,34 @@
 .ai-model-control-switch { justify-items: start; }
 .ai-model-control-empty { margin: 0; color: var(--text3); font-size: 12px; }
 .ai-model-control-hint { color: var(--text3); font-size: 11px; }
+
+/* 编排设置从画布底部打开。标题和操作留在窗口内，只有表单随可用高度滚动。 */
+.ant-modal.ai-auto-dialog { top: 0; padding-bottom: 0; }
+.ai-auto-dialog .ant-modal-content { max-height: calc(100dvh - 88px); }
+.ai-auto-dialog .ant-modal-body { overscroll-behavior: contain; }
+.ai-auto-dialog .ant-modal-header { margin-bottom: 16px; }
+.ai-auto-dialog .ant-modal-footer { margin-top: 16px; }
+.ai-auto-dialog .ai-model-control-modal-content { grid-template-columns: minmax(0, 1fr); padding: 3px; }
+.ai-auto-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
+.ai-auto-columns > div {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px;
+}
+.ai-auto-columns .ai-model-control-heading { color: var(--text); font-weight: 600; }
+.ai-auto-columns .ai-model-control-row { min-height: 32px; gap: 8px; }
+.ai-auto-columns .ai-model-control-row > .ant-select { width: min(186px, 61%); min-width: 0; }
+.ai-auto-columns .ai-model-control-hint { font-size: 12px; line-height: 1.6; }
+.ai-auto-model > .ant-select { width: 100%; min-width: 0; }
+.ai-auto-model b { font-variant-numeric: tabular-nums; font-size: 13px; }
+@media (max-height: 700px) {
+  .ai-auto-dialog .ant-modal-header { margin-bottom: 10px; }
+  .ai-auto-dialog .ant-modal-footer { margin-top: 10px; }
+  .ai-auto-columns > div { gap: 6px; }
+  .ai-auto-dialog .ai-model-control-modal-content { gap: 10px; }
+}
+@media (max-width: 710px) {
+  .ai-auto-columns { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .ai-auto-dialog .ant-modal-content { padding-inline: 16px; }
+}
 
 .llm-model-modal { max-width: calc(100vw - 32px); }
 .llm-model-modal .ant-modal-content { border-radius: 16px; }

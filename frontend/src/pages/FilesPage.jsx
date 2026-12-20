@@ -6,6 +6,7 @@
    删除走回收站（后端保证）；「发去工具」把选中文件交棒给图片处理 / 二维码 /
    内容对比（先登记单文件白名单再带 ?in= 跳转）。 */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { App as AntApp, Button, Dropdown, Input, InputNumber, Modal, Switch, Tooltip } from 'antd';
 import {
   ArrowUpOutlined, CloseOutlined, DatabaseOutlined, DeleteOutlined, DiffOutlined,
@@ -19,7 +20,7 @@ import { api } from '../lib/api.js';
 import { allowUserPath } from '../lib/util.js';
 import PageHead from '../components/PageHead.jsx';
 import { useSkeleton, BackToTop } from '../lib/ui.jsx';
-import FmPreview from '../features/files/FmPreview.jsx';
+import PreviewFrame from '../features/files/PreviewFrame.jsx';
 import FmRenameModal from '../features/files/FmRenameModal.jsx';
 import FmAnalysisModal from '../features/files/FmAnalysisModal.jsx';
 import {
@@ -50,7 +51,9 @@ export default function FilesPage({ go }) {
   const [sortKey, setSortKey] = useState('name');  // name | size | mtime
   const [sortDir, setSortDir] = useState(1);
   const [marks, setMarks] = useState(loadMarks);
-  const [viewer, setViewer] = useState(null);      // 空格浮层：visibleFiles 下标
+  const [viewer, setViewer] = useState(null);
+  const [viewerList, setViewerList] = useState([]);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [mkdirName, setMkdirName] = useState('新建文件夹');
   const [renaming, setRenaming] = useState(null);   // 行内改名 {key, value}
@@ -359,9 +362,6 @@ export default function FilesPage({ go }) {
   }, [loc, q, showHidden, sortKey, sortDir]);
 
   const visibleFiles = useMemo(() => visible.filter((e) => !e.is_dir), [visible]);
-  const searchFiles = useMemo(
-    () => (searchRes?.results || []).filter((r) => !r.is_dir), [searchRes]);
-  const viewerList = searchRes ? searchFiles : visibleFiles;
   /* 过滤词 / 隐藏项一变，部分选中行就看不见了；留着「隐藏的选中项」会让工具栏
      仍然可点、状态条还报「已选 N 项」——直接清掉，和切目录的口径一致 */
   useEffect(() => { setSel(new Set()); setActiveName(null); }, [q, showHidden]);
@@ -774,23 +774,30 @@ export default function FilesPage({ go }) {
       ?.scrollIntoView({ block: 'nearest' });
   }, [visible, activeName]);
 
-  const openViewer = useCallback((entry, list) => {
-    const files = (list || visibleFiles).filter((f) => !f.is_dir);
-    const idx = files.findIndex((f) => (f.path || f.name) === (entry.path || entry.name));
-    if (idx >= 0) setViewer(idx);
-  }, [visibleFiles]);
-
-  /* 搜索结果里「空格预览」的唯一定义：把结果下标映射到 viewer 的 files-only 下标。
-     目录 / 越界返回 false（调用方据此决定要不要吃掉空格）。 */
-  const previewSearchHit = useCallback((hits, index) => {
-    const hit = (hits || [])[index];
-    if (!hit || hit.is_dir) return false;
-    const files = hits.filter((h) => !h.is_dir);
-    const k = files.findIndex((h) => h.path === hit.path);
-    if (k < 0) return false;
-    setViewer(k);
+  const openViewer = useCallback((entry, list = visibleFiles) => {
+    if (!entry || entry.is_dir) return false;
+    const selected = (searchRes ? selectedSearch : selectedEntries).filter(item => !item.is_dir);
+    const files = selected.length > 1 && selected.some(item => item.path === entry.path)
+      ? selected : list.filter(item => !item.is_dir);
+    const index = files.findIndex(item => item.path === entry.path);
+    if (index < 0) return false;
+    setViewerList(files);
+    setViewer(index);
     return true;
-  }, []);
+  }, [visibleFiles, searchRes, selectedSearch, selectedEntries]);
+
+  const previewSearchHit = useCallback((hits, index) => openViewer((hits || [])[index], hits), [openViewer]);
+
+  const refreshPreview = async () => {
+    const file = viewerList[viewer];
+    try {
+      const info = await api('GET', '/api/files/info?path=' + encodeURIComponent(file.path));
+      setViewerList(list => list === viewerList
+        ? list.map(item => item === file ? { ...item, ...info } : item) : list);
+    } catch (error) {
+      message.error(error.message || '无法刷新文件信息');
+    }
+  };
 
   const onSearchKey = useCallback((ev) => {
     if (viewer != null) return;
@@ -930,6 +937,8 @@ export default function FilesPage({ go }) {
           || tag === 'textarea' || tag === 'select'
           || (e.target && e.target.isContentEditable);
         if (!interactive) e.preventDefault();
+      } else if (!e.altKey && e.target.closest?.('input, textarea, select, video, audio, [contenteditable=true], .cm-content')) {
+        return;
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setViewer((v) => Math.max(0, (v ?? 0) - 1));
@@ -1745,29 +1754,18 @@ export default function FilesPage({ go }) {
       </div>
 
       {/* 空格浮层预览 */}
-      {viewer != null && viewerList[viewer] ? (
+      {viewer != null && viewerList[viewer] ? createPortal(
         <div className="fm-viewer"
           onMouseDown={(e) => { if (e.target === e.currentTarget) setViewer(null); }}>
-          <div className="fm-viewer-card">
-            <div className="fm-viewer-head">
-              <span className="fm-viewer-idx">{viewer + 1} / {viewerList.length}</span>
-              <span className="fm-viewer-name" title={viewerList[viewer].name}>
-                {viewerList[viewer].name}
-              </span>
-              <span className="fm-viewer-path" title={viewerList[viewer].path}>
-                {viewerList[viewer].path}
-              </span>
-              <span className="fm-viewer-keys">← → 切换 · Esc 关闭</span>
-            </div>
-            <FmPreview
-              file={viewerList[viewer]}
-              large
-              onOpen={doOpen}
-              onReveal={doReveal}
-              onCopyPath={doCopyPath}
-            />
+          <div className={'fm-viewer-card' + (previewExpanded ? ' pv-wide' : '')}>
+            <PreviewFrame file={viewerList[viewer]} position={viewer + 1} total={viewerList.length}
+              onRefresh={refreshPreview}
+              onStep={delta => setViewer(v => Math.max(0, Math.min(viewerList.length - 1, v + delta)))}
+              onOpen={doOpen} onReveal={doReveal} onCopyPath={doCopyPath}
+              expanded={previewExpanded} onExpand={() => setPreviewExpanded(v => !v)}
+              onClose={() => setViewer(null)} />
           </div>
-        </div>
+        </div>, document.body
       ) : null}
 
       {/* 新建文件夹 */}

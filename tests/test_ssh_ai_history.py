@@ -5,10 +5,12 @@ import tempfile
 import threading  # noqa: E402
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from vigil.api import Api  # noqa: E402
+from vigil.api.common import ApiError  # noqa: E402
 from vigil.notify import Notifier  # noqa: E402
 from vigil.scheduler import Scheduler  # noqa: E402
 from vigil.storage import Storage  # noqa: E402
@@ -159,6 +161,41 @@ class SshAiHistoryApiTest(unittest.TestCase):
         with self.assertRaises(Exception):
             self.api.handle("GET", "/api/ssh/ai/session/messages",
                             {"session_id": ["999999"]}, {})
+
+    def test_preview_reads_only_selected_file(self):
+        manager = self.api._ssh_manager()
+        with patch.object(manager, "sftp_read_head", return_value="sample") as read:
+            body = {"session_id": "s1", "path": "/srv/app.log"}
+            _, result = self._call("POST", "/api/ssh/ai/file-preview", body)
+            self.assertEqual(result, {"ok": True, "text": "sample"})
+            read.assert_called_once_with("s1", "/srv/app.log")
+            read.return_value = "data\x00"
+            with self.assertRaises(ApiError):
+                self._call("POST", "/api/ssh/ai/file-preview", body)
+            self.assertFalse(self.api._ssh_ai_jobs())
+
+    def test_review_sends_edited_excerpt_without_reading_file_again(self):
+        self._call("POST", "/api/ssh/ai/memory/save", {"scope": "*", "content": "private note"})
+        with patch.object(self.api._ssh_manager(), "sftp_read_head") as read, \
+             patch("vigil.settings_contract.llm_config", return_value={"api_key": "stub"}), \
+             patch("vigil.reports.llm_call_stream", return_value=("", "", None)) as stream:
+            _, result = self._call("POST", "/api/ssh/ai", {
+                "session_id": "s1", "prompt": "解释", "file_excerpt": "edited only"})
+            self.api._ssh_ai_jobs()[result["job_id"]]["thread"].join(3)
+            read.assert_not_called()
+            messages = stream.call_args.args[0]
+            self.assertNotIn("private note", str(messages))
+            self.assertEqual(messages[-2]["role"], "user")
+            self.assertIn("edited only", messages[-2]["content"])
+            self.assertEqual(messages[-1]["content"], "解释")
+
+    def test_review_rejects_invalid_or_mixed_context(self):
+        for extra in [{"file_excerpt": ""}, {"file_excerpt": "x" * 8193},
+                      {"include_file": "/srv/full"}, {"include_screen": True},
+                      {"include_snapshot": True}, {"history": [{"role": "user", "content": "prior"}]}]:
+            with self.subTest(keys=list(extra)), self.assertRaises(ApiError):
+                self._call("POST", "/api/ssh/ai", {
+                    "session_id": "s1", "prompt": "解释", "file_excerpt": "excerpt", **extra})
 
     def test_generation_route_still_requires_prompt(self):
         # 生成链路不改：空 prompt 仍报错（防本任务误伤 S5 的解耦约束）

@@ -248,6 +248,57 @@ class TextPreviewTest(unittest.TestCase):
             FM.read_text_preview(p)
 
 
+    def test_window_utf_boundaries_and_tail(self):
+        for encoding in ("utf-8", "utf-16"):
+            path = _write(os.path.join(self.root, "app.log"), "测试数据" * 100 + "结束", encoding)
+            with mock.patch.object(FM, "TEXT_MAX_BYTES", 31):
+                first = FM.read_text_preview(path)
+                last = FM.read_text_preview(path, tail=True)
+            self.assertTrue(first["truncated"] and last["truncated"])
+            self.assertTrue(first["text"].startswith("测试"))
+            self.assertTrue(last["text"].endswith("结束"))
+            self.assertNotIn("\ufffd", first["text"] + last["text"])
+
+
+class RasterPreviewTest(unittest.TestCase):
+    def test_tiff_uses_first_frame_and_bounds_dimensions(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow 不可用")
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "scan.tiff")
+            with Image.new("RGB", (3200, 400), "red") as first, Image.new("RGB", (32, 32)) as last:
+                first.save(path, save_all=True, append_images=[last])
+            with Image.open(io.BytesIO(FM.preview_data.image_preview(path))) as output:
+                self.assertEqual(output.format, "PNG")
+                self.assertEqual(output.size, (2560, 320))
+                self.assertEqual(output.getpixel((0, 0)), (255, 0, 0))
+
+    def test_image_over_byte_limit_is_rejected_before_decode(self):
+        with mock.patch.object(os.path, "getsize", return_value=129 * 1024 * 1024):
+            with self.assertRaisesRegex(ValueError, "128 MB"):
+                FM.preview_data.image_preview("large.tif")
+
+    def test_pdf_zoom_respects_long_edge_and_area_limits(self):
+        try:
+            import pymupdf
+        except ImportError:
+            self.skipTest("PyMuPDF 不可用")
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "wide.pdf")
+            with pymupdf.open() as doc:
+                doc.new_page(width=10000, height=100)
+                doc.new_page(width=6000, height=6000)
+                doc.save(path)
+            for page in (1, 2):
+                data, count = FM.render_pdf_page(path, page=page, zoom=3)
+                self.assertEqual(count, 2)
+                width, height = (int.from_bytes(data[i:i + 4], "big") for i in (16, 20))
+                self.assertLessEqual(max(width, height), 8192)
+                self.assertLessEqual((width - 1) * (height - 1), 8000000)
+
+
 class OfficePreviewTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -269,6 +320,14 @@ class OfficePreviewTest(unittest.TestCase):
         with self.assertRaises(FM.FileManagerError) as ctx:
             FM.read_text_preview(p)
         self.assertEqual(ctx.exception.status, 400)
+
+    def test_compressed_document_budget_checked_before_render(self):
+        path = os.path.join(self.root, "dense.docx")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", " " * (4 * 1024 * 1024 + 1))
+        FM.check_office_budget(path)
+        with self.assertRaisesRegex(FM.FileManagerError, "复杂文档"):
+            FM.check_office_budget(path, rich=True)
 
     def test_oversize_docx(self):
         p = _make_docx(os.path.join(self.root, "big.docx"))
@@ -416,6 +475,23 @@ class TablePreviewTest(unittest.TestCase):
         with open(g, "wb") as f:
             f.write("姓名,年龄\n张三,30\n".encode("gbk"))
         self.assertEqual(FM.read_table_preview(g)["sheets"][0]["total_rows"], 2)
+
+    def test_json_lines_union_headers_and_nested_values(self):
+        p = _write(os.path.join(self.root, "samples.ndjson"),
+                   '{"编号":1234,"属性":[1,2]}\n\n{"编号":456,"备注":"合格"}\n')
+        sheet = FM.read_table_preview(p, sample=True)["sheets"][0]
+        self.assertEqual(sheet["rows"][0]["cells"], ["编号", "属性", "备注"])
+        self.assertEqual(sheet["rows"][1]["cells"], ["1234", "[1, 2]", ""])
+        self.assertEqual(sheet["rows"][2]["cells"], ["456", "", "合格"])
+        self.assertFalse(sheet["partial"])
+
+    def test_preview_sample_never_requires_full_csv(self):
+        p = _write(os.path.join(self.root, "big.csv"), "a,b\n1,2\n3,4\n5,6\n")
+        with mock.patch.object(FM.preview_data, "TABLE_SAMPLE", 10):
+            sheet = FM.read_table_preview(p, sample=True)["sheets"][0]
+        self.assertTrue(sheet["partial"])
+        self.assertEqual(len(sheet["rows"]), 2)
+        self.assertEqual(sheet["rows"][1]["cells"], ["1", "2"])
 
     def test_binary_and_oversize(self):
         p = os.path.join(self.root, "bin.csv")

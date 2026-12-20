@@ -43,6 +43,7 @@ export function fmKindLabel(kind, ext) {
   const e = String(ext || '').toLowerCase().replace(/^\./, '');
   if (kind === 'office') return OFFICE_LABEL[e] || KIND_LABEL.office;
   if (kind === 'table') {
+    if (e === 'jsonl' || e === 'ndjson') return 'JSON Lines';
     if (e === 'csv') return 'CSV 表格';
     if (e === 'tsv' || e === 'tab') return 'TSV 表格';
   }
