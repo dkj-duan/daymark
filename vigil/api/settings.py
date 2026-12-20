@@ -246,6 +246,8 @@ class SettingsApiMixin:
                     rec["fps"] = int(rec_in.get("fps"))
                 except (TypeError, ValueError):
                     pass
+            if "max_mbps" in rec_in:
+                rec["max_mbps"] = rec_in["max_mbps"]
             if "delay" in rec_in:
                 try:
                     rec["delay"] = max(0, min(30, int(rec_in.get("delay"))))

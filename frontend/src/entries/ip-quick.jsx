@@ -6,7 +6,9 @@ import '../styles/ip.css';
 import '../styles/ip-quick.css';
 import IpPanel from '../components/IpPanel.jsx';
 import ThemeRoot from '../components/ThemeRoot.jsx';
-import { startPopupWindowDrag } from '../lib/popupWindow.js';
+import { GlobalOutlined } from '@ant-design/icons';
+import PopupHeader from '../components/PopupHeader.jsx';
+import { isComposing } from '../lib/popupWindow.js';
 
 document.title = '日迹 · IP 工具';
 
@@ -44,23 +46,26 @@ function useHotkeyLabel() {
   return label;
 }
 
+function closeWin() {
+  if (window.pywebview?.api?.close_ip) window.pywebview.api.close_ip();
+  else window.close();
+}
+
 function IpQuickShell() {
   const hotkey = useHotkeyLabel();
   useEffect(() => {
     const onKey = (event) => {
-      if (event.key === 'Escape') window.pywebview?.api?.close_ip?.();
+      if (!isComposing(event) && !event.defaultPrevented && event.key === 'Escape') closeWin();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   return (
     <div className="ipq-shell">
-      <header className="ipq-head" onMouseDown={(event) => startPopupWindowDrag('ip', event)}>
-        <span>点击 IP 一键复制</span>
-        <span className="ipq-hint">{hotkey} 切换</span>
-      </header>
+      <PopupHeader feature="ip" icon={<GlobalOutlined />} title="IP 工具"
+        detail={`${hotkey} 切换`} onClose={closeWin} />
       <div className="ipq-body">
-        <IpPanel />
+        <IpPanel popup />
       </div>
     </div>
   );

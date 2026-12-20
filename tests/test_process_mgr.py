@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from vigil.process_mgr import _parse_netstat_all, list_processes
+from vigil.process_mgr import _parse_netstat_all, _tree_order, list_processes
 
 
 NETSTAT_SAMPLE = """
@@ -18,6 +18,53 @@ NETSTAT_SAMPLE = """
 
 
 class ProcessMgrParseTest(unittest.TestCase):
+    def test_tree_keeps_nested_gui_and_large_branches(self):
+        import time
+        from unittest.mock import patch
+        rows = [dict(pid=i, parent=i-1, key=str(i), name="app", gui=True, port_count=1)
+                for i in range(1, 1301)]
+        with patch("vigil.process_mgr._snap", {"rows": rows, "at": time.time()}):
+            result = list_processes(whole_tree=True)
+            self.assertEqual(result["filtered"], 1)
+            self.assertEqual(len(result["rows"]), 1300)
+            self.assertEqual(result["rows"][-1]["depth"], 1299)
+            self.assertEqual(result["rows"][-1]["tree_parent"], 1299)
+            self.assertEqual(len(list_processes(limit=1)["rows"]), 1300)
+
+    def test_tree_handles_cycles_orphans_and_reused_parent(self):
+        rows = [dict(pid=i, parent=parent, name="app", born=born) for i, parent, born in (
+            (0, 0, ""), (1, 3, ""), (2, 1, ""), (3, 2, ""), (4, 42, ""),
+            (5, 5, ""), (6, 7, "10"), (7, 0, "11"),
+        )]
+        ordered = _tree_order(rows, "all")
+        self.assertEqual(sorted(r["pid"] for r in ordered), list(range(8)))
+        self.assertEqual({r["pid"] for r in ordered if not r["depth"]}, {0, 1, 4, 5, 6, 7})
+        self.assertEqual(next(r["depth"] for r in ordered if r["pid"] == 3), 2)
+
+    def test_whole_tree_ignores_root_limit_and_excludes_path(self):
+        import time
+        from unittest.mock import patch
+        rows = [dict(pid=i, parent=0, name=str(i), path="internal", born="42") for i in range(1, 340)]
+        with patch("vigil.process_mgr._snap", {"rows": rows, "at": time.time()}):
+            result = list_processes(whole_tree=True, limit=4)
+            self.assertEqual(len(result["rows"]), 339)
+            self.assertNotIn("path", result["rows"][0])
+            self.assertNotIn("born", result["rows"][0])
+            self.assertIn("path", rows[0])
+
+    def test_query_matches_child_before_paging(self):
+        import time
+        from unittest.mock import patch
+        rows = [dict(pid=i, parent=1, name=f"proc{i}", listen_ports=[]) for i in range(1, 250)]
+        rows[-1]["listen_ports"] = [31337]
+        with patch("vigil.process_mgr._snap", {"rows": rows, "at": time.time()}):
+            for q in ["pid:249", "PROC249", "31337"]:
+                result = list_processes(q=q, limit=1)
+                self.assertEqual(result["total"], 249)
+                self.assertEqual(result["filtered"], 1)
+                self.assertEqual(result["rows"][0]["pid"], 249)
+                self.assertEqual(result["rows"][0]["depth"], 0)
+
     def test_parse_netstat_all(self):
         rows = _parse_netstat_all(NETSTAT_SAMPLE)
         states = {(r["pid"], r["state"], r["port"]) for r in rows}
@@ -54,6 +101,15 @@ class ProcessMgrParseTest(unittest.TestCase):
 
 class KillResultTest(unittest.TestCase):
     """杀进程成败以系统侧 PID 为准；不能把 taskkill 成功文案当失败。"""
+
+    def test_reused_pid_refused_before_kill(self):
+        from unittest.mock import patch
+        import vigil.process_mgr as pm
+        with patch.object(pm, "list_processes", return_value={"rows": [{"key": "9:new"}]}), \
+             patch.object(pm, "_run_ex") as run:
+            with self.assertRaises(ValueError):
+                pm.kill_process(9, expected_key="9:old")
+            run.assert_not_called()
 
     def test_kill_success_when_pid_gone(self):
         from unittest.mock import patch

@@ -29,6 +29,8 @@ _THUMB_H = 8
 _PROBE_TIMEOUT = 20
 # 硬件编码器候选：都输出 H.264，Windows 自带播放器直接能放
 _HW_ENCODERS = ("h264_nvenc", "h264_amf", "h264_qsv")
+_COMPACT_ENCODERS = ("av1_nvenc", "hevc_nvenc")
+_NVENC = ("h264_nvenc", *_COMPACT_ENCODERS)
 _SOFT_ENCODER = "libx264"
 # 画质档：软件档给 crf；NVENC 给 cq（恒定质量，等价 x264 的 CRF——ShadowPlay
 # 观感的关键：静止桌面不浪费码、快速滚动不欠码）；AMD/Intel 硬件档给码率
@@ -209,26 +211,54 @@ def probe_dda_map(ffmpeg: str, monitors: list[dict],
     return mapped
 
 
-def encoder_args(encoder: str, quality: str, fps: int) -> list[str]:
+def video_limit(width, height, fps, quality, encoder, max_mbps):
+    """视频 VBV 峰值（比特/秒）。智能档按面积和帧率次线性增长，避免高刷文件暴涨。"""
+    if max_mbps < 0:
+        return 0
+    if max_mbps:
+        return max_mbps * 1_000_000
+    base = {"fast": 3.5, "balanced": 7, "high": 12, "ultra": 24}.get(quality, 7)
+    efficiency = {"av1_nvenc": 0.65, "hevc_nvenc": 0.75}.get(encoder, 1)
+    pixels = (width * height) or 1920 * 1080
+    mbps = base * (pixels / (1920 * 1080)) ** 0.8 * (fps / 30) ** 0.5 * efficiency
+    return max(1_000_000, min(200_000_000, round(mbps * 10) * 100_000))
+
+
+def encoder_candidates(prefer):
+    """自动档优先兼容 H.264。选用新编码失败时优先保留显卡加速。"""
+    if prefer in _COMPACT_ENCODERS:
+        return (prefer, "h264_nvenc", _SOFT_ENCODER)
+    if prefer == "x264":
+        return (_SOFT_ENCODER,)
+    if prefer in ("nvenc", "amf", "qsv"):
+        return (f"h264_{prefer}", _SOFT_ENCODER)
+    return (*_HW_ENCODERS, _SOFT_ENCODER)
+
+
+def encoder_args(encoder: str, quality: str, fps: int, *, max_bps: int = 0) -> list[str]:
     q = _QUALITY.get(quality) or _QUALITY["balanced"]
-    if encoder == _SOFT_ENCODER:
-        return ["-c:v", _SOFT_ENCODER, "-preset", q["preset"], "-crf", str(q["crf"])]
-    if encoder == "h264_nvenc":
-        # 恒定质量码控：-rc vbr -cq N -b:v 0 = 按质量目标分码（ICQ）。
-        # 固定码率在静止桌面浪费、快速滚动欠码，观感"时清楚时糊"的根源。
-        # preset：p1-p7 自 ffmpeg 4.4，ddagrab 本就要求 5.0+；gdigrab+旧
-        # ffmpeg 的保守组合由 probe_encoder 的回落保证不会拿到这些参数。
-        nvenc_preset = {"high": "p6", "ultra": "p7"}.get(quality, "p4")
+    vbv = ["-maxrate", str(max_bps), "-bufsize", str(max_bps * 2)] if max_bps else []
+    if encoder in _NVENC:
+        # 静止画面仍按质量目标分码，动态画面受两秒 VBV 缓冲约束。
+        # 高刷优先留出实时编码余量。极致档仍用原 CQ，避免 p7 编码积压拖慢采集。
+        if fps > 60:
+            nvenc_preset = "p4" if fps <= 180 else "p3"
+        else:
+            nvenc_preset = {"high": "p6", "ultra": "p7"}.get(quality, "p4")
+        cq = q["cq"] + (5 if encoder == "av1_nvenc" else 0)
+        profile = ["-profile:v", "high"] if encoder == "h264_nvenc" else []
         return ["-c:v", encoder, "-preset", nvenc_preset, "-tune", "hq",
-                "-rc", "vbr", "-cq", str(q["cq"]), "-b:v", "0",
-                "-profile:v", "high"]
+                "-rc", "vbr", "-cq", str(cq), "-b:v", "0", *profile, *vbv]
+    target = min(q["bitrate"], int(max_bps * 0.8)) if max_bps else q["bitrate"]
     if encoder == "h264_amf":
-        return ["-c:v", encoder, "-quality", "balanced", "-rc", "cbr",
-                "-b:v", str(q["bitrate"]), "-profile", "high"]
+        return ["-c:v", encoder, "-quality", "speed" if fps > 60 else "balanced",
+                "-rc", "vbr_peak" if max_bps else "cbr",
+                "-b:v", str(target), "-profile:v", "high", *vbv]
     if encoder == "h264_qsv":
         return ["-c:v", encoder, "-preset", "veryfast",
-                "-b:v", str(q["bitrate"]), "-profile:v", "high"]
-    return ["-c:v", _SOFT_ENCODER, "-preset", q["preset"], "-crf", str(q["crf"])]
+                "-b:v", str(target), "-profile:v", "high", *vbv]
+    preset = ("ultrafast" if fps > 120 else "superfast") if fps > 60 else q["preset"]
+    return ["-c:v", _SOFT_ENCODER, "-preset", preset, "-crf", str(q["crf"]), *vbv]
 
 
 def source_input_args(src: dict, fps: int) -> list[str]:
@@ -248,7 +278,9 @@ def source_input_args(src: dict, fps: int) -> list[str]:
                 "-video_size", f"{int(src['w'])}x{int(src['h'])}", "-i", "desktop"]
     # pipe：stdin 收 BGRA 裸帧（窗口模式由 Python 抓帧线程喂）
     if src["kind"] == "pipe":
-        return ["-f", "rawvideo", "-pixel_format", "bgra",
+        # 窗口抓取速度可能低于高帧率目标。用到达时间做时间戳，防止成片快进。
+        timing = ["-use_wallclock_as_timestamps", "1"] if f > 60 else []
+        return [*timing, "-f", "rawvideo", "-pixel_format", "bgra",
                 "-video_size", f"{int(src['w'])}x{int(src['h'])}",
                 "-framerate", str(f), "-i", "pipe:0"]
     return ["-f", "gdigrab", "-framerate", str(f), "-i", f"hwnd={int(src['hwnd'])}"]
@@ -292,14 +324,15 @@ _HW_DIRECT: dict = {"nvenc": None}
 
 def hw_direct_allowed(encoder: str) -> bool:
     """该编码器当前是否允许显存直达（ddagrab 帧不下载回内存直接编码）。"""
-    return encoder == "h264_nvenc" and _HW_DIRECT.get("nvenc") is not False
+    key = "nvenc" if encoder == "h264_nvenc" else encoder
+    return encoder in _NVENC and _HW_DIRECT.get(key) is not False
 
 
 def build_record_cmd(ffmpeg: str, out_path: str, src: dict, *, fps: int = 30,
                      encoder: str = _SOFT_ENCODER, quality: str = "balanced",
                      segment_sec: int = DEFAULT_SEGMENT_SEC,
                      start_number: int = 0,
-                     hw_direct: bool | None = None) -> list[str]:
+                     hw_direct: bool | None = None, max_bps: int = 0) -> list[str]:
     """录制命令。segment_sec<=0 时退回单文件输出（老行为，便于对比与排障）。
 
     hw_direct=None 时自动判定：ddagrab 源 + NVENC 走**显存直达**——不过
@@ -310,12 +343,22 @@ def build_record_cmd(ffmpeg: str, out_path: str, src: dict, *, fps: int = 30,
     if hw_direct is None:
         hw_direct = hw_direct_allowed(encoder) and src["kind"] == "ddagrab"
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
-    cmd += source_input_args(src, fps)
     f = max(1, int(fps))
-    cmd += ["-fps_mode", "cfr", "-r", str(f)]
+    # DDA 按时间间隔轮询，刚好错过刷新时会重复上一帧。只在显存直达时
+    # 增加采样机会，交给输出端按目标帧率选帧，避免成倍增加回读内存的开销。
+    sample_fps = f
+    if hw_direct and src["kind"] == "ddagrab" and f > 60:
+        sample_fps = min(f * (3 if f > 120 else 2), 480)
+    cmd += source_input_args(src, sample_fps)
+    if f > 60:
+        # 用目标帧间隔量化时间戳，同一时间格只写一帧。采集落后时保留时间差，
+        # 不让 CFR 反复编码旧帧、进一步阻塞采集。VFR 与输出 -r 互斥。
+        cmd += ["-fps_mode", "vfr", "-enc_time_base", f"1:{f}"]
+    else:
+        cmd += ["-fps_mode", "cfr", "-r", str(f)]
     if not hw_direct:
         cmd += ["-vf", source_filter(src)]
-    cmd += encoder_args(encoder, quality, f)
+    cmd += encoder_args(encoder, quality, f, max_bps=max_bps)
     if not hw_direct:
         cmd += ["-pix_fmt", "yuv420p"]
     cmd += ["-g", str(f * 2)]
@@ -336,16 +379,16 @@ def probe_source(src: dict) -> dict:
 
 
 def built_in_encoders(ffmpeg: str) -> list[str]:
-    """这份 ffmpeg 编译进了哪些 H.264 硬件编码器（只看 -encoders 清单）。
+    """这份 ffmpeg 编译进了哪些录屏硬件编码器（只看 -encoders 清单）。
 
     清单只说明「有这条路」，能不能真跑还要 probe_encoder——本机 NVENC 就是
     清单里有、驱动版本不够直接开不起来。UI 拿它列可选项。"""
-    rc_code, _out, err = _run([ffmpeg, "-hide_banner", "-encoders"])
+    rc_code, _out, err = _run([ffmpeg, "-hide_banner", "-encoders"], binary_stdout=True)
     text = (_out or b"").decode("utf-8", "replace") + (err or "")
     if rc_code != 0 and not text.strip():
         log.info("编码器清单读取失败（ffmpeg 退出码 %s）", rc_code)
         return []
-    found = [enc for enc in _HW_ENCODERS
+    found = [enc for enc in (*_HW_ENCODERS, *_COMPACT_ENCODERS)
              if re.search(rf"\b{enc}\b", text)]
     return found
 
@@ -358,17 +401,19 @@ def probe_encoder(ffmpeg: str, src: dict, encoder: str, fps: int = 30,
     fd, path = tempfile.mkstemp(suffix=".mp4", prefix="vigil-enc-probe-")
     os.close(fd)
     try:
+        # 探测覆盖限码率选项，避免驱动仅能启动默认配置，实际录制却失败。
+        limit = video_limit(*source_size(src), fps, quality, encoder, 0)
         cmd = build_record_cmd(ffmpeg, path, probe_source(src), fps=fps,
-                               encoder=encoder, quality=quality, segment_sec=0)
+                               encoder=encoder, quality=quality, segment_sec=0, max_bps=limit)
         rc_code, _o, err = _run(cmd[:-1] + ["-t", "1", cmd[-1]])
-        if rc_code != 0 and src["kind"] == "ddagrab"                 and encoder == "h264_nvenc" and hw_direct_allowed(encoder):
+        if rc_code != 0 and src["kind"] == "ddagrab" and hw_direct_allowed(encoder):
             # 显存直达没跑通（老 ffmpeg / 驱动组合）：置回内存管线再试同
             # 一个编码器——别因为直达路径不行就把 NVENC 整个丢掉
-            _HW_DIRECT["nvenc"] = False
+            _HW_DIRECT["nvenc" if encoder == "h264_nvenc" else encoder] = False
             log.info("NVENC 显存直达试跑未通过，回落回内存管线重试")
             cmd = build_record_cmd(ffmpeg, path, probe_source(src), fps=fps,
                                    encoder=encoder, quality=quality,
-                                   segment_sec=0, hw_direct=False)
+                                   segment_sec=0, hw_direct=False, max_bps=limit)
             rc_code, _o, err = _run(cmd[:-1] + ["-t", "1", cmd[-1]])
         ok = rc_code == 0 and os.path.exists(path) and os.path.getsize(path) > 2048
         if not ok:
@@ -385,9 +430,7 @@ def probe_encoder(ffmpeg: str, src: dict, encoder: str, fps: int = 30,
 def pick_encoder(ffmpeg: str, src: dict, prefer: str = "auto",
                  fps: int = 30, quality: str = "balanced") -> str:
     """按偏好挑一个真能用的编码器，全不行返回 libx264（保底必能用）。"""
-    order = list(_HW_ENCODERS) if prefer in ("auto", "") else (
-        [_SOFT_ENCODER] if prefer == "x264" else [f"h264_{prefer}", _SOFT_ENCODER])
-    for enc in order:
+    for enc in encoder_candidates(prefer):
         if enc == _SOFT_ENCODER:
             return _SOFT_ENCODER
         if probe_encoder(ffmpeg, src, enc, fps, quality):
@@ -477,7 +520,7 @@ def build_finalize_cmd(ffmpeg: str, video_input: str, out_path: str,
                        audio_plan: list[dict] | None = None, *,
                        concat: bool = True,
                        duration_sec: float = 0.0,
-                       raw_video: tuple | None = None) -> list[str]:
+                       raw_video: tuple | None = None, max_bps: int = 0) -> list[str]:
     """默认拷贝视频流，启用跟随放大且产生镜头运动时编码渲染后的 BGR 帧。
 
     音频必须重编（WAV→AAC），但音频编码比视频快两个数量级，不构成等待。
@@ -500,7 +543,7 @@ def build_finalize_cmd(ffmpeg: str, video_input: str, out_path: str,
     else:
         cmd += ["-an"]
     if raw_video:
-        cmd += encoder_args(encoder, quality, fps) + ["-pix_fmt", "yuv420p"]
+        cmd += encoder_args(encoder, quality, fps, max_bps=max_bps) + ["-pix_fmt", "yuv420p"]
     else:
         cmd += ["-c:v", "copy"]
     cmd += ["-movflags", "+faststart", "-f", "mp4"]
@@ -533,7 +576,7 @@ def estimate_bitrate(src: dict, fps: int, quality: str) -> int:
     q = _QUALITY.get(quality) or _QUALITY["balanced"]
     base = int(q["bitrate"])
     scale = max(0.4, min(3.0, (w * h) / (1920 * 1080)))
-    return int(base * scale * max(0.6, min(2.0, int(fps or 30) / 30)))
+    return int(base * scale * max(0.6, int(fps or 30) / 30))
 
 
 def seconds_until_full_disk(src: dict, fps: int, quality: str, path: str) -> float:

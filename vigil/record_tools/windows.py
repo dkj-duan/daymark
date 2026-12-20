@@ -7,6 +7,38 @@ import time
 
 from ..tools.ocr_tools import _ensure_dpi_aware, _virtual_origin
 from ._base import log
+
+
+def _monitor_refresh(hmonitor) -> int | None:
+    """按显示器设备名读取当前刷新率，远程/虚拟显示器可能只返回 0 或 1。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
+                    ("work", wintypes.RECT), ("flags", wintypes.DWORD),
+                    ("device", wintypes.WCHAR * 32)]
+
+    info = MonitorInfo()
+    info.size = ctypes.sizeof(info)
+    try:
+        if not ctypes.windll.user32.GetMonitorInfoW(ctypes.c_void_p(hmonitor), ctypes.byref(info)):
+            return None
+        gdi = ctypes.windll.gdi32
+        gdi.CreateDCW.restype = wintypes.HDC
+        dc = gdi.CreateDCW("DISPLAY", info.device, None, None)
+        if not dc:
+            return None
+        try:
+            hz = gdi.GetDeviceCaps(wintypes.HDC(dc), 116)  # VREFRESH
+            return hz if hz > 1 else None
+        finally:
+            gdi.DeleteDC(wintypes.HDC(dc))
+    except (AttributeError, OSError, ctypes.ArgumentError):
+        log.debug("无法读取显示器刷新率", exc_info=True)
+        return None
+
+
 def monitors() -> list[dict]:
     """枚举所有显示器（物理像素，虚拟桌面坐标）。index 从 0 起。"""
     _ensure_dpi_aware()
@@ -24,7 +56,8 @@ def monitors() -> list[dict]:
         def _cb(_hMonitor, _hdc, lprcMonitor, _dwData):
             r = lprcMonitor.contents
             out.append({"x": r.left, "y": r.top,
-                        "w": r.right - r.left, "h": r.bottom - r.top})
+                        "w": r.right - r.left, "h": r.bottom - r.top,
+                        "refresh_hz": _monitor_refresh(_hMonitor)})
             return 1
 
         user32.EnumDisplayMonitors(None, None, MonitorEnumProc(_cb), 0)

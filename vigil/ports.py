@@ -1,10 +1,11 @@
-"""本机 TCP LISTEN 端口扫描与「关闭端口」（结束占用进程）。
+"""本机 TCP 监听与 UDP 绑定快照与「关闭端口」（结束占用进程）。
 
 不依赖第三方库：Windows 用 netstat + tasklist / taskkill。
 杀进程有风险，API 须再次校验 PID 仍在 LISTEN，UI 须二次确认。
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import subprocess
@@ -13,7 +14,7 @@ import threading
 import time
 
 _lock = threading.Lock()
-_cache: dict = {"at": 0.0, "rows": []}
+_cache: dict = {"at": 0, "updated": None, "rows": []}
 CACHE_TTL = 8.0  # 秒，避免全局搜索每次击键都跑 netstat
 
 
@@ -53,83 +54,81 @@ def _run_ex(args, timeout=8.0) -> tuple[int, str]:
     return int(proc.returncode or 0), text
 
 
-def _parse_netstat(text: str) -> list[dict]:
-    """解析 netstat -ano -p tcp 中 LISTENING 行。"""
-    rows: list[dict] = []
-    seen: set[tuple] = set()
+def _endpoint(proto: str, local: str, pid: int, name: str = "") -> dict | None:
+    addr, _, port = local.rpartition(":")
+    addr = addr.strip("[]")
+    if not addr or not port.isdecimal() or not 0 < int(port) <= 65535:
+        return None
+    family, scope = 0, "all"
+    if addr != "*":
+        try:
+            ip = ipaddress.ip_address(addr.split("%", 1)[0])
+        except ValueError:
+            return None
+        family = ip.version
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if not ip.is_unspecified:
+            scope = "loopback" if ip.is_loopback else "specific"
+    # 保留原有 TCP 键，UDP 即使与 TCP 共用地址、端口和 PID 也要单独记录。
+    key = f"{addr}:{int(port)}:{pid}"
+    return {
+        "proto": proto, "addr": addr, "port": int(port), "pid": pid,
+        "family": family, "scope": scope, "process": name,
+        "name": name or (f"PID {pid}" if pid else "未知进程"),
+        "key": key if proto == "tcp" else f"udp:{key}",
+    }
+
+
+def _unique(rows: list[dict]) -> list[dict]:
+    return sorted({r["key"]: r for r in rows}.values(),
+                  key=lambda r: (r["port"], r["proto"], r["addr"], r["pid"]))
+
+
+def _parse_netstat(text: str, include_udp: bool = False) -> list[dict]:
+    """Windows netstat -ano。UDP 行没有 TCP 的状态列。"""
+    rows = []
     for line in text.splitlines():
-        line = line.strip()
-        if not line or "LISTENING" not in line.upper():
-            continue
         parts = line.split()
-        if len(parts) < 5:
+        if len(parts) < 4 or not parts[-1].isdecimal():
             continue
-        if parts[0].upper() not in ("TCP", "TCPV6"):
+        proto = parts[0].lower().removesuffix("v6")
+        if proto == "tcp":
+            if len(parts) != 5 or parts[3].upper() != "LISTENING":
+                continue
+        elif not (include_udp and proto == "udp" and parts[2] == "*:*"):
             continue
-        local = parts[1]
-        state = parts[-2].upper()
-        if state != "LISTENING":
-            continue
-        try:
-            pid = int(parts[-1])
-        except ValueError:
-            continue
-        if ":" not in local:
-            continue
-        addr, _, port_s = local.rpartition(":")
-        try:
-            port = int(port_s)
-        except ValueError:
-            continue
-        addr = addr.strip("[]")
-        key = (addr, port, pid)
-        if key in seen:
-            continue
-        seen.add(key)
-        rows.append({"addr": addr or "0.0.0.0", "port": port, "pid": pid, "proto": "tcp"})
-    rows.sort(key=lambda r: (r["port"], r["addr"]))
-    return rows
+        row = _endpoint(proto, parts[1], int(parts[-1]))
+        if row:
+            rows.append(row)
+    return _unique(rows)
 
 
-def _parse_ss(text: str) -> list[dict]:
-    rows: list[dict] = []
-    seen: set[tuple] = set()
+def _parse_ss(text: str, include_udp: bool = False) -> list[dict]:
+    """Linux ss / netstat -lntup。保留无权限查询进程的端点。"""
+    rows = []
     for line in text.splitlines():
-        if "LISTEN" not in line.upper():
+        parts = line.split()
+        if not parts:
             continue
-        # 支持 127.0.0.1:80 与 [::]:443
-        m = re.search(r"(\[[^\]]+\]|[\d.*]+):(\d+)", line)
-        if not m:
-            # 宽松：任意冒号前缀
-            m = re.search(r"([^\s:]+):(\d+)", line)
-        if not m:
+        proto = "tcp" if parts[0] == "LISTEN" else parts.pop(0).removesuffix("6")
+        if len(parts) < 4 or proto not in ("tcp", "udp") or (proto == "udp" and not include_udp):
             continue
-        try:
-            port = int(m.group(2))
-        except ValueError:
-            continue
-        pid_m = re.search(r"pid=(\d+)", line)
-        pid = int(pid_m.group(1)) if pid_m else 0
-        proc_m = re.search(r'\("([^"]+)"', line)
-        if not proc_m:
-            proc_m = re.search(r"users:\(\(\"([^\"]+)\"", line)
-        name = proc_m.group(1) if proc_m else ""
-        addr = m.group(1).strip("[]")
-        key = (addr, port, pid)
-        if key in seen:
-            continue
-        seen.add(key)
-        rows.append({
-            "addr": addr or "0.0.0.0",
-            "port": port,
-            "pid": pid,
-            "proto": "tcp",
-            "process": name,
-            "name": name or f"PID {pid}",
-            "key": f"{addr}:{port}:{pid}",
-        })
-    rows.sort(key=lambda r: (r["port"], r["addr"]))
-    return rows
+        if parts[0].isdecimal():  # netstat: Recv-Q Send-Q Local Foreign [State] PID/name
+            if proto == "tcp" and (len(parts) < 5 or parts[4] != "LISTEN"):
+                continue
+            local = parts[2]
+            owners = re.findall(r"\b(\d+)/(\S+)", line)
+        else:
+            if parts[0] != ("LISTEN" if proto == "tcp" else "UNCONN"):
+                continue
+            local = parts[3]
+            owners = re.findall(r'\("([^"]+)",pid=(\d+)', line)
+            owners = [(pid, name) for name, pid in owners]
+        for pid, name in owners or [("0", "")]:
+            row = _endpoint(proto, local, int(pid), name)
+            if row:
+                rows.append(row)
+    return _unique(rows)
 
 
 def _process_names(pids: set[int]) -> dict[int, str]:
@@ -151,32 +150,45 @@ def _process_names(pids: set[int]) -> dict[int, str]:
     return names
 
 
-def list_listening_ports(force: bool = False) -> list[dict]:
-    """本机 TCP LISTEN 列表：addr/port/pid/process，短缓存。"""
+def _collect() -> list[dict]:
+    if sys.platform == "win32":
+        code, text = _run_ex(["netstat", "-ano"])
+        if code or not text.strip():
+            raise RuntimeError("无法读取本机网络端点，请检查 netstat 是否可用")
+        rows = _parse_netstat(text, include_udp=True)
+        if not rows and not re.search(r"(?im)^\s*(Proto\s+|TCP\s+\S+:\d+\s+)", text):
+            raise RuntimeError("无法识别 netstat 返回的数据")
+        names = _process_names({r["pid"] for r in rows})
+        for row in rows:
+            if row["pid"] in names:
+                row["name"] = row["process"] = names[row["pid"]]
+        return rows
+
+    for cmd in ("ss", "netstat"):
+        code, text = _run_ex([cmd, "-lntup"])
+        if not code and text.strip():
+            return _parse_ss(text, include_udp=True)
+    raise RuntimeError("无法读取本机网络端点，请检查 ss 或 netstat 是否可用")
+
+
+def port_snapshot(force: bool = False) -> dict:
+    """失败时保留上次成功快照并向调用方报错，避免把采集错误当作端口全部消失。"""
     with _lock:
-        now = time.time()
-        if not force and _cache["rows"] and (now - _cache["at"]) < CACHE_TTL:
-            return list(_cache["rows"])
+        updated = _cache["updated"]
+        if force or updated is None or time.monotonic() - updated >= CACHE_TTL:
+            rows = _collect()
+            _cache.update(at=int(time.time() * 1000), updated=time.monotonic(), rows=rows)
+        return {"at": _cache["at"], "ports": [dict(r) for r in _cache["rows"]]}
 
-        if sys.platform == "win32":
-            text = _run(["netstat", "-ano", "-p", "tcp"])
-            rows = _parse_netstat(text)
-            names = _process_names({r["pid"] for r in rows})
-            for r in rows:
-                r["process"] = names.get(r["pid"], "")
-                r["name"] = r["process"] or f"PID {r['pid']}"
-                r["key"] = f"{r['addr']}:{r['port']}:{r['pid']}"
-        else:
-            text = _run(["ss", "-lntup"]) or _run(["netstat", "-lntup"])
-            rows = _parse_ss(text)
 
-        _cache.update(at=time.time(), rows=rows)
-        return list(rows)
+def list_listening_ports(force: bool = False) -> list[dict]:
+    """兼容旧调用及结束进程前后的核验，仅返回 TCP 监听。"""
+    return [r for r in port_snapshot(force)["ports"] if r["proto"] == "tcp"]
 
 
 def invalidate_cache() -> None:
     with _lock:
-        _cache.update(at=0.0, rows=[])
+        _cache.update(at=0, updated=None, rows=[])
 
 
 def _wait_pid_gone(pid: int, attempts: int = 6, interval: float = 0.15) -> bool:

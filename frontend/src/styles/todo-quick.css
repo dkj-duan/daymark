@@ -133,46 +133,18 @@ body {
   background: var(--bg);
   overflow: hidden;
 }
-/* 头部瘦条：只留状态与 Esc 提示；作为无边框小窗的拖动区。 */
-.tqw-head {
-  flex: none;
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px 8px;
-  background: var(--card);
-  border-bottom: 1px solid var(--border);
-  cursor: grab;
+.tqw-overdue-num { color: var(--red); margin-left: 8px; }
+.tqw-progress { flex: none; height: 3px; background: var(--surface-3); }
+.tqw-progress span { display: block; height: 100%; background: var(--primary); }
+@media (prefers-reduced-motion: no-preference) {
+  .tqw-progress span { transition: width .18s var(--ease); }
 }
-/* 顶部居中握把条（与剪贴板小窗同规格） */
-.tqw-head::before {
-  content: '';
-  position: absolute;
-  top: 4px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 34px;
-  height: 4px;
-  border-radius: 99px;
-  background: var(--border);
-}
-.tqw-head-sub { flex: 1; min-width: 0; font-size: 12px; color: var(--text3); }
-.tqw-overdue-num { font-style: normal; color: var(--red); }
-.tqw-esc {
-  flex: none;
-  font-size: 11px;
-  color: var(--text3);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 2px 8px;
-  background: var(--surface);
-}
-
 .tqw-compose {
   flex: none;
-  margin: 12px 14px 6px;
+  max-height: 66vh;
+  overflow: auto;
+  padding: 4px;
+  margin: 8px 10px 2px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -441,3 +413,22 @@ body {
   background: var(--card);
 }
 
+.tqw-opt-row { flex-wrap: wrap; }
+.tqw-row-meta:empty { display: none; }
+@media (max-width: 510px) {
+  .tqw-quick { gap: 4px; }
+  .tqw-quick .tqw-chip { padding-inline: 6px; font-size: 11px; }
+}
+
+/* 时间面板在输入框上下都放不下时，居中显示并允许滚动到确定按钮。 */
+@media (max-height: 590px), (max-width: 450px) {
+  body .ant-picker-dropdown:not(.ant-picker-dropdown-hidden) {
+    position: fixed !important; inset: 0 !important;
+    width: max-content; height: max-content; margin: auto;
+  }
+  body .ant-picker-dropdown .ant-picker-panel-container {
+    max-width: calc(100vw - 12px); max-height: calc(100vh - 12px); overflow: auto;
+  }
+  body .ant-picker-dropdown .ant-picker-date-panel { width: min(288px, calc(100vw - 130px)); min-width: 225px; }
+  body .ant-picker-date-panel .ant-picker-body { padding: 6px; }
+}

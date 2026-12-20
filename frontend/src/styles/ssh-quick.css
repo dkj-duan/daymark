@@ -1,6 +1,6 @@
 /* SSH 快捷终端小窗（/ssh-quick，热键 Ctrl+Alt+S 呼出，再按隐藏）。
    自包含双主题令牌（同 todo-quick.css 的做法）：顶栏跟随项目主题，
-   终端区恒深色（与主窗口 SSH 页一致）。 */
+   终端配色跟随主题（与主窗口 SSH 页一致）。 */
 
 :root {
   --bg: #FDFDFC;
@@ -10,6 +10,7 @@
   --text2: #4e5969;
   --text3: #657184;
   --primary: #2563eb;
+  --primary-weak: #eef4ff;
   --green: #16a34a;
   --surface-2: #f7f9fc;
   --hover: #f1f4f9;
@@ -26,6 +27,7 @@ html[data-theme="dark"] {
   --text2: #bac1cd;
   --text3: #929aa8;
   --primary: #3b82f6;
+  --primary-weak: #1d2b42;
   --green: #34d399;
   --surface-2: #22262d;
   --hover: #292e36;
@@ -50,17 +52,15 @@ body {
   background: var(--bg);
 }
 
-/* 顶栏：跟随主题，主机名醒目，操作靠右。
-   nowrap 是硬要求：窗口拖窄时宁可让会话选择器变窄，也不许换行把终端压没。
-   这个窗口是无边框的，所以这一条同时兼任「标题栏」——中间那块 .sshq-grip 空档
-   按住左键可拖窗口（前端自己接的手势，见 SshQuick.onDragStart）。 */
+/* 单行工具栏，窄屏时中间操作区可以滚动，隐藏窗口按钮始终可用。 */
 .sshq-bar {
   flex: none;
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: grab;
   background: var(--card);
   border-bottom: 1px solid var(--soft-border);
   user-select: none;      /* 拖窗口时别把文字选起来 */
@@ -79,7 +79,7 @@ body {
    （第一版就是这么拖不动的）。 */
 .sshq-grip {
   flex: 1 1 auto;
-  min-width: 40px;
+  min-width: 22px;
   align-self: stretch;
   cursor: grab;
 }
@@ -93,7 +93,16 @@ body {
   line-height: 1;
   font-family: inherit;
 }
-.sshq-pick { flex: 1; min-width: 120px; }
+.sshq-pick { flex: 0 1 340px; min-width: 140px; }
+.sshq-title { display: flex; gap: 7px; align-items: center; font-size: 14px; color: var(--text); }
+.sshq-title .anticon { font-size: 17px; color: var(--primary); }
+.sshq-actions {
+  display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: auto;
+  border-left: 1px solid var(--border); padding-left: 10px; scrollbar-width: thin;
+}
+.sshq-actions .ant-btn:not(.ant-btn-dangerous) { color: var(--text2); }
+.sshq-actions .ant-btn.on { color: var(--primary); background: var(--surface-2); }
+
 .flex1 { flex: 1; }
 
 /* 常用命令下拉：菜单项＝名称 + 命令预览（长命令省略号，悬停看全）
@@ -102,7 +111,7 @@ body {
   display: inline-flex;
   align-items: baseline;
   gap: 10px;
-  max-width: 460px;
+  max-width: min(460px, 72vw);
 }
 .sshq-snip-name { flex: none; }
 .sshq-snip-cmd {
@@ -114,7 +123,7 @@ body {
   white-space: nowrap;
 }
 
-/* 终端区：恒深色（与主窗口 SSH 页一致），xterm 绝对充满 */
+/* 终端区：跟随主题（与主窗口 SSH 页一致），xterm 绝对充满 */
 .sshq-term {
   flex: 1;
   min-height: 0;
@@ -122,6 +131,7 @@ body {
   background: var(--term-bg, #1f1f1f);
 }
 .sshq-term-box { position: absolute; inset: 0; padding: 4px 6px; }
+.sshq-term-box:not(.active) { display: none; }
 .sshq-xterm { height: 100%; }
 .sshq-xterm .xterm-viewport { background-color: var(--term-bg) !important; }
 
@@ -133,8 +143,9 @@ body {
   place-items: center;
   color: var(--text3);
   font-size: 12.5px;
-  padding: 0 24px;
+  padding: 18px 24px;
   text-align: center;
+  overflow-y: auto;
 }
 
 /* ===== 动效令牌（与主窗 base.css 同源，小窗自包含；改这里等于改全项目节奏） ===== */
@@ -206,7 +217,7 @@ body {
   padding: 8px 10px;
 }
 .sshq-ai-mark { flex: none; color: var(--primary); font-size: 14px; }
-.sshq-ai-input { flex: 1 1 auto; min-width: 120px; }
+.sshq-ai-row .sshq-ai-input { flex: 1 1 130px; width: auto; min-width: 110px; }
 .sshq-ai-ctx {
   flex: none;
   border: 1px solid var(--border);
@@ -272,3 +283,22 @@ body {
   font-size: 11.5px; background: var(--surface-2); padding: 1px 4px; border-radius: 4px;
 }
 .ai-text pre code { background: none; padding: 0; }
+
+.sshq-welcome { display: flex; flex-direction: column; align-items: center; gap: 10px; width: min(100%, 390px); min-width: 0; }
+.sshq-welcome strong { color: var(--text); font-size: 18px; }
+.sshq-hero { font-size: 26px; color: var(--primary); padding: 12px; border-radius: 14px; background: var(--surface-2); }
+.sshq-host {
+  display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px;
+  background: var(--card); border: 1px solid var(--border); color: var(--text);
+  border-radius: 10px; font-size: 13px; cursor: pointer;
+}
+.sshq-host > :is(span,small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sshq-host small { color: var(--text3); margin-left: auto; font-size: 12px; }
+.sshq-host:hover { color: var(--primary); border-color: var(--primary); background: var(--surface-2); }
+@media (max-width: 740px) {
+  .sshq-bar { padding: 7px; gap: 5px; }
+  .sshq-title { display: none; }
+  .sshq-pick { flex-basis: 180px; }
+  .sshq-actions { gap: 2px; padding-left: 5px; }
+  .sshq-ai-row { flex-wrap: wrap; gap: 5px; }
+}

@@ -29,6 +29,20 @@ class KillPortApiTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("ports", data)
         self.assertIsInstance(data["ports"], list)
+        self.assertTrue(all(r["proto"] == "tcp" for r in data["ports"]))
+        self.assertGreater(data["at"], 0)
+
+    def test_protocol_filter(self):
+        from unittest.mock import patch
+        sample = {"at": 123, "ports": [{"proto": "udp"}, {"proto": "tcp"}]}
+        with patch("vigil.ports.port_snapshot", return_value=sample):
+            for proto, count in (("udp", 1), ("tcp", 1), ("all", 2)):
+                _, data = self.api.handle("GET", "/api/ports", {"proto": [proto]}, {})
+                self.assertEqual(data["count"], count)
+                self.assertEqual(data["at"], 123)
+                self.assertTrue(all(proto == "all" or r["proto"] == proto for r in data["ports"]))
+            with self.assertRaises(ApiError):
+                self.api.handle("GET", "/api/ports", {"proto": ["invalid"]}, {})
 
     def test_kill_own_pid_refused(self):
         """端口页列的是本机全部 LISTEN 进程，日迹自己也在里面：必须拒杀自身。"""

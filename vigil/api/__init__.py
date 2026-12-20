@@ -294,6 +294,7 @@ class Api(
             ("POST", re.compile(r"^/api/record/start$"), self.record_start),
             ("POST", re.compile(r"^/api/record/install-speaker$"), self.record_install_speaker),
             ("POST", re.compile(r"^/api/record/preflight$"), self.record_preflight),
+            ("POST", re.compile(r"^/api/record/estimate$"), self.record_estimate),
             ("POST", re.compile(r"^/api/record/audio-test$"), self.record_audio_test),
             ("POST", re.compile(r"^/api/record/mute$"), self.record_mute),
             ("GET", re.compile(r"^/api/record/preview$"), self.record_preview),

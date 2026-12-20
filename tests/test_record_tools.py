@@ -666,6 +666,7 @@ class CapturePipelineTest(unittest.TestCase):
         rt._probe_cache["encoders"].clear()
         with mock.patch.object(cap, "pick_encoder",
                                side_effect=lambda *a, **k: "h264_nvenc") as pe, \
+                mock.patch.object(rt.capture, "_PROBE_EVENTS", {}), \
                 mock.patch.object(rt.capture.threading, "Thread") as th:
             got = rt._pick_encoder("ffmpeg", src, "auto", 30, "balanced",
                                    block=False)

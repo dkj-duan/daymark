@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -12,8 +13,45 @@ import uuid
 from pathlib import Path
 
 from ..tools import record_capture as cap, video_tools
+from ..settings_contract import RECORD_FRAME_RATES, record_fps, record_max_mbps
 from . import capture
 from ._base import _MIN_FREE_BYTES, _MIN_FREE_SEC, RecordError
+
+
+def size_estimate(cfg):
+    """按持续使用目标码率估算成片大小。音频最终混为一条 AAC 音轨。"""
+    width = max(32, min(16384, int(cfg.get("width") or 1920)))
+    height = max(32, min(16384, int(cfg.get("height") or 1080)))
+    fps = record_fps(cfg.get("fps"))
+    quality = str(cfg.get("quality") or "balanced")
+    limit = cap.video_limit(width, height, fps, quality, str(cfg.get("encoder") or "auto"),
+                            record_max_mbps(cfg.get("max_mbps")))
+    video = limit or cap.estimate_bitrate(cap.pipe_source(width, height), fps, quality)
+    audio = 192000 if cfg.get("speaker") or cfg.get("mic") else 0
+    return {"width": width, "height": height, "max_bps": limit,
+            "video_bps": video, "bytes_per_minute": (video + audio) * 60 // 8}
+
+
+def _high_fps_check(ffmpeg, encoder, width, height, fps, quality, max_bps):
+    """用动态测试图短测编码吞吐，不采集用户桌面。"""
+    frames = min(fps, 180)
+    args = [ffmpeg, "-hide_banner", "-nostats", "-benchmark", "-f", "lavfi",
+            "-i", f"testsrc2=size={width & ~1}x{height & ~1}:rate={fps}",
+            "-frames:v", str(frames), *cap.encoder_args(encoder, quality, fps, max_bps=max_bps),
+            "-f", "null", "-"]
+    code, _, log = cap._run(args)
+    timing = re.search(r"\brtime=(\d+(?:\.\d+)?)s", log)
+    seconds = float(timing[1]) if timing else 0
+    if code or seconds <= 0:
+        return False, "未能测得编码速度，建议先短录确认"
+    speed = frames / seconds
+    detail = f"动态测试图约 {speed:.0f} fps，目标 {fps} fps"
+    # 测试不含采集、游戏渲染和写盘，为实际运行预留约 20% 余量。
+    if speed < fps * 1.2:
+        safe = max((f for f in RECORD_FRAME_RATES if f * 1.2 <= speed), default=0)
+        suggestion = f"建议试用 {safe} fps" if safe else "建议缩小录制区域"
+        return False, detail + "，编码余量不足，" + suggestion
+    return True, detail
 
 
 def preflight(cfg, ffmpeg, directory):
@@ -22,18 +60,18 @@ def preflight(cfg, ffmpeg, directory):
     def report(name, ok, detail):
         checks.append({"name": name, "ok": bool(ok), "detail": detail})
 
-    fps = cfg.get("fps") if cfg.get("fps") in (15, 24, 25, 30, 60) else 30
+    fps = record_fps(cfg.get("fps"))
     quality = str(cfg.get("quality") or "balanced")
-    width = max(32, min(16384, int(cfg.get("width") or 1920)))
-    height = max(32, min(16384, int(cfg.get("height") or 1080)))
-    estimate = cap.estimate_bitrate(cap.pipe_source(width, height), fps, quality)
+    budget = size_estimate(cfg)
+    width, height = budget["width"], budget["height"]
+    max_bps = budget["max_bps"]
     try:
         os.makedirs(directory, exist_ok=True)
         with tempfile.TemporaryFile(dir=directory):
             free = shutil.disk_usage(directory).free
         # 原素材和导出文件共用目标盘，额外估算两路 PCM 的占用。
         audio = sum(bool(cfg.get(k)) for k in ("mic", "speaker"))
-        per_sec = estimate / 4 + audio * 192000
+        per_sec = budget["video_bps"] / 4 + audio * 192000
         remaining = int(max(0, free - _MIN_FREE_BYTES) / per_sec)
         wanted = max(_MIN_FREE_SEC, min(86400, int(cfg.get("limit_sec") or 0)))
         report("保存目录", remaining >= wanted,
@@ -46,16 +84,18 @@ def preflight(cfg, ffmpeg, directory):
         report("编码器", False, "请先安装 FFmpeg")
     else:
         prefer = str(cfg.get("encoder") or "auto")
-        options = {"nvenc": "h264_nvenc", "amf": "h264_amf", "qsv": "h264_qsv",
-                   "x264": "libx264"}
-        candidates = [options[prefer]] if prefer in options else [
-            *cap.built_in_encoders(ffmpeg), "libx264"]
+        candidates = cap.encoder_candidates(prefer)
         for encoder in candidates:
             args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
                     "-i", f"color=size={width & ~1}x{height & ~1}:rate={fps}",
-                    "-frames:v", "2", *cap.encoder_args(encoder, quality, fps), "-f", "null", "-"]
+                    "-frames:v", "2", *cap.encoder_args(encoder, quality, fps, max_bps=max_bps),
+                    "-f", "null", "-"]
             if cap._run(args)[0] == 0:
-                report("编码器", True, f"{encoder} · {width} × {height} 合成帧测试通过")
+                fallback = prefer != "auto" and encoder != candidates[0]
+                report("编码器", not fallback, ("所选编码不可用，可回退到 " if fallback else "")
+                       + f"{encoder} · {width & ~1} × {height & ~1} · {fps} fps 编码初始化通过")
+                if fps > 60:
+                    report("编码速度", *_high_fps_check(ffmpeg, encoder, width, height, fps, quality, max_bps))
                 break
         else:
             report("编码器", False, "编码测试失败，请切换为自动或 x264")

@@ -14,6 +14,7 @@ import SegTabs from '../components/SegTabs.jsx';
 import { fmtBytes } from './upload/constants.jsx';
 import { DeviceCheck, LivePreview, MuteButton, ScenePresets } from './record/SessionTools.jsx';
 import RecordingReview from './record/RecordingReview.jsx';
+import StorageBudget from './record/StorageBudget.jsx';
 import '../styles/record.css';
 
 const fmtDur = (ms) => {
@@ -37,6 +38,27 @@ function ZoomControl({ value = 0, available, onChange }) {
         {available === false ? '缺少 OpenCV 或 NumPy，暂时无法放大。'
           : '点击后放大，静止 2 秒后回到全景。仅影响成片，保存时需渲染。'}
       </div>
+    </div>
+  );
+}
+
+function FrameRateControl({ value, rates, disabled, refresh, mode, onChange }) {
+  const options = rates || [24, 30, 60];
+  const high = value > 60;
+  const overRefresh = refresh && value > refresh + 1;
+  const hint = overRefresh ? `当前屏幕为 ${refresh} Hz，超过刷新率的部分可能出现重复帧。`
+    : high && mode === 'window' ? '跟踪窗口时抓帧开销较高，追求高帧率建议改用全屏或区域录制。'
+    : high ? '高帧率录制会随负载调整实际帧率。建议先在「设备检查与试音」中测试编码速度。'
+    : '日常录制选 30 fps，快速操作或游戏可选 60 fps 及以上。';
+  return (
+    <div className="rec-field">
+      <label htmlFor="rec-fps">目标帧率</label>
+      <Select id="rec-fps" value={value} disabled={disabled} onChange={onChange}
+        listHeight={320} options={options.map(fps => ({
+          value: fps,
+          label: `${fps} fps${refresh && Math.abs(fps - refresh) <= 1 ? ' · 匹配屏幕刷新率' : fps > 60 ? ' · 高帧率' : ''}`,
+        }))} />
+      <div className="rec-note">{hint}</div>
     </div>
   );
 }
@@ -92,9 +114,11 @@ const SEGMENT_OPTS = [
   { value: 600, label: '10 分' },
 ];
 const HW_ENCODERS = [
-  { value: 'nvenc', label: '编码：NVENC' },
-  { value: 'amf', label: '编码：AMF' },
-  { value: 'qsv', label: '编码：QSV' },
+  { value: 'av1_nvenc', label: 'AV1 · NVENC' },
+  { value: 'hevc_nvenc', label: 'H.265 · NVENC' },
+  { value: 'nvenc', label: 'H.264 · NVENC' },
+  { value: 'amf', label: 'H.264 · AMF' },
+  { value: 'qsv', label: 'H.264 · QSV' },
 ];
 
 /* 首屏骨架：按真实工作区结构铺（页头 + 左预览卡 + 右参数卡），配置一到按位接上，
@@ -359,6 +383,7 @@ export default function RecordPage() {
         engine: cfg.record.engine || 'auto',
         encoder: cfg.record.encoder || 'auto',
         quality: cfg.record.quality || 'balanced',
+        max_mbps: cfg.record.max_mbps ?? 0,
         segment_sec: cfg.record.segment_sec ?? 300,
         output_dir: outDir || '',
       };
@@ -479,19 +504,20 @@ export default function RecordPage() {
   // 编码下拉只列「这台 ffmpeg 编译进的」硬件编码器；能不能真跑由后端实测探测
   const hwList = (cfg.capture?.encoders || []).filter((e) => e !== 'libx264');
   const encoderOpts = [
-    { value: 'auto', label: '编码：自动' },
-    { value: 'x264', label: '编码：x264' },
-    ...HW_ENCODERS.filter((o) => hwList.some((e) => e.endsWith(o.value))),
+    { value: 'auto', label: 'H.264 · 自动' },
+    ...HW_ENCODERS.filter(({ value }) => hwList.includes(value) || hwList.includes('h264_' + value)
+      || value === r.encoder),
+    { value: 'x264', label: 'H.264 · x264' },
   ];
   const qualityHint = {
     fast: '码率较低，适合长时间录屏后自己再剪',
-    balanced: '默认：清晰且体积可控（恒定质量 CRF/CQ 21）',
-    high: '高压缩质量，适合要发出去或放大看的素材（CRF/CQ 18-20）',
-    ultra: '接近无损：N 卡显存直达 + 恒定质量 CQ 17（体积大，弱 CPU 慎选）',
+    balanced: '兼顾文字清晰度和体积，适合日常录制',
+    high: '适合放大查看细节或后期剪辑',
+    ultra: '优先保留细节，编码负载和体积较高',
   }[r.quality || 'balanced'];
   const captureHint = !ffmpegOk ? '安装 FFmpeg 后才能探测采集能力'
     : cfg.capture?.ddagrab_available
-      ? `本机支持桌面复制（${(cfg.capture.ddagrab_monitors || []).length} 块屏），优先用它：不掉帧、GPU 窗口也清楚`
+      ? `本机有 ${(cfg.capture.ddagrab_monitors || []).length} 块屏幕支持桌面复制，高帧率录制建议优先使用。`
       : '本机桌面复制不可用（多为虚拟显示器驱动），已自动改用兼容采集';
   const startHotkey = r.record_hotkey_enabled !== false
     ? prettyHotkey(r.record_hotkey || 'ctrl+alt+r')
@@ -514,14 +540,16 @@ export default function RecordPage() {
     finalizing: state.zoom_progress != null ? `正在渲染跟随放大 ${state.zoom_progress}%` : '正在保存…',
   }[state.state] || '';
   const SOURCE_LABEL = { ddagrab: '桌面复制', gdigrab: '兼容采集', pipe: '窗口跟踪', hwnd: '窗口跟踪' };
-  const ENC_LABEL = { libx264: 'x264', h264_nvenc: 'NVENC', h264_amf: 'AMF', h264_qsv: 'QSV' };
+  const ENC_LABEL = { libx264: 'H.264 x264', h264_nvenc: 'H.264 NVENC', h264_amf: 'H.264 AMF',
+    h264_qsv: 'H.264 QSV', av1_nvenc: 'AV1 NVENC', hevc_nvenc: 'H.265 NVENC' };
   const chain = state.pipeline || {};
   // 采集链 + 断线提示：自动续录过必须让人看见，否则「少了 30 秒」会变成无从查起的玄学
   const chainText = [
     chain.source ? `${SOURCE_LABEL[chain.source] || chain.source} · ${ENC_LABEL[chain.encoder] || chain.encoder || ''}` : '',
     state.segments ? `已写 ${state.segments} 段` : '',
     frameWidth ? `${frameWidth} × ${frameHeight}` : '',
-    chain.fps ? `${chain.fps} fps` : '',
+    chain.fps ? `目标 ${chain.fps} fps` : '',
+    chain.max_bps ? `上限 ${chain.max_bps / 1e6} Mbps` : '',
   ].filter(Boolean).join(' · ');
 
   return (
@@ -529,7 +557,7 @@ export default function RecordPage() {
       <PageHead
         icon={<VideoCameraAddOutlined />}
         title="屏幕录制"
-        sub={active ? `${MODE_LABEL[state.mode] || '屏幕'}录制 · H.264 MP4` : '全屏 / 窗口 / 区域 · 倒计时与悬浮条控制 · H.264 MP4'}
+        sub={active ? `${MODE_LABEL[state.mode] || '屏幕'}录制 · MP4` : '全屏 / 窗口 / 区域 · 倒计时与悬浮条控制 · MP4'}
         acts={!active && <Tag className="rec-engine-tag">{ffmpegOk ? 'FFmpeg 就绪' : '缺少 FFmpeg'}</Tag>}
         tools={!active && (
           <SegTabs
@@ -585,6 +613,8 @@ export default function RecordPage() {
                   : <span className="rec-note">本次仅录制画面</span>}
                 <h3><VideoCameraAddOutlined /> 录制信息</h3>
                 <span>{chainText || '正在连接采集设备…'}</span>
+                {chain.fallback && <span className="rec-note">所选编码器不可用，已切换到 {ENC_LABEL[chain.encoder]}</span>}
+                {state.segment_bytes > 0 && <span>视频分段已写入 {fmtBytes(state.segment_bytes)}</span>}
                 <span>{state.limit_sec ? `再录 ${fmtDur(state.limit_sec * 1000 - state.elapsed_ms)} 自动保存` : '手动停止'}</span>
                 <span className="rec-note">在悬浮条点「画笔」标注，右键或 Esc 退出画笔。右键点击悬浮条清空笔迹。</span>
               </div>
@@ -655,7 +685,7 @@ export default function RecordPage() {
                   </div>
                   <div className="rec-mon-cap">
                     <b>屏幕 {m.index + 1}{m.primary ? ' · 主屏' : ''}</b>
-                    <i>{m.w}×{m.h}</i>
+                    <i>{m.w}×{m.h}{m.refresh_hz ? ` · ${m.refresh_hz} Hz` : ''}</i>
                   </div>
                 </button>
               ))}
@@ -749,17 +779,8 @@ export default function RecordPage() {
               {!!r.limit_sec && <div className="rec-note">倒计时和暂停时间不计入录制时长</div>}
             </div>
 
-            <div className="rec-field">
-              <label>帧率</label>
-              <div className="rec-seg">
-                {[24, 30, 60].map((f) => (
-                  <button key={f} type="button" className={Number(r.fps) === f ? 'on' : ''}
-                    disabled={active} onClick={() => persist({ fps: f })}>
-                    {f} fps
-                  </button>
-                ))}
-              </div>
-            </div>
+            <FrameRateControl value={r.fps} rates={cfg.frame_rates} mode={mode}
+              refresh={source?.refresh_hz} disabled={active} onChange={fps => persist({ fps })} />
 
             <div className="rec-field">
               <label>画质</label>
@@ -782,13 +803,17 @@ export default function RecordPage() {
                   value={r.engine || 'auto'}
                   onChange={(v) => persist({ engine: v })}
                   options={ENGINE_OPTS} />
-                <Select size="small" style={{ minWidth: 108 }} disabled={active}
+                <Select size="small" aria-label="视频编码" style={{ minWidth: 134 }} disabled={active}
                   value={r.encoder || 'auto'}
                   onChange={(v) => persist({ encoder: v })}
                   options={encoderOpts} />
               </div>
               <div className="rec-note">{captureHint}</div>
+              {['av1_nvenc', 'hevc_nvenc'].includes(r.encoder) &&
+                <div className="rec-note">接收方需要支持相应解码格式。跨设备分享建议使用 H.264。</div>}
             </div>
+
+            <StorageBudget record={r} source={source} onChange={persist} />
 
             <div className="rec-field">
               <label>分段</label>

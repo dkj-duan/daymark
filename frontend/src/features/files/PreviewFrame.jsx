@@ -40,7 +40,13 @@ export default function PreviewFrame({ file, position, total, onStep, onClose, o
   const handleKey = e => {
     if (e.defaultPrevented || e.isComposing) return;
     const interactive = e.target.closest('input,textarea,select,button,a,video,audio,[contenteditable=true]');
-    if (e.key === 'Escape' && details) {
+    if (popup && e.key === 'F5' && !e.ctrlKey && !e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat) { setRevision(v => v + 1); onRefresh?.(); }
+    } else if (popup && e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c' && !interactive) {
+      e.preventDefault();
+      if (!e.repeat) onCopyPath(file);
+    } else if (e.key === 'Escape' && details) {
       e.preventDefault();
       setDetails(false);
     } else if (e.key === 'Tab') {
@@ -75,6 +81,7 @@ export default function PreviewFrame({ file, position, total, onStep, onClose, o
     </header>
     {details && <div className="pv-details">
       <b>完整路径</b><span>{file.path}</span>
+      {popup && <><b>快捷键</b><span>F5 刷新预览　Ctrl+Shift+C 复制路径</span></>}
       <b>文件大小</b><span>{Number(file.size || 0).toLocaleString()} 字节</span>
     </div>}
     <div className="pv-stage">
@@ -89,7 +96,7 @@ export default function PreviewFrame({ file, position, total, onStep, onClose, o
       </nav>
       <small>{popup ? 'Alt + ← → 切换' : '← → 切换'}　Esc 关闭</small>
       <nav>
-        {action('复制路径', <CopyOutlined />, () => onCopyPath(file))}
+        {action('复制路径', <CopyOutlined />, () => onCopyPath(file), '', popup ? { title: '复制路径 · Ctrl+Shift+C' } : {})}
         {action('在文件夹中定位', <FolderOpenOutlined />, () => onReveal(file), '定位')}
         {action('用默认程序打开', <ExportOutlined />, () => onOpen(file), '打开', { className: 'pv-open' })}
       </nav>

@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 
 from .common import ApiError
-from ..settings_contract import record_view
+from ..settings_contract import RECORD_FRAME_RATES, record_fps, record_max_mbps, record_view
 
 
 class RecordApiMixin:
@@ -24,18 +24,18 @@ class RecordApiMixin:
                 ff_path = video_tools.find_ffmpeg(custom)
             except video_tools.VideoToolsError:
                 ff_ok = False
+        saved = record_view(self.storage.get_setting("record", {}))
         if ff_ok and ff_path:
             # 打开录制页就把探测预热（显示器映射 / 硬件编码器）：这些每次要
             # 一两秒，留在「点开始录制」那一刻做，等于把用户开头几秒录丢了
-            rt.warm_capture_probe(ff_path, fps=int(
-                record_view(self.storage.get_setting("record", {}))
-                .get("fps") or 30))
+            rt.warm_capture_probe(ff_path, fps=saved["fps"])
         return 200, {
             "ffmpeg": {"ok": ff_ok, "path": ff_path},
             "monitors": rt.monitors() if os.name == "nt" else [],
             "mic_devices": rt.mic_devices(ff_path) if (ff_ok and ff_path) else [],
             "speaker_available": rt.speaker_available(),
-            "record": record_view(self.storage.get_setting("record", {})),
+            "record": saved,
+            "frame_rates": RECORD_FRAME_RATES,
             # 这台机器的采集能力（桌面复制可用屏、编译进的编码器）；
             # 探测结果进程内缓存，页面刷新不会重复付代价
             "capture": rt.capture_info(ff_path) if ff_ok else {},
@@ -88,7 +88,8 @@ class RecordApiMixin:
             "window_hwnd": int(body.get("window_hwnd") or 0),
             "monitor": body.get("monitor"),
             "region": body.get("region") if isinstance(body.get("region"), list) else None,
-            "fps": body.get("fps"),
+            "fps": record_fps(body.get("fps", saved["fps"])),
+            "max_mbps": record_max_mbps(body.get("max_mbps", saved["max_mbps"])),
             "delay": body.get("delay"),
             "zoom_percent": body.get("zoom_percent", saved.get("zoom_percent", 0)),
             "limit_sec": body.get("limit_sec", saved.get("limit_sec", 0)),
@@ -136,11 +137,19 @@ class RecordApiMixin:
         except video_tools.VideoToolsError:
             return ""
 
+    def record_estimate(self, match, query, body):
+        from ..record_tools.services import size_estimate
+        try:
+            return 200, size_estimate(body)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ApiError(400, "录制参数无效") from exc
+
     def record_preflight(self, match, query, body):
         from ..record_tools.services import preflight
         directory = str(body.get("output_dir") or "").strip() or os.path.join(
             os.path.dirname(self.storage.path), "records")
         try:
+            body = {**record_view(self.storage.get_setting("record", {})), **body}
             return 200, {"checks": preflight(body, self._record_ffmpeg(), directory)}
         except (ValueError, TypeError, OverflowError) as exc:
             raise ApiError(400, "录制参数无效") from exc

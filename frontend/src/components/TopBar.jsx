@@ -155,7 +155,7 @@ export default function TopBar({ go, appVersion = '', incidentCount, themeMode, 
     }
     else if (kind === 'port') {
       const sp = new URLSearchParams();
-      if (item.port != null) sp.set('q', String(item.port));
+      if (item.port != null) sp.set('q', [item.proto, item.port].filter(Boolean).join(' '));
       if (item.pid != null) sp.set('pid', String(item.pid));
       const qs = sp.toString();
       go(qs ? `#/ports?${qs}` : '#/ports');
@@ -421,7 +421,7 @@ export default function TopBar({ go, appVersion = '', incidentCount, themeMode, 
                 <ApiOutlined style={{ color: 'var(--purple)' }} />
                 <div className="search-item-body">
                   <div className="search-item-title">
-                    <span className="si-title">:{p.port} <Hi text={p.process || p.name || ''} q={q} /></span>
+                    <span className="si-title">{p.proto?.toUpperCase()} :{p.port} <Hi text={p.process || p.name || ''} q={q} /></span>
                     <span className="s-sub">PID {p.pid}</span>
                   </div>
                   <div className="search-item-content">{p.addr} · LISTEN</div>

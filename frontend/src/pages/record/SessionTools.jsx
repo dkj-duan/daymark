@@ -14,6 +14,7 @@ export function ScenePresets({ record, onChange, zoomAvailable }) {
   return (
     <div className="rec-seg" role="group" aria-label="场景预设">
       {SCENES.map(({ label, ...fields }) => {
+        if (label === '游戏' && record.fps > 60) fields.fps = record.fps;
         if (zoomAvailable === false) fields.zoom_percent = 0;
         const selected = Object.entries(fields).every(([key, value]) => record[key] === value);
         return <button key={label} type="button" className={selected ? 'on' : ''}
@@ -70,6 +71,7 @@ export function DeviceCheck({ options }) {
             </div>
           ))}
           <div className="rec-note">用合成画面测试编码，时长按当前画质估算。
+            {options.fps > 60 && '编码速度仅供参考，实际录制还受屏幕刷新率和采集负载影响。'}
             {!options.width && '未确定尺寸时按 1920 × 1080 估算。'}</div>
           <div className="rec-tool-actions">
             <Button icon={<ReloadOutlined />} disabled={!!busy} onClick={() => run('check')}>重新检查</Button>

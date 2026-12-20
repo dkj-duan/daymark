@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-
+import os
 from .common import (
     ApiError,
 )
@@ -161,9 +161,9 @@ class HomeApiMixin:
 
     @staticmethod
     def _search_ports(q: str) -> list:
-        """本机 LISTEN 端口搜索（带缓存，避免每次击键跑 netstat）。"""
+        """搜索本机 TCP 监听与 UDP 绑定，共用端口页快照。"""
         try:
-            from ..ports import list_listening_ports
+            from ..ports import port_snapshot
         except Exception:
             return []
         s = q.strip().lower()
@@ -171,9 +171,9 @@ class HomeApiMixin:
             return []
         out = []
         try:
-            for r in list_listening_ports(force=False):
+            for r in port_snapshot()["ports"]:
                 hay = " ".join(str(x) for x in (
-                    r.get("port"), r.get("addr"), r.get("pid"),
+                    r.get("proto"), r.get("port"), r.get("addr"), r.get("pid"),
                     r.get("process") or "", r.get("name") or "",
                 )).lower()
                 if s in hay:
@@ -186,12 +186,16 @@ class HomeApiMixin:
 
     def list_ports(self, match, query, body):
         force = str((query.get("force") or ["0"])[0]).lower() in ("1", "true", "yes")
+        proto = str((query.get("proto") or ["tcp"])[0]).lower()
+        if proto not in ("tcp", "udp", "all"):
+            raise ApiError(400, "无效的协议类型")
         try:
-            from ..ports import list_listening_ports
-            rows = list_listening_ports(force=force)
+            from ..ports import port_snapshot
+            snapshot = port_snapshot(force=force)
         except Exception as e:
             raise ApiError(500, f"扫描端口失败：{e}")
-        return 200, {"ports": rows, "count": len(rows)}
+        rows = [r for r in snapshot["ports"] if proto == "all" or r["proto"] == proto]
+        return 200, {"ports": rows, "count": len(rows), "at": snapshot["at"]}
 
     def kill_port(self, match, query, body):
         try:
@@ -210,8 +214,9 @@ class HomeApiMixin:
         return 200, result
 
     def list_processes(self, match, query, body):
-        """进程管理：分页列表 + CPU/内存 + 连接聚合。"""
+        """进程管理：工作台使用一致的轻量树快照，保留原分页接口。"""
         force = str((query.get("force") or ["0"])[0]).lower() in ("1", "true", "yes")
+        whole_tree = (query.get("view") or [""])[0] == "tree"
         tab = str((query.get("tab") or ["all"])[0]).lower() or "all"
         if tab not in ("all", "cpu", "mem", "net", "gui", "listen"):
             tab = "all"
@@ -227,11 +232,15 @@ class HomeApiMixin:
             from .. import process_mgr
             page = process_mgr.list_processes(
                 force=force, tab=tab, limit=limit, offset=offset,
+                q=str((query.get("q") or [""])[0])[:128],
+                whole_tree=whole_tree,
             )
         except Exception as e:
             raise ApiError(500, f"获取进程失败：{e}")
         return 200, {
             "processes": page["rows"],
+            "at": page["at"],
+            "selfPid": os.getpid(),
             "count": page["filtered"],
             "total": page["total"],
             "offset": page["offset"],
@@ -250,7 +259,7 @@ class HomeApiMixin:
         try:
             from .. import process_mgr
             path = process_mgr.get_process_path(pid)
-            rows = process_mgr.list_processes(force=False, tab="all", limit=400)["rows"]
+            rows = process_mgr.list_processes(q=f"pid:{pid}", limit=1)["rows"]
             hit = next((r for r in rows if r["pid"] == pid), None)
         except Exception as e:
             raise ApiError(500, f"获取详情失败：{e}")
@@ -291,7 +300,7 @@ class HomeApiMixin:
             raise ApiError(400, "pid 必须为正整数")
         try:
             from .. import process_mgr
-            result = process_mgr.kill_process(pid)
+            result = process_mgr.kill_process(pid, expected_key=body.get("key"))
         except ValueError as e:
             raise ApiError(400, str(e))
         except Exception as e:

@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Dropdown, Empty, Spin } from 'antd';
 import ClipboardImagePreview from './ClipboardImagePreview.jsx';
+import PopupHeader from './PopupHeader.jsx';
 import SearchInput from './SearchInput.jsx';
 import {
-  CheckOutlined, CloseOutlined, DownOutlined, FileOutlined, FileTextOutlined, PictureOutlined,
+  CheckOutlined, CheckSquareOutlined, SnippetsOutlined, DownOutlined, FileOutlined, FileTextOutlined, PictureOutlined,
   UpOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { useInfiniteScroll } from '../hooks/index.js';
@@ -127,6 +128,9 @@ export default function ClipboardPopup() {
     const rid = ++reqRef.current;
     pageRef.current = 1;
     setLoadingMore(false);
+    setHasMore(false);
+    setItems(null);
+    setSel(-1);
     try {
       const list = await loadItems(kw, k, 1);
       if (rid !== reqRef.current) return; // 打字/切筛选产生的过期响应直接丢弃
@@ -156,14 +160,15 @@ export default function ClipboardPopup() {
       setPreviewId(null);
       setSavedUid(null);
       // 搜索框按"新窗口"语义：上次的搜索词不能残留。q 变化会让上面的 [q] 效果
-      // 再载一次列表（请求带序号、后到赢），与这里补的这一次重复也无害
+      // 再载一次列表，空查询才手动刷新
       setQ('');
       if (listRef.current) listRef.current.scrollTop = 0;   // 回到最新一条，别停在上次的位置
-      load('', kind);
+      if (!q) load('', kind);
+      inputRef.current?.focus();
     };
     window.addEventListener('vigil-reshow', onReshow);
     return () => window.removeEventListener('vigil-reshow', onReshow);
-  }, [load, kind]);
+  }, [load, kind, q]);
 
   const loadMore = useCallback(async () => {
     const rid = ++reqRef.current;
@@ -187,16 +192,21 @@ export default function ClipboardPopup() {
   // 快捷窗失去焦点通常意味着用户点到了别的应用；没有勾选项时收起小窗。
   // 多选期间允许切去别的应用查看内容，单条点击则仍由 onPick 完成复制并关闭。
   useEffect(() => {
+    let timer;
     const dismissWhenBlurred = () => {
-      if (checked.length || busyRef.current || previewId != null) return;
+      if (multi || checked.length || busyRef.current || previewId != null) return;
       if (!window.pywebview?.api?.close_clipboard) return;
-      window.setTimeout(() => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
         if (!document.hasFocus() && !busyRef.current) closeWin();
       }, 80);
     };
     window.addEventListener('blur', dismissWhenBlurred);
-    return () => window.removeEventListener('blur', dismissWhenBlurred);
-  }, [checked.length, previewId]);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('blur', dismissWhenBlurred);
+    };
+  }, [checked.length, multi, previewId]);
 
   useEffect(() => {
     const focus = () => inputRef.current?.focus?.();
@@ -332,10 +342,15 @@ export default function ClipboardPopup() {
   useEffect(() => {
     const onKey = (e) => {
       // 输入法组合中（拼音选词）上下键归候选词、回车是上屏，不能劫持
-      if (e.isComposing || e.keyCode === 229 || previewId != null) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || previewId != null) return;
+      if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        inputRef.current?.select();
+        return;
+      }
       if (e.key === 'Escape') {
         if (busyRef.current) return;
-        if (multi) { setMulti(false); setChecked([]); }
+        if (multi) { setMulti(false); setChecked([]); setSavedUid(null); }
         else closeWin();
         return;
       }
@@ -369,39 +384,16 @@ export default function ClipboardPopup() {
     inputRef.current?.focus?.();
   };
 
-  const startWindowDrag = (event) => {
-    const bridge = window.pywebview?.api;
-    if (!bridge?.move_clipboard_popup || event.button !== 0) return;
-    event.preventDefault();
-    let x = event.screenX;
-    let y = event.screenY;
-    let dx = 0;
-    let dy = 0;
-    let frame = 0;
-    const flush = () => {
-      frame = 0;
-      if (dx || dy) { bridge.move_clipboard_popup(dx, dy); dx = 0; dy = 0; }
-    };
-    const move = (next) => {
-      dx += next.screenX - x;
-      dy += next.screenY - y;
-      x = next.screenX;
-      y = next.screenY;
-      if (!frame) frame = requestAnimationFrame(flush);
-    };
-    const stop = () => {
-      if (frame) { cancelAnimationFrame(frame); flush(); }
-      window.removeEventListener('mousemove', move);
-      window.removeEventListener('mouseup', stop);
-    };
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', stop);
-  };
-
   return (
     <div className="cb-root">
       <div className="cb-shell">
-        <div className="cb-grip" onMouseDown={startWindowDrag} aria-hidden="true"><span /></div>
+        <PopupHeader feature="clipboard" icon={<SnippetsOutlined />} title="剪贴板"
+          detail={multi ? '按选择顺序合并' : '历史记录'} onClose={closeWin}>
+          {!multi && <button type="button" className="popup-tool" onClick={() => {
+            setMulti(true);
+            inputRef.current?.focus();
+          }}><CheckSquareOutlined />多选</button>}
+        </PopupHeader>
         <div className="cb-topline">
           <div className="cb-search">
             <SearchInput
@@ -411,9 +403,6 @@ export default function ClipboardPopup() {
               onChange={(e) => setQ(e.target.value)}
             />
           </div>
-          <button type="button" className="cb-close" onClick={closeWin} title="关闭（Esc）" aria-label="关闭剪贴板窗口">
-            <CloseOutlined />
-          </button>
         </div>
 
         <div className="cb-filters" aria-label="按类型筛选">
@@ -423,7 +412,7 @@ export default function ClipboardPopup() {
               type="button"
               aria-pressed={kind === f.value}
               className={`cb-filter${f.value ? ` cb-filter-${f.value}` : ''}${kind === f.value ? ' active' : ''}`}
-              onClick={() => setKind(f.value)}
+              onClick={() => { setKind(f.value); inputRef.current?.focus(); }}
             >
               {f.label}
             </button>
@@ -481,6 +470,7 @@ export default function ClipboardPopup() {
                   {it.pinned ? ' · 置顶' : ''}
                 </span>
               </span>
+              {multi && <span className="cb-order">{isChecked ? checked.indexOf(it.id) + 1 : ''}</span>}
             </button>;
             return (
               <Dropdown key={it.id} trigger={['contextMenu']} menu={{
@@ -542,7 +532,8 @@ export default function ClipboardPopup() {
               <DownOutlined />
             </button>
           </div>
-          <span className="cb-shortcuts">Ctrl 多选 · Enter 粘贴 · Esc 关闭</span>
+          <span className="cb-index">{sel < 0 ? 0 : sel + 1} / {items?.length || 0}{hasMore ? '+' : ''}</span>
+          <span className="cb-shortcuts">Ctrl + 单击 多选　Enter 粘贴　Esc 关闭</span>
         </footer>}
       </div>
       {previewId != null && <ClipboardImagePreview key={previewId} imageId={previewId}

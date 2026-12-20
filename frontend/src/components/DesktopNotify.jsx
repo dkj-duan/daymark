@@ -98,7 +98,11 @@ export default function DesktopNotify() {
   const dismiss = () => { if (!callApi('dismiss')) window.close(); };
 
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') dismiss(); };
+    const onKey = e => {
+      if (e.defaultPrevented || e.isComposing || e.repeat) return;
+      if (e.key === 'Escape') dismiss();
+      if (e.key === 'Enter' && !e.target.closest?.('button')) activate();
+    };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, []);
@@ -140,14 +144,14 @@ export default function DesktopNotify() {
 
       {link && (
         <div className="nc-foot">
-          <span className="nc-go">
+          <button type="button" className="nc-go" title="查看详情 · Enter">
             查看详情
             <svg viewBox="0 0 24 24" width="12" height="12" fill="none"
               stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"
               strokeLinejoin="round" aria-hidden>
               <polyline points="9 18 15 12 9 6" />
             </svg>
-          </span>
+          </button>
         </div>
       )}
 

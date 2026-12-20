@@ -43,49 +43,12 @@ body {
 
 .qn-shell {
   flex: 1 1 auto;
-  width: calc(100% - 24px);
-  height: calc(100% - 24px);
+  width: 100%;
   min-height: 0;
-  margin: 12px;
   display: flex;
   flex-direction: column;
   background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 20px;
   overflow: hidden;
-  box-shadow: 0 8px 24px rgba(22, 34, 58, .075);
-}
-
-.qn-header {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 14px 16px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--card);
-}
-.qn-brand { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.qn-title {
-  font-size: 15px !important;
-  font-weight: 700 !important;
-  color: var(--text) !important;
-  line-height: 1.25 !important;
-}
-.qn-sub {
-  font-size: 11.5px !important;
-  line-height: 1.35 !important;
-  color: var(--text3) !important;
-}
-.qn-kbd {
-  flex: none;
-  font-size: 11px;
-  color: var(--text3);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 2px 8px;
-  font-variant-numeric: tabular-nums;
 }
 
 .qn-body {
@@ -94,7 +57,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px 16px 8px;
+  padding: 0 16px 12px;
+  overflow-y: auto;
 }
 
 .qn-input.ant-input-affix-wrapper {
@@ -117,7 +81,7 @@ body {
 .qn-editor {
   position: relative;
   flex: 1;
-  min-height: 140px;
+  min-height: 72px;
   display: flex;
   background: var(--card);
   border: 1px solid var(--border);
@@ -239,11 +203,6 @@ html[data-theme="dark"] {
   --hover: #292e36;
   color-scheme: dark;
 }
-html[data-theme="dark"] .qn-shell {
-  border-color: var(--border);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .28);
-}
-html[data-theme="dark"] .qn-kbd,
 html[data-theme="dark"] .qn-editor,
 html[data-theme="dark"] .qn-footer { background: var(--card); }
 html[data-theme="dark"] .qn-input.ant-input-affix-wrapper { background: var(--surface-2) !important; }
@@ -273,22 +232,9 @@ html[data-theme="dark"] .qn-chip:not(.ant-tag-checkable-checked):hover {
 .lc-inputbar {
   flex: none;
   position: relative;
-  padding: 12px 12px 8px;
+  padding: 0 15px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--card);
-  cursor: grab;
-}
-/* 顶部居中握把条（与剪贴板小窗同规格） */
-.lc-inputbar::before {
-  content: '';
-  position: absolute;
-  top: 4px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 34px;
-  height: 4px;
-  border-radius: 99px;
-  background: var(--border);
 }
 .lc-query {
   display: flex;
@@ -574,3 +520,16 @@ html[data-theme="dark"] .qn-chip:not(.ant-tag-checkable-checked):hover {
   --ease-slide: cubic-bezier(.645, .045, .355, 1);
   --enter-y: 8px;
 }
+
+.lc-key {
+  min-width: 39px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text3);
+  font: 11px/1.3 system-ui, sans-serif;
+  text-align: center;
+}
+.lc-item.active .lc-key { color: var(--primary); background: var(--card); }
+.lc-item:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+@media (max-width: 460px) { .lc-key { display: none; } }

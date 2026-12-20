@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Input } from 'antd';
 import { CopyOutlined, FileTextOutlined, ScanOutlined, TranslationOutlined } from '@ant-design/icons';
 
@@ -69,6 +69,7 @@ export default function OcrResultPanel() {
   const [edited, setEdited] = useState(false);  // 手动改过就不再标「自动断句」
   const [dim, setDim] = useState(false);   // 空态/失败态占位文字（次级文字色）
   const [trans, setTrans] = useState('');  // 译文（空 = 未翻译/已收起）
+  const translationId = useRef(0);
   const [transBusy, setTransBusy] = useState(false);
   const [hasImage, setHasImage] = useState(false);
   const [noteBusy, setNoteBusy] = useState(false);
@@ -135,6 +136,7 @@ export default function OcrResultPanel() {
   const doTranslate = async () => {
     const src = (value || '').trim();
     if (!src || transBusy) return;
+    const id = ++translationId.current;
     setTransBusy(true);
     try {
       const a = bridge();
@@ -143,7 +145,7 @@ export default function OcrResultPanel() {
         // 会话 token 不在它手里，fetch /api 会被密码闸拦下
         const r = await a.translate(src);
         if (r?.err) throw new Error(r.err);
-        setTrans(r?.translation || '');
+        if (translationId.current === id) setTrans(r?.translation || '');
       } else {
         const resp = await fetch('/api/ocr/translate', {
           method: 'POST',
@@ -152,10 +154,10 @@ export default function OcrResultPanel() {
         });
         const d = await resp.json().catch(() => ({}));
         if (!resp.ok || !d.translation) throw new Error(d.error || d.message || '翻译失败');
-        setTrans(d.translation);
+        if (translationId.current === id) setTrans(d.translation);
       }
     } catch (e) {
-      message.error(String(e?.message || e).replace(/^Error:\s*/, '') || '翻译失败');
+      if (translationId.current === id) message.error(String(e?.message || e).replace(/^Error:\s*/, '') || '翻译失败');
     } finally {
       setTransBusy(false);
     }
@@ -178,10 +180,19 @@ export default function OcrResultPanel() {
   }, []);
 
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const onKey = e => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat) return;
+      if (e.key === 'Escape') {
+        if (trans) setTrans('');
+        else close();
+      } else if (e.ctrlKey && e.key === 'Enter' && !dim && value.trim()) {
+        e.preventDefault();
+        copyAll();
+      }
+    };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, []);
+  });
 
   const charCount = (value || '').replace(/\s+/g, '').length;
 
@@ -200,9 +211,9 @@ export default function OcrResultPanel() {
           disabled={!value.trim() || dim} onClick={doTranslate}>
           {transBusy ? '翻译中…' : '翻译'}
         </Button>
-        <Button type="text" size="small" onClick={close}>关闭</Button>
-        <Button type="primary" onClick={copyAll}
+        <Button type="primary" title="复制全部 · Ctrl+Enter" onClick={copyAll}
           disabled={dim || !value.trim()}>复制全部</Button>
+        <Button type="text" size="small" onClick={close}>关闭</Button>
       </div>
       <div className="ocrp-sep" />
       <div className={`ocrp-body${trans ? ' split' : ''}`}>
@@ -211,7 +222,16 @@ export default function OcrResultPanel() {
           variant="borderless"
           value={value}
           readOnly={noteBusy}
-          onChange={(e) => { setValue(e.target.value); setEdited(true); setDim(false); setNoteSaved(false); setInboxSaved(false); }}
+          aria-label="识别文字"
+          onChange={e => {
+            translationId.current++;
+            setTrans('');
+            setValue(e.target.value);
+            setEdited(true);
+            setDim(false);
+            setNoteSaved(false);
+            setInboxSaved(false);
+          }}
           autoFocus
         />
         {trans && (
@@ -224,6 +244,7 @@ export default function OcrResultPanel() {
                 onClick={copyTrans}>
                 复制译文
               </Button>
+              <Button type="text" size="small" onClick={() => setTrans('')}>收起</Button>
             </div>
             <div className="ocrp-trans-body">{trans}</div>
           </div>
@@ -231,7 +252,7 @@ export default function OcrResultPanel() {
       </div>
       <div className="ocrp-sep" />
       <div className="ocrp-foot">
-        <span>Ctrl+A 全选 · Ctrl+C 复制所选</span>
+        <span>Ctrl+Enter 复制全部</span>
         <span className="ocrp-foot-spacer" />
         {!dim && charCount ? <span>{charCount} 字</span> : null}
         <Button size="small" disabled={!hasImage || noteBusy || inboxSaved} onClick={saveInbox}>

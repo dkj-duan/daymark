@@ -40,8 +40,8 @@ html body { background: var(--card); }
   width: 24px;
   height: 24px;
   border-radius: 6px;
-  background: var(--primary);
-  color: #fff;
+  background: var(--primary-weak);
+  color: var(--primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -144,4 +144,19 @@ html body { background: var(--card); }
 .ocrp-foot .ant-btn { margin-left: 8px; }
 @media (max-width: 380px) {
   .ocrp-foot > span:first-child { display: none; }
+}
+
+.ocrp-head, .ocrp-foot { white-space: nowrap; }
+@media (max-width: 408px) {
+  .ocrp-head { padding-inline: 8px; gap: 5px; }
+  .ocrp-badge, .ocrp-foot > span:first-child { display: none; }
+  .ocrp-foot { padding-inline: 6px; }
+}
+@media (max-width: 335px) {
+  .ocrp-ico { display: none; }
+  .ocrp-head .ant-btn { padding-inline: 6px; }
+}
+@media (min-width: 680px) {
+  .ocrp-body.split { flex-direction: row; }
+  .ocrp-body.split > * { min-width: 0; }
 }

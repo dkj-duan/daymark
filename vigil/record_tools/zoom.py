@@ -115,6 +115,31 @@ def _timeline(segments, tracks):
         yield path, seconds, track, offset, track.duration / totals[i]
 
 
+def _render_frames(reader, fps, seconds):
+    """高刷素材按显示时间还原为渲染管道需要的等间隔帧，最多缓存上一帧。"""
+    import cv2
+
+    previous = None
+    emitted = 0
+    while True:
+        ok, frame = reader.read()
+        if not ok:
+            break
+        if fps > 60:
+            timestamp = reader.get(cv2.CAP_PROP_POS_MSEC)
+            if previous is None:
+                start = timestamp
+            index = round((timestamp - start) * fps / 1000)
+            if index < emitted or index > seconds * fps + 4:
+                raise ValueError("高帧率分段时间戳异常")
+            while emitted < index:
+                yield previous
+                emitted += 1
+            previous = frame
+            emitted += 1
+        yield frame
+
+
 def render(ffmpeg, segments, tracks, output, wavs, pipeline, fps, progress):
     """逐帧仿射缩放，边解码边送 FFmpeg，音频沿用普通录制的混音和漂移校正。"""
     import cv2
@@ -129,15 +154,13 @@ def render(ffmpeg, segments, tracks, output, wavs, pipeline, fps, progress):
                 reader = cv2.VideoCapture(path, cv2.CAP_FFMPEG)
                 count = 0
                 try:
-                    while True:
-                        ok, frame = reader.read()
-                        if not ok:
-                            break
+                    for frame in _render_frames(reader, fps, seconds):
                         h, w = frame.shape[:2]
                         if proc is None:
                             shape = frame.shape
                             cmd = cap.build_finalize_cmd(
                                 ffmpeg, "pipe:0", output, wavs, duration_sec=total,
+                                max_bps=pipeline.get("max_bps", 0),
                                 raw_video=(w, h, fps, pipeline["encoder"], pipeline["quality"]))
                             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=errors,
                                                     stdout=subprocess.DEVNULL,

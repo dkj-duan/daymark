@@ -12,7 +12,7 @@ const msClass = (ms) => {
 };
 
 /** IP 工具主面板：页面（#/ip）与快捷小窗（/ip-quick）共用，自包含加载与刷新。 */
-export default function IpPanel() {
+export default function IpPanel({ popup = false }) {
   const { message } = AntApp.useApp();
   const [domestic, setDomestic] = useState(null);
   const [foreign, setForeign] = useState(null);
@@ -29,6 +29,22 @@ export default function IpPanel() {
   const [dnsError, setDnsError] = useState('');
   const [latBusy, setLatBusy] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    if (!popup) return;
+    const refresh = () => setReloadKey(k => k + 1);
+    const onKey = e => {
+      if (e.key !== 'F5' || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      if (!e.repeat) refresh();
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('vigil-reshow', refresh);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('vigil-reshow', refresh);
+    };
+  }, [popup]);
 
   useEffect(() => {
     let alive = true;
@@ -71,6 +87,10 @@ export default function IpPanel() {
     }
   }, [message]);
 
+  const address = (ip, className) => popup && ip
+    ? <button className={`${className} ipq-address`} type="button" title="复制地址" onClick={() => copy(ip)}>{ip}</button>
+    : <span className={className}>{ip || '未返回'}</span>;
+
   const dom = domestic;
   const forx = foreign;
   const pub = {
@@ -91,12 +111,12 @@ export default function IpPanel() {
       <section className="card ip-hero">
         <div className="ip-hero-head">
           <span className="ip-hero-label">公网出口</span>
-          <Tooltip title="重新探测">
+          <Tooltip title={popup ? "重新探测 · F5" : "重新探测"}>
             <Button
               type="text" size="small" icon={<ReloadOutlined />}
               loading={publicBusy} onClick={() => setReloadKey((k) => k + 1)}
               aria-label="重新探测"
-            />
+            >{popup ? "刷新 · F5" : null}</Button>
           </Tooltip>
         </div>
         {publicBusy && !pub.success && <div className="ip-lat-loading">正在探测国内/国外出口…</div>}
@@ -111,7 +131,7 @@ export default function IpPanel() {
             <div className="ip-out">
               <div className="ip-out-head">
                 <span className="ip-out-tag local">国内</span>
-                <span className="ip-out-ip">{dom.ip}</span>
+                {address(dom.ip, 'ip-out-ip')}
                 <Button size="small" type="text" icon={<CopyOutlined />}
                         onClick={() => copy(dom.ip)}>复制</Button>
               </div>
@@ -120,7 +140,7 @@ export default function IpPanel() {
             <div className="ip-out alt">
               <div className="ip-out-head">
                 <span className="ip-out-tag foreign">国外</span>
-                <span className="ip-out-ip">{forx.ip}</span>
+                {address(forx.ip, 'ip-out-ip')}
                 <Button size="small" type="text" icon={<CopyOutlined />}
                         onClick={() => copy(forx.ip)}>复制</Button>
               </div>
@@ -130,13 +150,13 @@ export default function IpPanel() {
                   .filter(Boolean).join(' · ')}
               </div>
             </div>
-            <div className="ip-out-note">两源出口不同：境内直连 + 境外代理（分流）</div>
+            <div className="ip-out-note">两个探测站点返回了不同的出口地址</div>
           </div>
         )}
         {pub.success && !dual && main && (
           <>
             <div className="ip-big-row">
-              <span className="ip-big">{main.ip}</span>
+              {address(main.ip, 'ip-big')}
               <Tooltip title="复制 IP">
                 <Button
                   type="primary" size="small" icon={<CopyOutlined />}
@@ -183,7 +203,7 @@ export default function IpPanel() {
         {local.map((x) => (
           <div className="ip-row" key={x.ip}>
             <span className="ip-row-tag">{x.via}</span>
-            <span className="ip-row-ip">{x.ip}</span>
+            {address(x.ip, 'ip-row-ip')}
             <Button size="small" type="text" icon={<CopyOutlined />}
                     onClick={() => copy(x.ip)}>复制</Button>
           </div>
@@ -194,7 +214,7 @@ export default function IpPanel() {
       <section className="card ip-card">
         <div className="ip-card-head">
           <span className="ip-card-title">站点延迟</span>
-          <span className="ip-card-sub">TCP 握手计时 · 境内 / 境外</span>
+          <span className="ip-card-sub">TCP 握手{lat?.length ? ` · ${lat.filter(t => t.ms != null).length}/${lat.length} 可达` : ''}</span>
         </div>
         {latBusy && <div className="ip-lat-loading">正在并发探测 8 个站点…</div>}
         {!latBusy && (
@@ -221,7 +241,7 @@ export default function IpPanel() {
       <section className="card ip-card">
         <div className="ip-card-head">
           <span className="ip-card-title">DNS 出口</span>
-          <span className="ip-card-sub">各公共 DNS 看到的你的出口 · 不同即存在分流</span>
+          <span className="ip-card-sub">各公共 DNS 观测到的出口地址</span>
         </div>
         {dnsBusy && dns.length === 0 && <div className="ip-lat-loading">正在查询公共 DNS…</div>}
         {!dnsBusy && dns.length === 0 && (
@@ -230,7 +250,7 @@ export default function IpPanel() {
         {dns.map((d) => (
           <div className="ip-row" key={d.server}>
             <span className="ip-row-tag">{d.label.split(' ')[0]}</span>
-            <span className="ip-row-ip">{d.ip || '未返回'}</span>
+            {address(d.ip, 'ip-row-ip')}
             <span className="ip-row-meta">{d.server}</span>
             {d.ip && (
               <Button size="small" type="text" icon={<CopyOutlined />}

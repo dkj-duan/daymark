@@ -5,14 +5,14 @@ import '../styles/base.css';      // 设计令牌（--bg/--text/--card…），�
 import '../styles/search-quick.css';
 import ThemeRoot from '../components/ThemeRoot.jsx';
 import SearchInput from '../components/SearchInput.jsx';
-import { fmIcon, nameTokensOf, tailPath } from '../features/files/fmShared.jsx';
+import { fmtBytes } from '../pages/upload/constants.jsx';
+import { fmIcon, fmKindLabel, fmtStamp, nameTokensOf, tailPath } from '../features/files/fmShared.jsx';
 import { Hi } from '../lib/search.jsx';
-import { startPopupWindowDrag } from '../lib/popupWindow.js';
+import { FileSearchOutlined, QuestionCircleOutlined, MoreOutlined } from '@ant-design/icons';
+import PopupHeader from '../components/PopupHeader.jsx';
+import { isComposing } from '../lib/popupWindow.js';
 
 document.title = '日迹 · 文件搜索';
-
-/* 小窗第一原则是快：无入场动效、键盘流（输入即搜 / ↑↓ / Enter 打开 / Tab 操作 / Esc）。
-   头部只留输入框，键位提示与状态在底部瘦条。 */
 
 const LAST_KEY = 'vigil_fq_last';
 
@@ -117,6 +117,28 @@ const isoDaysAgo = (days) => {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 };
 
+/** 只展示索引已有的信息，不为悬停项额外读盘。 */
+function SelectionInfo({ file, actions }) {
+  const ext = file.ext || '';
+  const [icon] = fmIcon(file.kind, ext);
+  return (
+    <aside className="fq-info" aria-label="选中文件">
+      <span className="fq-info-icon">{icon}</span>
+      <strong>{file.name}</strong>
+      <small>{fmKindLabel(file.kind, ext)}{!file.is_dir && file.size != null && ` · ${fmtBytes(file.size)}`}</small>
+      <p title={file.path}>{file.path}</p>
+      {file.mtime != null && <small>修改于 {fmtStamp(file.mtime)}</small>}
+      <div className="fq-commands">
+        {actions.map(action => (
+          <button type="button" key={action.key} onClick={action.run}>
+            {action.label}{action.hint && <kbd>{action.hint}</kbd>}
+          </button>
+        ))}
+      </div>
+    </aside>
+  );
+}
+
 function SearchQuick() {
   const [q, setQ] = useState('');
   const [items, setItems] = useState([]);
@@ -135,25 +157,43 @@ function SearchQuick() {
   const [flash, setFlash] = useState('');
   const inputRef = useRef(null);
   const listRef = useRef(null);
-  const timer = useRef(null);
+  const [guide, setGuide] = useState(false);
   const flashTimer = useRef(null);
 
   const searching = q.trim().length > 0;
   const list = searching ? items : recents;
+  const selected = list[sel];
   const nameTokens = useMemo(() => nameTokensOf(q), [q]);
-  const quickFilters = useMemo(() => ([
+  const quickFilters = [
     ['文档', 'ext:docx,xlsx,pptx'],
     ['图片', 'ext:png,jpg'],
     ['今天', `mtime:>${isoDaysAgo(0)}`],
     ['近 7 天', `mtime:>${isoDaysAgo(6)}`],
     ['大文件', 'size:>100M'],
-  ]), []);
+  ];
+  const tokens = q.trim().split(/\s+/).filter(Boolean);
 
   const focusInput = useCallback(() => inputRef.current?.focus(), []);
 
+  // 同组的预设互斥，但保留手工输入的其他条件，例如大小上限。
+  const toggleFilter = chip => {
+    const prefix = chip.split(':')[0] + ':';
+    const remaining = tokens.filter(token => !quickFilters.some(([, preset]) =>
+      token === preset && preset.startsWith(prefix)));
+    if (!tokens.includes(chip)) remaining.push(chip);
+    setQ(remaining.join(' '));
+    focusInput();
+  };
+
   /* 点示例 / 预设：空输入时直接填入，已有条件往后追加（空格 = AND） */
   const fillQuery = useCallback((text) => {
-    setQ((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+    setQ(prev => {
+      const existing = prev.trim();
+      if (!existing) return text;
+      if (existing.split(/\s+/).includes(text)) return existing;
+      return `${existing} ${text}`;
+    });
+    setGuide(false);
     focusInput();
   }, [focusInput]);
 
@@ -184,6 +224,9 @@ function SearchQuick() {
     loadStatus();
     const onReshow = () => {
       setQ('');
+      setGuide(false);
+      setFlash('');
+      if (listRef.current) listRef.current.scrollTop = 0;
       setItems([]);
       setSel(0);
       setError('');
@@ -197,42 +240,44 @@ function SearchQuick() {
     return () => window.removeEventListener('vigil-reshow', onReshow);
   }, [focusInput, loadRecents, loadStatus]);
 
-  const runSearch = useCallback(async (text) => {
-    const key = String(text || '').trim();
-    if (!key) {
-      setItems([]);
-      setError('');
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError('');
-    try {
-      const d = await fetchJson(
-        `/api/files/search?q=${encodeURIComponent(key)}&limit=100`);
-      setItems(d.results || []);
-      setTotal(d.total || 0);
-      setSel(0);
-      setLastQuery(key);
-      try { localStorage.setItem(LAST_KEY, key); } catch { /* 无所谓 */ }
-    } catch (e) {
-      setItems([]);
-      setError(e.message || '搜索失败');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
+  // 输入变化立即使上一批结果失效，防抖期间的 Enter 不会打开旧文件。
   useEffect(() => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => runSearch(q), 180);
-    return () => { if (timer.current) clearTimeout(timer.current); };
-  }, [q, runSearch]);
+    const key = q.trim();
+    setItems([]);
+    setSel(0);
+    setTotal(0);
+    setError('');
+    setLoading(!!key);
+    if (!key) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await fetchJson(`/api/files/search?q=${encodeURIComponent(key)}&limit=100`, { signal });
+        if (signal.aborted) return;
+        setItems(data.results || []);
+        setTotal(data.total || 0);
+        setLastQuery(key);
+        try { localStorage.setItem(LAST_KEY, key); } catch { /* 本地存储不可用 */ }
+      } catch (e) {
+        if (!signal.aborted) setError(e.message || '搜索失败');
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    }, 150);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [q]);
+
+  useEffect(() => () => clearTimeout(flashTimer.current), []);
 
   /* 选中行跟随滚动 */
   useEffect(() => {
     listRef.current?.querySelector('.fq-row.on')?.scrollIntoView({ block: 'nearest' });
   }, [sel, list]);
+
+  useEffect(() => {
+    if (acts) document.querySelector('.fq-act-row.on')?.scrollIntoView({ block: 'nearest' });
+  }, [actSel, acts]);
 
   const actionsFor = (hit) => {
     if (!hit) return [];
@@ -287,6 +332,20 @@ function SearchQuick() {
   };
 
   const onKey = (e) => {
+    if (isComposing(e) || e.defaultPrevented) return;
+    if (!acts && e.key === 'Escape' && guide) {
+      e.preventDefault();
+      setGuide(false);
+      focusInput();
+      return;
+    }
+    if (!acts && e.ctrlKey && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      inputRef.current?.select();
+      return;
+    }
+    if (!acts && e.target.closest?.('button') && ['Enter', 'Tab', ' '].includes(e.key)) return;
+    if (e.key === 'Enter' && e.repeat) { e.preventDefault(); return; }
     if (acts) {
       const rows = actionsFor(acts);
       if (e.key === 'ArrowDown') {
@@ -322,11 +381,12 @@ function SearchQuick() {
       if (!hit) return;
       if (e.ctrlKey) revealHit(hit);
       else openHit(hit);
-    } else if (e.key === 'Tab' || e.key === 'ArrowRight') {
+    } else if ((e.key === 'Tab' && !e.shiftKey && list[sel])
+      || (e.key === 'ArrowRight' && !q && list[sel])) {
       e.preventDefault();
       if (list[sel]) openActs(list[sel]);
     } else if ((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'C')) {
-      if (String(window.getSelection()?.toString() || '')) return;   // 选中文本时不抢
+      if (e.target.selectionStart !== e.target.selectionEnd || window.getSelection()?.toString()) return;   // 选中文本时不抢
       const hit = list[sel];
       if (hit) {
         e.preventDefault();
@@ -352,7 +412,6 @@ function SearchQuick() {
         key={hit.path}
         className={`fq-row${i === sel ? ' on' : ''}`}
         title={`${hit.name}\n${hit.path}`}
-        onMouseEnter={() => setSel(i)}
         onClick={() => { setSel(i); focusInput(); }}
         onDoubleClick={() => openHit(hit)}
         onContextMenu={(e) => { e.preventDefault(); setSel(i); openActs(hit); }}
@@ -368,7 +427,7 @@ function SearchQuick() {
               <span className="fq-badge" title="正文命中">文</span>
             ) : null}
           </span>
-          <span className="fq-dir">{tailPath(hit.dir || '')}</span>
+          <span className="fq-dir">{tailPath(hit.dir || hit.path?.slice(0, -hit.name.length) || '')}</span>
         </span>
         <span className="fq-actions">
           <button
@@ -377,6 +436,10 @@ function SearchQuick() {
             onClick={(ev) => { ev.stopPropagation(); revealHit(hit); }}
           >
             定位
+          </button>
+          <button type="button" aria-label={`${hit.name} 的更多操作`} title="更多操作 · Tab"
+            onClick={event => { event.stopPropagation(); setSel(i); openActs(hit); }}>
+            <MoreOutlined />
           </button>
         </span>
       </div>
@@ -391,90 +454,39 @@ function SearchQuick() {
       if (total > items.length) return `共 ${total} 条，显示前 ${items.length}`;
       return `${items.length} 条结果`;
     }
-    return count ? `索引 ${count} 项` : '本地索引';
+    return recents.length ? `最近打开 ${recents.length} 项` : '空格组合多个条件';
   };
 
   return (
     <div className="fq-shell">
-      <header className="fq-head" onMouseDown={(event) => startPopupWindowDrag('search', event)}>
+      <PopupHeader feature="search" title="文件搜索" icon={<FileSearchOutlined />}
+        detail={count ? `已索引 ${count.toLocaleString()} 项` : '本地文件'} onClose={closeWin}>
+        <button className="popup-tool" type="button" aria-expanded={guide}
+          onClick={() => { setGuide(value => !value); listRef.current?.scrollTo(0, 0); }}>
+          <QuestionCircleOutlined />搜索语法
+        </button>
+      </PopupHeader>
+      <div className="fq-head">
         <SearchInput
           ref={inputRef}
           className="fq-input"
           value={q}
           spellCheck={false}
-          placeholder="搜索文件：名称 / 拼音（xmbg）/ ext:pdf、内容:预算"
+          aria-label="搜索文件" placeholder="输入文件名、拼音首字母或内容关键词…"
           onChange={(e) => setQ(e.target.value)}
         />
-      </header>
+      </div>
 
-      <div className="fq-list" ref={listRef}>
-        {searching ? (
-          <>
-            {error ? <div className="fq-msg">{error}</div> : null}
-            {!error && !loading && items.length === 0 ? (
-              <div className="fq-msg">
-                {indexed === false
-                  ? '索引还没有建立——用下面的按钮去建立'
-                  : '没有匹配结果'}
-              </div>
-            ) : null}
-            {items.map(renderRow)}
-          </>
-        ) : (
-          <div className="fq-empty">
-            {indexed === false ? (
-              <div className="fq-notice">
-                <span>还没有建立索引：全盘或自选目录建立后即可秒搜</span>
-                <button type="button" onClick={goIndex}>去建立索引</button>
-              </div>
-            ) : null}
-            {indexed === true && !count ? (
-              <div className="fq-notice">
-                <span>索引里还没有文件——检查索引目录设置</span>
-                <button type="button" onClick={goIndex}>去文件管理页</button>
-              </div>
-            ) : null}
-
-            <div className="fq-empty-hero">
-              <div className="fq-empty-title">直接输入就搜，整台电脑都能找</div>
-              <div className="fq-empty-sub">
-                名称 / 拼音首字母 / ext: 类型 / size: 大小 / mtime: 日期 / path: 路径 / 内容: 正文
-              </div>
-            </div>
-
-            {lastQuery ? (
-              <div className="fq-last">
-                <span className="fq-last-label">上次搜索</span>
-                <button type="button" className="fq-chip"
-                        onClick={() => { setQ(lastQuery); focusInput(); }}>
-                  {lastQuery}
-                </button>
-              </div>
-            ) : null}
-
-            {recents.length ? (
-              <>
-                <div className="fq-sec">最近打开</div>
-                {recents.map(renderRow)}
-              </>
-            ) : null}
-
-            <div className="fq-sec">快速筛选（点一下填进搜索框）</div>
-            <div className="fq-chips">
-              {quickFilters.map(([label, chip]) => (
-                <button
-                  type="button"
-                  key={chip}
-                  className="fq-chip fq-preset"
-                  title={chip}
-                  onClick={() => fillQuery(chip)}
-                >
-                  {label}<code>{chip}</code>
-                </button>
-              ))}
-            </div>
-
-            <div className="fq-sec">语法速查（点示例填进搜索框，空格组合需同时满足）</div>
+      <div className="fq-chips" role="group" aria-label="快速筛选">
+        {quickFilters.map(([label, chip]) => (
+          <button type="button" key={chip} className="fq-chip" title={chip}
+            aria-pressed={tokens.includes(chip)}
+            onClick={() => toggleFilter(chip)}>{label}</button>
+        ))}
+      </div>
+      <div className="fq-workspace">
+        <div className="fq-list" ref={listRef}>
+          {guide && (
             <div className="fq-guide">
               {SYNTAX_ROWS.map((row) => (
                 <div className="fq-guide-row" key={row.key}>
@@ -495,13 +507,55 @@ function SearchQuick() {
                 </div>
               ))}
             </div>
-            <div className="fq-guide-foot">
-              不认识的词按文件名搜；结果按名称前缀 &gt; 包含 &gt; 其他排序，打开过的文件更靠前。
-            </div>
-          </div>
-        )}
-      </div>
+          )}
+          {searching ? (
+            <>
+              {error ? <div className="fq-msg">{error}</div> : null}
+              {indexed === false && !loading && !error && !items.length &&
+                <div className="fq-notice"><button type="button" onClick={goIndex}>去建立索引</button></div>}
+              {!error && !loading && items.length === 0 ? (
+                <div className="fq-msg">
+                  {indexed === false
+                    ? '建立索引后即可搜索文件'
+                    : '没有匹配结果'}
+                </div>
+              ) : null}
+              {items.map(renderRow)}
+            </>
+          ) : (
+            <div className="fq-empty">
+              {indexed === false ? (
+                <div className="fq-notice">
+                  <span>还没有建立索引：全盘或自选目录建立后即可秒搜</span>
+                  <button type="button" onClick={goIndex}>去建立索引</button>
+                </div>
+              ) : null}
+              {lastQuery ? (
+                <div className="fq-last">
+                  <span className="fq-last-label">上次搜索</span>
+                  <button type="button" className="fq-chip"
+                          onClick={() => { setQ(lastQuery); focusInput(); }}>
+                    {lastQuery}
+                  </button>
+                </div>
+              ) : null}
 
+              {!recents.length && indexed && !guide && (
+                <div className="fq-msg">输入关键词开始搜索，或选择上方筛选条件</div>
+              )}
+              {recents.length ? (
+                <>
+                  <div className="fq-sec">最近打开</div>
+                  {recents.map(renderRow)}
+                </>
+              ) : null}
+
+            </div>
+          )}
+        </div>
+
+        {!guide && selected && <SelectionInfo file={selected} actions={actionsFor(selected)} />}
+      </div>
       <footer className="fq-foot">
         <span className="fq-foot-left">{footLeft()}</span>
         <span className="fq-spacer" />
@@ -509,7 +563,7 @@ function SearchQuick() {
           <kbd className="fq-kbd">↑↓</kbd> 选择
           <kbd className="fq-kbd">Enter</kbd> 打开
           <kbd className="fq-kbd">Tab</kbd> 操作
-          <kbd className="fq-kbd">Esc</kbd> {q ? '清空' : '关闭'}
+          <kbd className="fq-kbd">Esc</kbd> {guide ? '收起' : q ? '清空' : '关闭'}
         </span>
       </footer>
 
@@ -525,7 +579,7 @@ function SearchQuick() {
                 type="button"
                 key={row.key}
                 className={`fq-act-row${i === actSel ? ' on' : ''}`}
-                onMouseEnter={() => setActSel(i)}
+                onMouseMove={() => setActSel(i)}
                 onClick={() => row.run()}
               >
                 <span>{row.label}</span>

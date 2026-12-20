@@ -292,8 +292,8 @@ class RecordLibraryContractTest(unittest.TestCase):
     def test_library_is_a_tab_not_below_workspace(self):
         page = read("frontend", "src", "pages", "RecordPage.jsx")
         self.assertIn("const LIB_TAB", page)
-        self.assertIn("{showLib && (", page)
-        self.assertIn("rec-lib-screen", page)
+        self.assertIn("{!showLib && !active && (", page)
+        self.assertRegex(page, r'\{showLib && !active && \(\s*<section className="rec-lib-screen">')
 
     def test_pin_close_has_ui(self):
         page = read("frontend", "src", "pages", "ScreenshotPage.jsx")

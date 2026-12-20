@@ -164,7 +164,7 @@ export const TOOLBOX_GROUPS = [
     tools: [
       {
         key: 'ports', title: '端口监听', tone: 'amber',
-        desc: '本机 TCP LISTEN 一键扫描，找到占用端口的进程并结束它',
+        desc: '查看本机 TCP 监听与 UDP 绑定，定位占用进程，追踪端口变化',
       },
       {
         key: 'ip', title: 'IP 工具', tone: 'cyan',

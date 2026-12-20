@@ -162,6 +162,7 @@ html, body, #root {
   margin-top: -1px;
 }
 .nc-go {
+  padding: 0; border: none; background: transparent; cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -208,3 +209,6 @@ html, body, #root {
   .nc-progress::after { animation: none; }
   .nc-go svg { transition: none; }
 }
+
+.notify-card button:focus-visible { outline: 2px solid var(--nc-color); outline-offset: 2px; }
+.nc-main { overflow-wrap: anywhere; }

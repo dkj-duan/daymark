@@ -10,7 +10,8 @@ import {
 } from '@ant-design/icons';
 import QuickNote from './QuickNote.jsx';
 import SearchInput from './SearchInput.jsx';
-import { startPopupWindowDrag } from '../lib/popupWindow.js';
+import PopupHeader from './PopupHeader.jsx';
+import { isComposing } from '../lib/popupWindow.js';
 
 /* 结果类型 → 图标与徽标色（与主应用命令面板同语言） */
 const KIND_META = {
@@ -155,6 +156,7 @@ export default function Launcher() {
   const [loaded, setLoaded] = useState(false);    // 至少查过一次，空态才有意义
   const [failed, setFailed] = useState(false);    // 取数失败（桥/接口没就绪）要明说，别装成"没结果"
   const [reloadKey, setReloadKey] = useState(0);  // 窗口复用 / 桥就绪 → 重新拉一次默认列表
+  const [resultQuery, setResultQuery] = useState('');
   const [active, setActive] = useState(0);
   const [mode, setMode] = useState('search');
   const [flash, setFlash] = useState('');   // 执行成功的短暂反馈
@@ -167,6 +169,8 @@ export default function Launcher() {
   const loadedRef = useRef(false);
   const qRef = useRef('');
   const seq = useRef(0);
+  const pendingAction = useRef(null);
+  const hideTimer = useRef(null);
   const dismissedSeqRef = useRef((() => {
     try { return Number(localStorage.getItem(CLIP_DISMISS_KEY)) || 0; } catch { return 0; }
   })());
@@ -210,7 +214,7 @@ export default function Launcher() {
   }, [content]);
 
   const insertIntoInput = useCallback((text) => {
-    const el = inputRef.current;
+    const el = inputRef.current?.input;
     const start = el?.selectionStart ?? q.length;
     const end = el?.selectionEnd ?? q.length;
     const next = `${q.slice(0, start)}${text}${q.slice(end)}`;
@@ -303,7 +307,9 @@ export default function Launcher() {
 
   const contentActions = content?.actions || [];
   // 识别动作置顶，下面仍保留常规搜索/默认入口；开始输入或点 × 就回到普通搜索
-  const shownItems = [...contentActions, ...items];
+  // 防抖期间不允许 Enter 执行上一条查询的动作。
+  const matches = resultQuery === q.trim() ? items : [];
+  const shownItems = [...contentActions, ...matches];
 
   const runSearch = useCallback(async (text) => {
     const cur = ++seq.current;
@@ -311,6 +317,7 @@ export default function Launcher() {
     try {
       const list = await searchAll(text.trim());
       if (cur !== seq.current) return;
+      setResultQuery(text.trim());
       setItems(list);
       setActive(0);
       setFailed(false);
@@ -325,8 +332,9 @@ export default function Launcher() {
   useEffect(() => {
     /* 空查询＝默认列表（页面直达），没必要等防抖：开机/再呼出应当立刻铺出来；
        敲字时才需要 160ms 防抖 */
+    setLoading(true);
     const t = setTimeout(() => runSearch(q), q.trim() ? 160 : 0);
-    return () => clearTimeout(t);
+    return () => { clearTimeout(t); seq.current++; };
   }, [q, reloadKey, runSearch]);
 
   /* 每次呼出自动看一次剪贴板：有 JSON/图片/文件就直接出内容卡。
@@ -342,13 +350,19 @@ export default function Launcher() {
      光清空会让启动器停在没有默认数据的空窗上。 */
   useEffect(() => {
     const onReshow = () => {
+      clearTimeout(hideTimer.current);
+      pendingAction.current = null;
       setQ(''); setItems([]); setActive(0); setMode('search'); setFlash('');
       setContent(null); setClipLoading(false); setDragOver(false);
       setReloadKey((k) => k + 1);
       setTimeout(() => inputRef.current?.focus(), 40);
     };
     window.addEventListener('vigil-reshow', onReshow);
-    return () => window.removeEventListener('vigil-reshow', onReshow);
+    return () => {
+      clearTimeout(hideTimer.current);
+      pendingAction.current = null;
+      window.removeEventListener('vigil-reshow', onReshow);
+    };
   }, []);
 
   useEffect(() => {
@@ -369,13 +383,16 @@ export default function Launcher() {
   }, []);
 
   const commit = useCallback(async (item) => {
-    if (!item) return;
+    if (!item || pendingAction.current) return;
     if (item.kind === 'form') {          // 速记完整表单：切视图不关窗
       setMode('form');
       return;
     }
+    const token = Symbol();
+    pendingAction.current = token;
     try {
       const r = await execItem(item);
+      if (pendingAction.current !== token) return;
       if (r && r.ok) {
         if (r.navigate && !hasBridge()) {
           // 浏览器降级：启动器页直接跳主应用
@@ -383,22 +400,39 @@ export default function Launcher() {
           return;
         }
         setFlash(r.message || '已执行');
-        setTimeout(closeWin, r.message ? 550 : 120);
+        hideTimer.current = setTimeout(() => {
+          pendingAction.current = null;
+          closeWin();
+        }, r.message ? 550 : 120);
       } else {
+        pendingAction.current = null;
         message.error((r && r.error) || '执行失败');
       }
     } catch (e) {
+      if (pendingAction.current !== token) return;
+      pendingAction.current = null;
       message.error(e.message || '执行失败，请重试');
     }
   }, [message]);
 
   const onKeyDown = (e) => {
+    if (isComposing(e) || e.defaultPrevented) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       closeWin();
       return;
     }
-    if (!shownItems.length) return;
+    if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      inputRef.current?.select();
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+      e.preventDefault();
+      if (!e.repeat) commit(shownItems[Number(e.key) - 1]);
+      return;
+    }
+    if (e.target.closest?.('button') || !shownItems.length) return;
     if (e.key === 'ArrowDown' || (e.key === 'n' && e.ctrlKey)) {
       e.preventDefault();
       setActive((i) => Math.min(i + 1, shownItems.length - 1));
@@ -407,14 +441,20 @@ export default function Launcher() {
       setActive((i) => Math.max(i - 1, 0));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      commit(shownItems[active]);
+      if (!e.repeat) commit(shownItems[active]);
     }
   };
 
   useEffect(() => {
+    if (mode !== 'search') return;
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  });
+
+  useEffect(() => {
     const el = listRef.current?.querySelector('.lc-item.active');
     el?.scrollIntoView({ block: 'nearest' });
-  }, [active, shownItems]);
+  }, [active, items, content]);
 
   if (mode === 'form') {
     return <QuickNote embedded onBack={() => { setMode('search'); setTimeout(() => inputRef.current?.focus(), 30); }} />;
@@ -428,7 +468,11 @@ export default function Launcher() {
       onDragLeave={() => setDragOver(false)}
       onDrop={onDrop}
     >
-      <div className="lc-inputbar" onMouseDown={(event) => startPopupWindowDrag('quick', event)}>
+      <PopupHeader feature="quick" icon={<ThunderboltOutlined />} title="启动器"
+        detail={q.trim() ? (loading ? '搜索中…' : `${matches.length} 个结果`) : '应用、工具与工作记录'} onClose={closeWin}>
+        <button type="button" className="popup-tool" onClick={() => commit({ kind: 'form' })}><EditOutlined />速记</button>
+      </PopupHeader>
+      <div className="lc-inputbar">
         <div className="lc-query">
           <SearchInput
             ref={inputRef}
@@ -445,7 +489,7 @@ export default function Launcher() {
                 setActive(0);
               }
             }}
-            onKeyDown={onKeyDown}
+            aria-label="搜索应用、工具与记录"
           />
           {(loading || clipLoading) && <span className="lc-loading-dot" />}
         </div>
@@ -477,43 +521,23 @@ export default function Launcher() {
       ) : null}
 
       <div className="lc-list" ref={listRef}>
-        {contentActions.length ? <div className="lc-section">识别结果</div> : null}
-        {contentActions.map((it, i) => {
+        {shownItems.map((it, i) => {
           const meta = itemMeta(it);
           return (
-            <button
-              type="button" key={it.id}
-              className={`lc-item${i === active ? ' active' : ''}`}
-              onMouseMove={() => setActive(i)}
-              onClick={() => commit(it)}
-            >
-              <span className="lc-item-ico">{meta.icon}</span>
-              <span className="lc-item-main">
-                <span className="lc-item-title">{it.title}</span>
-                {it.sub && <span className="lc-item-sub">{it.sub}</span>}
-              </span>
-              <span className="lc-item-kind">{meta.label}</span>
-            </button>
-          );
-        })}
-        {contentActions.length && items.length ? <div className="lc-section">继续搜索</div> : null}
-        {items.map((it, i) => {
-          const idx = contentActions.length + i;
-          const meta = itemMeta(it);
-          return (
-            <button
-              type="button" key={it.id}
-              className={`lc-item${idx === active ? ' active' : ''}`}
-              onMouseMove={() => setActive(idx)}
-              onClick={() => commit(it)}
-            >
-              <span className="lc-item-ico">{meta.icon}</span>
-              <span className="lc-item-main">
-                <span className="lc-item-title">{it.title}</span>
-                {it.sub && <span className="lc-item-sub">{it.sub}</span>}
-              </span>
-              <span className="lc-item-kind">{meta.label}</span>
-            </button>
+            <React.Fragment key={`${i < contentActions.length ? 'action' : 'match'}-${it.id}`}>
+              {contentActions.length > 0 && i === 0 && <div className="lc-section">识别结果</div>}
+              {contentActions.length > 0 && i === contentActions.length && <div className="lc-section">继续搜索</div>}
+              <button type="button" className={`lc-item${i === active ? ' active' : ''}`}
+                onMouseMove={() => setActive(i)} onClick={() => commit(it)}>
+                <span className="lc-item-ico">{meta.icon}</span>
+                <span className="lc-item-main">
+                  <span className="lc-item-title">{it.title}</span>
+                  {it.sub && <span className="lc-item-sub">{it.sub}</span>}
+                </span>
+                <span className="lc-item-kind">{meta.label}</span>
+                {i < 9 && <kbd className="lc-key">Alt {i + 1}</kbd>}
+              </button>
+            </React.Fragment>
           );
         })}
         {loaded && !shownItems.length && !loading && (

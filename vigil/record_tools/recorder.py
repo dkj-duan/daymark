@@ -11,7 +11,7 @@ from ..tools import record_capture as cap
 from ._base import (_DISK_CHECK_SEC, _MAX_RESTARTS, _MIN_FREE_BYTES, _MIN_FREE_SEC,
                     RecordError, log)
 from . import ink, picker, preview, services, zoom
-from ..settings_contract import zoom_percent
+from ..settings_contract import record_fps, record_max_mbps, zoom_percent
 from .capture import (_audio_wav_writer, build_ffmpeg_cmd, mic_devices,
                       speaker_available, _cleanup_temp_files, _ffmpeg_errlog_path,
                       _pipeline_for, _probe_duration_ms,
@@ -175,6 +175,7 @@ def status() -> dict:
                # 采集链与守护状态：用户要能看见「现在用的是哪条链、断过没有」，
                # 不许出问题时只能靠猜
                "pipeline": _st.get("pipeline") or {},
+               "segment_bytes": _st.get("segment_bytes", 0) if st in _LIVE else 0,
                "segments": len(_st.get("seg_dir") and
                                cap.list_segments(_st["seg_dir"]) or []),
                "restarts": int(_st.get("restarts") or 0),
@@ -249,10 +250,11 @@ def _warm_encoder_for_start(ffmpeg: str, cfg: dict) -> None:
     try:
         from . import capture as cap_mod
         prefer = str(cfg.get("encoder") or "auto")
-        fps = int(cfg.get("fps") or 30)
-        if str(cfg.get("mode") or "screen") != "window" and cap_mod._dda_map(ffmpeg):
-            out = sorted(cap_mod._dda_map(ffmpeg))[0]
-            src = cap_mod.ddagrab_stub(out)
+        fps = record_fps(cfg.get("fps"))
+        if cfg.get("mode") == "window":
+            src = cap.pipe_source(640, 360)
+        elif cfg.get("engine") != "gdigrab" and (mapping := cap_mod._dda_map(ffmpeg)):
+            src = cap_mod.ddagrab_stub(mapping.get(cfg.get("monitor"), min(mapping.values())))
         else:
             src = cap_mod.gdigrab_stub()
         cap_mod._pick_encoder(ffmpeg, src, prefer, fps, "balanced", block=True)
@@ -270,9 +272,7 @@ def start_record(cfg: dict, ffmpeg: str) -> dict:
         threading.Thread(target=_warm_encoder_for_start,
                          args=(ffmpeg, dict(cfg or {})),
                          name="vigil-enc-warm", daemon=True).start()
-        fps = int(cfg.get("fps") or 30)
-        if fps not in (15, 24, 25, 30, 60):
-            fps = 30
+        fps = record_fps(cfg.get("fps"))
         delay = max(0, min(30, int(cfg.get("delay") or 0)))
         mic = bool(cfg.get("mic"))
         mic_device = str(cfg.get("mic_device") or "").strip()
@@ -312,10 +312,12 @@ def start_record(cfg: dict, ffmpeg: str) -> dict:
                 "engine": str(cfg.get("engine") or "auto"),
                 "encoder": str(cfg.get("encoder") or "auto"),
                 "quality": str(cfg.get("quality") or "balanced"),
+                "max_mbps": record_max_mbps(cfg.get("max_mbps")),
                 "segment_sec": max(0, int(cfg.get("segment_sec", cap.DEFAULT_SEGMENT_SEC))),
                 "output_dir": str(cfg.get("output_dir") or "")}
         meta["ink"] = ink.Ink()
         _st.update(meta=meta, last_check=None, result=None, saved_file=None, preview=None, note="", pipeline={},
+                   segment_bytes=0,
                    seg_dir="", restarts=0, errlog_path=None, wav_specs=[],
                    out_path="", proc=None, cap_thread=None, cap_stop=None,
                    video_pipe=False, elapsed=0.0, active_since=None, stopping=False,
@@ -350,6 +352,7 @@ def _launch_capture(ffmpeg: str, out_path: str, meta: dict, pipeline: dict,
     cmd = build_ffmpeg_cmd(ffmpeg, target, src=pipeline["src"],
                            encoder=pipeline["encoder"],
                            quality=pipeline["quality"],
+                           max_bps=pipeline.get("max_bps", 0),
                            fps=int(meta.get("fps") or 30),
                            segment_sec=pipeline["segment_sec"],
                            start_number=seg_start)
@@ -383,7 +386,7 @@ def _disk_watch(out_path: str, meta: dict, pipeline: dict,
                 stop_ev: threading.Event, low_ev: threading.Event) -> None:
     """预留一份成片的空间，避免录完才发现无法合并。"""
     fps = int(meta.get("fps") or 30)
-    bitrate = cap.estimate_bitrate(pipeline["src"], fps, pipeline["quality"])
+    bitrate = pipeline.get("max_bps") or cap.estimate_bitrate(pipeline["src"], fps, pipeline["quality"])
     while not stop_ev.is_set():
         free = cap.free_bytes(os.path.dirname(out_path))
         reserve = 0
@@ -392,10 +395,13 @@ def _disk_watch(out_path: str, meta: dict, pipeline: dict,
                 reserve += os.path.getsize(path)
             except OSError:
                 continue
+        if _st.get("out_path") == out_path:
+            _st["segment_bytes"] = reserve
         if meta.get("speaker") or meta.get("mic"):
             reserve += int(_elapsed(_st) * 24000)
         free -= reserve
-        sec = free * 8 / max(1, bitrate)
+        audio_tracks = sum(bool(meta.get(k)) for k in ("mic", "speaker"))
+        sec = free / max(1, bitrate / 4 + audio_tracks * 192000)
         if free >= _MIN_FREE_BYTES and sec >= _MIN_FREE_SEC:
             stop_ev.wait(_DISK_CHECK_SEC)
             continue
@@ -620,6 +626,15 @@ def _join_audio(st):
             log.warning("音频线程未及时退出：%s", spec["kind"])
 
 
+def _report_frame_rate(st, target, avg):
+    if target <= 60 or not avg:
+        return
+    log.info("录制完成，目标 %d fps，成片平均 %.1f fps", target, avg)
+    if avg < target * 0.9:
+        note = f"成片平均 {avg:.1f} fps，低于目标 {target} fps，建议降低目标帧率或减小录制区域"
+        st["note"] = (st["note"] + " " + note).strip()
+
+
 def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
     """持锁调用。起唯一 UI 线程（倒计时遮罩 + 悬浮条 + 操作注解层共用一个
     Tcl 解释器），到点拉起 ffmpeg。"""
@@ -724,6 +739,7 @@ def _begin_countdown(rect: tuple[int, int, int, int], delay: int) -> dict:
                   and (not st["expect_audio"] or check["has_audio"]))
             if ok and not discard:
                 result = "saved"
+                _report_frame_rate(st, meta["fps"], check.get("avg_fps"))
                 if not meta["review"]:
                     reveal_in_explorer(out_path)
                 if _storage is not None:
@@ -848,6 +864,7 @@ def hotkey_cfg() -> dict:
         "engine": base.get("engine") or "auto",
         "encoder": base.get("encoder") or "auto",
         "quality": base.get("quality") or "balanced",
+        "max_mbps": base.get("max_mbps", 0),
         "segment_sec": base.get("segment_sec", cap.DEFAULT_SEGMENT_SEC),
         "output_dir": base.get("output_dir") or _default_records_dir(),
     }

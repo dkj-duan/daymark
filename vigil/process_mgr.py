@@ -3,7 +3,7 @@
 性能约定：
 - 默认不取可执行路径（$_.Path 很慢），详情页再按 PID 补查
 - PowerShell 只取 Id/CPU/WorkingSet/MainWindowHandle
-- 短缓存 + limit 截断，避免全量 JSON 每次刷爆前端
+- 同一时刻的轻量树快照，图标和路径另行按需读取
 CPU% 两次快照差分（间隔 ≥1s）。
 """
 from __future__ import annotations
@@ -78,14 +78,15 @@ def _ps_process_snapshot() -> list[dict] | None:
     # Parent.Id 在部分 Windows/PS 版本恒 null，用 Win32_Process.ParentProcessId 合并
     ps = (
         "$ErrorActionPreference='SilentlyContinue';"
-        "$pp=@{};Get-CimInstance Win32_Process | ForEach-Object {"
+        "$pp=@{};$born=@{};Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object {"
+        "if($_.CreationDate){$born[[int]$_.ProcessId]=$_.CreationDate.ToFileTimeUtc().ToString()};"
         "$pp[[int]$_.ProcessId]=[int]$_.ParentProcessId};"
         "Get-Process | ForEach-Object { "
         "$id=[int]$_.Id;$parent=0;"
         "if($pp.ContainsKey($id)){$parent=$pp[$id]};"
         "[PSCustomObject]@{"
         " id=$id;"
-        " ppid=$parent;"
+        " ppid=$parent;born=$born[$id];"
         " name=$_.ProcessName;"
         " cpu=if ($null -ne $_.CPU) { [double]$_.CPU } else { 0.0 };"
         " mem=[math]::Round($_.WorkingSet64/1MB,1);"
@@ -121,6 +122,7 @@ def _ps_process_snapshot() -> list[dict] | None:
         out.append({
             "pid": pid,
             "parent": ppid,
+            "born": str(d.get("born") or ""),
             "name": str(d.get("name") or "") or f"PID {pid}",
             "cpu_seconds": float(d.get("cpu") or 0),
             "mem_mb": float(d.get("mem") or 0),
@@ -142,8 +144,6 @@ def _tasklist_fallback() -> list[dict]:
         except ValueError:
             continue
         mem_mb = 0.0
-        if m.lastindex and m.lastindex >= 5:
-            m.group(5) if '"' in line else m.group(4)
         km = re.search(r"([\d,]+)\s*K", line, re.I)
         if km:
             try:
@@ -214,100 +214,46 @@ def _filter_rows(rows: list[dict], tab: str) -> list[dict]:
     return rows
 
 
-def _is_display_root(r: dict) -> bool:
-    """主进程判定：界面应用、有监听端口、或无父进程。"""
-    if r.get("gui") or r.get("port_count"):
-        return True
-    return not int(r.get("parent") or 0)
-
-
-def _nearest_display_root(pid: int, by_pid: dict) -> int:
-    """沿 parent 向上找最近主进程，作为树上的直接父级。"""
-    cur = by_pid.get(pid)
-    guard = 0
-    seen = set()
-    while cur is not None and guard < 10:
-        pid_cur = cur["pid"]
-        if pid_cur in seen:
-            break
-        seen.add(pid_cur)
-        pp = int(cur.get("parent") or 0)
-        if not pp or pp == pid_cur or pp not in by_pid:
-            return 0
-        parent = by_pid[pp]
-        if _is_display_root(parent):
-            return pp
-        cur = parent
-        guard += 1
-    return 0
-
-
 def _tree_order(rows: list[dict], tab: str) -> list[dict]:
-    """主进程（界面/监听/孤儿）在上，其它进程挂到最近主进程下作子级。
-
-    Windows 上多数进程挂在 System/explorer 下，若把「无父才当根」会几乎只剩
-    系统根；这里按应用视角定义主进程，避免折叠后只剩 2 行。
-    """
-    from collections import defaultdict
+    """父节点先于子节点。孤儿、PID 复用、环均不会丢行或造成无限递归。"""
     by_pid = {r["pid"]: r for r in rows}
-    children = defaultdict(list)
-    roots = []
-    for r in rows:
-        if _is_display_root(r):
-            roots.append(r)
-            continue
-        ppid = _nearest_display_root(r["pid"], by_pid)
-        if ppid and ppid != r["pid"]:
-            children[ppid].append(r)
-        else:
-            roots.append(r)
+    parents = {}
+    for pid, row in by_pid.items():
+        parent = row.get("parent", 0)
+        owner = by_pid.get(parent)
+        if not owner or parent == pid or not parent:
+            parent = 0
+        elif owner.get("born") and row.get("born") and int(owner["born"]) > int(row["born"]):
+            parent = 0  # 旧父进程已经退出，该 PID 已被新进程复用。
+        parents[pid] = parent
 
-    if tab == "cpu":
-        roots.sort(key=lambda r: (-r.get("cpu_pct", 0), -r.get("cpu_seconds", 0), r.get("name") or ""))
-    elif tab == "mem":
-        roots.sort(key=lambda r: (-r.get("mem_mb", 0), r.get("name") or ""))
-    elif tab == "net":
-        roots.sort(key=lambda r: (-r.get("conns", 0), -r.get("port_count", 0), r.get("name") or ""))
-    elif tab == "gui":
-        roots.sort(key=lambda r: (not r.get("gui"), (r.get("name") or "").lower()))
-    elif tab == "listen":
-        roots.sort(key=lambda r: (-r.get("port_count", 0), (r.get("name") or "").lower()))
-    else:
-        roots.sort(key=lambda r: (
-            not r.get("gui"),
-            -r.get("port_count", 0),
-            (r.get("name") or "").lower(),
-        ))
+    # 环内仅切断一条显示边，保留操作系统上报的原始 parent 字段。
+    checked = set()
+    for pid in parents:
+        chain = {}
+        while pid and pid not in checked:
+            if pid in chain:
+                cycle = list(chain)[chain[pid]:]
+                parents[min(cycle)] = 0
+                break
+            chain[pid] = len(chain)
+            pid = parents[pid]
+        checked.update(chain)
 
-    for kids in children.values():
-        kids.sort(key=lambda r: (r.get("name") or "").lower())
-
+    children = {}
+    for row in _sort_rows(rows, tab):
+        children.setdefault(parents[row["pid"]], []).append(row)
+    roots = children.get(0, [])
+    if tab == "all":
+        roots.sort(key=lambda r: (not r.get("gui"), -r.get("port_count", 0)))
+    stack = [(r, 0) for r in reversed(roots)]
     ordered = []
-    seen = set()
-
-    def dfs(pid, depth):
-        if pid in seen or depth > 6:
-            return
-        seen.add(pid)
-        node = by_pid.get(pid)
-        if node is None:
-            return
-        row = dict(node)
-        row["depth"] = depth
-        row["is_child"] = depth > 0
-        ordered.append(row)
-        for c in children.get(pid, []):
-            dfs(c["pid"], depth + 1)
-
-    for r in roots:
-        dfs(r["pid"], 0)
-    for r in rows:
-        if r["pid"] not in seen:
-            row = dict(r)
-            row["depth"] = 0
-            row["is_child"] = False
-            ordered.append(row)
-            seen.add(r["pid"])
+    while stack:
+        row, depth = stack.pop()
+        pid = row["pid"]
+        ordered.append(dict(row, depth=depth, tree_parent=parents[pid], is_child=bool(depth)))
+        if pid:
+            stack.extend((child, depth + 1) for child in reversed(children.get(pid, [])))
     return ordered
 
 
@@ -316,10 +262,12 @@ def list_processes(
     tab: str = "all",
     limit: int = DEFAULT_LIMIT,
     offset: int = 0,
+    q: str = "",
+    whole_tree: bool = False,
 ) -> dict:
     """按「根进程块」分页：limit/offset 单位是主进程（根），子进程随父整块带上。
 
-    若按扁平行分页，第一页全是某根的子孙，其它主进程永远翻不到。
+    whole_tree 给工作台一次一致的树快照，避免滚动时跨快照拼接。
     """
     limit = max(1, min(200, int(limit or DEFAULT_LIMIT)))
     offset = max(0, int(offset or 0))
@@ -330,23 +278,37 @@ def list_processes(
             _refresh_locked(force)
 
         rows = list(_snap["rows"])
+        captured_at = int(_snap["at"] * 1000)
 
     filtered = _filter_rows(rows, tab)
-    ordered = _tree_order(filtered, tab)
+    term = q.strip().casefold()
+    if term:
+        # 先搜索整份快照，再对命中项分页，避免子进程被树折叠或块大小限制隐藏。
+        def matches(row):
+            if term.startswith("pid:"):
+                return str(row["pid"]) == term[4:].strip()
+            return (term in row["name"].casefold() or term in str(row["pid"])
+                    or any(term in str(port) for port in row.get("listen_ports", ())))
+
+        hits = [r for r in filtered if matches(r)]
+        ordered = [dict(r, depth=0, is_child=False) for r in _sort_rows(hits, tab)]
+    else:
+        ordered = _tree_order(filtered, tab)
 
     blocks: list[list[dict]] = []
     for r in ordered:
         if r.get("depth", 0) == 0 or not blocks:
             blocks.append([dict(r)])
-        elif len(blocks[-1]) < 120:
+        else:
             blocks[-1].append(dict(r))
 
-    page_blocks = blocks[offset:offset + limit]
+    page_blocks = blocks if whole_tree else blocks[offset:offset + limit]
     page: list[dict] = []
     for b in page_blocks:
         page.extend(b)
     for r in page:
         r.pop("path", None)
+        r.pop("born", None)
 
     roots_total = len(blocks)
     summary = {
@@ -360,6 +322,7 @@ def list_processes(
     }
     return {
         "rows": page,
+        "at": captured_at,
         "total": len(rows),
         "filtered": roots_total,
         "roots": roots_total,
@@ -379,7 +342,7 @@ def _refresh_locked(force: bool) -> None:
 
     def _net():
         if sys.platform == "win32":
-            text = _run(["netstat", "-ano", "-p", "tcp"], timeout=8.0)
+            text = _run(["netstat", "-ano"], timeout=8.0)
             return _parse_netstat_all(text)
         return []
 
@@ -395,9 +358,13 @@ def _refresh_locked(force: bool) -> None:
         procs = procs or _tasklist_fallback()
         conns = conns or []
 
+    if sys.platform == "win32" and not procs:
+        raise RuntimeError("无法读取进程列表，请检查系统进程查询权限")
     by_pid: dict[int, dict] = {}
     for c in conns:
         pid = c["pid"]
+        if not pid:
+            continue
         slot = by_pid.setdefault(pid, {"listen": set(), "states": {}, "conns": 0})
         st = c.get("state") or ""
         slot["states"][st] = slot["states"].get(st, 0) + 1
@@ -426,12 +393,15 @@ def _refresh_locked(force: bool) -> None:
 
     wall = time.time()
     prev_cpu = _snap.get("cpu_map") or {}
+    previous_keys = {r["pid"]: r["key"] for r in _snap["rows"]}
     cpu_map: dict[int, tuple[float, float]] = {}
     rows: list[dict] = []
     for p in procs:
         pid = p["pid"]
         cpu_s = float(p.get("cpu_seconds") or 0)
-        prev = prev_cpu.get(pid)
+        born = p.get("born") or ""
+        key = f"{pid}:{born or p['name']}"
+        prev = prev_cpu.get(pid) if previous_keys.get(pid) == key else None
         cpu_pct = 0.0
         if prev:
             d_cpu = max(0.0, cpu_s - prev[0])
@@ -456,14 +426,15 @@ def _refresh_locked(force: bool) -> None:
             "conns": int(agg.get("conns") or 0),
             "established": int(states.get("ESTABLISHED") or 0),
             "net": bool(agg.get("conns")),
-            "key": str(pid),
+            "key": key,
+            "born": born,
         })
 
     _snap["at"] = wall
     _snap["rows"] = rows
     _snap["cpu_map"] = cpu_map
     # 路径缓存只保留仍存活的
-    alive = {r["pid"] for r in rows}
+    alive = {r["pid"] for r in rows if previous_keys.get(r["pid"]) == r["key"]}
     _snap["paths"] = {k: v for k, v in (_snap.get("paths") or {}).items() if k in alive}
 
 
@@ -482,7 +453,7 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def kill_process(pid: int) -> dict:
+def kill_process(pid: int, expected_key: str | None = None) -> dict:
     """结束任意进程（非必须 LISTEN）。拒绝自杀。
 
     成败只看系统侧 PID 是否还活着；taskkill 输出文案不作判定。
@@ -491,6 +462,10 @@ def kill_process(pid: int) -> dict:
         raise ValueError("无效的 PID")
     if pid == os.getpid():
         raise ValueError("不能结束日迹自己的进程")
+    if expected_key is not None:
+        current = list_processes(force=True, q=f"pid:{pid}", limit=1)["rows"]
+        if not current or current[0]["key"] != expected_key:
+            raise ValueError("进程已退出或 PID 已被复用，请刷新后重试")
     if sys.platform != "win32":
         return kill_listening_process(pid)
 

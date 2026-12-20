@@ -593,10 +593,11 @@ def build_results(storage, q: str, limit: int = 18) -> list:
             from .api.home import HomeApiMixin
             for p in HomeApiMixin._search_ports(q)[:3]:
                 name = p.get("name") or p.get("process") or ""
-                out.append({"id": f"port-{p.get('port')}-{p.get('pid')}", "kind": "port",
+                proto = p.get("proto") or "tcp"
+                out.append({"id": f"port-{proto}-{p.get('addr')}-{p.get('port')}-{p.get('pid')}", "kind": "port",
                             "title": f"{p.get('port')} · {name}".rstrip(" ·"),
-                            "sub": f"端口 · pid {p.get('pid')}",
-                            "href": f"#/ports?q={p.get('port')}"})
+                            "sub": f"{proto.upper()} · {p.get('addr')} · PID {p.get('pid')}",
+                            "href": f"#/ports?q={p.get('port')}%20{proto}&pid={p.get('pid')}"})
         except Exception:
             log.debug("启动器端口搜索失败（跳过）", exc_info=True)
     except Exception:

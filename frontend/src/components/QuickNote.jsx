@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Input, Space, Tag, Typography } from 'antd';
+import { App as AntApp, Button, Input, Space, Tag } from 'antd';
 import { EditOutlined, SendOutlined } from '@ant-design/icons';
-import BrandMark from './BrandMark.jsx';
+import PopupHeader from './PopupHeader.jsx';
+import { isComposing } from '../lib/popupWindow.js';
 
 const PRESET_TAGS = ['开发', '需求', 'bug', '优化', '其他'];
 const MAX = 2000;
@@ -76,6 +77,7 @@ export default function QuickNote({ embedded = false, onBack = null }) {
   };
 
   const save = async () => {
+    if (saving) return;
     const body = content.trim();
     if (!body) {
       message.warning('请填写工作内容');
@@ -100,6 +102,7 @@ export default function QuickNote({ embedded = false, onBack = null }) {
 
   useEffect(() => {
     const onKey = (e) => {
+      if (isComposing(e) || e.defaultPrevented || e.repeat) return;
       if (e.ctrlKey && e.key === 'Enter') {
         e.preventDefault();
         save();
@@ -118,16 +121,9 @@ export default function QuickNote({ embedded = false, onBack = null }) {
   return (
     <div className="qn-root">
       <div className="qn-shell">
-        <header className="qn-header">
-          <BrandMark size={32} />
-          <div className="qn-brand">
-            <Typography.Text strong className="qn-title">速记</Typography.Text>
-            <Typography.Text type="secondary" className="qn-sub">
-              记录每一天的成长
-            </Typography.Text>
-          </div>
-          <span className="qn-kbd">{embedded ? 'Esc 返回启动器' : 'Esc 关闭'}</span>
-        </header>
+        <PopupHeader feature="quick" icon={<EditOutlined />} title="速记" detail="记录工作内容" onClose={closeWin}>
+          {embedded && <button type="button" className="popup-tool" onClick={onBack}>返回启动器 · Esc</button>}
+        </PopupHeader>
 
         <main className="qn-body">
           <Input

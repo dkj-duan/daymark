@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, DatePicker, Empty, Spin } from 'antd';
 import { CheckOutlined, ClockCircleOutlined, PlusOutlined, BellOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { startPopupWindowDrag } from '../lib/popupWindow.js';
+import PopupHeader from './PopupHeader.jsx';
+import { isComposing } from '../lib/popupWindow.js';
 
 const PRIORITY = [
   { v: 0, label: '低' },
@@ -136,11 +137,18 @@ export default function TodoQuick() {
   const [showOpts, setShowOpts] = useState(false);   // 高级项默认收起：常用路径已经在常驻那一行里
   const inputRef = useRef(null);
   const listRef = useRef(null);
+  const request = useRef(0);
+  const [adding, setAdding] = useState(false);
+  const [pendingOnly, setPendingOnly] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   const load = useCallback(async () => {
+    const id = ++request.current;
     try {
-      setData(await loadAll());
+      const next = await loadAll();
+      if (id === request.current) setData(next);
     } catch (e) {
+      if (id !== request.current) return;
       setData({ items: [], upcoming: [] });
       message.error(e.message || '读取待办失败');
     }
@@ -151,7 +159,11 @@ export default function TodoQuick() {
   // 窗口关闭改成隐藏复用：组件不再重新挂载，呼出时要自己复位
   useEffect(() => {
     const onReshow = () => {
-      setTitle('');                                    // 与销毁重建一致：上次没发的草稿不留
+      setTitle('');
+      setNow(Date.now());
+      setPendingOnly(false);
+      setPickerOpen(false);
+      inputRef.current?.focus();
       // 截止/优先级/折叠状态也一起复位——小窗每次呼出都是「干净的一笔」，不会把上一次
       // 选的「明天 9:00」静默带到这一条上（选项常驻可见，但复位更不容易出错）
       setDueMs(null); setPriority(1); setRemind(true); setShowOpts(false);
@@ -182,10 +194,14 @@ export default function TodoQuick() {
   }, []);
 
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') closeWin(); };
+    const onKey = (e) => {
+      if (isComposing(e) || e.defaultPrevented || e.key !== 'Escape' || pickerOpen) return;
+      if (showOpts) { setShowOpts(false); inputRef.current?.focus(); }
+      else closeWin();
+    };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, []);
+  }, [showOpts, pickerOpen]);
 
   const toggle = async (it) => {
     setBusy(true);
@@ -202,7 +218,8 @@ export default function TodoQuick() {
 
   const add = async () => {
     const v = title.trim();
-    if (!v) return;
+    if (!v || adding) return;
+    setAdding(true);
     try {
       const remindAt = remind && dueMs ? Math.max(Date.now(), dueMs - 2 * 60 * 60 * 1000) : null;
       await addApi({
@@ -211,15 +228,20 @@ export default function TodoQuick() {
         priority,
         remind_at: remindAt,
       });
-      setTitle('');
+      setTitle(previous => previous.trim() === v ? '' : previous);
+      inputRef.current?.focus();
       message.success(dueMs ? '已添加（含截止时间）' : '已添加');
       load();
     } catch (e) {
       message.error(e.message || '添加失败');
-    }
+    } finally { setAdding(false); }
   };
 
   const todayCount = data ? data.items.length : 0;
+  const completed = data?.items.filter(it => it.done).length || 0;
+  const visible = items => pendingOnly ? items.filter(it => !it.done) : items;
+  const today = visible(data?.items || []);
+  const upcoming = visible(data?.upcoming || []);
   const overdueCount = data
     ? data.items.filter((x) => !x.done && x.due_at && x.due_at < now).length
     : 0;
@@ -238,17 +260,14 @@ export default function TodoQuick() {
 
   return (
     <div className="tqw">
-      <header className="tqw-head" onMouseDown={(event) => startPopupWindowDrag('todo', event)}>
-        {/* 不再放品牌标与「待办」二字：原生标题栏已经有「日迹 · 待办」，小窗要的是快 */}
-        <span className="tqw-head-sub">
-          {data
-            ? (todayCount > 0
-              ? <>今日 {todayCount}{overdueCount > 0 && <i className="tqw-overdue-num"> · 逾期 {overdueCount}</i>}</>
-              : '今天没有安排')
-            : '加载中…'}
-        </span>
-        <span className="tqw-esc">Esc 关闭</span>
-      </header>
+      <PopupHeader feature="todo" title="今日待办" icon={<CheckOutlined />} onClose={closeWin}
+        detail={data ? `已完成 ${completed} / ${todayCount}` : '加载中…'}>
+        <button type="button" className="popup-tool" aria-pressed={pendingOnly}
+          onClick={() => setPendingOnly(value => !value)}>仅未完成</button>
+      </PopupHeader>
+      <div className="tqw-progress" aria-hidden="true">
+        <span style={{ width: todayCount ? `${100 * completed / todayCount}%` : 0 }} />
+      </div>
 
       <div className="tqw-compose">
         <div className="tqw-add">
@@ -260,10 +279,10 @@ export default function TodoQuick() {
             placeholder="要做什么？回车添加…"
             onChange={(e) => setTitle(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) add();
+              if (e.key === 'Enter' && !e.repeat && !isComposing(e)) add();
             }}
           />
-          <button type="button" className="tqw-add-btn" disabled={!title.trim()} onClick={add}>
+          <button type="button" className="tqw-add-btn" disabled={!title.trim() || adding} onClick={add}>
             添加
           </button>
         </div>
@@ -298,6 +317,7 @@ export default function TodoQuick() {
               <DatePicker
                 size="small"
                 className="tqw-due-picker"
+                onOpenChange={setPickerOpen}
                 placeholder="自定义时间"
                 format="YYYY-MM-DD HH:mm"
                 showTime={{ format: 'HH:mm', minuteStep: 15 }}
@@ -344,31 +364,32 @@ export default function TodoQuick() {
       <main className="tqw-list" ref={listRef}>
         {data === null ? (
           <Spin style={{ display: 'block', margin: '48px auto' }} size="small" />
-        ) : todayCount === 0 && data.upcoming.length === 0 ? (
+        ) : !today.length && !upcoming.length ? (
           <Empty
             style={{ padding: '52px 0' }}
             imageStyle={{ height: 64 }}
-            description="今天没有待办，去记录一件想做的事吧"
+            description={pendingOnly ? "没有未完成的待办" : "今天没有待办，去记录一件想做的事吧"}
           />
         ) : (
           <>
-            <div className="tqw-sec">
-              <span>今日{overdueCount > 0 ? `（逾期 ${overdueCount}）` : ''}</span>
-            </div>
-            {data.items.map((it) => (
+            {!!today.length && <div className="tqw-sec">
+              <span>今日安排 · {today.length}</span>
+              {overdueCount > 0 && <span className="tqw-overdue-num">{overdueCount} 项逾期</span>}
+            </div>}
+            {today.map((it) => (
               <Row key={it.id} it={it} now={now} busy={busy} onToggle={toggle} />
             ))}
-            {data.upcoming.length > 0 && (
+            {upcoming.length > 0 && (
               <div className="tqw-sec"><span>即将到来</span></div>
             )}
-            {data.upcoming.map((it) => (
+            {upcoming.map((it) => (
               <Row key={it.id} it={it} now={now} busy={busy} onToggle={toggle} />
             ))}
           </>
         )}
       </main>
 
-      <footer className="tqw-foot">完成重复任务会自动滚动到下一次</footer>
+      <footer className="tqw-foot">Enter 添加　·　Esc {showOpts ? '收起更多选项' : '关闭'}</footer>
     </div>
   );
 }

@@ -580,6 +580,14 @@
   box-shadow: var(--shadow-1);
 }
 .rec-seg button:disabled { opacity: 0.5; cursor: not-allowed; }
+.rec-size-modes { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; }
+.rec-size-modes button { min-width: 0; padding-inline: 2px; }
+.rec-size-estimate {
+  display: grid; gap: 4px; padding: 10px 12px; min-height: 58px;
+  background: var(--surface-2); color: var(--text3); border-radius: 9px;
+  font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.rec-size-estimate strong { font-weight: 600; color: var(--text); }
 
 .rec-checks {
   display: flex;

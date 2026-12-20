@@ -132,7 +132,7 @@ DEFAULTS: dict[str, Any] = {
         "output_dir": "",          # 用户选定目录；空 = 数据目录 records/
         "mode": "screen",          # screen / region（上次用的，热键复用）
         "monitor": -1,             # -1 整个虚拟桌面，>=0 显示器索引
-        "fps": 30,                 # 15/24/25/30/60
+        "fps": 30,                 # 可选值见 RECORD_FRAME_RATES
         "delay": 3,                # 倒计时秒数 0-30
         "mic": False,
         "mic_device": "",
@@ -143,7 +143,8 @@ DEFAULTS: dict[str, Any] = {
         "show_keys": True,         # 操作录制：按键气泡
         # 采集链（2026-10 采集核心改造）：auto 一律按机器实测探测，探测不过就降级
         "engine": "auto",          # auto / ddagrab（桌面复制）/ gdigrab
-        "encoder": "auto",         # auto / x264 / nvenc / amf / qsv
+        "encoder": "auto",         # 默认 H.264，可显式选用 AV1 / HEVC 硬件编码
+        "max_mbps": 0,              # 0 智能，-1 原有画质优先，正数手动限码率
         "quality": "balanced",     # fast / balanced / high / ultra
         "zoom_percent": 0,         # 点击后跟随放大，0 关闭
         "limit_sec": 0,             # 有效录制秒数，0 不限时
@@ -639,13 +640,30 @@ def zoom_percent(value) -> int:
     return int(value) if value in (150, 200, 250) else 0
 
 
+RECORD_FRAME_RATES = (15, 24, 25, 30, 60, 90, 120, 144, 165, 180, 200, 240, 300, 320)
+RECORD_ENCODERS = ("auto", "x264", "nvenc", "amf", "qsv", "av1_nvenc", "hevc_nvenc")
+
+
+def record_max_mbps(value) -> int:
+    try:
+        limit = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return limit if -1 <= limit <= 200 else 0
+
+
+def record_fps(value) -> int:
+    """配置、预热、录前检查和实际采集共用同一组目标帧率。"""
+    try:
+        fps = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 30
+    return fps if fps in RECORD_FRAME_RATES else 30
+
+
 def record_view(stored: dict | None) -> dict:
     raw = stored or {}
     mode = str(raw.get("mode") or "screen")
-    try:
-        fps = int(raw.get("fps") or 30)
-    except (TypeError, ValueError):
-        fps = 30
     try:
         monitor = int(raw.get("monitor") if raw.get("monitor") is not None else -1)
     except (TypeError, ValueError):
@@ -658,7 +676,7 @@ def record_view(stored: dict | None) -> dict:
         "output_dir": str(raw.get("output_dir") or ""),
         "mode": mode if mode in ("screen", "region", "window") else "screen",
         "monitor": monitor,
-        "fps": fps if fps in (15, 24, 25, 30, 60) else 30,
+        "fps": record_fps(raw.get("fps")),
         "delay": delay,
         "mic": bool(raw.get("mic")),
         "mic_device": str(raw.get("mic_device") or ""),
@@ -673,7 +691,8 @@ def record_view(stored: dict | None) -> dict:
                    in ("auto", "ddagrab", "gdigrab") else "auto"),
         "encoder": (str(raw.get("encoder") or "auto").lower()
                     if str(raw.get("encoder") or "auto").lower()
-                    in ("auto", "x264", "nvenc", "amf", "qsv") else "auto"),
+                    in RECORD_ENCODERS else "auto"),
+        "max_mbps": record_max_mbps(raw.get("max_mbps")),
         "quality": (str(raw.get("quality") or "balanced").lower()
                     if str(raw.get("quality") or "balanced").lower()
                     in ("fast", "balanced", "high", "ultra") else "balanced"),

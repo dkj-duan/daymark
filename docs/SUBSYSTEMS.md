@@ -235,6 +235,11 @@
 
 ## E3. 屏幕录制
 
+- 录屏默认 H.264 和智能码率。支持相应 NVENC 编码的设备可选 AV1 或 H.265。若探测失败会回退到 H.264，在录制信息中显示实际编码器。选用新格式前请确认接收端能播放。
+- `record.max_mbps` 为 0 时按画质、编码格式、尺寸和帧率计算峰值，1 到 200 表示自定义 Mbps，-1 保留原编码参数。`POST /api/record/estimate` 按持续使用该码率估算容量，音频按混合后的单轨计算。峰值受缓冲平滑影响，短片和瞬时码率会浮动。录制和跟随放大导出共用该预算。
+
+- 目标帧率由 `settings_contract.RECORD_FRAME_RATES` 统一管理，经 `/api/record/config` 返回。默认 30 fps，最高 320 fps。录前检查对超过 60 fps 的选项额外测量动态合成画面的编码速度。它不包含桌面采集或写盘开销。
+- 超过 60 fps 时，DXGI 与 NVENC 显存直达组合会提高采样频率，窗口抓取管道按帧到达时间校正时长。采集输出用 VFR 和目标帧率时基限帧，负载过高时保留时间差，避免强制补帧挤占采集资源。NVENC 保留 CQ 和码率预算，180 fps 以内用 p4，更高用 p3。录前编码测速预留 20% 余量，不能保证源画面有同样的更新频率。
 - `vigil/record_tools/`（进程/UI/收尾）+ `vigil/tools/record_capture.py`（采集源与 ffmpeg 参数组装的唯一实现）。
 - 采集优先 DXGI 桌面复制（`ddagrab`），老 ffmpeg 回落 `gdigrab`；编码器按本机实测探测（`-encoders` 列表里有 ≠ 能用）。
 - 长录制三件套：分段 `-f segment` + 碎片化 MP4（`frag_keyframe+empty_moov`）、采集进程意外退出自动续录、磁盘守卫。

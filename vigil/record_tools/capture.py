@@ -9,6 +9,7 @@ import threading
 import time
 
 from ..tools import record_capture as cap
+from ..settings_contract import record_max_mbps
 from ._base import log
 from .windows import monitors
 REC_BORDER = 4
@@ -61,7 +62,7 @@ def build_ffmpeg_cmd(ffmpeg: str, out_path: str, *, x: int = 0, y: int = 0,
                      capture_size: tuple | None = None,
                      src: dict | None = None, encoder: str = "libx264",
                      quality: str = "balanced", segment_sec: int = 0,
-                     start_number: int = 0) -> list[str]:
+                     start_number: int = 0, max_bps: int = 0) -> list[str]:
     """录制命令组装——真正的组装在 record_capture，这里只做新旧两套入参的映射。
 
     老调用（x/y/w/h + window_hwnd/capture_size）保持兼容：单文件、libx264。
@@ -84,7 +85,7 @@ def build_ffmpeg_cmd(ffmpeg: str, out_path: str, *, x: int = 0, y: int = 0,
             src = cap.gdigrab_source(x, y, w, h)
     return cap.build_record_cmd(ffmpeg, out_path, src, fps=fps, encoder=encoder,
                                 quality=quality, segment_sec=segment_sec,
-                                start_number=start_number)
+                                start_number=start_number, max_bps=max_bps)
 
 
 def ddagrab_stub(output_idx: int) -> dict:
@@ -146,11 +147,19 @@ def _pick_encoder(ffmpeg: str, src: dict, prefer: str, fps: int,
     倒计时窗口里的预热，正常情况一进等待就有结论）。用户显式点名硬件
     编码器时（block=True）同步等到底，那是他选的。"""
     key = (prefer, src["kind"], int(fps))
-    cached = _probe_cache["encoders"].get(key)
-    if cached:
-        return cached
+    # 倒计时预热和实际开录可能重叠，避免同时启动两套高帧率采集探测。
     with _PROBE_EVENTS_LOCK:
-        ev = _PROBE_EVENTS.setdefault(key, threading.Event())
+        cached = _probe_cache["encoders"].get(key)
+        if cached:
+            return cached
+        ev = _PROBE_EVENTS.get(key)
+        owner = ev is None or ev.is_set()
+        if owner:
+            ev = _PROBE_EVENTS[key] = threading.Event()
+    if not owner:
+        # 预热进程若失去响应，开录不能无限等下去。
+        ev.wait(5.0 if block else wait)
+        return _probe_cache["encoders"].get(key) or "libx264"
     if not block:
         threading.Thread(target=_probe_and_set,
                          args=(ffmpeg, src, prefer, fps, quality, key, ev),
@@ -177,7 +186,7 @@ def warm_capture_probe(ffmpeg: str, fps: int = 30) -> None:
             mapped = _dda_map(ffmpeg)
             f = max(1, int(fps or 30))
             if mapped:
-                src = cap.ddagrab_source(sorted(mapped)[0], 0, 0, 640, 360)
+                src = ddagrab_stub(min(mapped.values()))
             else:
                 src = cap.gdigrab_source(0, 0, 640, 360)
             _pick_encoder(ffmpeg, src, "auto", f, "balanced", block=True)
@@ -232,12 +241,16 @@ def _pipeline_for(ffmpeg: str, meta: dict, rect: tuple, capture_size) -> dict:
     encoder = _pick_encoder(ffmpeg, src, prefer, fps, quality,
                             block=(prefer != "auto"),
                             wait=(0.0 if prefer != "auto" else 2.5))
+    w, h = capture_size or rect[2:]
+    # 若编码器回退，仍沿用用户在设置页看到的空间预算。
+    max_bps = cap.video_limit(w, h, fps, quality, prefer, record_max_mbps(meta.get("max_mbps")))
     info = {"source": src["kind"], "output_idx": src.get("output_idx"),
             "encoder": encoder, "quality": quality, "segment_sec": seg_sec,
-            "fps": fps}
+            "fps": fps, "max_bps": max_bps,
+            "fallback": prefer != "auto" and encoder != cap.encoder_candidates(prefer)[0]}
     log.info("采集链：%s", info)
     return {"src": src, "encoder": encoder, "quality": quality,
-            "segment_sec": seg_sec, "info": info}
+            "segment_sec": seg_sec, "max_bps": max_bps, "info": info}
 
 
 def speaker_loopback() -> tuple | None:
@@ -456,6 +469,8 @@ def _validate_output(ffmpeg: str, out_path: str) -> dict:
         info = probe.stderr.decode("gbk", "replace")
         has_video = "Video:" in info
         has_audio = "Audio:" in info
+        # FFmpeg 的 fps 为封装平均帧率，tbr 可能仍是目标帧率。两者都不能代表画面变化次数。
+        rate = _re.search(r"Video:[^\r\n]*?\b(\d+(?:\.\d+)?) fps\b", info)
         m_dur = _re.search(r"Duration: (\d+):(\d+):(\d+)\.(\d+)", info)
         duration_ms = 0
         if m_dur:
@@ -477,6 +492,7 @@ def _validate_output(ffmpeg: str, out_path: str) -> dict:
                     break
                 frames += int(counts[-1])
         return {"has_video": has_video, "has_audio": has_audio,
+                "avg_fps": float(rate[1]) if rate else None,
                 "video_frames": frames, "duration_ms": duration_ms,
                 "ok": has_video and frames > 0}
     except Exception as e:
