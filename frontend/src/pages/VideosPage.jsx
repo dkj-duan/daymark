@@ -14,6 +14,7 @@ import { allowUserPath } from '../lib/util.js';
 import Particles from '../components/Particles.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
+import HistoryPopover from '../features/media/HistoryPopover.jsx';
 import '../styles/videos.css';
 import { MAX_SRCS, ACCEPT, FRAME_COUNT, TOOLS, CROP_RATIOS, PRESETS } from './videos/constants.jsx';
 import { baseName, fmtTime, formatBytes } from './videos/utils.js';
@@ -43,6 +44,7 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
   const [targetDir, setTargetDir] = useState('');
   const [dataDir, setDataDir] = useState('');
   const [results, setResults] = useState([]);
+  const [opHistory, setOpHistory] = useState([]);
   const [busyLabel, setBusyLabel] = useState('处理中');
   const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
 
@@ -328,8 +330,25 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
   }, [active, tool, duration, setInAtCurrent, setOutAtCurrent]);
 
 
+  const recordOpHistory = useCallback((toolKey, count, failedCount, outPath) => {
+    const meta = TOOLS.find((t) => t.key === toolKey);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    const summary = failedCount
+      ? `${count} 成功 · ${failedCount} 失败`
+      : `输出 ${count} 个文件`;
+    setOpHistory((prev) => [{
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      label: meta?.label || toolKey,
+      time,
+      summary,
+      path: outPath || '',
+    }, ...prev].slice(0, 30));
+  }, []);
+
   const pollMedia = useMediaTaskPoll();
-  const pollJob = useCallback(async (id) => {
+  const pollJob = useCallback(async (id, toolKey) => {
     const task = await pollMedia('/api/videos/progress', id, (p) => {
       setProgress(p.percent || 0);
       if (p.status === 'queued' || p.status === 'running') setBusyLabel(p.status === 'queued' ? '已排队' : '处理中');
@@ -338,15 +357,16 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
     const result = task.result || {};
     setResults(result.results || []);
     setPreviewKey((k) => k + 1);
+    const openDir = result.path || task.path;
+    recordOpHistory(toolKey, result.count || 0, result.failed?.length || 0, openDir);
     if (result.failed?.length) {
       message.warning(`${result.count} 成功，${result.failed.length} 失败：${result.failed[0].error}`);
     } else {
-      message.success(`已处理 ${result.count} 个结果 → ${result.path || task.path || ''}`);
+      message.success(`已处理 ${result.count} 个结果 → ${openDir || ''}`);
     }
-    const openDir = result.path || task.path;
     setBusyLabel('已完成');
     await revealSavedPath(openDir, message);
-  }, [message, pollMedia]);
+  }, [message, pollMedia, recordOpHistory]);
 
   const process = async () => {
     if (!srcs.length) {
@@ -380,11 +400,12 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
       if (d.job_id) {
         setJobId(d.job_id);
         if (d.path) setTargetDir((prev) => prev || d.path);
-        await pollJob(d.job_id);
+        await pollJob(d.job_id, tool);
       } else {
         setResults(d.results || []);
         setProgress(100);
         setPreviewKey((k) => k + 1);
+        recordOpHistory(tool, d.count || 0, d.failed?.length || 0, d.path);
         message.success(`已处理 ${d.count} 个结果 → ${d.path || ''}`);
         setBusyLabel('已完成');
         await revealSavedPath(d.path, message);
@@ -721,18 +742,28 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
             </button>
           ))}
         </div>
-        {srcs.length > 0 && (
+        {(srcs.length > 0 || opHistory.length > 0) && (
           <div className="vid-subbar-r">
-            <span className="count">{srcs.length}/{MAX_SRCS} 个源</span>
-            <Button
-              size="small"
-              danger
-              type="text"
-              icon={<ClearOutlined />}
-              onClick={() => { setSrcs([]); setResults([]); setActiveIdx(0); }}
-            >
-              清空
-            </Button>
+            <HistoryPopover
+              mode="records"
+              records={opHistory}
+              onOpenDir={(p) => revealSavedPath(p, message)}
+              onClearRecords={() => setOpHistory([])}
+            />
+            {srcs.length > 0 && (
+              <>
+                <span className="count">{srcs.length}/{MAX_SRCS} 个源</span>
+                <Button
+                  size="small"
+                  danger
+                  type="text"
+                  icon={<ClearOutlined />}
+                  onClick={() => { setSrcs([]); setResults([]); setActiveIdx(0); }}
+                >
+                  清空
+                </Button>
+              </>
+            )}
           </div>
         )}
       </div>

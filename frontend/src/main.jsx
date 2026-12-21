@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createPortal } from 'react-dom';
 import { ConfigProvider, App as AntApp, theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import dayjs from 'dayjs';
@@ -8,7 +7,6 @@ import 'dayjs/locale/zh-cn';
 dayjs.locale('zh-cn');
 import 'antd/dist/reset.css';
 import './styles/index.css';
-import Particles from './components/Particles.jsx';
 import App from './App.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import { antdTheme as brandTheme, applyTheme, getStoredTheme, reportTheme, watchTheme } from './lib/util.js';
@@ -25,24 +23,15 @@ window.addEventListener('unhandledrejection', (e) => showFatal(String(e.reason?.
 
 applyTheme(getStoredTheme());
 
-/* ── 开屏「点阵聚形」 ──────────────────────────────────
-   粒子从画布外聚成圆形，随后两次变形（花→方），期间鼠标掠过
-   会推开点阵、按下会炸开——然后把开屏揭掉交还主界面。
-   退场由 React 接管：到点给 #boot-splash 加 is-leave（CSS 淡出），
-   淡出完摘掉节点并停掉 portal；index.html 里的 6s 兜底仍在。 */
+/* ── 开屏退场 ──────────────────────────────────────────
+   开屏动画（小鸟弹落 + 晨光打卡）已在 index.html 中用纯 HTML/CSS/SVG 实现，
+   首帧零 JS 延迟即亮；这里仅在合适时机给 #boot-splash 加 is-leave 并卸载节点。 */
 
-const SPLASH_LEAVE_AT = 3300;   // 揭幕：开屏开始淡出
-const SPLASH_REMOVE_AT = 3900;  // 淡出完成后摘节点、卸载粒子
-
-function SplashParticles() {
-  /* 淡入：点阵一开始就是成形的「日迹」，画布整体慢慢显现 */
-  return <Particles shape="Text" staggerIn maxStagger={1500} reach={80} force={45} />;
-}
+const SPLASH_LEAVE_AT = 1780;   // 揭幕：24 刻度光环收圈后淡出
+const SPLASH_REMOVE_AT = 2280;  // 淡出完成后摘节点
 
 function Root() {
   const [mode, setMode] = useState(() => getStoredTheme());
-  const [splashHost] = useState(() => document.getElementById('boot-particles'));
-  const [splashGone, setSplashGone] = useState(false);
   // 本次启动里用户是否手动切过主题（切过就不再被服务端那份覆盖）
   const userToggled = useRef(false);
   const toggle = useCallback(() => {
@@ -71,12 +60,12 @@ function Root() {
 
   useEffect(() => {
     const el = document.getElementById('boot-splash');
+    if (!el) return undefined;
     const leave = window.setTimeout(() => {
-      if (el) el.classList.add('is-leave');
+      el.classList.add('is-leave');
     }, SPLASH_LEAVE_AT);
     const remove = window.setTimeout(() => {
-      setSplashGone(true);
-      if (el) el.remove();
+      el.remove();
     }, SPLASH_REMOVE_AT);
     return () => { window.clearTimeout(leave); window.clearTimeout(remove); };
   }, []);
@@ -96,7 +85,6 @@ function Root() {
           <App themeMode={mode} onToggleTheme={toggle} />
         </ErrorBoundary>
       </AntApp>
-      {!splashGone && splashHost && createPortal(<SplashParticles />, splashHost)}
     </ConfigProvider>
   );
 }

@@ -269,7 +269,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
               {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} focusId={route.focus} go={go} />}
               {page === 'inbox' && <InboxPage itemId={route.id} go={go} />}
               {page === 'mediaTasks' && <MediaTasksPage taskId={route.id} go={go} />}
-              {page === 'git' && <GitPage initialQ={route.q} />}
+              {page === 'git' && <GitPage initialQ={route.q} go={go} />}
             {page === 'sites' && <SitesPage go={go} />}
             {page === 'ports' && (
               <PortsPage initialQ={route.q || ''} selectedPid={route.pid ?? null} />

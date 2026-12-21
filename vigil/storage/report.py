@@ -161,38 +161,71 @@ class ReportStorageMixin:
             "SELECT e.*, p.name AS project_name FROM report_entries e "
             "LEFT JOIN report_projects p ON p.id = e.project_id WHERE e.id = ?", (eid,))
 
-    def report_entries(self, day: str = None, start_day: str = None, end_day: str = None,
-                       source: str = None, project_id=None, q: str = None,
-                       author: str = None,
-                       order: str = "asc", limit: int = None, offset: int = None):
-        """按日/区间/来源/项目/作者/关键词查条目，附项目名。"""
-        sql = ("SELECT e.*, p.name AS project_name FROM report_entries e "
-               "LEFT JOIN report_projects p ON p.id = e.project_id WHERE 1=1")
+    def _entry_filter_sql(self, *, day=None, start_day=None, end_day=None,
+                          source=None, project_id=None, project_ids=None,
+                          q=None, author=None,
+                          commit_type=None, hide_merges=False, alias=""):
+        p = f"{alias}." if alias else ""
+        clauses = []
         args = []
         if day is not None:
-            sql += " AND e.day = ?"
+            clauses.append(f"{p}day = ?")
             args.append(day)
         if start_day is not None:
-            sql += " AND e.day >= ?"
+            clauses.append(f"{p}day >= ?")
             args.append(start_day)
         if end_day is not None:
-            sql += " AND e.day <= ?"
+            clauses.append(f"{p}day <= ?")
             args.append(end_day)
         if source is not None:
-            sql += " AND e.source = ?"
+            clauses.append(f"{p}source = ?")
             args.append(source)
-        if project_id is not None:
-            sql += " AND e.project_id = ?"
+        if project_ids:
+            pids = [int(x) for x in project_ids]
+            marks = ",".join("?" for _ in pids)
+            clauses.append(f"{p}project_id IN ({marks})")
+            args.extend(pids)
+        elif project_id is not None:
+            clauses.append(f"{p}project_id = ?")
             args.append(project_id)
         if author is not None and author != "":
-            sql += " AND e.author = ?"
+            clauses.append(f"{p}author = ?")
             args.append(author)
+        if hide_merges:
+            clauses.append(f"LOWER(LTRIM({p}content)) NOT LIKE 'merge %'")
+        if commit_type and commit_type != "all":
+            from ..git_ops import COMMIT_TYPE_PREFIXES
+            if commit_type in COMMIT_TYPE_PREFIXES:
+                pats = COMMIT_TYPE_PREFIXES[commit_type]
+                sub = " OR ".join(f"LOWER(LTRIM({p}content)) LIKE ?" for _ in pats)
+                clauses.append(f"({sub})")
+                args.extend(f"{px}%" for px in pats)
+            elif commit_type == "other":
+                all_pats = [px for pxs in COMMIT_TYPE_PREFIXES.values() for px in pxs]
+                sub = " AND ".join(f"LOWER(LTRIM({p}content)) NOT LIKE ?" for _ in all_pats)
+                clauses.append(f"({sub})")
+                args.extend(f"{px}%" for px in all_pats)
         cond, cond_args = self._search_cond(
-            "entry", "e.id", q,
-            ("e.content", "e.title", "e.author", "e.tags", "e.detail"))
+            "entry", f"{p}id", q,
+            (f"{p}content", f"{p}title", f"{p}author", f"{p}tags", f"{p}detail"))
         if cond:
-            sql += " AND " + cond
-            args += cond_args
+            clauses.append(cond)
+            args.extend(cond_args)
+        where = (" AND " + " AND ".join(clauses)) if clauses else ""
+        return where, args
+
+    def report_entries(self, day: str = None, start_day: str = None, end_day: str = None,
+                       source: str = None, project_id=None, project_ids=None, q: str = None,
+                       author: str = None, commit_type: str = None,
+                       hide_merges: bool = False,
+                       order: str = "asc", limit: int = None, offset: int = None):
+        """按日/区间/来源/项目/作者/类型/关键词查条目，附项目名。"""
+        where, args = self._entry_filter_sql(
+            day=day, start_day=start_day, end_day=end_day, source=source,
+            project_id=project_id, project_ids=project_ids, q=q, author=author,
+            commit_type=commit_type, hide_merges=hide_merges, alias="e")
+        sql = ("SELECT e.*, p.name AS project_name FROM report_entries e "
+               f"LEFT JOIN report_projects p ON p.id = e.project_id WHERE 1=1{where}")
         # 日期优先：最新日期在最上；同日再按提交/记录时间（git 用 committed_at）
         direction = "ASC" if order == "asc" else "DESC"
         sql += (
@@ -209,35 +242,95 @@ class ReportStorageMixin:
         return self._fetch_all(sql, args)
 
     def count_report_entries(self, day: str = None, start_day: str = None, end_day: str = None,
-                             source: str = None, project_id=None, q: str = None,
-                             author: str = None) -> int:
-        sql = "SELECT COUNT(*) AS n FROM report_entries WHERE 1=1"
-        args = []
-        if day is not None:
-            sql += " AND day = ?"
-            args.append(day)
-        if start_day is not None:
-            sql += " AND day >= ?"
-            args.append(start_day)
-        if end_day is not None:
-            sql += " AND day <= ?"
-            args.append(end_day)
-        if source is not None:
-            sql += " AND source = ?"
-            args.append(source)
-        if project_id is not None:
-            sql += " AND project_id = ?"
-            args.append(project_id)
-        if author is not None and author != "":
-            sql += " AND author = ?"
-            args.append(author)
-        cond, cond_args = self._search_cond(
-            "entry", "id", q, ("content", "title", "author", "tags", "detail"))
-        if cond:
-            sql += " AND " + cond
-            args += cond_args
-        row = self._fetch_one(sql, args)
+                             source: str = None, project_id=None, project_ids=None, q: str = None,
+                             author: str = None, commit_type: str = None,
+                             hide_merges: bool = False) -> int:
+        where, args = self._entry_filter_sql(
+            day=day, start_day=start_day, end_day=end_day, source=source,
+            project_id=project_id, project_ids=project_ids, q=q, author=author,
+            commit_type=commit_type, hide_merges=hide_merges)
+        row = self._fetch_one(f"SELECT COUNT(*) AS n FROM report_entries WHERE 1=1{where}", args)
         return row["n"] if row else 0
+
+    def prune_project_git_entries(self, project_id: int, author_filters: list | None = None,
+                                  remove_merges: bool = False) -> int:
+        """按新上传人过滤 / Merge 开关清理某项目的历史 Git 条目，返回删除条数。"""
+        af_list = [str(a).strip().lower() for a in (author_filters or []) if str(a).strip()]
+        if not af_list and not remove_merges:
+            return 0
+        from ..git_ops import is_merge_subject
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, author, content FROM report_entries "
+                "WHERE project_id = ? AND source = 'git'", (project_id,)).fetchall()
+            to_del = []
+            for r in rows:
+                a = (r["author"] or "").lower()
+                c = r["content"] or ""
+                if af_list and not any(f in a for f in af_list):
+                    to_del.append((r["id"],))
+                elif remove_merges and is_merge_subject(c):
+                    to_del.append((r["id"],))
+            if to_del:
+                self._db.executemany("DELETE FROM report_entries WHERE id = ?", to_del)
+                self._db.commit()
+            return len(to_del)
+
+    def git_heatmap_and_types(self, project_id=None, author: str = None,
+                              days: int = 91, hide_merges: bool = False) -> dict:
+        """近 N 天每日提交计数 + 提交类型分布 + 活跃天数与连续天数。"""
+        import datetime as _dt
+        from ..git_ops import classify_commit_type
+        days = max(14, min(int(days or 91), 366))
+        today = _dt.date.today()
+        start = today - _dt.timedelta(days=days - 1)
+        start_s = start.strftime("%Y-%m-%d")
+        end_s = today.strftime("%Y-%m-%d")
+
+        where, args = self._entry_filter_sql(
+            start_day=start_s, end_day=end_s, source="git",
+            project_id=project_id, author=author, hide_merges=hide_merges)
+        rows = self._fetch_all(
+            f"SELECT day, content FROM report_entries WHERE 1=1{where}", args)
+
+        by_day: dict[str, int] = {}
+        type_counts = {"feat": 0, "fix": 0, "style": 0, "docs": 0, "chore": 0, "other": 0}
+        for r in rows:
+            d = r["day"]
+            by_day[d] = by_day.get(d, 0) + 1
+            t = classify_commit_type(r["content"] or "")
+            type_counts[t] = type_counts.get(t, 0) + 1
+
+        # 连续提交天数（从今天或昨天起算）
+        streak = 0
+        cursor = today
+        if by_day.get(cursor.strftime("%Y-%m-%d"), 0) == 0:
+            cursor = today - _dt.timedelta(days=1)
+        while cursor >= start and by_day.get(cursor.strftime("%Y-%m-%d"), 0) > 0:
+            streak += 1
+            cursor -= _dt.timedelta(days=1)
+
+        series = []
+        max_day = 0
+        cur = start
+        while cur <= today:
+            ds = cur.strftime("%Y-%m-%d")
+            n = by_day.get(ds, 0)
+            if n > max_day:
+                max_day = n
+            series.append({"day": ds, "n": n})
+            cur += _dt.timedelta(days=1)
+
+        return {
+            "start_day": start_s,
+            "end_day": end_s,
+            "days": series,
+            "max": max_day,
+            "total": len(rows),
+            "active_days": len(by_day),
+            "streak": streak,
+            "types": type_counts,
+        }
 
     def list_git_authors(self) -> list:
         """已收集到的 git 作者（上传人）列表。"""

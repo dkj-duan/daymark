@@ -659,17 +659,23 @@ html[data-theme="dark"] .img-busy-card {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-height: 36px;
 }
 .img-subtools {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
   padding: 3px;
   border-radius: 10px;
   background: var(--surface-3, rgba(128, 128, 128, 0.08));
+  overflow-x: auto;
+  overflow-y: hidden;
+  min-width: 0;
+  scrollbar-width: none;
 }
+.img-subtools::-webkit-scrollbar { display: none; }
 .img-subtool {
   appearance: none;
   border: none;
@@ -682,6 +688,8 @@ html[data-theme="dark"] .img-busy-card {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
+  flex: none;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
@@ -695,60 +703,6 @@ html[data-theme="dark"] .img-busy-card {
   color: #fff;
   font-weight: 600;
   box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
-}
-.img-history-bar {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  max-width: 100%;
-  font-size: 11.5px;
-}
-.img-history-bar .lab {
-  color: var(--text3);
-  margin-right: 2px;
-}
-.img-hist-chip {
-  appearance: none;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--text2);
-  border-radius: 999px;
-  padding: 2px 9px;
-  font-size: 11.5px;
-  cursor: pointer;
-  transition: all var(--dur-fast) var(--ease);
-}
-.img-hist-chip:hover {
-  border-color: var(--primary);
-  color: var(--primary);
-}
-.img-hist-chip.on {
-  background: var(--primary-weak);
-  border-color: var(--primary);
-  color: var(--primary);
-  font-weight: 600;
-}
-.img-hist-chip.future {
-  opacity: 0.45;
-  border-style: dashed;
-}
-.img-hist-reset {
-  appearance: none;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text2);
-  border-radius: 999px;
-  padding: 2px 9px;
-  font-size: 11.5px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.img-hist-reset:hover {
-  border-color: var(--orange, #d97706);
-  color: var(--orange, #d97706);
 }
 .img-workbench {
   flex: 1;

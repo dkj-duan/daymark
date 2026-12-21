@@ -105,6 +105,9 @@ DEFAULTS: dict[str, Any] = {
         # files 场景：文件管理页的 AI 批量重命名（vigil/tools/ai_rename.py）。
         "files": {"connection_id": "", "model": "", "thinking": "off",
                   "system_extra": "", "temperature": -1, "max_tokens": 4000},
+        # git 场景：Git 项目页的 AI 提交总结（Changelog / 站会 / 阶段总结 / 提测清单）。
+        "git": {"connection_id": "", "model": "", "thinking": "auto",
+                "system_extra": "", "temperature": -1, "max_tokens": 4000},
         # auto 场景：自动化任务的 AI 编排（compile_graph）与节点生成（ai_generate）。
         # temperature -1 = 跟随引擎内置（编排 0.2、生成 0.4）；max_tokens 只抬高
         # 节点自身 max_chars 推出的额度，不压低（见 auto_engine._llm_cfg）。
@@ -1072,6 +1075,7 @@ def ai_view(stored: dict | None) -> dict:
             "notes": scene(raw.get("notes") or {}, "notes"),
             "github": scene(raw.get("github") or {}, "github"),
             "files": scene(raw.get("files") or {}, "files"),
+            "git": scene(raw.get("git") or {}, "git"),
             "translate": dict(scene(raw.get("translate") or {}, "translate"),
                               target_lang=_target_lang_val(
                                   (raw.get("translate") or {}).get("target_lang")),

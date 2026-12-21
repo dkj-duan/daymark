@@ -91,7 +91,10 @@ class ReportApiMixin:
         end_day = (query.get("end_day") or [""])[0] or None
         source = (query.get("source") or [""])[0] or None
         project_id = (query.get("project_id") or [""])[0] or None
+        project_ids = self._project_ids(query)
         author = (query.get("author") or [""])[0] or None
+        commit_type = (query.get("commit_type") or [""])[0].strip().lower() or None
+        hide_merges = (query.get("hide_merges") or ["0"])[0] in ("1", "true")
         for name, v in (("day", day), ("start_day", start_day), ("end_day", end_day)):
             if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
                 raise ApiError(400, f"{name} 格式应为 YYYY-MM-DD")
@@ -99,7 +102,10 @@ class ReportApiMixin:
         page_size = _clamp_int((query.get("page_size") or [20])[0], 1, 200, 20)
         filt = dict(day=day, start_day=start_day, end_day=end_day, source=source,
                     project_id=int(project_id) if project_id else None,
-                    q=q or None, author=author)
+                    project_ids=project_ids or None,
+                    q=q or None, author=author,
+                    commit_type=commit_type if commit_type not in (None, "all") else None,
+                    hide_merges=hide_merges)
         total = self.storage.count_report_entries(**filt)
         rows = self.storage.report_entries(
             order=(query.get("order") or ["desc"])[0],
@@ -451,3 +457,261 @@ class ReportApiMixin:
         if err:
             return 200, {"ok": False, "error": err}
         return 200, {"ok": True, "reply": (reply or "").strip()[:200]}
+
+    # ---------- Git 项目增强接口 ----------
+
+    def git_status(self, match, query, body):
+        """并发读取本地仓库实时分支、脏工作区与领先/落后远端状态。"""
+        from .. import git_ops
+        pid_raw = (query.get("project_id") or [""])[0].strip()
+        if pid_raw:
+            try:
+                pid = int(pid_raw)
+            except ValueError:
+                raise ApiError(400, "project_id 无效")
+            proj = self.storage.get_report_project(pid)
+            if not proj:
+                raise ApiError(404, "项目不存在")
+            return 200, {"statuses": {str(pid): git_ops.repo_status(proj.get("path") or "")}}
+        projects = self.storage.list_report_projects()
+        statuses = git_ops.batch_repo_status(projects)
+        return 200, {"statuses": {str(k): v for k, v in statuses.items()}}
+
+    def git_commit_detail(self, match, query, body):
+        """读取单条 Git 提交完整正文、文件增删统计与逐文件 Diff。"""
+        from .. import git_ops
+        entry_id_raw = (query.get("entry_id") or [""])[0].strip()
+        pid_raw = (query.get("project_id") or [""])[0].strip()
+        ref = (query.get("ref") or [""])[0].strip()
+        entry = None
+        proj = None
+
+        if entry_id_raw:
+            try:
+                entry = self.storage.get_report_entry(int(entry_id_raw))
+            except ValueError:
+                raise ApiError(400, "entry_id 无效")
+            if not entry:
+                raise ApiError(404, "提交条目不存在")
+            ref = ref or (entry.get("ref") or "")
+            if entry.get("project_id"):
+                proj = self.storage.get_report_project(entry["project_id"])
+        elif pid_raw:
+            try:
+                proj = self.storage.get_report_project(int(pid_raw))
+            except ValueError:
+                raise ApiError(400, "project_id 无效")
+
+        if not proj:
+            return 200, {
+                "ok": False,
+                "missing": True,
+                "error": "该项目已删除，仅可查看历史快照",
+                "entry": entry,
+            }
+
+        detail = git_ops.commit_detail(proj.get("path") or "", ref)
+        detail["project_id"] = proj["id"]
+        detail["project_name"] = proj["name"]
+        detail["project_path"] = proj["path"]
+        detail["entry"] = entry
+        return 200, detail
+
+    def git_scan_repos(self, match, query, body):
+        """扫描指定父目录下的本地 Git 仓库，供批量勾选导入。"""
+        from .. import git_ops
+        body = body or {}
+        root_dir = str(body.get("root_dir") or "").strip().strip('"')
+        max_depth = _clamp_int(body.get("max_depth", 2), 0, 4, 2)
+        existing = [p.get("path") or "" for p in self.storage.list_report_projects()]
+        repos, err = git_ops.scan_repos(root_dir, existing_paths=existing, max_depth=max_depth)
+        if err:
+            raise ApiError(400, err)
+        return 200, {"repos": repos, "root_dir": root_dir}
+
+    def git_batch_add_projects(self, match, query, body):
+        """批量添加本地 Git 仓库并立即同步历史提交。"""
+        from .. import reports as reports_mod
+        from ..storage import normalize_author_filter
+        body = body or {}
+        items = body.get("items") or []
+        if not isinstance(items, list) or not items:
+            raise ApiError(400, "请先勾选至少一个仓库")
+
+        existing_norm = {
+            os.path.normcase(os.path.normpath(os.path.abspath(p["path"])))
+            for p in self.storage.list_report_projects() if p.get("path")
+        }
+        default_cat = self._category_value(body.get("category"))
+        default_authors = normalize_author_filter(body.get("author_filter"))
+        do_sync = bool(body.get("sync", True))
+
+        added_projects = []
+        skipped = []
+        errors = []
+        synced_commits = 0
+
+        for raw in items[:60]:
+            if not isinstance(raw, dict):
+                continue
+            path = str(raw.get("path") or "").strip().strip('"')
+            if not path or not os.path.isdir(path) or not os.path.exists(os.path.join(path, ".git")):
+                errors.append({"path": path, "error": "目录无效或非 Git 仓库"})
+                continue
+            norm = os.path.normcase(os.path.normpath(os.path.abspath(path)))
+            if norm in existing_norm:
+                skipped.append(path)
+                continue
+            name = str(raw.get("name") or "").strip() or os.path.basename(path) or path
+            cat = self._category_value(raw.get("category") or default_cat)
+            af = normalize_author_filter(raw.get("author_filter")) if "author_filter" in raw else default_authors
+            pid = self.storage.add_report_project(
+                name, path, active=True, author_filter=af, category=cat)
+            existing_norm.add(norm)
+            proj = self.storage.get_report_project(pid)
+            added_projects.append(proj)
+            if do_sync and proj:
+                n, err = reports_mod.sync_project(self.storage, proj)
+                synced_commits += int(n or 0)
+                if err:
+                    errors.append({"path": path, "error": err})
+
+        return 200, {
+            "added": len(added_projects),
+            "projects": added_projects,
+            "synced_commits": synced_commits,
+            "skipped": len(skipped),
+            "errors": errors,
+        }
+
+    def git_open_project(self, match, query, body):
+        """快捷在资源管理器 / 终端 / VS Code / Cursor 打开仓库。"""
+        from .. import git_ops
+        body = body or {}
+        pid = body.get("project_id")
+        target = str(body.get("target") or "explorer").strip().lower()
+        try:
+            proj = self.storage.get_report_project(int(pid))
+        except (TypeError, ValueError):
+            raise ApiError(400, "project_id 无效")
+        if not proj:
+            raise ApiError(404, "项目不存在")
+        ok, msg = git_ops.open_repo_target(proj.get("path") or "", target)
+        if not ok:
+            raise ApiError(400, msg)
+        return 200, {"ok": True, "message": msg}
+
+    def git_prune_project(self, match, query, body):
+        """按上传人过滤 / Merge 开关清理某项目历史 Git 提交记录。"""
+        from ..storage import parse_author_filter
+        body = body or {}
+        pid = int(match.group(1))
+        proj = self.storage.get_report_project(pid)
+        if not proj:
+            raise ApiError(404, "项目不存在")
+        raw_af = body.get("author_filter") if "author_filter" in body else proj.get("author_filter")
+        author_filters = parse_author_filter(raw_af)
+        remove_merges = bool(body.get("remove_merges", False))
+        deleted = self.storage.prune_project_git_entries(
+            pid, author_filters=author_filters, remove_merges=remove_merges)
+        return 200, {"ok": True, "deleted": deleted}
+
+    def git_heatmap(self, match, query, body):
+        """近 N 天 Git 提交活跃度热力图 + 类型分布。"""
+        pid_raw = (query.get("project_id") or [""])[0].strip()
+        pid = None
+        if pid_raw:
+            try:
+                pid = int(pid_raw)
+            except ValueError:
+                raise ApiError(400, "project_id 无效")
+        author = (query.get("author") or [""])[0].strip() or None
+        days = _clamp_int((query.get("days") or [91])[0], 14, 366, 91)
+        hide_merges = (query.get("hide_merges") or ["0"])[0] in ("1", "true")
+        data = self.storage.git_heatmap_and_types(
+            project_id=pid, author=author, days=days, hide_merges=hide_merges)
+        return 200, data
+
+    def git_summarize(self, match, query, body):
+        """用 git 场景配置的 LLM 将所选仓库/时间/作者范围的提交总结为 Changelog / 站会 / 阶段总结 / 提测清单。"""
+        from .. import git_ops, reports as reports_mod
+        from ..settings_contract import ai_scene_settings, llm_config
+        body = body or {}
+        mode = str(body.get("mode") or "changelog").strip().lower()
+        if mode not in git_ops.SUMMARY_MODES:
+            raise ApiError(400, "mode 必须是 changelog / standup / summary / qa")
+
+        project_ids = self._project_ids(None, body)
+        pid = body.get("project_id")
+        if not project_ids and pid not in (None, ""):
+            try:
+                project_ids = [int(pid)]
+            except (TypeError, ValueError):
+                raise ApiError(400, "project_id 无效")
+
+        start_day = str(body.get("start_day") or "").strip() or None
+        end_day = str(body.get("end_day") or "").strip() or None
+        for name, v in (("start_day", start_day), ("end_day", end_day)):
+            if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+                raise ApiError(400, f"{name} 格式应为 YYYY-MM-DD")
+
+        author = str(body.get("author") or "").strip() or None
+        q = str(body.get("q") or "").strip() or None
+        commit_type = str(body.get("commit_type") or "").strip().lower() or None
+        if commit_type == "all":
+            commit_type = None
+        hide_merges = bool(body.get("hide_merges", True))
+        extra_instruction = str(body.get("instruction") or "").strip()[:1000]
+        limit = _clamp_int(body.get("limit", 150), 10, 300, 150)
+
+        rows = self.storage.report_entries(
+            start_day=start_day, end_day=end_day, source="git",
+            project_ids=project_ids or None, author=author, q=q,
+            commit_type=commit_type, hide_merges=hide_merges,
+            order="desc", limit=limit)
+        if not rows:
+            raise ApiError(400, "当前筛选条件下没有可总结的 Git 提交")
+
+        scene_cfg = ai_scene_settings(self.storage, "git")
+        cfg = llm_config(self.storage, "git")
+        if not (cfg and cfg.get("api_key")):
+            raise ApiError(400, "尚未配置 AI 模型，请点击上方模型按钮或到「设置 → AI 设置」填写接口与 API Key")
+
+        all_projs = {p["id"]: p["name"] for p in self.storage.list_report_projects()}
+        scope_parts = []
+        if project_ids:
+            names = [all_projs.get(i, f"#{i}") for i in project_ids]
+            scope_parts.append("、".join(names[:3]) + (f" 等 {len(names)} 个项目" if len(names) > 3 else ""))
+        else:
+            scope_parts.append("全部仓库")
+        if start_day and end_day:
+            scope_parts.append(f"{start_day} ~ {end_day}")
+        elif start_day:
+            scope_parts.append(f"{start_day} 起")
+        elif end_day:
+            scope_parts.append(f"截至 {end_day}")
+        else:
+            scope_parts.append(f"最近 {len(rows)} 条")
+        if author:
+            scope_parts.append(f"作者 {author}")
+        scope_label = " · ".join(scope_parts)
+
+        messages = git_ops.build_summary_messages(
+            rows, mode=mode, scope_label=scope_label,
+            system_extra=scene_cfg.get("system_extra") or "",
+            extra_instruction=extra_instruction)
+        temp = scene_cfg.get("temperature")
+        use_temp = float(temp) if temp is not None and float(temp) >= 0 else 0.35
+        use_max = int(scene_cfg.get("max_tokens") or 0) or None
+        text, err = reports_mod.llm_call(
+            messages, {**cfg, "enabled": True}, temperature=use_temp, max_tokens=use_max)
+        if err or not text:
+            raise ApiError(502, err or "AI 生成失败，请检查模型配置")
+        return 200, {
+            "markdown": text.strip(),
+            "count": len(rows),
+            "mode": mode,
+            "mode_label": git_ops.SUMMARY_MODES[mode]["label"],
+            "scope_label": scope_label,
+            "model": cfg.get("model") or "",
+        }

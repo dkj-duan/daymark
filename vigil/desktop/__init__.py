@@ -539,9 +539,16 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     # loaded/shown 事件里再写回品牌。
     # 2026-12 改回原生标题栏：自定义无边框标题栏与 DPI 缩放/贴靠布局根本冲突
     # （pywebview 的 WinForms 层管窗口，修不稳），原生让 Windows 全权处理。
+    # 首帧底色与开屏底色一致，避免 WebView2 启动期间闪纯白屏
+    try:
+        _app_theme = str((storage.get_setting("app") or {}).get("theme") or "").lower()
+    except Exception:
+        _app_theme = ""
+    main_bg = "#14171d" if _app_theme == "dark" else "#f8fbff"
     win = wv.create_window("", url, width=main_w, height=main_h,
                            min_size=(980, 640), js_api=_JsApi(),
                            hidden=bool(start_hidden and tray_ready),
+                           background_color=main_bg,
                            **pos)
     win_holder["win"] = win
     _JsApi.main_win_holder = win_holder

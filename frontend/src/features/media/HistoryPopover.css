@@ -1,0 +1,288 @@
+/* 媒体工作台共用：紧凑单行操作历史胶囊 + 悬浮时间线弹层（绝不撑高顶栏、不顶掉画布布局） */
+
+.med-hist-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.med-hist-trigger {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text2);
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 260px;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.med-hist-trigger:hover,
+.med-hist-trigger.open {
+  border-color: color-mix(in srgb, var(--primary) 45%, transparent);
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+.med-hist-trigger .ico { font-size: 12.5px; flex: none; color: var(--primary); }
+.med-hist-trigger .cnt {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 0 6px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+.med-hist-trigger:hover .cnt,
+.med-hist-trigger.open .cnt {
+  background: var(--card);
+  color: var(--primary);
+}
+.med-hist-trigger .cur {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.med-hist-trigger:hover .cur,
+.med-hist-trigger.open .cur { color: var(--primary); }
+.med-hist-trigger .caret {
+  font-size: 10px;
+  color: var(--text3);
+  flex: none;
+  transition: transform var(--dur-fast) var(--ease);
+}
+.med-hist-trigger.open .caret { transform: rotate(180deg); color: var(--primary); }
+
+.med-hist-reset {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text2);
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex: none;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
+}
+.med-hist-reset:hover {
+  border-color: var(--orange);
+  color: var(--orange);
+  background: var(--orange-bg);
+}
+
+/* 悬浮弹层主体 */
+.med-hist-pop {
+  width: 288px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.med-hist-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.med-hist-pop-head span:last-child {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+
+.med-hist-list {
+  max-height: 280px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-right: 2px;
+}
+
+.med-hist-item {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 9px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.med-hist-item:hover {
+  background: var(--surface-2);
+  border-color: var(--soft-border);
+}
+.med-hist-item.on {
+  background: var(--primary-weak);
+  border-color: color-mix(in srgb, var(--primary) 34%, transparent);
+  color: var(--primary);
+  font-weight: 650;
+}
+.med-hist-item.future {
+  opacity: .48;
+  border-style: dashed;
+}
+.med-hist-no {
+  flex: none;
+  width: 22px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text3);
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.med-hist-item.on .med-hist-no {
+  background: var(--primary);
+  color: #fff;
+}
+.med-hist-lbl {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.med-hist-tag {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--primary);
+}
+
+/* 视频记录行 */
+.med-hist-rec {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--soft-border);
+  background: var(--surface-2);
+}
+.med-hist-rec-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.med-hist-rec-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.med-hist-rec-time {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.med-hist-rec-sub {
+  font-size: 11px;
+  color: var(--text3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.med-hist-rec-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text2);
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex: none;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.med-hist-rec-btn:hover {
+  background: var(--primary-weak);
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+}
+
+.med-hist-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.med-hist-foot-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text2);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.med-hist-foot-btn:hover:not(:disabled) {
+  background: var(--primary-weak);
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.med-hist-foot-btn.danger:hover:not(:disabled) {
+  background: var(--red-bg);
+  color: var(--red);
+  border-color: transparent;
+}
+.med-hist-foot-btn:disabled { opacity: .42; cursor: not-allowed; }

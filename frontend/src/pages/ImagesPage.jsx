@@ -5,7 +5,7 @@ import {
 import {
   ClearOutlined,
   FolderOpenOutlined, PictureOutlined,
-  PlayCircleOutlined, RedoOutlined, RollbackOutlined,
+  PlayCircleOutlined, RedoOutlined,
   SaveOutlined, PlusOutlined, StopOutlined, CheckOutlined, UndoOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
@@ -14,6 +14,7 @@ import { stripInParam } from '../features/files/fmShared.jsx';
 import ImageCompare from '../components/ImageCompare.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
+import HistoryPopover from '../features/media/HistoryPopover.jsx';
 import '../styles/images.css';
 import {
   AI_LABELS, AI_TOOLS, ACCEPT, MAX_FILES, PRESETS, TOOLS, TOOL_GROUPS,
@@ -809,10 +810,8 @@ export default function ImagesPage({ initialIn, initialIns }) {
     eraseDrawRef.current = null;
     setEraseStrokes((prev) => [...prev, s]);
     if (brushCircleRef.current) brushCircleRef.current.style.display = 'none';
-    queueMicrotask(() => commitHistory({
-      ...stateRef.current,
-      eraseStrokes: [...stateRef.current.eraseStrokes, s],
-    }));
+    /* 涂抹笔画本身由 undoLast 优先逐笔撤回 + 右侧「修饰笔画 · 撤销/清除」管理，
+       不再每画一笔就往工作区历史压入一条「操作」快照（否则连画 20 笔会冲掉真实处理步骤）。 */
   };
 
   useEffect(() => {
@@ -1780,37 +1779,18 @@ export default function ImagesPage({ initialIn, initialIns }) {
             </button>
           ))}
         </div>
-        {histStack.length > 1 && (
-          <div className="img-history-bar" aria-label="处理步骤历史">
-            <span className="lab">历史</span>
-            {histStack.slice(1).map((step, i) => {
-              const realIdx = i + 1;
-              return (
-                <button
-                  key={`${realIdx}-${step.label}`}
-                  type="button"
-                  className={`img-hist-chip${realIdx === histIdx ? ' on' : ''}${
-                    realIdx > histIdx ? ' future' : ''
-                  }`}
-                  onClick={() => jumpHistory(realIdx)}
-                  title={`跳到第 ${realIdx} 步：${step.label}`}
-                >
-                  {step.label}
-                </button>
-              );
-            })}
-            {hasModified && (
-              <button
-                type="button"
-                className="img-hist-reset"
-                onClick={restoreOriginals}
-                title="恢复为最初导入的原图（可 Ctrl+Z 撤回）"
-              >
-                <RollbackOutlined /> 原图
-              </button>
-            )}
-          </div>
-        )}
+        <HistoryPopover
+          mode="steps"
+          steps={histStack}
+          activeIdx={histIdx}
+          canUndo={canUndoHist}
+          canRedo={canRedoHist}
+          hasModified={hasModified}
+          onJump={jumpHistory}
+          onUndo={undoHistory}
+          onRedo={redoHistory}
+          onRestore={restoreOriginals}
+        />
       </div>
       <BusyOverlay busy={busy} busyLabel={busyLabel} />
       <input

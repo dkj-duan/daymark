@@ -1,6 +1,6 @@
 {
-  "version": "2.4.0",
-  "notes": "媒体与 PDF 工作台重构 · 文件 AI 重命名 · 截图钉图与多引擎翻译",
-  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.4.0/VigilSetup-lite-2.4.0.exe",
-  "sha256": "50a1b39bd2bcb8f436b77dd395e39ec0890ec90f020715c2a8f70f83f75adfa3"
+  "version": "2.4.1",
+  "notes": "Git 实时工作台与 AI 总结 · 一屏首页重构 · 开屏与媒体历史优化",
+  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.4.1/DaymarkSetup-lite-2.4.1.exe",
+  "sha256": "f6a8e2acc42fadcbc56e127fe8ab2273642f2c2759737700a2d102ae12ca8a38"
 }
