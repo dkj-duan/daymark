@@ -377,6 +377,32 @@ class BuildArgsTest(unittest.TestCase):
         self.assertIn("fps=10", vf)
         self.assertIn("min(480,iw)", vf)
 
+    def test_video_speed_mute_and_volume_args(self):
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
+            src = f.name
+            f.write(b"0")
+        try:
+            argv_spd = vt.build_args(
+                "compress", {"crf": 23, "speed": 3.0, "volume": 6}, [src],
+                os.path.join(tempfile.gettempdir(), "out.mp4"), "ffmpeg",
+            )
+            vf = argv_spd[argv_spd.index("-vf") + 1]
+            af = argv_spd[argv_spd.index("-af") + 1]
+            self.assertIn("setpts=PTS/3", vf)
+            self.assertIn("atempo=2.0", af)
+            self.assertIn("atempo=1.5", af)
+            self.assertIn("volume=6.0dB", af)
+
+            argv_mute = vt.build_args(
+                "trim", {"start": 2, "end": 10, "speed": 2.0, "mute": True}, [src],
+                os.path.join(tempfile.gettempdir(), "out2.mp4"), "ffmpeg",
+            )
+            self.assertIn("-an", argv_mute)
+            self.assertNotIn("-af", argv_mute)
+            self.assertEqual(argv_mute[argv_mute.index("-t") + 1], "4.000")
+        finally:
+            os.unlink(src)
+
     def test_merge_args_filter_complex_not_concat_demuxer(self):
         """合并必须用 filter_complex 统一参数，不能只靠 concat demuxer。"""
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as a:

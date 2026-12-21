@@ -7,6 +7,7 @@ import CutoutParams from './CutoutParams.jsx';
 import ObjectParams from './ObjectParams.jsx';
 import RestoreParams from './RestoreParams.jsx';
 import TransformParams from './TransformParams.jsx';
+import AdjustParams from './AdjustParams.jsx';
 import RoundedParams from './RoundedParams.jsx';
 import PadParams from './PadParams.jsx';
 import MergeParams from './MergeParams.jsx';
@@ -35,6 +36,8 @@ export default function ParamsPanel(props) {
       return <RestoreParams {...props} />;
     case 'transform':
       return <TransformParams {...props} />;
+    case 'adjust':
+      return <AdjustParams {...props} />;
     case 'rounded':
       return <RoundedParams {...props} />;
     case 'pad':

@@ -78,18 +78,12 @@ def _dpi_for_monitor(hmon) -> int:
     return 96
 
 
-def _center_xy(width: int, height: int):
-    """主窗口在鼠标所在显示器工作区居中的左上角坐标；失败返回 (None, None)。
+def _monitor_work_area_logical(hwnd=None) -> tuple[int, int, int, int]:
+    """返回显示器工作区的逻辑坐标 (left, top, width, height)；失败返回 (0, 0, 0, 0)。
 
-    pywebview 不传 x/y 时 Windows 会用级联默认位置，启动看起来“没居中”；
-    这里在 create_window 前算好坐标，与小窗 _force_topmost 的居中口径一致。
-
-    单位（2026-10 真踩）：GetMonitorInfo 的 rcWork 在 PMv2 进程返回**物理像素**，
-    而窗体 width/height（以及 x/y）是**逻辑像素**——>100% 缩放下直接拿物理
-    工作区减逻辑宽高会把窗口算得偏右/偏下，必须先按该显示器 DPI 换算。
-    """
+    传入 hwnd 时取窗口所在屏；否则取鼠标所在屏。"""
     if os.name != "nt":
-        return None, None
+        return 0, 0, 0, 0
     import ctypes
 
     class RECT(ctypes.Structure):
@@ -105,27 +99,57 @@ def _center_xy(width: int, height: int):
 
     try:
         u32 = ctypes.windll.user32
-        # 句柄型返回值显式声明 c_void_p，避免 ctypes 按 c_int 截断
-        u32.MonitorFromPoint.restype = ctypes.c_void_p
-        pt = POINT()
-        u32.GetCursorPos(ctypes.byref(pt))
-        mon = u32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+        if hwnd:
+            u32.MonitorFromWindow.restype = ctypes.c_void_p
+            mon = u32.MonitorFromWindow(ctypes.c_void_p(int(hwnd)), 2)
+        else:
+            u32.MonitorFromPoint.restype = ctypes.c_void_p
+            pt = POINT()
+            u32.GetCursorPos(ctypes.byref(pt))
+            mon = u32.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
         mi = MONITORINFO()
         mi.cbSize = ctypes.sizeof(MONITORINFO)
-        if not u32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
-            return None, None
+        if not mon or not u32.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(mi)):
+            return 0, 0, 0, 0
         work = mi.rcWork
         dpi = _dpi_for_monitor(mon)
-        work_l = int(work.left * 96 / dpi)
-        work_t = int(work.top * 96 / dpi)
-        work_w = int((work.right - work.left) * 96 / dpi)
-        work_h = int((work.bottom - work.top) * 96 / dpi)
-        x = work_l + (work_w - width) // 2
-        y = work_t + (work_h - height) // 2
-        return x, y
+        return (
+            int(work.left * 96 / dpi),
+            int(work.top * 96 / dpi),
+            int((work.right - work.left) * 96 / dpi),
+            int((work.bottom - work.top) * 96 / dpi),
+        )
     except Exception:
-        log.debug("计算主窗口居中坐标失败", exc_info=True)
+        log.debug("读取显示器逻辑工作区失败", exc_info=True)
+        return 0, 0, 0, 0
+
+
+def cursor_work_area_logical() -> tuple[int, int, int, int]:
+    """鼠标所在显示器工作区的逻辑坐标 (left, top, width, height)。"""
+    return _monitor_work_area_logical(None)
+
+
+def window_work_area_logical(hwnd) -> tuple[int, int, int, int]:
+    """指定窗口所在显示器工作区的逻辑坐标 (left, top, width, height)。"""
+    return _monitor_work_area_logical(hwnd)
+
+
+def _center_xy(width: int, height: int):
+    """主窗口在鼠标所在显示器工作区居中的左上角坐标；失败返回 (None, None)。
+
+    pywebview 不传 x/y 时 Windows 会用级联默认位置，启动看起来“没居中”；
+    这里在 create_window 前算好坐标，与小窗 _force_topmost 的居中口径一致。
+
+    单位（2026-10 真踩）：GetMonitorInfo 的 rcWork 在 PMv2 进程返回**物理像素**，
+    而窗体 width/height（以及 x/y）是**逻辑像素**——>100% 缩放下直接拿物理
+    工作区减逻辑宽高会把窗口算得偏右/偏下，必须先按该显示器 DPI 换算。
+    """
+    work_l, work_t, work_w, work_h = cursor_work_area_logical()
+    if work_w <= 0 or work_h <= 0:
         return None, None
+    x = work_l + (work_w - width) // 2
+    y = work_t + (work_h - height) // 2
+    return x, y
 
 
 def window_hwnd(win):
@@ -492,6 +516,9 @@ _DWMWA_USE_IMMERSIVE_DARK_MODE_OLD = 19
 _DWMWA_BORDER_COLOR = 34
 _DWMWA_CAPTION_COLOR = 35
 _DWMWA_TEXT_COLOR = 36
+# Win11 DWM 默认自适应边框：避免对 WinForms/WebView2 客户端与原生标题栏接缝处
+# 绘出 2px -> 1px 的实色边框阶梯（左右边缘会出现明显错位）。
+_DWMWA_COLOR_DEFAULT = 0xFFFFFFFF
 
 
 def _colorref(hex_color: str):
@@ -535,12 +562,16 @@ def set_titlebar_theme(hwnd, dark: bool, caption: str = "", text: str = "", bord
             if _dwm_set(hwnd, attr, 1 if dark else 0):
                 ok = True
                 break
-        for hex_color, attr in ((border, _DWMWA_BORDER_COLOR),
-                                (caption, _DWMWA_CAPTION_COLOR),
+        for hex_color, attr in ((caption, _DWMWA_CAPTION_COLOR),
                                 (text, _DWMWA_TEXT_COLOR)):
             ref = _colorref(hex_color)
             if ref is not None:
                 ok = _dwm_set(hwnd, attr, ref) or ok
+        border_ref = _colorref(border)
+        if border_ref is not None:
+            ok = _dwm_set(hwnd, _DWMWA_BORDER_COLOR, border_ref) or ok
+        else:
+            ok = _dwm_set(hwnd, _DWMWA_BORDER_COLOR, _DWMWA_COLOR_DEFAULT) or ok
         return ok
     except Exception:  # noqa: BLE001 - 非 Windows / ctypes 不可用
         log.debug("设置标题栏主题失败 hwnd=%s dark=%s", hwnd, dark, exc_info=True)

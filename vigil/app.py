@@ -269,6 +269,9 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
         # 拖放导入：WebView2 不暴露 file.path，整文件流到系统临时目录（不污染 videos/）
         if path == "/api/videos/import" and method == "POST":
             return self._video_import(query)
+        # PDF 工具集专用拖放上传：支持单文件最大 500MB，落 tmp/pdf-results/uploads/
+        if path == "/api/pdfs/upload" and method == "POST":
+            return self._pdfs_upload(query)
         # 对比页拖放上传：把前端拿不到路径的文件落盘换回路径
         if path == "/api/compare/upload" and method == "POST":
             return self._compare_upload(query)

@@ -23,7 +23,8 @@ MAX_MUTATE_ITEMS = 500      # 单次复制/移动/删除的条目上限（长任
 
 # 索引任务状态（单飞）：全进程同时只跑一个扫描；status / stop / 僵尸判定都读它
 _index_state = {"running": False, "stop": False, "phase": "", "scanned": 0,
-                "current": "", "error": ""}
+                "current": "", "error": "", "percent": 0, "started_at": 0,
+                "cached_count": 0, "cached_content_bytes": 0}
 _index_thread = {"t": None}
 _index_lock = threading.Lock()
 
@@ -198,6 +199,60 @@ class FilesApiMixin:
         self._index_touch("新建文件夹", added=[out["path"]])
         return 200, out
 
+    def files_touch(self, match, query, body):
+        """在指定目录新建空白/文本文件。"""
+        fm = self._fm()
+        name = str((body or {}).get("name") or "")
+        content = str((body or {}).get("content") or "")
+        base = self._clean_or_error((body or {}).get("dir"))
+        try:
+            fm.validate_name(name)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+        self._reject_write(os.path.join(base, name))
+        try:
+            out = fm.touch_file(base, name, content=content)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+        self._index_touch("新建文件", added=[out["path"]])
+        return 200, out
+
+    def _reject_extract_member(self, full: str):
+        """解压成员写闸：拦系统目录、日迹数据目录根及敏感凭据目录（.ssh/.aws 等），
+        但放行用户主动解压的证书/配置文件（如 .pem/.key，且不覆盖已有文件）。"""
+        from ..auto_graph import _RE_SENSITIVE
+        fm = self._fm()
+        reason = fm.refuse_reason(full)
+        if reason:
+            raise ApiError(403, reason)
+        if _RE_SENSITIVE.search(str(full or "").replace("\\", "/")):
+            name = os.path.basename(full.rstrip("\\/"))
+            raise ApiError(403, f"「{name}」位于敏感凭据目录，已阻止解压写入")
+        if self._is_data_dir_root(full):
+            raise ApiError(403, "日迹数据目录不允许直接改动")
+        return None
+
+    def files_extract(self, match, query, body):
+        """安全解压压缩包到当前目录或同名子文件夹（支持盘符根压缩包与证书包）。"""
+        fm = self._fm()
+        body = body or {}
+        src = self._clean_or_error(body.get("path"))
+        mode = "here" if str(body.get("mode") or "subfolder") == "here" else "subfolder"
+        dst_raw = body.get("dst")
+        dst_dir = self._clean_or_error(dst_raw) if dst_raw else os.path.dirname(src)
+        self._reject_read(src)
+        # 盘符根下的压缩包（如 F:\a.zip）允许向内部解压出子目录/文件，但每个落盘目标仍逐项过写闸
+        is_drive_root = not os.path.splitdrive(dst_dir)[1].strip("\\/")
+        if not is_drive_root:
+            self._reject_write(dst_dir)
+        try:
+            out = fm.extract_archive(src, mode=mode, dst_dir=dst_dir,
+                                     check_dest=self._reject_extract_member)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+        self._index_touch("解压", added=[out["dest"]] + (out.get("paths") or [])[:50])
+        return 200, out
+
     def files_rename(self, match, query, body):
         fm = self._fm()
         src = self._clean_or_error((body or {}).get("path"))
@@ -230,6 +285,84 @@ class FilesApiMixin:
             return 200, fm.plan_renames(entries, rule)
         except fm.FileManagerError as e:
             raise ApiError(e.status, e.message) from e
+
+    def _ai_files_cfg(self):
+        from ..settings_contract import ai_scene_settings, llm_config
+        cfg = llm_config(self.storage, scene="files")
+        scene = ai_scene_settings(self.storage, "files")
+        # 场景自定义 temperature / max_tokens 仅在显式配置时覆盖
+        if scene.get("temperature") is not None and scene["temperature"] >= 0:
+            cfg["temperature"] = scene["temperature"]
+        if scene.get("max_tokens"):
+            cfg["max_tokens"] = max(int(cfg.get("max_tokens") or 0), int(scene["max_tokens"]))
+        return cfg, str(scene.get("system_extra") or "")
+
+    def files_rename_ai_plan(self, match, query, body):
+        """AI 批量重命名预览（同步兼容口）：读 ai.files 模型配置 → 提取安全摘要 → 返回对照建议。"""
+        from ..tools import ai_rename
+        fm = self._fm()
+        body = body or {}
+        paths = self._clean_list(body)
+        for p in paths:
+            self._reject_read(p)
+        instruction = str(body.get("instruction") or "")
+        options = body.get("options") if isinstance(body.get("options"), dict) else {}
+        cfg, system_extra = self._ai_files_cfg()
+        try:
+            out = ai_rename.plan_ai_renames(
+                paths, instruction, options, cfg,
+                system_extra=system_extra,
+            )
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+        return 200, out
+
+    def files_rename_ai_start(self, match, query, body):
+        """启动后台 AI 批量重命名任务（支持实时进度、边出边显、取消）。"""
+        from ..tools import ai_rename
+        fm = self._fm()
+        body = body or {}
+        paths = self._clean_list(body)
+        for p in paths:
+            self._reject_read(p)
+        instruction = str(body.get("instruction") or "")
+        options = body.get("options") if isinstance(body.get("options"), dict) else {}
+        cfg, system_extra = self._ai_files_cfg()
+        try:
+            job_id = ai_rename.start_ai_job(
+                paths, instruction, options, cfg, system_extra=system_extra)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+        return 200, {"ok": True, "job_id": job_id}
+
+    def files_rename_ai_status(self, match, query, body):
+        from ..tools import ai_rename
+        job_id = str((query.get("job") or [""])[0] or "").strip()
+        job = ai_rename.get_ai_job(job_id)
+        if not job:
+            raise ApiError(404, "任务不存在或已过期")
+        return 200, {"ok": True, **job}
+
+    def files_rename_ai_cancel(self, match, query, body):
+        from ..tools import ai_rename
+        job_id = str((body or {}).get("job_id") or "").strip()
+        ok = ai_rename.cancel_ai_job(job_id)
+        return 200, {"ok": ok}
+
+    def files_rename_ai_preview_ctx(self, match, query, body):
+        """仅采集并预览即将发给 AI 的摘要与估算 Token（零模型调用）。"""
+        from ..tools import ai_rename
+        fm = self._fm()
+        body = body or {}
+        paths = self._clean_list(body)
+        for p in paths:
+            self._reject_read(p)
+        options = body.get("options") if isinstance(body.get("options"), dict) else {}
+        try:
+            out = ai_rename.preview_contexts(paths, options)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+        return 200, out
 
     def files_rename_apply(self, match, query, body):
         """应用重命名计划：先全量预检写闸、再逐项改名（两阶段，与 files_move /
@@ -444,12 +577,28 @@ class FilesApiMixin:
                 _index_state.update(running=False, phase=state.get("phase") or "done")
             state["running"] = False
         meta = self.storage.get_setting("files_index_meta", {}) or {}
-        return 200, {
+        phase = state.get("phase", "")
+        # VACUUM / 清库期间独占索引库锁：此时跳过读库统计，直接回缓存，避免 status 轮询被卡死
+        db_busy = bool(state["running"]) and phase in ("optimizing", "clearing")
+        if db_busy:
+            count = int(state.get("cached_count") or 0)
+            content_used = int(state.get("cached_content_bytes") or 0)
+        else:
+            count = self.storage.file_index_count()
+            content_used = self.storage.file_index_content_bytes()
+            with _index_lock:
+                _index_state["cached_count"] = count
+                _index_state["cached_content_bytes"] = content_used
+        started_at = int(state.get("started_at") or 0)
+        elapsed_sec = max(0, int(time.time() - started_at)) if (state["running"] and started_at) else 0
+        include_details = (query.get("details") or [""])[0] == "1"
+        payload = {
             "ok": True,
             "running": bool(state["running"]),
-            # 已收到停止请求、扫描线程还没退：前端据此显示「正在停止」而不是继续报进度
             "stopping": bool(state.get("stop")) and bool(state["running"]),
-            "phase": state.get("phase", ""),
+            "phase": phase,
+            "percent": int(state.get("percent") or 0),
+            "elapsed_sec": elapsed_sec,
             "scanned": state.get("scanned", 0),
             "current": state.get("current", ""),
             "error": state.get("error", ""),
@@ -458,16 +607,14 @@ class FilesApiMixin:
             "custom_excludes": cfg["custom_excludes"],
             "content_roots": cfg["content_roots"],
             "content_budget_mb": cfg["content_budget_mb"],
-            "count": self.storage.file_index_count(),
+            "count": count,
             "db_size": self.storage.file_index_db_size(),
-            "content_used_bytes": self.storage.file_index_content_bytes(),
+            "content_used_bytes": content_used,
             "content_capped": bool(
                 (meta.get("last_stats") or {}).get("content_capped")),
-            # 上次扫描是「停止」中断收尾的：陈旧行没清，用户要能看见（不许静默）
             "last_scan_aborted": bool(
                 (meta.get("last_stats") or {}).get("aborted")),
-            # schema 升级把 meta 置成的标记：横幅据此提示「需重建」（重建完成
-            # 时 meta 被扫描收尾整字典覆盖，标记自然清除）
+            "last_optimize": meta.get("last_optimize") or None,
             "needs_rebuild": bool(meta.get("schema_upgraded")),
             "last_at": int(meta.get("last_at") or 0),
             "last_stats": meta.get("last_stats") or {},
@@ -475,6 +622,12 @@ class FilesApiMixin:
             "last_error_count": int(meta.get("last_error_count") or 0),
             "pinyin": file_index.pinyin_available(),
         }
+        if include_details and not db_busy:
+            try:
+                payload["roots_stats"] = self.storage.file_index_roots_stats()
+            except Exception:
+                payload["roots_stats"] = []
+        return 200, payload
 
     def files_index_start(self, match, query, body):
         """开始索引（单飞）。roots 传了就校验并落库，没传用设置里的；
@@ -562,6 +715,58 @@ class FilesApiMixin:
         with _index_lock:
             _index_state["stop"] = True
         return 200, {"ok": True}
+
+    def files_index_optimize(self, match, query, body):
+        """后台优化索引库（FTS5 段合并 + PRAGMA optimize + VACUUM 回收碎片），实时回报阶段进度。"""
+        from .. import file_index
+        if not file_index.try_begin_scan():
+            raise ApiError(409, "索引任务正在运行中，请稍候")
+
+        t0 = time.time()
+        try:
+            cached_n = self.storage.file_index_count()
+            cached_c = self.storage.file_index_content_bytes()
+        except Exception:
+            cached_n, cached_c = 0, 0
+
+        def _on_step(pct: int, label: str):
+            with _index_lock:
+                _index_state.update(percent=int(pct), current=str(label))
+
+        def _worker():
+            try:
+                res = self.storage.file_index_optimize(vacuum=True, on_step=_on_step)
+                elapsed = max(1, int(time.time() - t0))
+                meta = self.storage.get_setting("files_index_meta", {}) or {}
+                meta["last_optimize"] = {
+                    "before": res["before"],
+                    "after": res["after"],
+                    "saved": res["saved"],
+                    "elapsed_sec": elapsed,
+                    "at": int(time.time() * 1000),
+                }
+                self.storage.set_setting("files_index_meta", meta)
+                log.info("索引优化完成：%s -> %s（节省 %s 字节，耗时 %ds）",
+                         res["before"], res["after"], res["saved"], elapsed)
+            except Exception as e:
+                log.exception("索引优化失败")
+                with _index_lock:
+                    _index_state["error"] = f"优化失败：{e}"
+            finally:
+                with _index_lock:
+                    _index_state.update(running=False, stop=False, phase="done",
+                                        percent=100, current="", started_at=0)
+                file_index.end_scan()
+
+        with _index_lock:
+            _index_state.update(running=True, stop=False, phase="optimizing",
+                                percent=8, scanned=0, current="准备优化索引库…",
+                                error="", started_at=int(t0),
+                                cached_count=cached_n, cached_content_bytes=cached_c)
+            t = threading.Thread(target=_worker, name="vigil-index-optimize", daemon=True)
+            _index_thread["t"] = t
+            t.start()
+        return 200, {"ok": True, "started": True}
 
     def files_index_clear(self, match, query, body):
         """删除整个索引并压缩索引库回收磁盘（后台 job，进度走 status 的

@@ -100,6 +100,31 @@ def _codec_args(fmt: str, bitrate: str) -> list[str]:
 
 
 SAMPLE_RATES = (8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000)
+LOUDNORM_TARGETS = ("-14", "-16", "-23")
+
+
+def _atempo_chain(speed: float) -> list[str]:
+    """FFmpeg atempo 单节点范围 [0.5, 2.0]，串联支持 0.25×–4.0×。"""
+    s = max(0.25, min(4.0, float(speed)))
+    parts: list[str] = []
+    while s > 2.0 + 1e-6:
+        parts.append("atempo=2.0")
+        s /= 2.0
+    while s < 0.5 - 1e-6:
+        parts.append("atempo=0.5")
+        s /= 0.5
+    if abs(s - 1.0) > 0.005:
+        parts.append(f"atempo={s:.4g}")
+    return parts
+
+
+def _loudnorm_filter(options: dict) -> str:
+    raw = str(options.get("loudnorm") or "").strip()
+    if not raw or raw in ("off", "none", "0"):
+        return ""
+    if raw not in LOUDNORM_TARGETS:
+        raise VideoToolsError(400, f"响度标准必须是 {' / '.join(LOUDNORM_TARGETS)} LUFS")
+    return f"loudnorm=I={raw}:TP=-1.5:LRA=11"
 
 
 def _sample_rate(options: dict) -> int:
@@ -279,6 +304,9 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str,
         sr = _sample_rate(options)
         if sr:
             args += ["-ar", str(sr)]
+        ln = _loudnorm_filter(options)
+        if ln:
+            args += ["-af", ln]
         args += _codec_args(fmt, str(options.get("bitrate") or ""))
         return args + [out_path]
     if tool == "trim":
@@ -297,7 +325,7 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str,
         args += _codec_args(fmt, str(options.get("bitrate") or ""))
         return args + [out_path]
     if tool == "edit":
-        # 音频编辑单趟完成：剪切（留中间/留两边）+ 音量 + 均衡器
+        # 音频编辑单趟完成：剪切（留中间/留两边）+ 去静音 + 音量 + 均衡器 + 淡入淡出 + 响度 + 倍速
         start = _clamp_num(options.get("start"), 0, 86_400, 0, "开始时间")
         end_raw = options.get("end")
         end = _clamp_num(end_raw, 0, 86_400, 0, "结束时间") if end_raw not in (None, "") else 0.0
@@ -305,16 +333,38 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str,
         if keep not in ("middle", "sides"):
             raise VideoToolsError(400, "剪切方式必须是 middle / sides")
         gain = _clamp_num(options.get("gain"), -24, 12, 0, "音量增益")
+        fade_in = _clamp_num(options.get("fade_in"), 0, 60, 0, "淡入时长")
+        fade_out = _clamp_num(options.get("fade_out"), 0, 60, 0, "淡出时长")
+        speed = _clamp_num(options.get("speed"), 0.5, 2.0, 1.0, "倍速")
+        trim_silence = bool(options.get("trim_silence"))
+        loudnorm = _loudnorm_filter(options)
+        has_cut = end > start
+        eff_dur = (end - start) if (has_cut and keep == "middle") else (
+            max(0.0, duration - (end - start)) if has_cut else duration
+        )
         chain_parts = []
+        if trim_silence:
+            chain_parts.append(
+                "silenceremove=start_periods=1:start_threshold=-45dB:"
+                "stop_periods=-1:stop_threshold=-45dB:stop_duration=0.4"
+            )
         if abs(gain) > 0.05:
             chain_parts.append(f"volume={gain:.1f}dB")
         # EQ 可选：只有明确给了六段增益才应用
         eq = _eq_chain(options["gains"]) if isinstance(options.get("gains"), list) else ""
         if eq:
             chain_parts.append(eq)
-        has_cut = end > start
+        if fade_in > 0:
+            chain_parts.append(f"afade=t=in:st=0:d={fade_in:.2f}")
+        if fade_out > 0 and eff_dur > 0:
+            fo_start = max(0.0, eff_dur - fade_out)
+            chain_parts.append(f"afade=t=out:st={fo_start:.2f}:d={fade_out:.2f}")
+        if loudnorm:
+            chain_parts.append(loudnorm)
+        if abs(speed - 1.0) > 0.005:
+            chain_parts.extend(_atempo_chain(speed))
         if not has_cut and not chain_parts:
-            raise VideoToolsError(400, "请先框选区间，或调整音量 / 均衡器")
+            raise VideoToolsError(400, "请先框选区间，或调整音量 / 均衡器 / 增强参数")
         if has_cut and keep == "middle":
             args += ["-ss", f"{start:.3f}", "-i", src,
                      "-t", f"{end - start:.3f}"]
@@ -332,6 +382,10 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str,
         return args + [out_path]
     if tool in ("fade", "eq", "denoise"):
         chain = _filter_chain(tool, options, duration)
+        if tool == "denoise":
+            ln = _loudnorm_filter(options)
+            if ln:
+                chain = f"{chain},{ln}"
         args += ["-i", src, "-af", chain, "-vn"]
         args += _codec_args(fmt, str(options.get("bitrate") or ""))
         return args + [out_path]

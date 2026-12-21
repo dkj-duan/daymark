@@ -163,6 +163,35 @@ export default function SettingsPage({
   }, [s, baseline, name, mailPass, mailPassClear, uiPass, ghToken, ghTokenClear,
       syncAkDirty, syncSkDirty]);
 
+  const activeMeta = useMemo(() => {
+    for (const group of SECTION_GROUPS) {
+      const hit = group.items.find((it) => it.key === section);
+      if (hit) return { groupLabel: group.label, item: hit };
+    }
+    return { groupLabel: '通用', item: SECTIONS[0] };
+  }, [section]);
+
+  const doDiscard = useCallback(() => {
+    if (!baseline) return;
+    try {
+      const orig = JSON.parse(baseline.data);
+      setS(orig);
+      setName(baseline.name || '');
+      setMailPass('');
+      setMailPassClear(false);
+      setUiPass('');
+      setGhToken('');
+      setGhTokenClear(false);
+      setSyncAk('');
+      setSyncSk('');
+      setSyncAkDirty(false);
+      setSyncSkDirty(false);
+      message.info('已放弃未保存的修改');
+    } catch {
+      message.error('恢复失败，请重新打开设置');
+    }
+  }, [baseline, message]);
+
   const loadSyncStatus = useCallback(() => {
     api('GET', '/api/sync/status').then(setSyncStatus).catch(() => {});
   }, []);
@@ -187,6 +216,19 @@ export default function SettingsPage({
     window.addEventListener('beforeunload', onBefore);
     return () => window.removeEventListener('beforeunload', onBefore);
   }, [dirty]);
+
+  // Ctrl+S 快捷保存设置
+  const saveRef = useRef(null);
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (dirty && !saving && saveRef.current) saveRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dirty, saving]);
 
   if (!s) return <PageLoadingDeferred minHeight={200} />;
 
@@ -663,6 +705,7 @@ export default function SettingsPage({
     } catch (e) { message.error(e.message); }
     setSaving(false);
   };
+  saveRef.current = doSave;
 
   const clearPassword = async () => {
     try {
@@ -902,74 +945,125 @@ export default function SettingsPage({
   };
 
   return (
-    <div className="settings-page">
-      {/* 顶栏只留标题（对齐参考样式）：关闭在弹窗外层，保存在底部固定条 */}
-      <header className="settings-top">
-        <h1 className="settings-top-title">设置</h1>
-        <span className="settings-top-sub">按分组找设置项 · 数据只存在本机</span>
-      </header>
-
+    <div className="settings-page settings-v2">
       <div className="settings-layout">
-        <nav className="settings-nav" aria-label="设置分类">
+        <aside className="settings-nav" aria-label="设置分类">
+          <div className="settings-nav-brand">
+            <span className="settings-nav-title">设置</span>
+          </div>
+
           <div className="settings-nav-search">
             <Input
               allowClear
+              size="small"
               prefix={<SearchOutlined />}
               aria-label="搜索设置分类"
               placeholder="搜索设置…"
               value={sectionQuery}
               onChange={(event) => setSectionQuery(event.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && sectionQuery) {
+                  e.stopPropagation();
+                  setSectionQuery('');
+                }
+              }}
             />
           </div>
-          {visibleGroups.map((group) => (
-            <div key={group.label} className="settings-nav-group">
-              <div className="sng-label">{group.label}</div>
-              {group.items.map((sec) => (
-                <button
-                  key={sec.key}
-                  type="button"
-                  className={`settings-nav-item${section === sec.key ? ' active' : ''}`}
-                  onClick={() => setSection(sec.key)}
-                  aria-current={section === sec.key ? 'page' : undefined}
-                >
-                  <span className="sni-ico">{sec.icon}</span>
-                  <span className="sni-text">
-                    <span className="sni-label">{sec.label}</span>
-                    <span className="sni-desc">{sec.desc}</span>
-                  </span>
-                </button>
-              ))}
+
+          {!sectionQuery.trim() && (
+            <button
+              type="button"
+              className={`settings-identity-card${section === 'profile' ? ' active' : ''}`}
+              onClick={() => setSection('profile')}
+              title="编辑头像与用户名"
+            >
+              <span className={`sic-avatar${avatarUrl ? ' has-img' : ''}`}>
+                {avatarUrl
+                  ? <img src={avatarUrl} alt="" />
+                  : (name || profile?.name || '本')[0].toUpperCase()}
+              </span>
+              <span className="sic-meta">
+                <b>{name || profile?.name || '本地用户'}</b>
+                <span>个人资料 · 本机存储</span>
+              </span>
+            </button>
+          )}
+
+          <div className="settings-nav-scroll">
+            {visibleGroups.map((group) => (
+              <div key={group.label} className="settings-nav-group">
+                <div className="sng-label">{group.label}</div>
+                {group.items.map((sec) => (
+                  <button
+                    key={sec.key}
+                    type="button"
+                    className={`settings-nav-item${section === sec.key ? ' active' : ''}`}
+                    onClick={() => setSection(sec.key)}
+                    aria-current={section === sec.key ? 'page' : undefined}
+                    title={sec.desc}
+                  >
+                    <span className="sni-ico">{sec.icon}</span>
+                    <span className="sni-text">
+                      <span className="sni-label">{sec.label}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ))}
+            {visibleGroups.length === 0 && (
+              <div className="settings-nav-empty">没有匹配的设置分类</div>
+            )}
+          </div>
+        </aside>
+
+        <section className="settings-stage">
+          <header className="settings-stage-head">
+            <div className="ssh-crumbs">
+              <span className="ssh-group">{activeMeta.groupLabel}</span>
+              <span className="ssh-sep">/</span>
+              <h1 className="ssh-title">{activeMeta.item?.label || '设置'}</h1>
             </div>
-          ))}
-          {visibleGroups.length === 0 && (
-            <div className="settings-nav-empty">没有匹配的设置分类</div>
-          )}
-        </nav>
+            {activeMeta.item?.desc && (
+              <p className="ssh-desc">{activeMeta.item.desc}</p>
+            )}
+          </header>
 
-        <div className="settings-main page-enter" key={section}>
-          {panels[section]()}
-        </div>
+          <div className="settings-main" key={section}>
+            <div className="settings-content-col">
+              {panels[section]()}
+            </div>
+          </div>
+
+          <footer className={`settings-foot${dirty ? ' is-dirty' : ''}`}>
+            <span className="settings-foot-note">
+              {dirty ? (
+                <span className="settings-dirty">
+                  <i className="dirty-dot" aria-hidden="true" />
+                  有未保存的更改
+                </span>
+              ) : (
+                <span className="settings-foot-hint">所有数据保存在本机 · 快捷键 Ctrl+S 保存</span>
+              )}
+            </span>
+            <div className="settings-foot-acts">
+              {dirty && (
+                <Button onClick={doDiscard} disabled={saving}>
+                  放弃更改
+                </Button>
+              )}
+              <Button
+                type="primary"
+                icon={<SaveOutlined />}
+                onClick={doSave}
+                loading={saving}
+                disabled={!dirty && !saving}
+              >
+                保存设置
+              </Button>
+            </div>
+          </footer>
+        </section>
       </div>
-
-      {/* 底部固定操作条：内容区滚动、保存始终可见（参考样式） */}
-      <footer className="settings-foot">
-        <span className="settings-foot-note">
-          {dirty ? (
-            <span className="settings-dirty">● 有未保存修改</span>
-          ) : (
-            <span className="settings-foot-hint">所有数据保存在本机，不会上传</span>
-          )}
-        </span>
-        <Button
-          type="primary"
-          icon={<SaveOutlined />}
-          onClick={doSave}
-          loading={saving}
-          disabled={!dirty && !saving}
-        >
-          保存设置
-        </Button>
-      </footer>
 
       <Modal
         open={!!pickTarget} onCancel={() => setPickTarget(null)} width={520}

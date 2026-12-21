@@ -203,7 +203,7 @@ def _draw_icon(d, act, cx, cy, s, color):
     glyph = _ICON_GLYPHS.get(act)
     if glyph and _draw_glyph(d, glyph, cx, cy, s, color):
         return
-    w = max(1, int(round(s * 0.082)))
+    w = max(1, int(round(s * 0.068)))
 
     def p(x, y):
         return (cx + x * s, cy + y * s)

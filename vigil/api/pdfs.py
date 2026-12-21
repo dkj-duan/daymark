@@ -70,6 +70,8 @@ class PdfsApiMixin:
             "version": version,
             "word": pdf_tools.word_available(),
             "ppt": pdf_tools.ppt_available(),
+            "ocr": pdf_tools.ocr_available(),
+            "excel": pdf_tools.excel_available(),
             "hint": ("PyMuPDF 已就绪" if available
                      else "未安装 PyMuPDF，点「一键安装」后即可使用（无需重启）"),
         }
@@ -91,6 +93,12 @@ class PdfsApiMixin:
             "ppt": ("python-pptx",
                     pdf_tools.ppt_available,
                     "转 PPT 组件安装成功", "pip install python-pptx"),
+            "ocr": ("rapidocr-onnxruntime",
+                    pdf_tools.ocr_available,
+                    "OCR 组件安装成功", "pip install rapidocr-onnxruntime"),
+            "excel": ("openpyxl",
+                      pdf_tools.excel_available,
+                      "转 Excel 组件安装成功", "pip install openpyxl"),
         }.get(target)
         if spec is None:
             raise ApiError(400, f"未知的安装目标：{target}")
@@ -125,8 +133,9 @@ class PdfsApiMixin:
         job_id = uuid.uuid4().hex
         out_dir = os.path.join(self._pdfs_tmp_root(), job_id)
         work_body = {"tool": tool, "paths": paths, "options": options}
+        secret_keys = {"user_pwd", "owner_pwd", "password"}
         safe_options = {key: value for key, value in options.items()
-                        if key in {"mode", "ranges", "dpi", "format", "pages", "allow_print", "allow_copy"}}
+                        if key not in secret_keys}
         request = {**work_body, "options": safe_options}
 
         def process(progress):
@@ -145,11 +154,23 @@ class PdfsApiMixin:
     def pdfs_progress(self, match, query, body):
         return self._media_progress(query, "pdf")
 
+    def pdfs_inspect(self, match, query, body):
+        """轻量探测 PDF 元信息（页数/尺寸/加密/是否有文字层/书签数），供右舞台预览前展示。"""
+        from ..tools import pdf_tools
+        body = body or {}
+        src = body.get("src") or ""
+        try:
+            info = pdf_tools.inspect_pdf(src)
+        except pdf_tools.PdfToolsError as e:
+            raise ApiError(e.status, e.message) from e
+        return 200, info
+
     def pdfs_thumbs(self, match, query, body):
         """页级编辑缩略图：逐页渲染 JPEG 落临时目录，返回路径清单（同步）。"""
         from ..tools import pdf_tools
         body = body or {}
         src = body.get("src") or ""
+        self._pdfs_cleanup_tmp()
         try:
             paths = pdf_tools._validate_paths([src])
             thumbs = pdf_tools.page_thumbs(

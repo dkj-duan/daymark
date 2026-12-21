@@ -6,8 +6,16 @@ export function buildVideoOptions({
   tool, crf, maxH, trimStart, trimEnd, crop, fmt, resizeW, resizeH,
   rotate, flip, coverImage, srcs, audioFmt, audioBitrate, probe,
   frameMode, frameVal, frameFmt, gifFps, gifWidth,
+  speed = 1, mute = false, volume = 0,
 }) {
   const options = {};
+  if (['compress', 'format', 'trim', 'resize', 'transform', 'crop'].includes(tool)) {
+    const sp = Number(speed) || 1;
+    if (Math.abs(sp - 1) > 0.005) options.speed = sp;
+    if (mute) options.mute = true;
+    const vol = Number(volume) || 0;
+    if (!mute && Math.abs(vol) > 0.05) options.volume = vol;
+  }
   if (tool === 'compress') {
     options.crf = crf;
     if (maxH > 0) options.max_height = maxH;

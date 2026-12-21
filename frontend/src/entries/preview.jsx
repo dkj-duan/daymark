@@ -17,6 +17,7 @@ const dismiss = src => api('POST', '/api/peek/dismiss?src=' + src).catch(() => m
 
 function PreviewApp() {
   const [info, setInfo] = useState(undefined);
+  const [expanded, setExpanded] = useState(false);
   const epoch = useRef(0);
   const pending = useRef(0);
   const switching = useRef(false);
@@ -99,10 +100,22 @@ function PreviewApp() {
     catch { message.error('复制失败，可从文件信息中手动复制路径'); }
   };
 
+  const toggleExpand = useCallback(async () => {
+    const fn = window.pywebview?.api?.toggle_feature_expand;
+    if (!fn) return;
+    try {
+      const res = await fn('peek');
+      if (res?.ok) setExpanded(Boolean(res.expanded));
+    } catch { message.error('切换窗口大小失败'); }
+  }, []);
+
+  const canExpand = typeof window !== 'undefined' && Boolean(window.pywebview?.api?.toggle_feature_expand);
+
   return <div className="pk-root">
     {info ? <PreviewFrame popup file={info} position={info.position} total={info.total}
       onStep={step} onClose={() => dismiss('close')} onRefresh={() => load()}
       onDrag={event => startPopupWindowDrag('peek', event)}
+      expanded={expanded} onExpand={canExpand ? toggleExpand : undefined}
       onOpen={file => open(file, 'open')} onReveal={file => open(file, 'reveal')} onCopyPath={copy} />
       : <div className="pv-empty">{info === null ? '没有可预览的文件' : '正在准备预览…'}
         <button type="button" onClick={() => dismiss('close')}>关闭</button>

@@ -13,6 +13,7 @@ import { revealSavedPath } from '../lib/downloads.js';
 import { allowUserPath } from '../lib/util.js';
 import Particles from '../components/Particles.jsx';
 import PageHead from '../components/PageHead.jsx';
+import SegTabs from '../components/SegTabs.jsx';
 import '../styles/videos.css';
 import { MAX_SRCS, ACCEPT, FRAME_COUNT, TOOLS, CROP_RATIOS, PRESETS } from './videos/constants.jsx';
 import { baseName, fmtTime, formatBytes } from './videos/utils.js';
@@ -127,6 +128,10 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
   const [frameFmt, setFrameFmt] = useState('jpg');
   const [gifFps, setGifFps] = useState(10);
   const [gifWidth, setGifWidth] = useState(480);
+  const [speed, setSpeed] = useState(1);
+  const [mute, setMute] = useState(false);
+  const [volume, setVolume] = useState(0);
+  const [currentTime, setCurrentTime] = useState(0);
   const [previewKey, setPreviewKey] = useState(0);
   const coverInputRef = useRef(null);
   const previewRetryRef = useRef('');   // 已做过 403 兜底重载的源路径
@@ -170,6 +175,7 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
   const applyPreset = (p) => {
     const a = p.apply || {};
     if (a.crf != null) setCrf(a.crf);
+    if (a.maxH != null) setMaxH(a.maxH);
     if (a.fmt) setFmt(a.fmt);
     if (a.resizeScale != null && vidW && vidH) {
       const s = Number(a.resizeScale) / 100;
@@ -269,7 +275,57 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
     tool, crf, maxH, trimStart, trimEnd, crop, fmt, resizeW, resizeH,
     rotate, flip, coverImage, srcs, audioFmt, audioBitrate, probe,
     frameMode, frameVal, frameFmt, gifFps, gifWidth,
+    speed, mute, volume,
   });
+
+  // 倍速 / 静音实时映射到播放器预览
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    try { v.playbackRate = Math.max(0.25, Math.min(4, Number(speed) || 1)); } catch { /* ignore */ }
+    v.muted = !!mute;
+  }, [speed, mute, active, previewKey]);
+
+  const setInAtCurrent = useCallback(() => {
+    if (!duration) return;
+    const t = videoRef.current?.currentTime ?? currentTime;
+    setTrimStart(Math.max(0, Math.min(t, trimEnd - 0.1)));
+  }, [duration, currentTime, trimEnd]);
+
+  const setOutAtCurrent = useCallback(() => {
+    if (!duration) return;
+    const t = videoRef.current?.currentTime ?? currentTime;
+    setTrimEnd(Math.min(duration, Math.max(t, trimStart + 0.1)));
+  }, [duration, currentTime, trimStart]);
+
+  // 键盘快捷键：Space 播放/暂停，I/O 设起止，←/→ 快退快进
+  useEffect(() => {
+    const onKey = (e) => {
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
+      const v = videoRef.current;
+      if (!v || !active) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (v.paused) v.play().catch(() => {});
+        else v.pause();
+      } else if (tool === 'trim' && (e.key === 'i' || e.key === 'I')) {
+        e.preventDefault();
+        setInAtCurrent();
+      } else if (tool === 'trim' && (e.key === 'o' || e.key === 'O')) {
+        e.preventDefault();
+        setOutAtCurrent();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        v.currentTime = Math.max(0, v.currentTime - (e.shiftKey ? 5 : 1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        v.currentTime = Math.min(v.duration || duration || 0, v.currentTime + (e.shiftKey ? 5 : 1));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, tool, duration, setInAtCurrent, setOutAtCurrent]);
 
 
   const pollMedia = useMediaTaskPoll();
@@ -601,18 +657,92 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
   const trimLeft = duration ? (trimStart / duration) * 100 : 0;
   const trimWidth = duration ? Math.max(0.5, ((trimEnd - trimStart) / duration) * 100) : 0;
   const toolMeta = TOOLS.find((t) => t.key === tool);
+  const VIDEO_GROUPS = useMemo(() => [
+    { title: '编辑', items: TOOLS.filter((t) => !['merge', 'audio', 'frames', 'gif'].includes(t.key)) },
+    { title: '导出', items: TOOLS.filter((t) => ['gif', 'audio', 'frames'].includes(t.key)) },
+    { title: '合并', items: TOOLS.filter((t) => t.key === 'merge') },
+  ], []);
+  const activeGroup = VIDEO_GROUPS.find((g) => g.items.some((t) => t.key === tool)) || VIDEO_GROUPS[0];
 
   return (
-    <div className="vid-tools-screen">
+    <div className="vid-tools-screen vid-v2">
       <PageHead
         icon={<VideoCameraOutlined />}
         title="视频处理"
         sub="批量视频处理 · 本地 FFmpeg 执行 · 数据不出本机"
-        acts={(
-          <Button type="primary" icon={<PlusOutlined />} onClick={pickFiles}>
-            添加
-          </Button>
+        tools={(
+          <SegTabs
+            size="sm"
+            items={VIDEO_GROUPS.map((g) => ({ value: g.title, label: g.title }))}
+            value={activeGroup.title}
+            onChange={(grpTitle) => {
+              const g = VIDEO_GROUPS.find((x) => x.title === grpTitle);
+              const first = g?.items?.find((tb) => !(activeIsAudio && !tb.audioOk));
+              if (first) setTool(first.key);
+            }}
+            ariaLabel="视频工具分类"
+          />
         )}
+        acts={(
+          <>
+            {ffmpeg?.available && (
+              <span className="vid-ff-pill" title={ffmpeg.path}>
+                <CheckCircleOutlined style={{ color: 'var(--green)' }} /> FFmpeg 已就绪
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<ReloadOutlined />}
+                  onClick={refreshFfmpeg}
+                  title="重新探测"
+                />
+              </span>
+            )}
+            <Button type="primary" icon={<PlusOutlined />} onClick={pickFiles}>
+              添加视频
+            </Button>
+          </>
+        )}
+      />
+      <div className="vid-subbar">
+        <div className="vid-subtools" role="tablist" aria-label="视频子工具">
+          {activeGroup.items.map((tb) => (
+            <button
+              key={tb.key}
+              type="button"
+              role="tab"
+              aria-selected={tool === tb.key}
+              className={`vid-subtool${tool === tb.key ? ' active' : ''}`}
+              onClick={() => setTool(tb.key)}
+              disabled={activeIsAudio && !tb.audioOk}
+              title={activeIsAudio && !tb.audioOk ? `${tb.label}：音频文件不支持，请用「音频提取」` : tb.label}
+            >
+              {tb.icon}
+              <span>{tb.label}</span>
+            </button>
+          ))}
+        </div>
+        {srcs.length > 0 && (
+          <div className="vid-subbar-r">
+            <span className="count">{srcs.length}/{MAX_SRCS} 个源</span>
+            <Button
+              size="small"
+              danger
+              type="text"
+              icon={<ClearOutlined />}
+              onClick={() => { setSrcs([]); setResults([]); setActiveIdx(0); }}
+            >
+              清空
+            </Button>
+          </div>
+        )}
+      </div>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={ACCEPT}
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => { onFiles(e.target.files); e.target.value = ''; }}
       />
       {busy && (
         <div className="vid-busy-overlay" role="status" aria-live="polite">
@@ -675,10 +805,10 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
         </div>
       )}
 
-      <div className="vid-tools-main">
-        {/* 全屏预览 + 时间轴 */}
+      <div className="vid-workbench">
+        {/* 左侧主舞台：纯净 Flex 纵向布局（画布 → 时间轴 → 元信息 → 队列） */}
         <section
-          className="vid-tools-stage"
+          className="vid-stage-col"
           onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
           onDragLeave={() => setDragOver(false)}
           onDrop={(e) => {
@@ -714,6 +844,7 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
                       controls={tool !== 'crop'}
                       preload="metadata"
                       onLoadedMetadata={onVideoMeta}
+                      onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
                       onError={() => {
                         // 白名单登记（POST）与首帧请求赛跑时吃一次 403：
                         // 重新登记并换 key 重载一次；每条路径只兜一次底
@@ -760,6 +891,13 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
                     <div
                       ref={filmstripRef}
                       className="vid-filmstrip"
+                      onClick={(e) => {
+                        const v = videoRef.current;
+                        if (!v || !duration) return;
+                        const t = timeFromClientX(e.clientX);
+                        v.currentTime = t;
+                        setCurrentTime(t);
+                      }}
                     >
                       {framesLoading && (
                         <div className="vid-filmstrip-loading">生成缩略帧…</div>
@@ -777,6 +915,10 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
                           onMouseDown={(e) => e.stopPropagation()}
                         />
                       ))}
+                      <div
+                        className="vid-playhead"
+                        style={{ left: `${Math.max(0, Math.min(100, (currentTime / duration) * 100))}%` }}
+                      />
                       <div
                         className="vid-trim-range"
                         style={{ left: `${trimLeft}%`, width: `${trimWidth}%` }}
@@ -830,106 +972,19 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
           )}
         </section>
 
-        {/* 右侧浮空工具坞 */}
-        <aside className="vid-tools-dock">
-          <div className="vid-tools-dock-top">
-            {/* 页头已有「视频处理」与「添加」，这里只留源数量与本页的破坏性操作 */}
-            <span className="count">{srcs.length}/{MAX_SRCS}</span>
-            <div className="spacer" />
-            <Button
-              size="small"
-              danger
-              icon={<ClearOutlined />}
-              disabled={!srcs.length}
-              onClick={() => { setSrcs([]); setResults([]); setActiveIdx(0); }}
-            >
-              清空
-            </Button>
-            <input
-              ref={inputRef}
-              type="file"
-              accept={ACCEPT}
-              multiple
-              style={{ display: 'none' }}
-              onChange={(e) => { onFiles(e.target.files); e.target.value = ''; }}
-            />
-            {ffmpeg && !ffmpeg.available && !installing && (
-              <span className="warn">{ffmpeg.hint}</span>
-            )}
-            {installing && <span className="warn">正在安装 FFmpeg…</span>}
-            {ffmpeg?.available && (
-              <span className="ff-ok" title={ffmpeg.path}>
-                <CheckCircleOutlined style={{ color: 'var(--green)' }} /> FFmpeg 已就绪
-                <Button
-                  size="small"
-                  type="text"
-                  icon={<ReloadOutlined />}
-                  onClick={refreshFfmpeg}
-                  title="重新探测"
-                />
-              </span>
-            )}
-          </div>
-
-          {/* 工具切换条：留在参数坞里（分组各占一整行 + 坞内滚动）——
-              搬到页头标题行会把标题挤成好几行，工作区也少一截高度 */}
-          <div className="vid-tools-toolbar" role="tablist" aria-label="视频工具">
-            <div className="tool-group-label">编辑</div>
-            {TOOLS.filter((t) => !['merge', 'audio', 'frames', 'gif'].includes(t.key)).map((tb) => (
-              <button
-                key={tb.key}
-                type="button"
-                role="tab"
-                aria-selected={tool === tb.key}
-                className={`vid-tool-tab${tool === tb.key ? ' active' : ''}`}
-                onClick={() => setTool(tb.key)}
-                disabled={activeIsAudio && !tb.audioOk}
-                title={activeIsAudio && !tb.audioOk ? `${tb.label}：音频文件不支持，请用「音频转换」` : tb.label}
-              >
-                {tb.icon}
-                <span>{tb.label}</span>
-              </button>
-            ))}
-            <span className="tool-sep" />
-            <div className="tool-group-label">导出</div>
-            {TOOLS.filter((t) => ['gif', 'audio', 'frames'].includes(t.key)).map((tb) => (
-              <button
-                key={tb.key}
-                type="button"
-                role="tab"
-                aria-selected={tool === tb.key}
-                className={`vid-tool-tab${tool === tb.key ? ' active' : ''}`}
-                onClick={() => setTool(tb.key)}
-                disabled={activeIsAudio && !tb.audioOk}
-                title={activeIsAudio && !tb.audioOk ? `${tb.label}：音频文件不支持，请用「音频转换」` : tb.label}
-              >
-                {tb.icon}
-                <span>{tb.label}</span>
-              </button>
-            ))}
-            <span className="tool-sep" />
-            <div className="tool-group-label">合并</div>
-            {TOOLS.filter((t) => t.key === 'merge').map((tb) => (
-              <button
-                key={tb.key}
-                type="button"
-                role="tab"
-                aria-selected={tool === tb.key}
-                className={`vid-tool-tab${tool === tb.key ? ' active' : ''}`}
-                onClick={() => setTool(tb.key)}
-                disabled={activeIsAudio && !tb.audioOk}
-                title={activeIsAudio && !tb.audioOk ? `${tb.label}：音频文件不支持，请用「音频转换」` : tb.label}
-              >
-                {tb.icon}
-                <span>{tb.label}</span>
-              </button>
-            ))}
-          </div>
-
+        {/* 右侧专注参数坞（对齐 PDF / 图片 / 音频） */}
+        <aside className="vid-inspector">
           <div className="vid-tools-dock-head">
             <span className="dock-tool">{toolMeta?.label}</span>
-            {PRESETS[tool] && (
+            <div className="spacer" />
+            <span className="dock-status">
+              {srcs.length} 个源{results.length ? ` · ${results.length} 结果` : ' 待处理'}
+            </span>
+          </div>
+          {PRESETS[tool] && (
+            <div className="vid-presets-row">
               <div className="vid-tools-presets">
+                <span className="lab">预设</span>
                 {PRESETS[tool].map((p) => (
                   <button
                     key={p.label}
@@ -941,12 +996,8 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
                   </button>
                 ))}
               </div>
-            )}
-            <div className="spacer" />
-            <span className="dock-status">
-              {srcs.length} 个源{results.length ? ` · ${results.length} 结果` : ' 待处理'}
-            </span>
-          </div>
+            </div>
+          )}
 
           <div className="vid-tools-dock-body">
             <ParamPanels
@@ -978,6 +1029,12 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
             frameFmt={frameFmt} setFrameFmt={setFrameFmt}
             gifFps={gifFps} setGifFps={setGifFps}
             gifWidth={gifWidth} setGifWidth={setGifWidth}
+            speed={speed} setSpeed={setSpeed}
+            mute={mute} setMute={setMute}
+            volume={volume} setVolume={setVolume}
+            currentTime={currentTime}
+            setInAtCurrent={setInAtCurrent}
+            setOutAtCurrent={setOutAtCurrent}
           />
           </div>
 

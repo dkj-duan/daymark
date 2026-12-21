@@ -85,6 +85,9 @@ CREATE TABLE IF NOT EXISTS file_index (
     has_content INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_file_index_root ON file_index (root);
+CREATE INDEX IF NOT EXISTS idx_file_index_ext ON file_index (ext);
+CREATE INDEX IF NOT EXISTS idx_file_index_size ON file_index (size DESC) WHERE is_dir = 0;
+CREATE INDEX IF NOT EXISTS idx_file_index_mtime ON file_index (mtime DESC);
 -- v2 还有个 idx_file_index_name：排序用 COLLATE NOCASE、LIKE 是通配前缀，
 -- 都用不上二进制序的 name 索引——纯死重（33.8 万行约 9.5MB），迁移时随
 -- DROP TABLE 一起消失（CREATE INDEX IF NOT EXISTS 不会删存量索引，别加回来）。
@@ -195,6 +198,12 @@ class FileIndexStore:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
+        # 读性能 PRAGMA：针对百万行 / 数 GB 索引库大幅减少系统调用与磁盘抖动
+        self._db.execute("PRAGMA temp_store=MEMORY")
+        self._db.execute("PRAGMA cache_size=-64000")      # 64MB 页缓存（默认仅 2MB）
+        self._db.execute("PRAGMA mmap_size=268435456")    # 256MB 内存映射读
+        self._db.execute("PRAGMA busy_timeout=5000")
+        self._usage_sig = None                            # 缓存已同步进 usage_mirror 的签名，避免每次搜索重写临时表
         # upgraded：本次打开把旧版结构清空重建了。门面（storage/files.py）负责
         # 把它翻译成主库 meta 的 schema_upgraded 标记——index_store 不碰主库。
         self.upgraded = False
@@ -376,6 +385,31 @@ class FileIndexStore:
             self._db.commit()
             self._db.execute("VACUUM")
 
+    def file_index_optimize(self, vacuum: bool = True, on_step=None) -> dict:
+        """FTS5 段合并 + PRAGMA optimize + 可选 VACUUM 回收碎片空间。
+        on_step(percent, label) 用于后台任务实时回报阶段进度。"""
+        before = self.file_index_db_size()
+        steps = []
+        if self._fts_ok:
+            steps.append((20, "第 1/4 步：合并名称倒排索引…", "INSERT INTO file_fts(file_fts) VALUES('optimize')"))
+            steps.append((50, "第 2/4 步：合并正文倒排索引…", "INSERT INTO file_content_fts(file_content_fts) VALUES('optimize')"))
+        steps.append((68, "第 3/4 步：更新查询统计信息…", "PRAGMA optimize"))
+        with self._lock:
+            for pct, label, sql in steps:
+                if on_step:
+                    on_step(pct, label)
+                self._db.execute(sql)
+            self._db.commit()
+            if vacuum:
+                if on_step:
+                    on_step(82, "第 4/4 步：压缩文件并回收碎片（VACUUM）…")
+                self._db.execute("VACUUM")
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        after = self.file_index_db_size()
+        if on_step:
+            on_step(100, "优化完成")
+        return {"before": before, "after": after, "saved": max(0, before - after)}
+
     def file_index_db_size(self) -> int:
         """索引库文件字节数（回执/日志展示用；文件不存在返回 0）。"""
         try:
@@ -530,13 +564,17 @@ class FileIndexStore:
         默认口径：目录在前 → 打开过的最多 → 最近修改 → 名称。
         """
         with self._lock:
-            self._db.execute("CREATE TEMP TABLE IF NOT EXISTS usage_mirror"
-                             " (path_key TEXT PRIMARY KEY, hits INTEGER)")
-            self._db.execute("DELETE FROM usage_mirror")
-            if usage_rows:
-                self._db.executemany(
-                    "INSERT OR REPLACE INTO usage_mirror (path_key, hits) VALUES (?,?)",
-                    [(r["path_key"], r["hits"]) for r in usage_rows])
+            sig = tuple((r["path_key"], r["hits"]) for r in (usage_rows or ()))
+            if self._usage_sig is None or sig != self._usage_sig:
+                self._db.execute("CREATE TEMP TABLE IF NOT EXISTS usage_mirror"
+                                 " (path_key TEXT PRIMARY KEY, hits INTEGER)")
+                self._db.execute("DELETE FROM usage_mirror")
+                if sig:
+                    self._db.executemany(
+                        "INSERT OR REPLACE INTO usage_mirror (path_key, hits) VALUES (?,?)",
+                        sig)
+                self._db.commit()
+                self._usage_sig = sig
             sql = (f"SELECT {_path_expr('fi')} AS path, fi.name, fi.dir, fi.ext,"
                    " fi.size, fi.mtime, fi.is_dir, fi.py_init, fi.py_full"
                    " FROM file_index fi"
@@ -549,16 +587,23 @@ class FileIndexStore:
             sql += " LIMIT ?"
             rows = self._db.execute(sql, [*(args or []), *(order_args or []),
                                           int(limit)]).fetchall()
-            self._commit()
         return [dict(r) for r in rows]
 
-    def file_index_count_where(self, where_sql: str, args) -> int:
-        """同条件总数（结果被 LIMIT 截断时前端要能说清「共 N 条」）。"""
-        sql = "SELECT COUNT(*) AS n FROM file_index fi"
-        if where_sql:
-            sql += f" WHERE {where_sql}"
+    def file_index_count_where(self, where_sql: str, args, cap: int = 0) -> int:
+        """同条件总数（可选 cap 截断计数，大词搜索避免扫满几十万匹配行）。"""
+        if cap and cap > 0:
+            inner = "SELECT 1 FROM file_index fi"
+            if where_sql:
+                inner += f" WHERE {where_sql}"
+            sql = f"SELECT COUNT(*) AS n FROM ({inner} LIMIT ?)"
+            params = [*(args or []), int(cap)]
+        else:
+            sql = "SELECT COUNT(*) AS n FROM file_index fi"
+            if where_sql:
+                sql += f" WHERE {where_sql}"
+            params = args or []
         with self._lock:
-            row = self._db.execute(sql, args or []).fetchone()
+            row = self._db.execute(sql, params).fetchone()
         return int(row["n"]) if row else 0
 
     def file_index_top_files(self, limit: int = 100) -> list:

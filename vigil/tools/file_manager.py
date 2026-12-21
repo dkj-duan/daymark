@@ -903,6 +903,132 @@ def mkdir(base_dir, name: str) -> dict:
     return {"path": dest, "name": os.path.basename(dest)}
 
 
+def touch_file(base_dir, name: str, content: str = "") -> dict:
+    """在指定目录新建空白/文本文件（重名自动加 (2)，绝不覆盖）。"""
+    base = resolve_dir(base_dir)
+    dest = _unique_dest(os.path.join(base, validate_name(name)))
+    try:
+        with open(dest, "w", encoding="utf-8") as f:
+            if content:
+                f.write(content)
+    except OSError as e:
+        raise FileManagerError(400, f"新建文件失败：{e}") from e
+    return {"path": dest, "name": os.path.basename(dest)}
+
+
+def _safe_extract_member(base_dir: str, rel_name: str) -> str:
+    """校验解压成员目标路径，严格阻断 zip-slip 路径穿越与盘符绝对路径。"""
+    norm = str(rel_name or "").replace("\\", "/").lstrip("/")
+    if not norm or "\x00" in norm:
+        raise FileManagerError(400, "压缩包包含非法文件名")
+    parts = [p for p in norm.split("/") if p not in ("", ".")]
+    if any(p == ".." or ":" in p for p in parts):
+        raise FileManagerError(400, f"压缩包包含不安全路径：{rel_name}")
+    dest = os.path.abspath(os.path.join(base_dir, *parts))
+    if not _is_under(dest, base_dir):
+        raise FileManagerError(400, f"压缩包路径越界：{rel_name}")
+    return dest
+
+
+def _archive_stem(path: str) -> str:
+    name = os.path.basename(path)
+    low = name.lower()
+    for suf in (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz", ".zip", ".tar", ".7z"):
+        if low.endswith(suf):
+            return name[: -len(suf)] or "extracted"
+    return os.path.splitext(name)[0] or "extracted"
+
+
+def extract_archive(path, mode: str = "subfolder", dst_dir: str | None = None,
+                    check_dest=None) -> dict:
+    """安全解压 zip / tar 系 / 7z（可选 py7zr）。mode=subfolder 解压到同名新文件夹；here 解压到当前目录。
+    check_dest(abs_path) 为可选写闸回调，用于在盘符根等场景逐项拦截系统/凭据目录。"""
+    src = resolve_file(path)
+    parent = resolve_dir(dst_dir) if dst_dir else os.path.dirname(src)
+    if mode == "subfolder":
+        target = _unique_dest(os.path.join(parent, validate_name(_archive_stem(src))))
+        if check_dest:
+            check_dest(target)
+        os.makedirs(target, exist_ok=True)
+    else:
+        target = parent
+
+    def _guard(dest_path: str):
+        if check_dest:
+            check_dest(dest_path)
+
+    low = src.lower()
+    extracted_paths: list[str] = []
+    max_files = 10000
+    try:
+        if zipfile.is_zipfile(src):
+            with zipfile.ZipFile(src, "r") as zf:
+                infos = zf.infolist()
+                if len(infos) > max_files:
+                    raise FileManagerError(400, f"压缩包文件过多（超过 {max_files} 项）")
+                for info in infos:
+                    out_p = _safe_extract_member(target, info.filename)
+                    _guard(out_p)
+                    if info.is_dir():
+                        os.makedirs(out_p, exist_ok=True)
+                        continue
+                    os.makedirs(os.path.dirname(out_p), exist_ok=True)
+                    final_p = _unique_dest(out_p) if mode == "here" else out_p
+                    with zf.open(info, "r") as rf, open(final_p, "wb") as wf:
+                        shutil.copyfileobj(rf, wf, length=1024 * 1024)
+                    extracted_paths.append(final_p)
+        elif low.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")):
+            with tarfile.open(src, "r:*") as tf:
+                members = tf.getmembers()
+                if len(members) > max_files:
+                    raise FileManagerError(400, f"压缩包文件过多（超过 {max_files} 项）")
+                for m in members:
+                    if m.issym() or m.islnk() or m.isdev():
+                        continue  # 跳过符号链接/设备节点，防逃逸
+                    out_p = _safe_extract_member(target, m.name)
+                    _guard(out_p)
+                    if m.isdir():
+                        os.makedirs(out_p, exist_ok=True)
+                    elif m.isfile():
+                        os.makedirs(os.path.dirname(out_p), exist_ok=True)
+                        final_p = _unique_dest(out_p) if mode == "here" else out_p
+                        rf = tf.extractfile(m)
+                        if rf is not None:
+                            with rf, open(final_p, "wb") as wf:
+                                shutil.copyfileobj(rf, wf, length=1024 * 1024)
+                            extracted_paths.append(final_p)
+        elif low.endswith(".7z"):
+            try:
+                import py7zr
+            except ImportError as e:
+                raise FileManagerError(400, "解压 7z 需要 py7zr：pip install py7zr") from e
+            with py7zr.SevenZipFile(src, mode="r") as z:
+                names = z.getnames()
+                if len(names) > max_files:
+                    raise FileManagerError(400, f"压缩包文件过多（超过 {max_files} 项）")
+                for nm in names:
+                    _guard(_safe_extract_member(target, nm))
+                z.extractall(path=target)
+                extracted_paths = [os.path.join(target, nm) for nm in names[:200]]
+        else:
+            raise FileManagerError(400, "暂仅支持解压 zip / tar(.gz/.bz2/.xz) / 7z 格式")
+    except FileManagerError:
+        raise
+    except RuntimeError as e:
+        raise FileManagerError(400, f"解压失败（可能已加密或损坏）：{e}") from e
+    except Exception as e:
+        if type(e).__name__ == "ApiError":
+            raise
+        raise FileManagerError(400, f"解压失败：{e}") from e
+
+    return {
+        "ok": True,
+        "dest": target,
+        "count": len(extracted_paths),
+        "paths": extracted_paths[:200],
+    }
+
+
 def _ensure_orig_ext(name: str, src: str) -> str:
     """没填后缀就自动补回原后缀（2026-10 用户口径：防止手滑把 .txt/.md 改丢）；
     显式给了后缀则尊重用户。plan_renames 的预览渲染完也过这一遍——预览名必须

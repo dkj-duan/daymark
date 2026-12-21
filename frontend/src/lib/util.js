@@ -49,7 +49,9 @@ export function reportTheme(theme) {
       // 令牌必须是 #RRGGBB 才能交给 DWM（有 rgba/颜色函数的令牌不下发）
       return /^#[0-9a-fA-F]{6}$/.test(v) ? v : '';
     };
-    colors = { caption: hex('--bg'), text: hex('--text'), border: hex('--border') };
+    // 不再传 DWM border 实色：Win11 原生标题栏与 WinForms WebView2 客户区交界处
+    // 对自定义实色 BORDER_COLOR 会出现 2px → 1px 阶梯错位，交由后端使用系统默认自适应边框。
+    colors = { caption: hex('--bg'), text: hex('--text') };
   } catch { /* 拿不到就算，后端会退化成系统深浅 */ }
   try {
     fetch('/api/app/theme', {

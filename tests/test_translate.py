@@ -15,6 +15,7 @@ from vigil.notify import Notifier
 from vigil.scheduler import Scheduler
 from vigil.settings_contract import ai_scene_settings
 from vigil.storage import Storage
+from vigil import translate as tr
 from vigil.translate import (
     MAX_INPUT_CHARS, build_messages, target_instruction, translate_text, translate_segments)
 
@@ -170,6 +171,55 @@ class TranslateApiTest(unittest.TestCase):
     def test_translate_endpoint_reports_error(self):
         with self.assertRaises(ApiError):
             self.api.handle("POST", "/api/ocr/translate", {}, {"text": "hi"})
+
+    def test_engine_and_providers_roundtrip(self):
+        self.api._save_ai_settings({
+            "translate": {
+                "engine": "baidu",
+                "providers": {
+                    "baidu": {"app_id": "123", "secret_key": "sec"},
+                    "google": {"api_key": "gk"},
+                },
+            }
+        })
+        sc = ai_scene_settings(self.storage, "translate")
+        self.assertEqual(sc["engine"], "baidu")
+        self.assertEqual(sc["providers"]["baidu"]["app_id"], "123")
+        self.assertEqual(sc["providers"]["google"]["api_key"], "gk")
+        self.assertEqual(tr.active_engine_label(self.storage), "百度翻译")
+
+    def test_needs_translation_filters_numbers_and_units(self):
+        self.assertFalse(tr.needs_translation("12345"))
+        self.assertFalse(tr.needs_translation("46s"))
+        self.assertFalse(tr.needs_translation("232px"))
+        self.assertFalse(tr.needs_translation("100%"))
+        self.assertTrue(tr.needs_translation("工作了 46s"))
+        self.assertTrue(tr.needs_translation("Save PNG"))
+
+    def test_translate_segments_provider_and_cache(self):
+        import json
+        tr._CACHE.clear()
+        self.api._save_ai_settings({
+            "translate": {
+                "engine": "tencent",
+                "target_lang": "zh",
+                "providers": {"tencent": {"secret_id": "id", "secret_key": "key"}},
+            }
+        })
+        calls = []
+
+        def fake_tencent(texts, target, creds):
+            calls.append((list(texts), target))
+            return [f"译:{t}" for t in texts]
+
+        with mock.patch.dict(tr._PROVIDER_DISPATCH, {"tencent": fake_tencent}):
+            raw1, err1 = tr.translate_segments(self.storage, ["Hello", "42", "World"])
+            raw2, err2 = tr.translate_segments(self.storage, ["Hello", "42", "World"])
+        self.assertIsNone(err1)
+        self.assertIsNone(err2)
+        self.assertEqual(len(calls), 1)  # 第二次命中缓存
+        parsed = json.loads(raw1)
+        self.assertEqual([x["text"] for x in parsed], ["译:Hello", "42", "译:World"])
 
 
 if __name__ == "__main__":

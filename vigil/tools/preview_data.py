@@ -1,4 +1,5 @@
 """有界文件预览。仅消费已通过文件管理器读取检查的输入。"""
+from collections import OrderedDict
 import csv
 import io
 import json
@@ -9,6 +10,10 @@ import threading
 TABLE_SAMPLE = 1024 * 1024
 CELL_LIMIT = 2048
 _IMAGE_SLOTS = threading.BoundedSemaphore(2)
+_IMAGE_CACHE: OrderedDict = OrderedDict()
+_IMAGE_CACHE_LOCK = threading.Lock()
+_IMAGE_CACHE_MAX_BYTES = 48 * 1024 * 1024
+_IMAGE_CACHE_MAX_ITEMS = 12
 
 
 def text_window(full, limit, tail, decode):
@@ -102,9 +107,19 @@ def table_sample(text, delimiter, partial, row_limit, col_limit, *, count_all=Fa
 
 
 def image_preview(full):
-    """TIFF/TGA 首帧、PSD 合成图、大图适配预览，始终输出静态 PNG。"""
-    if os.path.getsize(full) > 128 * 1024 * 1024:
+    """TIFF/TGA 首帧、PSD 合成图、大图适配预览，始终输出静态 PNG。
+
+    按 (abspath, mtime_ns, size) 做有界内存缓存：来回翻图时二次打开 <1ms。"""
+    size = os.path.getsize(full)
+    if size > 128 * 1024 * 1024:
         raise ValueError("图片超过 128 MB，请使用原程序查看")
+    st = os.stat(full)
+    key = (os.path.abspath(full), st.st_mtime_ns, size)
+    with _IMAGE_CACHE_LOCK:
+        hit = _IMAGE_CACHE.get(key)
+        if hit is not None:
+            _IMAGE_CACHE.move_to_end(key)
+            return hit
     from PIL import Image, ImageOps
     if not _IMAGE_SLOTS.acquire(timeout=2):
         raise ValueError("图片处理较忙，请稍后刷新")
@@ -116,7 +131,16 @@ def image_preview(full):
             frame = ImageOps.exif_transpose(im)
             with io.BytesIO() as out:
                 frame.convert("RGBA" if "A" in frame.getbands() or "transparency" in frame.info else "RGB").save(
-                    out, "PNG", compress_level=2)
-                return out.getvalue()
+                    out, "PNG", compress_level=1)
+                data = out.getvalue()
+        if len(data) <= _IMAGE_CACHE_MAX_BYTES // 2:
+            with _IMAGE_CACHE_LOCK:
+                _IMAGE_CACHE[key] = data
+                _IMAGE_CACHE.move_to_end(key)
+                total = sum(len(v) for v in _IMAGE_CACHE.values())
+                while len(_IMAGE_CACHE) > _IMAGE_CACHE_MAX_ITEMS or total > _IMAGE_CACHE_MAX_BYTES:
+                    _, old = _IMAGE_CACHE.popitem(last=False)
+                    total -= len(old)
+        return data
     finally:
         _IMAGE_SLOTS.release()

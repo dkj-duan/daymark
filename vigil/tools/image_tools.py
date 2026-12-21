@@ -339,6 +339,81 @@ def _apply_rounded(im, rounded_cfg: dict):
     return rgba
 
 
+def _apply_adjust(im, adjust_cfg: dict):
+    """调色与滤镜：亮度/对比度/饱和度/锐度/模糊/灰度/怀旧/反色（保留透明通道）。"""
+    if not adjust_cfg or not isinstance(adjust_cfg, dict):
+        return im
+
+    def _f(key, lo, hi, default):
+        raw = adjust_cfg.get(key)
+        if raw is None or raw == "":
+            return default
+        try:
+            v = float(raw)
+        except (TypeError, ValueError) as e:
+            raise ImageToolsError(400, f"调色参数 {key} 无效") from e
+        return max(lo, min(hi, v))
+
+    brightness = _f("brightness", 0.2, 2.0, 1.0)
+    contrast = _f("contrast", 0.2, 2.0, 1.0)
+    saturation = _f("saturation", 0.0, 2.5, 1.0)
+    sharpness = _f("sharpness", 0.0, 3.0, 1.0)
+    blur = _f("blur", 0.0, 20.0, 0.0)
+    grayscale = bool(adjust_cfg.get("grayscale"))
+    sepia = bool(adjust_cfg.get("sepia"))
+    invert = bool(adjust_cfg.get("invert"))
+
+    if (
+        abs(brightness - 1.0) < 0.005
+        and abs(contrast - 1.0) < 0.005
+        and abs(saturation - 1.0) < 0.005
+        and abs(sharpness - 1.0) < 0.005
+        and blur < 0.05
+        and not grayscale
+        and not sepia
+        and not invert
+    ):
+        return im
+
+    from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+
+    has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in (im.info or {}))
+    alpha = None
+    if has_alpha:
+        rgba = im.convert("RGBA")
+        alpha = rgba.getchannel("A")
+        rgb = rgba.convert("RGB")
+    else:
+        rgb = im.convert("RGB")
+
+    if abs(brightness - 1.0) >= 0.005:
+        rgb = ImageEnhance.Brightness(rgb).enhance(brightness)
+    if abs(contrast - 1.0) >= 0.005:
+        rgb = ImageEnhance.Contrast(rgb).enhance(contrast)
+    if abs(saturation - 1.0) >= 0.005:
+        rgb = ImageEnhance.Color(rgb).enhance(saturation)
+    if abs(sharpness - 1.0) >= 0.005:
+        rgb = ImageEnhance.Sharpness(rgb).enhance(sharpness)
+    if blur >= 0.05:
+        rgb = rgb.filter(ImageFilter.GaussianBlur(radius=blur))
+    if grayscale:
+        rgb = ImageOps.grayscale(rgb).convert("RGB")
+    if sepia:
+        gray = ImageOps.grayscale(rgb)
+        r = gray.point(lambda v: min(255, int(v * 1.12)))
+        g = gray.point(lambda v: min(255, int(v * 0.96)))
+        b = gray.point(lambda v: min(255, int(v * 0.78)))
+        rgb = Image.merge("RGB", (r, g, b))
+    if invert:
+        rgb = ImageOps.invert(rgb)
+
+    if alpha is not None:
+        out = rgb.convert("RGBA")
+        out.putalpha(alpha)
+        return out
+    return rgb
+
+
 def _apply_pad(im, pad_cfg: dict):
     from PIL import Image
     if not pad_cfg:
@@ -499,6 +574,7 @@ def process_one(data: bytes, name: str, options: dict) -> tuple[str, bytes]:
     if options.get("flip"):
         pixels = _apply_flip(pixels, options.get("flip"))
     pixels = _resize(pixels, options.get("resize") or {})
+    pixels = _apply_adjust(pixels, options.get("adjust") or {})
     pixels = _apply_pad(pixels, options.get("pad") or {})
     pixels = _apply_rounded(pixels, options.get("rounded") or {})
     pixels = _apply_watermark(pixels, options.get("watermark") or {})
@@ -716,8 +792,8 @@ def validate_request(body: dict) -> tuple[list, dict, str, str]:
         if x < 0 or y < 0 or w < 1 or h < 1:
             raise ImageToolsError(400, "裁剪区域无效")
     delivery = str(body.get("delivery") or "zip")
-    if delivery not in ("zip", "folder"):
-        raise ImageToolsError(400, "交付方式必须是 zip 或 folder")
+    if delivery not in ("zip", "folder", "preview"):
+        raise ImageToolsError(400, "交付方式必须是 zip、folder 或 preview")
     target_dir = str(body.get("target_dir") or "").strip().strip('"')
     if delivery == "folder":
         if not target_dir or not os.path.isdir(target_dir):
@@ -788,6 +864,21 @@ def run(body: dict) -> dict:
     require_pillow()
     validate_watermark_image(options)
     outputs, failed = process_batch(files, options)
+    if delivery == "preview":
+        return {
+            "ok": True,
+            "delivery": "preview",
+            "count": len(outputs),
+            "failed": failed,
+            "results": [
+                {
+                    "name": name,
+                    "data": base64.b64encode(data).decode("ascii"),
+                    "size": len(data),
+                }
+                for name, data in outputs
+            ],
+        }
     if delivery == "folder":
         dest, total = write_folder(target_dir, outputs)
         return {

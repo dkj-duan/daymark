@@ -957,6 +957,44 @@ class KindAndMimeTest(unittest.TestCase):
         self.assertIn("path", drives[0])
         self.assertIsInstance(FM.quick_roots(), list)
 
+    def test_touch_file_and_dedup(self):
+        with tempfile.TemporaryDirectory() as d:
+            r1 = FM.touch_file(d, "note.md", "# hi")
+            r2 = FM.touch_file(d, "note.md", "second")
+            self.assertEqual(r1["name"], "note.md")
+            self.assertEqual(r2["name"], "note (2).md")
+            with open(r1["path"], "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "# hi")
+
+    def test_extract_archive_safe_and_blocks_zipslip(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            good_zip = os.path.join(d, "pack.zip")
+            with zipfile.ZipFile(good_zip, "w") as zf:
+                zf.writestr("sub/hello.txt", "world")
+            res = FM.extract_archive(good_zip, mode="subfolder")
+            self.assertEqual(res["count"], 1)
+            self.assertTrue(os.path.isfile(os.path.join(res["dest"], "sub", "hello.txt")))
+
+            bad_zip = os.path.join(d, "evil.zip")
+            with zipfile.ZipFile(bad_zip, "w") as zf:
+                zf.writestr("../escape.txt", "boom")
+            with self.assertRaises(FM.FileManagerError):
+                FM.extract_archive(bad_zip, mode="subfolder")
+
+            # 逐项写闸回调应被调用，且能阻断敏感子路径
+            seen = []
+            def _guard(p):
+                seen.append(p)
+                if "blocked" in p:
+                    raise FM.FileManagerError(403, "blocked")
+            blk_zip = os.path.join(d, "blk.zip")
+            with zipfile.ZipFile(blk_zip, "w") as zf:
+                zf.writestr("blocked/x.txt", "no")
+            with self.assertRaises(FM.FileManagerError):
+                FM.extract_archive(blk_zip, mode="here", check_dest=_guard)
+            self.assertTrue(any("blocked" in p for p in seen))
+
 
 class ClipboardPackTest(unittest.TestCase):
     """DROPFILES 打包是纯函数——ctypes 落剪贴板的半程没法单测（会动真剪贴板）。"""

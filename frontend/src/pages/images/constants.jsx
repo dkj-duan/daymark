@@ -1,5 +1,5 @@
 import {
-  ColumnHeightOutlined, CompressOutlined, DragOutlined, FileImageOutlined,
+  BgColorsOutlined, ColumnHeightOutlined, CompressOutlined, DragOutlined, FileImageOutlined,
   FilePdfOutlined, FormatPainterOutlined, GiftOutlined, HighlightOutlined,
   PictureOutlined, ScissorOutlined, ThunderboltOutlined, EditOutlined,
   AppstoreOutlined, BlockOutlined, UserOutlined,
@@ -25,6 +25,7 @@ export const TOOL_GROUPS = [
       { key: 'format', label: '格式转换', icon: <FormatPainterOutlined /> },
       { key: 'resize', label: '修改尺寸', icon: <ColumnHeightOutlined /> }, // 等比缩放像素
       { key: 'transform', label: '变换', icon: <ScissorOutlined /> },
+      { key: 'adjust', label: '调色滤镜', icon: <BgColorsOutlined /> },
       { key: 'watermark', label: '添加水印', icon: <PictureOutlined /> },
       { key: 'rounded', label: '添加圆角', icon: <ThunderboltOutlined /> },
       { key: 'pad', label: '补边留白', icon: <DragOutlined /> },
@@ -79,7 +80,15 @@ export const PRESETS = {
   compress: [
     { label: '轻量 80', apply: { quality: 80, format: 'jpeg' } },
     { label: '标准 60', apply: { quality: 60, format: 'jpeg' } },
+    { label: 'WebP 省流', apply: { quality: 75, format: 'webp' } },
     { label: '极限 40', apply: { quality: 40, format: 'jpeg' } },
+  ],
+  adjust: [
+    { label: '原图', apply: { adjust: { brightness: 1, contrast: 1, saturation: 1, sharpness: 1, blur: 0, grayscale: false, sepia: false, invert: false } } },
+    { label: '柔和提亮', apply: { adjust: { brightness: 1.12, contrast: 1.05, saturation: 1.08, sharpness: 1.05, blur: 0, grayscale: false, sepia: false, invert: false } } },
+    { label: '通透锐利', apply: { adjust: { brightness: 1.04, contrast: 1.16, saturation: 1.18, sharpness: 1.45, blur: 0, grayscale: false, sepia: false, invert: false } } },
+    { label: '黑白胶片', apply: { adjust: { brightness: 1.02, contrast: 1.22, saturation: 0, sharpness: 1.15, blur: 0, grayscale: true, sepia: false, invert: false } } },
+    { label: '复古怀旧', apply: { adjust: { brightness: 1.05, contrast: 0.96, saturation: 0.9, sharpness: 1, blur: 0, grayscale: false, sepia: true, invert: false } } },
   ],
   format: [
     { label: '→ PNG', apply: { format: 'png' } },

@@ -106,12 +106,17 @@ def text_line_px(size=None) -> int:
 
 
 def text_width(text: str, size=None) -> int:
-    """文字标注估宽：CJK 按整字号、ASCII 按 0.6 字号（命中用，误差靠 pad 吸收）。"""
+    """文字标注估宽：支持多行（取最长行），CJK 按整字号、ASCII 按 0.6 字号。"""
     s = float(size or TEXT_FONT_PX)
-    w = 0.0
-    for ch in str(text or ""):
-        w += s if ord(ch) > 0x2E80 else s * 0.6
-    return int(w) + 4
+    lines = str(text or "").split("\n")
+    best = 0.0
+    for line in lines:
+        w = 0.0
+        for ch in line:
+            w += s if ord(ch) > 0x2E80 else s * 0.6
+        if w > best:
+            best = w
+    return int(best) + 4
 
 
 def annot_bbox(a) -> tuple | None:
@@ -130,8 +135,10 @@ def annot_bbox(a) -> tuple | None:
     if t == "text":
         x, y = a["x"], a["y"]
         size = a.get("size") or TEXT_FONT_PX
-        return (x, y, x + text_width(a.get("text", ""), size),
-                y + text_line_px(size))
+        raw_text = str(a.get("text", "") or "")
+        line_cnt = max(1, raw_text.count("\n") + 1)
+        return (x, y, x + text_width(raw_text, size),
+                y + text_line_px(size) * line_cnt)
     if t == "mosaic":
         pts = a.get("pts") or []
         if not pts:

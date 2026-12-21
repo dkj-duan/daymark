@@ -361,12 +361,24 @@ def _pin_apply_frame(root, label, photo, box, previous_box):
         root.geometry(f"{width}x{height}+{x}+{y}")
 
 
+_pin_opener = None
+_pin_closer = None
+
+
+def set_pin_opener(opener, closer=None):
+    """注入 WebView2 硬件加速钉图打开器与关闭器（桌面壳启动时注入）。
+
+    未注入或 opener 返回 None 时自动回退到 Tk 钉图窗口。"""
+    global _pin_opener, _pin_closer
+    _pin_opener = opener
+    _pin_closer = closer
+
+
 def pin_image(png: bytes, title: str = "截图钉住") -> dict:
     try:
-        import tkinter as tk
-        from PIL import Image, ImageTk
+        from PIL import Image
     except ImportError as e:
-        raise OcrError(f"钉图需要 tkinter 与 Pillow：{e}", 400) from e
+        raise OcrError(f"钉图需要 Pillow：{e}", 400) from e
 
     orig = Image.open(io.BytesIO(png))
     # 产品口径：钉住 = 钉到桌面 + 进剪贴板（两个入口——截图页与框选工具条——共用这里）；
@@ -374,12 +386,39 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
     if orig.format != "PNG":
         png = None
     copied = pin_copy_to_clipboard(orig, png=png)
+
+    # 桌面端优先使用 WebView2 硬件加速钉图（GPU 缩放 + 原生圆角 + 无锯齿右键菜单）
+    if _pin_opener is not None and png is not None:
+        try:
+            opened = _pin_opener(png, orig, title, copied)
+            if isinstance(opened, dict) and opened.get("ok"):
+                return opened
+        except Exception:
+            log.exception("WebView2 钉图打开失败，回退 Tk 钉图")
+
+    try:
+        import tkinter as tk
+        from PIL import ImageTk
+    except ImportError as e:
+        raise OcrError(f"钉图需要 tkinter 与 Pillow：{e}", 400) from e
     try:
         import ctypes
         user32 = ctypes.windll.user32
         sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        # 虚拟桌面矩形（支持负坐标副屏，滚轮缩放绝不把副屏钉图拽回主屏）
+        vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+        vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
+        if vw <= 0 or vh <= 0:
+            vx, vy, vw, vh = 0, 0, sw, sh
     except Exception:
         sw, sh = 1920, 1080
+        vx, vy, vw, vh = 0, 0, sw, sh
+    vrect = (vx, vy, vw, vh)
+    # 滚动/拖拽缩放用的轻量代理图（原图长边 > 1280px 时预生成一次，单帧快 5~15 倍）
+    fast_orig = orig
+    if max(orig.width, orig.height) > 1280:
+        fast_orig = orig.copy()
+        fast_orig.thumbnail((1200, 1200), Image.Resampling.BILINEAR)
     # 钉图初始显示原始像素，尺寸超过屏幕时允许用户拖动或滚轮缩小。
     scale = 1.0
     img = orig
@@ -411,7 +450,16 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
             lbl.pack(fill="both", expand=True)
             state = {"scale": scale, "resize": None, "drag": None, "last": 0.0,
                      "box": None, "fast": False, "wheel_job": None,
-                     "settle_job": None, "pending": None}
+                     "settle_job": None, "pending": None, "alpha": 1.0}
+
+            def set_alpha(value: float):
+                from .snip_prefs import PIN_ALPHA_MAX, PIN_ALPHA_MIN
+                alpha = max(PIN_ALPHA_MIN, min(PIN_ALPHA_MAX, float(value)))
+                state["alpha"] = alpha
+                try:
+                    root.attributes("-alpha", alpha)
+                except Exception:
+                    log.debug("钉图透明度设置失败", exc_info=True)
 
             def cancel(job_key):
                 job = state.get(job_key)
@@ -424,9 +472,13 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                 state[job_key] = None
 
             def render_size(nw, nh, x, y, fast=False):
-                """重采样并落位，在同一轮界面事件中更新图片和窗口。"""
-                resized = orig.resize((max(1, nw), max(1, nh)),
-                                      Image.BILINEAR if fast else Image.LANCZOS)
+                """重采样并落位，在同一轮界面事件中更新图片和窗口。
+
+                fast=True（滚轮/拖拽过程）优先用轻量代理图缩放，单帧仅几毫秒；
+                停手后 settle() 再从原图用 LANCZOS 补一拍锐利高清图。"""
+                src = fast_orig if (fast and max(nw, nh) <= max(fast_orig.width, fast_orig.height) * 1.15) else orig
+                resized = src.resize((max(1, nw), max(1, nh)),
+                                     Image.BILINEAR if fast else Image.LANCZOS)
                 pic = ImageTk.PhotoImage(resized, master=root)
                 box = (x, y, nw, nh)
                 # 先切换 image 再释放旧引用，避免 Tcl 引用已删除的图片。
@@ -438,7 +490,7 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
             def settle():
                 """滚轮停下后补一拍 LANCZOS，把快速预览的毛边收干净。"""
                 state["settle_job"] = None
-                # 已拖到副屏时不要再用主屏尺寸夹取坐标。
+                state["zoom_anchor"] = None
                 if state["fast"]:
                     x, y, w, h = state["box"]
                     render_size(w, h, x, y)
@@ -448,24 +500,24 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                 state["settle_job"] = root.after(PIN_SETTLE_MS, settle)
 
             def render_scale(new_scale, fast=True):
-                """按原图等比缩放，以窗口中心为锚点（滚轮缩放）。"""
+                """按原图等比缩放：优先锚定鼠标指针位置，不脱离鼠标、不漂移。"""
+                from .snip_prefs import pin_cursor_zoom_box
                 new_scale = max(min_scale, min(max_scale, float(new_scale)))
                 if abs(new_scale - state["scale"]) < 1e-4 and state["fast"] == fast:
                     return
                 nw = max(1, int(round(orig.width * new_scale)))
                 nh = max(1, int(round(orig.height * new_scale)))
-                ww, wh = nw, nh
-                # 用自己记的矩形做锚点：滚轮连发时 winfo_* 还停在上一拍，
-                # 拿它算中心会让窗口在贴边夹取后越缩越偏，看起来像在抖。
                 box = state.get("box")
                 if box is None:
-                    box = (root.winfo_x(), root.winfo_y(),
+                    box = (root.winfo_rootx(), root.winfo_rooty(),
                            root.winfo_width(), root.winfo_height())
-                cx = box[0] + box[2] // 2
-                cy = box[1] + box[3] // 2
-                x = max(24 - ww, min(cx - ww // 2, sw - 24))
-                y = max(24 - wh, min(cy - wh // 2, sh - 24))
-                render_size(nw, nh, x, y, fast=fast)
+                anchor = state.get("zoom_anchor")
+                if anchor is None:
+                    cx = box[0] + box[2] // 2
+                    cy = box[1] + box[3] // 2
+                    anchor = (cx, cy, 0.5, 0.5)
+                nx, ny, _, _ = pin_cursor_zoom_box(box, (nw, nh), anchor, vrect)
+                render_size(nw, nh, nx, ny, fast=fast)
 
             def flush_wheel():
                 state["wheel_job"] = None
@@ -487,14 +539,36 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                     delta = 120 if n == 4 else -120 if n == 5 else 0
                 if not delta:
                     return "break"
+                # Ctrl + 滚轮：平滑调节钉图透明度（0.25 ~ 1.0）
+                if getattr(e, "state", 0) & 0x4:
+                    from .snip_prefs import step_pin_alpha
+                    steps = max(1, abs(int(delta)) // 120)
+                    set_alpha(step_pin_alpha(state["alpha"], steps if delta > 0 else -steps))
+                    return "break"
+                # 锁定光标锚点比例：鼠标没动过 (>3px) 就复用同一个浮点比例，连滚 20 格零漂移
+                mx, my = int(getattr(e, "x_root", 0)), int(getattr(e, "y_root", 0))
+                prev_anchor = state.get("zoom_anchor")
+                if prev_anchor is None or abs(mx - prev_anchor[0]) > 3 or abs(my - prev_anchor[1]) > 3:
+                    box = state.get("box")
+                    if box is None:
+                        box = (root.winfo_rootx(), root.winfo_rooty(),
+                               max(1, root.winfo_width()), max(1, root.winfo_height()))
+                    bw, bh = max(1, box[2]), max(1, box[3])
+                    rx = (mx - box[0]) / float(bw)
+                    ry = (my - box[1]) / float(bh)
+                    # 指针在图内才锁鼠标点；否则回退到窗口中心
+                    if 0.0 <= rx <= 1.0 and 0.0 <= ry <= 1.0:
+                        state["zoom_anchor"] = (mx, my, rx, ry)
+                    else:
+                        state["zoom_anchor"] = (box[0] + bw / 2.0, box[1] + bh / 2.0, 0.5, 0.5)
                 cancel("settle_job")
                 steps = max(1, abs(int(delta)) // 120)
-                factor = 1.1 ** steps if delta > 0 else 1.1 ** -steps
-                # 一帧内收到多格滚轮只重采样一次：连发时不做十几次全图缩放
+                factor = 1.12 ** steps if delta > 0 else 1.12 ** -steps
+                # 合并同帧滚轮事件，10ms 刷新兼顾跟手与低 CPU 占用
                 base = state["pending"] if state["pending"] is not None else state["scale"]
                 state["pending"] = max(min_scale, min(max_scale, base * factor))
                 if state["wheel_job"] is None:
-                    state["wheel_job"] = root.after(16, flush_wheel)
+                    state["wheel_job"] = root.after(10, flush_wheel)
                 return "break"
 
             CORNER_PX = 14
@@ -593,12 +667,117 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                     state["drag"] = None
                 set_cursor(corner_at(e))
 
-            lbl.bind("<Button-1>", start)
+            def close_pin_menu():
+                m = state.pop("menu_win", None)
+                if m is not None:
+                    try:
+                        m.destroy()
+                    except Exception:
+                        pass
+
+            def open_pin_menu(e):
+                """钉图自定义圆角右键菜单（替代老式 Win32/Tk 灰框菜单）。"""
+                from . import snip_pin_menu as pm
+                from . import snip_toolbar as tb
+                close_pin_menu()
+                scale = tb.dpi_scale()
+                menu_win = tk.Toplevel(root)
+                menu_win.overrideredirect(True)
+                menu_win.attributes("-topmost", True)
+                menu_win.configure(bg="#ffffff")
+                state["menu_win"] = menu_win
+                # Win11 DWM 原生硬件抗锯齿圆角 + 真实软阴影（无 1-bit 色键锯齿）
+                native_round = False
+                try:
+                    menu_win.update_idletasks()
+                    native_round = pm.apply_native_rounded_window(menu_win.winfo_id())
+                except Exception:
+                    native_round = False
+                m_state = {"hover": None, "ph": None, "hits": [], "keyed": False}
+
+                first_img, hits = pm.render_menu(
+                    alpha=state["alpha"], hover=None, scale=scale,
+                    key_bg=False, draw_border=not native_round)
+                mw, mh = first_img.size
+                sw_m = root.winfo_screenwidth()
+                sh_m = root.winfo_screenheight()
+                mx, my = pm.menu_position(e.x_root, e.y_root, mw, mh, sw_m, sh_m)
+                menu_win.geometry(f"{mw}x{mh}+{mx}+{my}")
+                ph0 = ImageTk.PhotoImage(first_img, master=menu_win)
+                m_state["ph"] = ph0
+                m_state["hits"] = hits
+                mlbl = tk.Label(menu_win, image=ph0, bd=0, highlightthickness=0,
+                                bg="#ffffff", cursor="hand2")
+                mlbl.image = ph0
+                mlbl.pack(fill="both", expand=True)
+
+                def redraw(hover=None):
+                    if state.get("menu_win") is not menu_win:
+                        return
+                    pic, new_hits = pm.render_menu(
+                        alpha=state["alpha"], hover=hover, scale=scale,
+                        key_bg=False, draw_border=not native_round)
+                    ph_n = ImageTk.PhotoImage(pic, master=menu_win)
+                    mlbl.configure(image=ph_n)
+                    mlbl.image = ph_n
+                    m_state["ph"] = ph_n
+                    m_state["hits"] = new_hits
+                    m_state["hover"] = hover
+
+                def on_m_motion(ev):
+                    act = pm.hit_test(m_state["hits"], ev.x, ev.y)
+                    if act != m_state["hover"]:
+                        redraw(act)
+
+                def on_m_leave(_ev):
+                    if m_state["hover"] is not None:
+                        redraw(None)
+
+                def on_m_click(ev):
+                    act = pm.hit_test(m_state["hits"], ev.x, ev.y)
+                    if not act:
+                        return
+                    if act.startswith("alpha:"):
+                        set_alpha(float(act.split(":", 1)[1]))
+                        redraw(act)
+                        return
+                    close_pin_menu()
+                    if act == "copy":
+                        _copy_image_clipboard(orig)
+                    elif act == "save":
+                        _save_image_file(orig)
+                    elif act == "ocr":
+                        def _run_ocr():
+                            try:
+                                r = ocr_image(_img_bytes(orig))
+                                txt, err = r.get("text") or "", ""
+                            except Exception as exc:
+                                txt, err = "", str(exc)
+                            _open_result_panel(
+                                txt, err,
+                                (root.winfo_rootx(), root.winfo_rooty(),
+                                 root.winfo_width(), root.winfo_height()))
+                        threading.Thread(target=_run_ocr, name="vigil-pin-ocr", daemon=True).start()
+                    elif act == "close":
+                        root.destroy()
+
+                mlbl.bind("<Motion>", on_m_motion)
+                mlbl.bind("<Leave>", on_m_leave)
+                mlbl.bind("<ButtonRelease-1>", on_m_click)
+                menu_win.bind("<Escape>", lambda _ev: close_pin_menu())
+                menu_win.bind("<FocusOut>", lambda _ev: menu_win.after(10, close_pin_menu))
+                try:
+                    menu_win.lift()
+                    menu_win.focus_force()
+                except Exception:
+                    pass
+
+            lbl.bind("<Button-1>", lambda e: (close_pin_menu(), start(e)))
             lbl.bind("<Motion>", on_motion)
             lbl.bind("<B1-Motion>", on_drag)
             lbl.bind("<ButtonRelease-1>", end_drag)
-            lbl.bind("<Double-Button-1>", lambda e: root.destroy())
-            lbl.bind("<Button-3>", lambda e: root.destroy())
+            lbl.bind("<Double-Button-1>", lambda e: (close_pin_menu(), root.destroy()))
+            lbl.bind("<Button-3>", open_pin_menu)
             root.bind("<Escape>", lambda e: root.destroy())
             for wdg in (lbl, root):   # 指针在图上还是边框上都能滚轮缩放
                 wdg.bind("<MouseWheel>", on_wheel)
@@ -670,6 +849,12 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
 
 
 def close_all_pins() -> dict:
+    wv_closed = 0
+    if _pin_closer is not None:
+        try:
+            wv_closed = int(_pin_closer() or 0)
+        except Exception:
+            log.exception("关闭 WebView2 钉图窗失败")
     with _pin_lock:
         wins = list(_pin_windows)
     for pin in wins:
@@ -680,7 +865,7 @@ def close_all_pins() -> dict:
     remaining = sum(not pin["done"].is_set() for pin in wins)
     if remaining:
         log.warning("仍有 %d 张钉图正在等待关闭", remaining)
-    return {"ok": not remaining, "closed": len(wins) - remaining, "remaining": remaining}
+    return {"ok": not remaining, "closed": wv_closed + len(wins) - remaining, "remaining": remaining}
 
 
 # ============================ 微信式自由截图 ============================
@@ -927,10 +1112,14 @@ def set_ocr_formatter(fn):
     _ocr_formatter = fn
 
 
-def set_segment_translator(fn):
+_translate_engine_label = None
+
+
+def set_segment_translator(fn, *, label_fn=None):
     """注入截图分段翻译，复用桌面端配置。"""
-    global _segment_translator
+    global _segment_translator, _translate_engine_label
     _segment_translator = fn
+    _translate_engine_label = label_fn
 
 
 def set_panel_opener(fn):
@@ -1753,18 +1942,25 @@ class SnipTool:
                                                   state="hidden"),
                       "after": None, "rgb": None, "pos": None}
 
-        # 每个工具各自记颜色：文字/箭头/矩形互不影响（选中已有标注时色板
-        # 改的是那条标注，同时记回该工具的下次默认色）
+        # 每个工具各自记颜色/线宽/字号：启动时从本地偏好恢复，收尾时回写
+        from . import snip_prefs as _snip_prefs
+        _saved_prefs = _snip_prefs.load_prefs()
+        _init_colors = {"rect": _SNIP_DEFAULT_COLOR, "ellipse": "#f5b609",
+                        "arrow": "#3b82f6", "pen": _SNIP_DEFAULT_COLOR,
+                        "highlight": "#f5b609", "measure": "#3b82f6",
+                        "number": "#1f2328",
+                        "mosaic": _SNIP_DEFAULT_COLOR,
+                        "text": _SNIP_DEFAULT_COLOR}
+        _init_colors.update(_saved_prefs.get("colors") or {})
+        _init_strokes = {**_TYPE_STROKE, "mosaic": MOSAIC_BRUSH}
+        _init_strokes.update(_saved_prefs.get("strokes") or {})
+        _init_text_size = int(_saved_prefs.get("text_size") or _SNIP_TEXT_SIZE)
+
         st = {"sel": None, "mode": None, "anchor": None, "tool": None,
-              "colors": {"rect": _SNIP_DEFAULT_COLOR, "ellipse": "#f5b609",
-                         "arrow": "#3b82f6", "pen": _SNIP_DEFAULT_COLOR,
-                         "highlight": "#f5b609", "measure": "#3b82f6",
-                         "number": "#1f2328",
-                         "mosaic": _SNIP_DEFAULT_COLOR,
-                         "text": _SNIP_DEFAULT_COLOR},
-              "strokes": {**_TYPE_STROKE, "mosaic": MOSAIC_BRUSH},
-              "color_tool": "rect", "text_size": _SNIP_TEXT_SIZE,
-              "annots": [], "draw_start": None,
+              "colors": _init_colors,
+              "strokes": _init_strokes,
+              "color_tool": "rect", "text_size": _init_text_size,
+              "annots": [], "redo": [], "draw_start": None,
               "draw_item": None, "draw_ph": None, "pen_pts": None, "ocr_busy": False,
               "pen_preview": None,
               "spot_item": None, "spot_ph": None, "spot_last": 0.0,
@@ -2519,7 +2715,7 @@ class SnipTool:
             elif tool == "text":
                 open_text_editor(x, y)
 
-        def move_draw(x, y):
+        def move_draw(x, y, shift=False):
             tool, it = st["tool"], st["draw_item"]
             if tool == "pen":
                 from .snip_pen import clamp_pen_point
@@ -2530,6 +2726,8 @@ class SnipTool:
             if not it:
                 return
             x0, y0 = st["draw_start"]
+            if shift:
+                x, y = _snip_prefs.constrain_shape_point(tool, x0, y0, x, y, True)
             if tool == "mosaic":
                 state = st.get("mosaic")
                 if state:
@@ -2569,7 +2767,7 @@ class SnipTool:
                     canvas.itemconfig(it, image=ph)
                     st["draw_ph"] = ph
 
-        def commit_draw(x, y):
+        def commit_draw(x, y, shift=False):
             tool, it = st["tool"], st["draw_item"]
             st["draw_item"] = None
             if tool == "pen":
@@ -2596,12 +2794,16 @@ class SnipTool:
                      "width": tool_stroke("pen"), "items": [it],
                      "_hit_bbox": (min(xs), min(ys), max(xs), max(ys))}
                 set_raster(a, ph, px, py)
+                st["redo"].clear()
                 st["annots"].append(a)
                 layout_toolbar()
                 return
             if not it:
                 return
             x0, y0 = st["draw_start"]
+            if shift:
+                x, y = _snip_prefs.constrain_shape_point(tool, x0, y0, x, y, True)
+            st["redo"].clear()
             if tool == "mosaic":
                 state = st.get("mosaic")
                 st["mosaic"] = None
@@ -2850,13 +3052,68 @@ class SnipTool:
                                   origin[0] + pts[0][0] - origin_pt[0],
                                   origin[1] + pts[0][1] - origin_pt[1])
 
-        def remove_annot(a):
+        def restore_annot(a):
+            """从 redo 栈恢复标注并重建画布图元（支持全部标注类型）。"""
+            t = a.get("type")
+            if t == "spotlight":
+                a["items"] = []
+                st["annots"].append(a)
+                refresh_spotlight(force=True)
+                layout_toolbar()
+                return
+            if t == "text":
+                it = canvas.create_text(
+                    a["x"], a["y"], text=a["text"], anchor="nw",
+                    fill=a.get("color") or _SNIP_DEFAULT_COLOR,
+                    font=(_SNIP_FONT, int(a.get("size") or _SNIP_TEXT_SIZE), "bold"))
+                a["items"] = [it]
+            elif t == "redact":
+                from .snip_sensitive import REDACTION_EDGE, REDACTION_FILL
+                it = canvas.create_rectangle(
+                    a["x0"], a["y0"], a["x1"], a["y1"],
+                    fill=REDACTION_FILL, outline=REDACTION_EDGE, width=1)
+                a["items"] = [it]
+            elif t == "mosaic" and a.get("ph") is not None:
+                pts = a.get("pts") or []
+                origin = a.get("origin") or (0, 0)
+                origin_pt = a.get("origin_pt") or (pts[0] if pts else (0, 0))
+                px = origin[0] + (pts[0][0] - origin_pt[0] if pts else 0)
+                py = origin[1] + (pts[0][1] - origin_pt[1] if pts else 0)
+                a["items"] = [canvas.create_image(px, py, image=a["ph"], anchor="nw")]
+            elif t in ("rect", "ellipse", "arrow", "measure", "pen", "number"):
+                ph = px = py = None
+                w = int(a.get("width") or _TYPE_STROKE.get(t, 3))
+                c = a.get("color") or _SNIP_DEFAULT_COLOR
+                if t == "rect":
+                    ph, px, py = rect_photo(a["x0"], a["y0"], a["x1"], a["y1"], c, w)
+                elif t == "ellipse":
+                    ph, px, py = ellipse_photo(a["x0"], a["y0"], a["x1"], a["y1"], c, w)
+                elif t == "arrow":
+                    ph, px, py = arrow_photo(a["x0"], a["y0"], a["x1"], a["y1"], c, w)
+                elif t == "measure":
+                    ph, px, py = measure_photo(a["x0"], a["y0"], a["x1"], a["y1"], c, w)
+                elif t == "pen":
+                    ph, px, py = pen_photo(a.get("pts") or [], c, w)
+                elif t == "number":
+                    ph, px, py = number_photo(a["x"], a["y"], a["n"], c)
+                if ph is None:
+                    return
+                a["items"] = [canvas.create_image(px, py, image=ph, anchor="nw")]
+                set_raster(a, ph, px, py)
+            else:
+                return
+            st["annots"].append(a)
+            layout_toolbar()
+
+        def remove_annot(a, record_redo: bool = True):
             try:
                 st["annots"].remove(a)
             except ValueError:
                 return
             for it in a.get("items", []):
                 canvas.delete(it)
+            if record_redo:
+                st["redo"].append(a)
             if a.get("type") == "spotlight":
                 refresh_spotlight(force=True)
             deselect_annot()
@@ -2902,16 +3159,16 @@ class SnipTool:
             except Exception:
                 keyed = False       # 非 Windows/老 Tk：退回浅色小输入框
             win.configure(bg=_PN_KEY if keyed else "#ffffff")
-            entry = tk.Entry(
+            entry = tk.Text(
                 win, font=(_SNIP_FONT, size, "bold"),
                 bg=_PN_KEY if keyed else "#ffffff", fg=color,
                 insertbackground=color, insertwidth=2,
                 selectbackground="#d1fae5", relief="flat", bd=0,
                 highlightthickness=0 if keyed else 1,
-                highlightbackground="#d7dce2", width=10)
+                highlightbackground="#d7dce2", width=10, height=1, wrap="none")
             entry.pack()
             if annot is not None:
-                entry.insert(0, annot.get("text", ""))
+                entry.insert("1.0", annot.get("text", ""))
 
             hidden = None
             if annot is not None and annot.get("items"):
@@ -2928,8 +3185,12 @@ class SnipTool:
                 outline=_SNIP_BORDER, width=1, dash=(3, 3))
             done = {"v": False}
 
+            def _read_text():
+                return entry.get("1.0", "end-1c")
+
             def sync_editor(_e=None):
-                text = entry.get()
+                text = _read_text()
+                lines = text.split("\n")
                 try:
                     char_w = max(1, int(root.tk.call(
                         "font", "measure", entry["font"], "0")))
@@ -2937,10 +3198,11 @@ class SnipTool:
                     char_w = max(8, size // 2)
                 cols = (max(8, min(80, int(text_width(text, size) / char_w) + 2))
                         if text else 8)
-                entry.configure(width=cols)
+                rows = max(1, min(10, len(lines)))
+                entry.configure(width=cols, height=rows)
                 w = text_width(text, size) if text else 40
                 canvas.coords(border, x - 3, y - 3,
-                              x + w + 3, y + text_line_px(size) + 3)
+                              x + w + 3, y + text_line_px(size) * rows + 3)
 
             def cleanup():
                 canvas.delete(border)
@@ -2953,11 +3215,11 @@ class SnipTool:
 
             def commit(_e=None):
                 if done["v"]:
-                    return
+                    return "break"
                 done["v"] = True
                 if st.get("text_prompt") and st["text_prompt"][0] is win:
                     st["text_prompt"] = None
-                text = entry.get()
+                text = _read_text()
                 cleanup()
                 win.destroy()
                 action = text_commit_action(text, annot is not None)
@@ -2971,11 +3233,20 @@ class SnipTool:
                     item = canvas.create_text(x, y, text=text.strip(), anchor="nw",
                                               fill=color,
                                               font=(_SNIP_FONT, size, "bold"))
+                    st["redo"].clear()
                     st["annots"].append({
                         "type": "text", "x": x, "y": y,
                         "text": text.strip(), "color": color,
                         "size": size, "items": [item]})
                     layout_toolbar()
+                return "break"
+
+            def on_return(e):
+                # Shift+Enter 插入换行；纯 Enter 提交
+                if getattr(e, "state", 0) & 0x1:
+                    win.after(1, sync_editor)
+                    return None
+                return commit(e)
 
             def discard(_e=None):
                 if done["v"]:
@@ -2990,7 +3261,7 @@ class SnipTool:
                 # 点击别处 = 提交（微信同款）：文字只在显式 Esc 时才丢
                 win.after(1, commit)
 
-            entry.bind("<Return>", commit)
+            entry.bind("<Return>", on_return)
             entry.bind("<FocusOut>", on_focus_out)
             entry.bind("<Escape>", discard)
             entry.bind("<KeyRelease>", sync_editor)
@@ -3018,7 +3289,12 @@ class SnipTool:
         def do_undo():
             a = st["annots"]
             if a:
-                remove_annot(a[-1])
+                remove_annot(a[-1], record_redo=True)
+
+        def do_redo():
+            stack = st.get("redo")
+            if stack:
+                restore_annot(stack.pop())
 
         def do_sensitive():
             if st["ocr_busy"] or not has_sel():
@@ -3144,7 +3420,7 @@ class SnipTool:
                     return
                 left = scan_position(crop.width, glow.width, time.monotonic() - started)
                 canvas.coords(scan["item"], selected["x"] + left, selected["y"])
-                scan["after"] = root.after(33, tick)
+                scan["after"] = root.after(20, tick)
 
             tick()
 
@@ -3165,8 +3441,15 @@ class SnipTool:
             crop = full.crop((selected["x"], selected["y"],
                               selected["x"] + selected["w"], selected["y"] + selected["h"]))
             replies = queue.Queue(maxsize=1)
+            phase = {"text": "1/2 识别文字…", "shown": "1/2 识别文字…"}
             st["ocr_busy"] = True
-            canvas.itemconfig(size_t, text="识别并翻译中…")
+            eng_name = "AI"
+            if _translate_engine_label is not None:
+                try:
+                    eng_name = _translate_engine_label() or "AI"
+                except Exception:
+                    eng_name = "AI"
+            canvas.itemconfig(size_t, text=phase["text"])
             start_translate_glow(crop, selected)
 
             def work():
@@ -3176,6 +3459,7 @@ class SnipTool:
                     rows = snip_translate.ocr_rows(_rapidocr_rows(_img_bytes(crop)), crop.size)
                     if not rows:
                         raise ValueError("未识别到文字，请调整选区")
+                    phase["text"] = f"2/2 翻译中（{eng_name}）…"
                     raw, err = _segment_translator([row["text"] for row in rows])
                     if err:
                         raise ValueError(err)
@@ -3187,10 +3471,14 @@ class SnipTool:
                     replies.put((None, None, None, str(exc)))
 
             def poll():
+                if phase["text"] != phase["shown"]:
+                    phase["shown"] = phase["text"]
+                    if st["ocr_busy"]:
+                        canvas.itemconfig(size_t, text=phase["shown"])
                 try:
                     image, translations, overflow, error = replies.get_nowait()
                 except queue.Empty:
-                    root.after(100, poll)
+                    root.after(80, poll)
                     return
                 st["ocr_busy"] = False
                 stop_translate_glow()
@@ -3387,6 +3675,10 @@ class SnipTool:
             # 先停止分发，即使销毁失败也不再回到消息循环。
             loop.closed = True
             try:
+                _snip_prefs.save_prefs(st.get("colors"), st.get("strokes"), st.get("text_size"))
+            except Exception:
+                log.debug("收尾：保存截图偏好失败", exc_info=True)
+            try:
                 stop_translate_glow()
             except Exception:
                 log.debug("收尾：停止翻译扫光失败", exc_info=True)
@@ -3567,7 +3859,7 @@ class SnipTool:
             mode = st["mode"]
             if not mode:
                 if st["tool"] and st["draw_start"]:
-                    move_draw(e.x, e.y)
+                    move_draw(e.x, e.y, shift=bool(getattr(e, "state", 0) & 0x1))
                 return
             if mode[0] == "window":
                 win, px, py = mode[1], mode[2], mode[3]
@@ -3618,7 +3910,7 @@ class SnipTool:
 
         def on_release(e):
             if st["draw_start"]:
-                commit_draw(e.x, e.y)
+                commit_draw(e.x, e.y, shift=bool(getattr(e, "state", 0) & 0x1))
                 st["draw_start"] = None
                 return
             mode = st["mode"]
@@ -3772,6 +4064,36 @@ class SnipTool:
             flush_text_prompt()
             finish({"ok": False, "cancelled": True})
 
+        def _hotkey_undo(_e=None):
+            if st.get("text_prompt"):
+                return
+            do_undo()
+
+        def _hotkey_redo(_e=None):
+            if st.get("text_prompt"):
+                return
+            do_redo()
+
+        def _hotkey_copy(_e=None):
+            if st.get("text_prompt") or not has_sel() or st.get("tool") == "color":
+                return
+            export_selection()
+
+        def _hotkey_save(_e=None):
+            if st.get("text_prompt") or not has_sel():
+                return
+            export_selection(save=True)
+
+        def _nudge_sel(dx: int, dy: int):
+            if st.get("text_prompt") or not has_sel():
+                return
+            res = _snip_prefs.nudge_selection(st["sel"], dx, dy, vw, vh)
+            if not res:
+                return
+            st["sel"], rdx, rdy = res
+            shift_annots(rdx, rdy)
+            selection_refresh.request()
+
         canvas.bind("<ButtonPress-1>", on_press)
         canvas.bind("<B1-Motion>", on_drag)
         canvas.bind("<ButtonRelease-1>", on_release)
@@ -3783,6 +4105,24 @@ class SnipTool:
                   if st.get("sensitive_confirm") else None)
         root.bind("<KeyPress-c>", on_key_color)
         root.bind("<KeyPress-C>", on_key_color)
+        root.bind("<Control-z>", _hotkey_undo)
+        root.bind("<Control-Z>", _hotkey_undo)
+        root.bind("<Control-y>", _hotkey_redo)
+        root.bind("<Control-Y>", _hotkey_redo)
+        root.bind("<Control-Shift-z>", _hotkey_redo)
+        root.bind("<Control-Shift-Z>", _hotkey_redo)
+        root.bind("<Control-c>", _hotkey_copy)
+        root.bind("<Control-C>", _hotkey_copy)
+        root.bind("<Control-s>", _hotkey_save)
+        root.bind("<Control-S>", _hotkey_save)
+        root.bind("<Left>", lambda _e: _nudge_sel(-1, 0))
+        root.bind("<Right>", lambda _e: _nudge_sel(1, 0))
+        root.bind("<Up>", lambda _e: _nudge_sel(0, -1))
+        root.bind("<Down>", lambda _e: _nudge_sel(0, 1))
+        root.bind("<Shift-Left>", lambda _e: _nudge_sel(-10, 0))
+        root.bind("<Shift-Right>", lambda _e: _nudge_sel(10, 0))
+        root.bind("<Shift-Up>", lambda _e: _nudge_sel(0, -10))
+        root.bind("<Shift-Down>", lambda _e: _nudge_sel(0, 10))
         root.bind("<Delete>", on_delete)
         root.bind("<BackSpace>", on_delete)
         show_hint()

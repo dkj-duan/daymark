@@ -295,5 +295,61 @@ class PeekSettingsTest(unittest.TestCase):
         self.assertIs(files_view(cur)["peek_enabled"], False)
 
 
+class PeekSizingTest(unittest.TestCase):
+
+    def test_preview_profiles_and_sizes(self):
+        self.assertEqual(peek.preview_profile("song.mp3"), "audio")
+        self.assertEqual(peek.preview_profile("sheet.xlsx"), "xlsx")
+        self.assertEqual(peek.preview_profile("deck.pptx"), "pptx")
+        self.assertEqual(peek.preview_profile("doc.docx"), "docx")
+        self.assertEqual(peek.preview_profile("bundle.zip"), "archive")
+        self.assertEqual(peek.preview_profile("data.csv"), "table")
+        self.assertEqual(peek.preview_profile("app.py"), "text")
+        self.assertEqual(peek.preview_profile("report.pdf"), "pdf")
+        self.assertEqual(peek.preview_profile("photo.png"), "image")
+        self.assertEqual(peek.preview_profile("clip.mp4"), "video")
+        self.assertEqual(peek.preview_profile("blob.bin"), "other")
+
+        # 1920x1040 工作区：音频紧凑、表格宽、PDF 偏高
+        aw, ah = peek.preferred_window_size("song.mp3", 1920, 1040)
+        xw, xh = peek.preferred_window_size("sheet.xlsx", 1920, 1040)
+        pw, ph = peek.preferred_window_size("report.pdf", 1920, 1040)
+        self.assertLess(aw, xw)
+        self.assertLess(ah, ph)
+        self.assertGreaterEqual(xw, 1200)
+        self.assertGreaterEqual(ph, 860)
+
+        # 横图宽、竖图高
+        lw, lh = peek.preferred_window_size("wide.png", 1920, 1040, image_size=(2560, 1440))
+        tw, th = peek.preferred_window_size("tall.png", 1920, 1040, image_size=(1080, 1920))
+        self.assertGreater(lw, lh)
+        self.assertGreater(th, tw)
+
+        # 极小屏钳制不越界
+        sw, sh = peek.preferred_window_size("sheet.xlsx", 1024, 600)
+        self.assertLessEqual(sw, int(1024 * 0.88))
+        self.assertLessEqual(sh, int(600 * 0.90))
+
+    def test_toggle_expand_roundtrip(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from vigil.desktop import peek_window as pw
+
+        api_factory = SimpleNamespace(drag_pos={"peek": (1, 2)}, drag_at={"peek": 3.0})
+        popup = pw.PeekPopup("http://localhost", SimpleNamespace(key="peek", path="/preview", width=1200, height=840), api_factory, Mock())
+        win = popup._win = Mock()
+        win.x, win.y, win.width, win.height = 200, 120, 1100, 800
+        with patch.object(pw.win32, "window_hwnd", return_value=42), \
+                patch.object(pw.win32, "window_work_area_logical", return_value=(0, 0, 1920, 1040)):
+            r1 = popup.toggle_expand()
+            self.assertEqual(r1, {"ok": True, "expanded": True})
+            win.move.assert_called_with(8, 8)
+            win.resize.assert_called_with(1904, 1024)
+            r2 = popup.toggle_expand()
+            self.assertEqual(r2, {"ok": True, "expanded": False})
+            win.move.assert_called_with(200, 120)
+            win.resize.assert_called_with(1100, 800)
+
+
 if __name__ == "__main__":
     unittest.main()

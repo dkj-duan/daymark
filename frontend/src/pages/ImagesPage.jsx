@@ -5,14 +5,15 @@ import {
 import {
   ClearOutlined,
   FolderOpenOutlined, PictureOutlined,
-  PlayCircleOutlined, RedoOutlined, RotateLeftOutlined,
-  SwapOutlined, PlusOutlined, StopOutlined, CheckOutlined, UndoOutlined,
+  PlayCircleOutlined, RedoOutlined, RollbackOutlined,
+  SaveOutlined, PlusOutlined, StopOutlined, CheckOutlined, UndoOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { revealSavedPath } from '../lib/downloads.js';
 import { stripInParam } from '../features/files/fmShared.jsx';
 import ImageCompare from '../components/ImageCompare.jsx';
 import PageHead from '../components/PageHead.jsx';
+import SegTabs from '../components/SegTabs.jsx';
 import '../styles/images.css';
 import {
   AI_LABELS, AI_TOOLS, ACCEPT, MAX_FILES, PRESETS, TOOLS, TOOL_GROUPS,
@@ -122,29 +123,43 @@ export default function ImagesPage({ initialIn, initialIns }) {
           grid: pixelGrid, cell: pixelCell, saturation: pixelSat,
         },
       });
-      const results = (d.results || []).map((r, i) => ({
-        key: `pixelate-${Date.now()}-${i}`,
-        name: r.name,
-        data: r.data,
-        url: `data:image/png;base64,${r.data}`,
-        status: 'ok', error: '',
+      const results = (d.results || []).map((r, i) => {
+        const prev = items[i] || items[0];
+        return {
+          key: `pixelate-${Date.now()}-${i}`,
+          name: r.name,
+          data: r.data,
+          size: r.size || prev?.size || 0,
+          url: `data:image/png;base64,${r.data}`,
+          origName: prev?.origName || prev?.name || r.name,
+          origData: prev?.origData || prev?.data || r.data,
+          origUrl: prev?.origUrl || prev?.url || '',
+          origSize: prev?.origSize || prev?.size || 0,
+          status: 'ok', error: '',
+        };
+      });
+      const nextRes = { count: results.length, path: null, failed: 0, saved: false, stepLabel: '像素图' };
+      const nextCompare = results.map((r, i) => ({
+        key: r.key, originalUrl: r.origUrl || items[i]?.url || '',
       }));
       setItems(results);
       setActiveKey(results[0]?.key || null);
-      setAiCompareMap([]);
+      setAiCompareMap(nextCompare);
       setCompareOn(false);
-      setLastResult({ count: results.length, path: null, failed: 0, saved: false });
-      queueMicrotask(() => commitHistory({
-        ...stateRef.current,
+      setLastResult(nextRes);
+      commitHistory({
         items: results,
         activeKey: results[0]?.key || null,
-        aiCompareMap: [],
+        eraseStrokes: [],
+        nowmAreas: [],
+        aiCompareMap: nextCompare,
         compareOn: false,
-        lastResult: { count: results.length, path: null, failed: 0, saved: false },
-      }));
+        lastResult: nextRes,
+        label: '像素图',
+      });
       const m = d.results?.[0]?.meta;
       if (m?.bw) {
-        message.success(`已生成 ${m.bw}×${m.bh} 像素块，请在下方点「保存」`);
+        message.success(`已应用像素图（${m.bw}×${m.bh}），可继续叠加处理或点「保存」`);
       }
     } catch (e) {
       message.error(e.message);
@@ -168,32 +183,46 @@ export default function ImagesPage({ initialIn, initialIns }) {
           saturation: perlerSat, max_colors: perlerMaxColors,
         },
       });
-      const results = (d.results || []).map((r, i) => ({
-        key: `perler-${Date.now()}-${i}`,
-        name: r.name,
-        data: r.data,
-        url: `data:image/png;base64,${r.data}`,
-        status: 'ok', error: '',
+      const results = (d.results || []).map((r, i) => {
+        const prev = items[i] || items[0];
+        return {
+          key: `perler-${Date.now()}-${i}`,
+          name: r.name,
+          data: r.data,
+          size: r.size || prev?.size || 0,
+          url: `data:image/png;base64,${r.data}`,
+          origName: prev?.origName || prev?.name || r.name,
+          origData: prev?.origData || prev?.data || r.data,
+          origUrl: prev?.origUrl || prev?.url || '',
+          origSize: prev?.origSize || prev?.size || 0,
+          status: 'ok', error: '',
+        };
+      });
+      const nextRes = { count: results.length, path: null, failed: 0, saved: false, stepLabel: '拼豆效果' };
+      const nextCompare = results.map((r, i) => ({
+        key: r.key, originalUrl: r.origUrl || items[i]?.url || '',
       }));
       setItems(results);
       setActiveKey(results[0]?.key || null);
-      setAiCompareMap([]);
+      setAiCompareMap(nextCompare);
       setCompareOn(false);
-      setLastResult({ count: results.length, path: null, failed: 0, saved: false });
-      queueMicrotask(() => commitHistory({
-        ...stateRef.current,
+      setLastResult(nextRes);
+      commitHistory({
         items: results,
         activeKey: results[0]?.key || null,
-        aiCompareMap: [],
+        eraseStrokes: [],
+        nowmAreas: [],
+        aiCompareMap: nextCompare,
         compareOn: false,
-        lastResult: { count: results.length, path: null, failed: 0, saved: false },
-      }));
+        lastResult: nextRes,
+        label: '拼豆效果',
+      });
       const m = d.results?.[0]?.meta;
       if (m?.gw) {
-        message.success(`已生成 ${m.gw}×${m.gh} 珠 · 用色 ${m.colors} 色`
-          + `${perlerChart ? ' · 含图纸' : ''}，请在下方点「保存」`);
+        message.success(`已应用拼豆（${m.gw}×${m.gh} 珠 · ${m.colors} 色`
+          + `${perlerChart ? ' · 含图纸' : ''}），可继续处理或点「保存」`);
       } else {
-        message.success(`已生成 ${results.length} 张，请在下方点「保存」`);
+        message.success(`已应用 ${results.length} 张，可继续处理或点「保存」`);
       }
     } catch (e) {
       message.error(e.message);
@@ -203,12 +232,13 @@ export default function ImagesPage({ initialIn, initialIns }) {
     }
   };
 
-  // 默认保存到应用数据目录；优先恢复记忆的输出目录
+  // 统一入口：合并直接落盘；所有单图编辑工具统一走「应用到画布」（可链式叠加、可撤回、可对比、最后统一保存）
   const runCurrent = () => {
     if (tool === 'pixelate') return runPixelate();
     if (tool === 'perler') return runPerler();
     if (AI_TOOLS.includes(tool)) return runAi(tool);
-    return runProcess('folder');
+    if (isMerge) return runProcess('folder');
+    return runProcess('preview');
   };
 
   useEffect(() => {
@@ -250,6 +280,17 @@ export default function ImagesPage({ initialIn, initialIns }) {
   const [quality, setQuality] = useState(80);
   const [format, setFormat] = useState('keep');
   const [stripExif, setStripExif] = useState(true);
+  const [adjust, setAdjust] = useState({
+    brightness: 1,
+    contrast: 1,
+    saturation: 1,
+    sharpness: 1,
+    blur: 0,
+    grayscale: false,
+    sepia: false,
+    invert: false,
+  });
+  const [previewZoom, setPreviewZoom] = useState(1);
   const [resizeMode, setResizeMode] = useState('longest');
   const [resizeValue, setResizeValue] = useState(1920);
   const [noUpscale, setNoUpscale] = useState(true);
@@ -290,28 +331,32 @@ export default function ImagesPage({ initialIn, initialIns }) {
     items, activeKey, eraseStrokes, nowmAreas, aiCompareMap, lastResult, compareOn,
   };
 
-  /* 将当前工作区快照压入历史（图片 + 笔画 + AI 结果） */
+  /* 将当前工作区快照压入历史（图片 + 笔画 + AI 结果 + 步骤名） */
   const commitHistory = useCallback((snap) => {
-    const next = snap || { ...stateRef.current };
+    const next = { ...(snap || stateRef.current) };
+    if (!next.label) next.label = '操作';
     const h = histRef.current;
     h.stack = h.stack.slice(0, h.idx + 1);
     h.stack.push(next);
-    if (h.stack.length > 20) {
-      h.stack.splice(0, h.stack.length - 20);
+    if (h.stack.length > 24) {
+      // 保留索引 0（最初状态），只裁剪最老的中间步
+      h.stack.splice(1, h.stack.length - 24);
     }
     h.idx = h.stack.length - 1;
     setHistTick((t) => t + 1);
   }, []);
 
-  /* 初始空历史，保证「处理前」至少有一步可回（须在 commitHistory 定义之后） */
+  /* 初始空历史 */
   useEffect(() => {
     if (histRef.current.idx < 0) {
-      commitHistory({
+      histRef.current.stack = [{
         items: [], activeKey: null, eraseStrokes: [], nowmAreas: [],
-        aiCompareMap: [], lastResult: null, compareOn: false,
-      });
+        aiCompareMap: [], lastResult: null, compareOn: false, label: '空画布',
+      }];
+      histRef.current.idx = 0;
+      setHistTick((t) => t + 1);
     }
-  }, [commitHistory]);
+  }, []);
 
   const applySnap = (snap) => {
     setItems(snap.items || []);
@@ -321,6 +366,14 @@ export default function ImagesPage({ initialIn, initialIns }) {
     setAiCompareMap(snap.aiCompareMap || []);
     setLastResult(snap.lastResult ?? null);
     setCompareOn(!!snap.compareOn);
+  };
+
+  const jumpHistory = (idx) => {
+    const h = histRef.current;
+    if (idx < 0 || idx >= h.stack.length) return;
+    h.idx = idx;
+    applySnap(h.stack[idx]);
+    setHistTick((t) => t + 1);
   };
 
   const canUndoHist = histRef.current.idx > 0;
@@ -343,6 +396,38 @@ export default function ImagesPage({ initialIn, initialIns }) {
     applySnap(h.stack[h.idx]);
     setHistTick((t) => t + 1);
     return true;
+  };
+
+  const restoreOriginals = () => {
+    if (!items.length) return;
+    const restored = items.map((it) => ({
+      ...it,
+      key: `orig-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: it.origName || it.name,
+      data: it.origData || it.data,
+      url: it.origUrl || it.url,
+      size: it.origSize || it.size,
+      status: 'pending',
+      error: '',
+    }));
+    setItems(restored);
+    setActiveKey(restored[0]?.key || null);
+    setAiCompareMap([]);
+    setCompareOn(false);
+    setEraseStrokes([]);
+    setNowmAreas([]);
+    setLastResult(null);
+    commitHistory({
+      items: restored,
+      activeKey: restored[0]?.key || null,
+      eraseStrokes: [],
+      nowmAreas: [],
+      aiCompareMap: [],
+      compareOn: false,
+      lastResult: null,
+      label: '回到原图',
+    });
+    message.success('已恢复为最初原图');
   };
   const toolMeta = TOOLS.find((t) => t.key === tool);
   const okCount = items.filter((x) => x.status === 'ok').length;
@@ -375,6 +460,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
     if (a.pixelGrid != null) setPixelGrid(a.pixelGrid);
     if (a.pixelCell != null) setPixelCell(a.pixelCell);
     if (a.pixelSat != null) setPixelSat(a.pixelSat);
+    if (a.adjust) setAdjust({ ...a.adjust });
     message.success(`已应用预设：${p.label}`);
   };
 
@@ -415,6 +501,9 @@ export default function ImagesPage({ initialIn, initialIns }) {
     setCutoutAlpha('');
     setCutoutAlphaState('idle');
     cutoutAlphaImgRef.current = null;
+    if (['transform', 'nowm', 'object', 'cutout', 'watermark'].includes(tool)) {
+      setPreviewZoom(1);
+    }
   }, [activeKey, tool]);
 
   // 抠图：进入工具或换图后自动跑一次人像分割，绿色叠加显示识别区域（与画笔同色）。
@@ -574,13 +663,28 @@ export default function ImagesPage({ initialIn, initialIns }) {
         } catch { /* 轮询抖动继续 */ }
       }
       if (!d) throw new Error(jobErr || '任务超时或结果丢失（后端可能重启过）');
-      const results = (d.results || []).map((r, i) => ({
-        key: `${kind}-${Date.now()}-${i}`,
-        name: r.name,
-        data: r.data,
-        url: `data:image/png;base64,${r.data}`,
-        status: 'ok', error: '',
+      const results = (d.results || []).map((r, i) => {
+        const prev = preItems[i] || preItems[0];
+        return {
+          key: `${kind}-${Date.now()}-${i}`,
+          name: r.name,
+          data: r.data,
+          size: r.size || prev?.size || 0,
+          url: `data:image/png;base64,${r.data}`,
+          origName: prev?.origName || prev?.name || r.name,
+          origData: prev?.origData || prev?.data || r.data,
+          origUrl: prev?.origUrl || prev?.url || '',
+          origSize: prev?.origSize || prev?.size || 0,
+          status: 'ok', error: '',
+        };
+      });
+      const stepLabel = TOOLS.find((t) => t.key === kind)?.label || 'AI 处理';
+      const nextCompare = results.map((r, i) => ({
+        key: r.key, originalUrl: r.origUrl || preItems[i]?.url || '',
       }));
+      const nextRes = {
+        count: d.count, path: null, failed: d.failed?.length || 0, saved: false, stepLabel,
+      };
       setItems(results);
       setActiveKey(results[0]?.key || null);
       setNowmAreas([]);
@@ -588,32 +692,23 @@ export default function ImagesPage({ initialIn, initialIns }) {
       setCutoutAlpha('');
       setCutoutAlphaState('idle');
       cutoutAlphaImgRef.current = null;
-      // 结果与原图按序配对，供滑动对比
-      setAiCompareMap(results.map((r, i) => ({
-        key: r.key, originalUrl: preItems[i]?.url || '',
-      })));
-      // 默认停在结果图，对比用预览角标切换（避免一出来就被对比占满）
+      setAiCompareMap(nextCompare);
       setCompareOn(false);
-      setLastResult({ count: d.count, path: null,
-                      failed: d.failed?.length || 0, saved: false });
-      // 处理结果进入历史，Ctrl+Z 可退回处理前
-      queueMicrotask(() => commitHistory({
-        ...stateRef.current,
+      setLastResult(nextRes);
+      commitHistory({
         items: results,
         activeKey: results[0]?.key || null,
         eraseStrokes: [],
         nowmAreas: [],
-        aiCompareMap: results.map((r, i) => ({
-          key: r.key, originalUrl: preItems[i]?.url || '',
-        })),
+        aiCompareMap: nextCompare,
         compareOn: false,
-        lastResult: { count: d.count, path: null,
-                      failed: d.failed?.length || 0, saved: false },
-      }));
+        lastResult: nextRes,
+        label: stepLabel,
+      });
       if (d.failed?.length) {
         message.warning(`${d.count} 张已处理，${d.failed.length} 张失败：${d.failed[0].error}`);
       } else {
-        message.success(`已处理 ${d.count} 张，请在下方点「保存」写入目录`);
+        message.success(`已应用「${stepLabel}」，可继续叠加或点「保存」`);
       }
     } catch (e) {
       message.error(e.message);
@@ -895,28 +990,32 @@ export default function ImagesPage({ initialIn, initialIns }) {
       try {
         const data = await fileToBase64(file);
         const key = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`;
+        const url = URL.createObjectURL(file);
         next.push({
-          key, name: file.name, size: file.size, data,
-          url: URL.createObjectURL(file),
+          key, name: file.name, size: file.size, data, url,
+          origName: file.name, origData: data, origUrl: url, origSize: file.size,
           status: 'pending', error: '',
         });
       } catch { /* skip */ }
     }
     if (next.length) {
-      setItems((prev) => {
-        const merged = [...prev, ...next].slice(0, MAX_FILES);
-        if (!activeKey) setActiveKey(merged[0].key);
-        return merged;
-      });
+      const merged = [...stateRef.current.items, ...next].slice(0, MAX_FILES);
+      const nextKey = activeKey || merged[0]?.key || null;
+      setItems(merged);
+      if (!activeKey && nextKey) setActiveKey(nextKey);
       setLastResult(null);
-      queueMicrotask(() => commitHistory({
-        ...stateRef.current,
-        lastResult: null,
+      setEraseStrokes([]);
+      setNowmAreas([]);
+      commitHistory({
+        items: merged,
+        activeKey: nextKey,
         eraseStrokes: [],
         nowmAreas: [],
         aiCompareMap: [],
         compareOn: false,
-      }));
+        lastResult: null,
+        label: merged.length === next.length ? '导入原图' : `添加 ${next.length} 张`,
+      });
     }
   }, [items.length, message, activeKey, commitHistory]);
 
@@ -949,26 +1048,32 @@ export default function ImagesPage({ initialIn, initialIns }) {
   }, [initialIn, initialIns]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const removeItem = (key) => {
-    setItems((prev) => {
-      const hit = prev.find((x) => x.key === key);
-      if (hit?.url) URL.revokeObjectURL(hit.url);
-      const rest = prev.filter((x) => x.key !== key);
-      if (activeKey === key) setActiveKey(rest[0]?.key || null);
-      return rest;
+    const rest = stateRef.current.items.filter((x) => x.key !== key);
+    const nextKey = activeKey === key ? (rest[0]?.key || null) : activeKey;
+    setItems(rest);
+    setActiveKey(nextKey);
+    commitHistory({
+      ...stateRef.current,
+      items: rest,
+      activeKey: nextKey,
+      label: '移除图片',
     });
-    queueMicrotask(() => commitHistory({ ...stateRef.current }));
   };
 
   const clearAll = () => {
-    items.forEach((x) => x.url && URL.revokeObjectURL(x.url));
     setItems([]);
     setActiveKey(null);
     setLastResult(null);
-    commitHistory({
-      ...stateRef.current,
-      items: [], activeKey: null, lastResult: null,
-      eraseStrokes: [], nowmAreas: [], aiCompareMap: [], compareOn: false,
-    });
+    setAiCompareMap([]);
+    setCompareOn(false);
+    setEraseStrokes([]);
+    setNowmAreas([]);
+    histRef.current.stack = [{
+      items: [], activeKey: null, eraseStrokes: [], nowmAreas: [],
+      aiCompareMap: [], lastResult: null, compareOn: false, label: '空画布',
+    }];
+    histRef.current.idx = 0;
+    setHistTick((t) => t + 1);
   };
 
   const resetStatuses = () => {
@@ -1051,6 +1156,11 @@ export default function ImagesPage({ initialIn, initialIns }) {
       if (rotate) options.rotate = Number(rotate);
       if (flip) options.flip = flip;
     }
+    if (tool === 'adjust') {
+      options.adjust = { ...adjust };
+      options.format = format;
+      options.quality = quality;
+    }
     if (tool === 'rounded') {
       options.rounded = { radius: Number(radius) || 0 };
       options.format = (format === 'webp') ? 'webp' : 'png';
@@ -1094,19 +1204,20 @@ export default function ImagesPage({ initialIn, initialIns }) {
     });
   }, []);
 
-  const runProcess = async (delivery = 'folder') => {
+  const runProcess = async (delivery = 'preview') => {
     if (!items.length) {
       message.warning('请先添加图片');
       return;
     }
-    // 统一：处理成功即写入目标目录并打开文件夹（取消「另存」）
-    const mode = delivery === 'zip' ? 'zip' : 'folder';
+    const mode = delivery === 'zip' ? 'zip' : (delivery === 'folder' ? 'folder' : 'preview');
+    const stepLabel = toolMeta?.label || '处理';
+    const preItems = items;
     setBusy(true);
-    setBusyLabel(mode === 'folder' ? '保存中…' : '处理中…');
-    setLastResult(null);
+    setBusyLabel(mode === 'preview' ? `应用「${stepLabel}」中…` : (mode === 'folder' ? '保存中…' : '处理中…'));
+    if (mode !== 'preview') setLastResult(null);
     setItems((prev) => prev.map((it) => ({ ...it, status: 'pending', error: '' })));
     try {
-      const files = items.map((it) => ({ name: it.name, data: it.data }));
+      const files = preItems.map((it) => ({ name: it.name, data: it.data }));
       const body = {
         files,
         options: buildOptions(),
@@ -1117,12 +1228,81 @@ export default function ImagesPage({ initialIn, initialIns }) {
         if (dir) body.target_dir = dir;
       }
       const d = await api('POST', '/api/images/process', body);
+      if (mode === 'preview' && Array.isArray(d.results)) {
+        const mimeOf = (name) => {
+          const ext = String(name || '').split('.').pop()?.toLowerCase();
+          if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+          if (ext === 'webp') return 'image/webp';
+          if (ext === 'gif') return 'image/gif';
+          return 'image/png';
+        };
+        const results = d.results.map((r, i) => {
+          const prev = preItems[i] || preItems[0];
+          return {
+            key: `${tool}-${Date.now()}-${i}`,
+            name: r.name,
+            data: r.data,
+            size: r.size || prev?.size || 0,
+            url: `data:${mimeOf(r.name)};base64,${r.data}`,
+            origName: prev?.origName || prev?.name || r.name,
+            origData: prev?.origData || prev?.data || r.data,
+            origUrl: prev?.origUrl || prev?.url || '',
+            origSize: prev?.origSize || prev?.size || 0,
+            status: 'ok',
+            error: '',
+          };
+        });
+        const nextCompare = results.map((r, i) => ({
+          key: r.key,
+          originalUrl: r.origUrl || preItems[i]?.url || '',
+        }));
+        const nextRes = {
+          count: d.count,
+          path: null,
+          failed: d.failed?.length || 0,
+          saved: false,
+          stepLabel,
+        };
+        setItems(results);
+        setActiveKey(results[0]?.key || null);
+        setAiCompareMap(nextCompare);
+        setCompareOn(false);
+        setLastResult(nextRes);
+        // 避免刚应用完「调色/旋转/翻转/水印」后预览层再叠加一次造成双倍视觉效果
+        if (tool === 'adjust') {
+          setAdjust({
+            brightness: 1, contrast: 1, saturation: 1, sharpness: 1,
+            blur: 0, grayscale: false, sepia: false, invert: false,
+          });
+        } else if (tool === 'transform') {
+          setRotate(0);
+          setFlip(null);
+        }
+        commitHistory({
+          items: results,
+          activeKey: results[0]?.key || null,
+          eraseStrokes: [],
+          nowmAreas: [],
+          aiCompareMap: nextCompare,
+          compareOn: false,
+          lastResult: nextRes,
+          label: stepLabel,
+        });
+        if (d.failed?.length) {
+          message.warning(`已应用 ${d.count} 张，${d.failed.length} 张失败：${d.failed[0].error}`);
+        } else {
+          message.success(`已应用「${stepLabel}」，可继续处理或点「保存」`);
+        }
+        setBusyLabel('已应用');
+        return;
+      }
       markResults(d.failed);
       setLastResult({
         count: d.count,
         path: d.path || null,
         failed: d.failed?.length || 0,
         filename: d.filename || null,
+        saved: mode === 'folder' ? true : undefined,
       });
       if (d.failed?.length) {
         message.warning(
@@ -1136,7 +1316,6 @@ export default function ImagesPage({ initialIn, initialIns }) {
       if (mode === 'zip' && d.zip && d.filename) {
         downloadBlob(base64ToBlob(d.zip, 'application/zip'), d.filename);
       }
-      // 成功后自动打开所在文件夹
       if (mode === 'folder') await revealSavedPath(d.path, message);
       setBusyLabel(mode === 'folder' ? '已保存' : '处理完成');
     } catch (e) {
@@ -1144,7 +1323,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
       setBusyLabel('失败');
       setItems((prev) => prev.map((it) => ({ ...it, status: 'fail', error: e.message })));
     } finally {
-      setTimeout(() => setBusy(false), 420);
+      setTimeout(() => setBusy(false), 320);
     }
   };
 
@@ -1316,12 +1495,8 @@ export default function ImagesPage({ initialIn, initialIns }) {
     setCrop(applyPresetToCrop(ratio || (crop.w / Math.max(crop.h, 1)), imgNat, crop));
   };
 
-  /* 撤销：优先回退上一步工作区（含处理结果/图片）；无历史时退笔画 */
+  /* 撤销：先撤未提交的笔画/框选，再回退上一步工作区快照（完全符合常规图像编辑器直觉） */
   const undoLast = useCallback(() => {
-    if (histRef.current.idx > 0) {
-      undoHistory();
-      return;
-    }
     if (isBrushTool && eraseStrokes.length) {
       setEraseStrokes((prev) => prev.slice(0, -1));
       return;
@@ -1330,12 +1505,16 @@ export default function ImagesPage({ initialIn, initialIns }) {
       setNowmAreas((prev) => prev.slice(0, -1));
       return;
     }
+    if (histRef.current.idx > 0) {
+      undoHistory();
+      return;
+    }
     if (tool === 'transform') {
       resetCrop();
     }
   }, [isBrushTool, eraseStrokes, tool, nowmAreas, resetCrop]);
 
-  // keyboard: undo / crop nudge / reset / process
+  // keyboard: undo / redo / save / crop nudge / reset / apply
   useEffect(() => {
     const onKey = (e) => {
       const tag = (e.target && e.target.tagName) || '';
@@ -1350,6 +1529,11 @@ export default function ImagesPage({ initialIn, initialIns }) {
       if (mod && (e.key === 'y' || e.key === 'Y')) {
         e.preventDefault();
         redoHistory();
+        return;
+      }
+      if (mod && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        if (items.length && !savingResults) saveAiResults();
         return;
       }
       if (e.key === 'Escape' && tool === 'transform') {
@@ -1386,6 +1570,45 @@ export default function ImagesPage({ initialIn, initialIns }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [tool, crop, imgNat, busy, items.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Ctrl+V 粘贴剪贴板图片直接入列（截图即处理）
+  useEffect(() => {
+    const onPaste = (e) => {
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
+      const list = Array.from(e.clipboardData?.items || []);
+      const imgs = list.filter((it) => it.kind === 'file' && it.type.startsWith('image/'));
+      if (!imgs.length) return;
+      const files = imgs.map((it, idx) => {
+        const blob = it.getAsFile();
+        if (!blob) return null;
+        const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+        return new File([blob], `clipboard-${Date.now()}-${idx + 1}.${ext}`, { type: blob.type });
+      }).filter(Boolean);
+      if (files.length) {
+        e.preventDefault();
+        addFiles(files);
+        message.success(`已粘贴 ${files.length} 张图片`);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [addFiles, message]);
+
+  const adjustCssFilter = useMemo(() => {
+    if (tool !== 'adjust') return '';
+    const parts = [];
+    if (Math.abs(adjust.brightness - 1) > 0.005) parts.push(`brightness(${adjust.brightness})`);
+    if (Math.abs(adjust.contrast - 1) > 0.005) parts.push(`contrast(${adjust.contrast})`);
+    if (Math.abs(adjust.saturation - 1) > 0.005) parts.push(`saturate(${adjust.saturation})`);
+    if (adjust.blur > 0.05) parts.push(`blur(${adjust.blur}px)`);
+    if (adjust.grayscale) parts.push('grayscale(1)');
+    if (adjust.sepia) parts.push('sepia(0.85)');
+    if (adjust.invert) parts.push('invert(1)');
+    return parts.join(' ');
+  }, [tool, adjust]);
+
+  const canZoomTool = ['compress', 'format', 'resize', 'adjust', 'rounded', 'pad', 'perler', 'pixelate'].includes(tool);
+
   const previewTransform = useMemo(() => {
     if (tool !== 'transform') return '';
     let t = '';
@@ -1415,21 +1638,39 @@ export default function ImagesPage({ initialIn, initialIns }) {
     };
   };
 
-  // 当前激活结果对应的原图（AI 处理后可滑动对比）
+  // 当前激活结果对应的初始原图（任意单图工具处理后均支持滑动对比原图）
   const aiCompareInfo = useMemo(() => {
     if (!active) return null;
     const hit = aiCompareMap.find((m) => m.key === active.key);
-    return hit && hit.originalUrl ? { originalUrl: hit.originalUrl } : null;
+    if (hit?.originalUrl) return { originalUrl: hit.originalUrl };
+    if (active.origUrl && active.origUrl !== active.url) {
+      return { originalUrl: active.origUrl };
+    }
+    return null;
   }, [active, aiCompareMap]);
 
-  const compareActive = AI_TOOLS.includes(tool) && compareOn && !!aiCompareInfo && !busy;
+  const compareActive = !isMerge && compareOn && !!aiCompareInfo && !busy;
+  const activeGroup = useMemo(
+    () => TOOL_GROUPS.find((g) => g.items.some((t) => t.key === tool)) || TOOL_GROUPS[0],
+    [tool],
+  );
+  const histStack = histRef.current.stack;
+  const histIdx = histRef.current.idx;
+  const hasUnsaved = lastResult?.saved === false;
+  const hasModified = useMemo(
+    () => items.some((it) => it.origUrl && it.origUrl !== it.url),
+    [items],
+  );
+  void histTick;
 
   const paramsProps = {
     tool,
     toolMeta,
+    active,
     quality, setQuality,
     format, setFormat,
     stripExif, setStripExif,
+    adjust, setAdjust,
     resizeMode, setResizeMode,
     resizeValue, setResizeValue,
     noUpscale, setNoUpscale,
@@ -1485,22 +1726,108 @@ export default function ImagesPage({ initialIn, initialIns }) {
   };
 
   return (
-    <div className="img-tools-screen">
+    <div className="img-tools-screen img-v2">
       <PageHead
         icon={<PictureOutlined />}
         title="图片处理"
-        sub="批量图片处理 · 本地执行 · 数据不出本机"
+        sub="非破坏式链式处理 · 本地执行 · 应用后可撤回、对比原图再统一保存"
+        tools={(
+          <SegTabs
+            size="sm"
+            items={TOOL_GROUPS.map((g) => ({ value: g.title, label: g.title }))}
+            value={activeGroup.title}
+            onChange={(grpTitle) => {
+              const g = TOOL_GROUPS.find((x) => x.title === grpTitle);
+              if (g?.items?.[0]) setTool(g.items[0].key);
+            }}
+            ariaLabel="图片工具分类"
+          />
+        )}
         acts={(
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => inputRef.current?.click()}>
-            添加
-          </Button>
+          <>
+            <Button size="small" icon={<UndoOutlined />}
+              disabled={!canUndoHist && !(isBrushTool ? eraseStrokes.length : nowmAreas.length)}
+              onClick={undoLast} title="撤销 (Ctrl+Z)">
+              撤销
+            </Button>
+            <Button size="small" icon={<RedoOutlined />}
+              disabled={!canRedoHist}
+              onClick={redoHistory} title="重做 (Ctrl+Shift+Z)">
+              重做
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => inputRef.current?.click()}>
+              添加图片
+            </Button>
+          </>
         )}
       />
+      {/* 子工具条 + 处理历史步骤条：工具切换与参数调节彻底分离 */}
+      <div className="img-subbar">
+        <div className="img-subtools" role="tablist" aria-label="子工具">
+          {activeGroup.items.map((tb) => (
+            <button
+              key={tb.key}
+              type="button"
+              role="tab"
+              aria-selected={tool === tb.key}
+              className={`img-subtool${tool === tb.key ? ' active' : ''}${
+                activeGroup.title === 'AI 增强' ? ' is-ai' : ''
+              }`}
+              onClick={() => setTool(tb.key)}
+            >
+              {tb.icon}
+              <span>{tb.label}</span>
+            </button>
+          ))}
+        </div>
+        {histStack.length > 1 && (
+          <div className="img-history-bar" aria-label="处理步骤历史">
+            <span className="lab">历史</span>
+            {histStack.slice(1).map((step, i) => {
+              const realIdx = i + 1;
+              return (
+                <button
+                  key={`${realIdx}-${step.label}`}
+                  type="button"
+                  className={`img-hist-chip${realIdx === histIdx ? ' on' : ''}${
+                    realIdx > histIdx ? ' future' : ''
+                  }`}
+                  onClick={() => jumpHistory(realIdx)}
+                  title={`跳到第 ${realIdx} 步：${step.label}`}
+                >
+                  {step.label}
+                </button>
+              );
+            })}
+            {hasModified && (
+              <button
+                type="button"
+                className="img-hist-reset"
+                onClick={restoreOriginals}
+                title="恢复为最初导入的原图（可 Ctrl+Z 撤回）"
+              >
+                <RollbackOutlined /> 原图
+              </button>
+            )}
+          </div>
+        )}
+      </div>
       <BusyOverlay busy={busy} busyLabel={busyLabel} />
-      <div className="img-tools-main">
-        {/* 全屏预览 */}
+      <input
+        ref={inputRef}
+        type="file"
+        accept={ACCEPT}
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          addFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      <div className="img-workbench">
+        {/* 左侧主舞台：纯净 Flex 纵向三段（画布视口 → 元信息条 → 缩略图条），无绝对定位挤压 */}
         <section
-          className="img-tools-preview"
+          className="img-stage-col"
           onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
           onDragLeave={() => setDragOver(false)}
           onDrop={(e) => {
@@ -1526,7 +1853,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
                 >
                   选择文件
                 </Button>
-                <div className="sub">PNG / JPEG / WebP / GIF · 最多 {MAX_FILES} 张</div>
+                <div className="sub">PNG / JPEG / WebP / GIF · 最多 {MAX_FILES} 张 · 支持 Ctrl+V 粘贴</div>
               </div>
             ) : isMerge && mergeLayout ? (
               <>
@@ -1665,6 +1992,9 @@ export default function ImagesPage({ initialIn, initialIns }) {
                       height: singleFit.h ? `${singleFit.h}px` : undefined,
                       maxWidth: '100%',
                       maxHeight: '100%',
+                      transform: canZoomTool && Math.abs(previewZoom - 1) > 0.01 ? `scale(${previewZoom})` : undefined,
+                      transformOrigin: 'center center',
+                      transition: 'transform 160ms var(--ease-out)',
                     }}
                   >
                     <div
@@ -1691,6 +2021,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
                           maxWidth: '100%',
                           maxHeight: '100%',
                           objectFit: 'contain',
+                          filter: adjustCssFilter || undefined,
                           ...(tool === 'rounded' ? { borderRadius: previewStyle.borderRadius } : {}),
                         }}
                         onLoad={(e) => {
@@ -1804,149 +2135,110 @@ export default function ImagesPage({ initialIn, initialIns }) {
                 )}
               </>
             )}
-            <MetaBar active={active} imgNat={imgNat} rotate={rotate} />
-          </div>
-
-          <div className="img-tools-thumbs">
-            <div className="img-quick-acts" role="toolbar" aria-label="快捷操作">
-                    <button
-                      type="button"
-                      title="撤销 (Ctrl+Z)"
-                      disabled={!canUndoHist && !(isBrushTool ? eraseStrokes.length : nowmAreas.length)}
-                      onClick={undoLast}
-                    >
-                      <UndoOutlined />
-                    </button>
-                    <button
-                      type="button"
-                      title="重做 (Ctrl+Shift+Z)"
-                      disabled={!canRedoHist}
-                      onClick={redoHistory}
-                    >
-                      <RedoOutlined />
-                    </button>
-                    {(isBrushTool || tool === 'nowm') && (
-                      <button
-                        type="button"
-                        title={isBrushTool ? '清除全部笔画' : '清除全部框选'}
-                        disabled={!(isBrushTool ? eraseStrokes.length : nowmAreas.length)}
-                        onClick={() => {
-                          if (isBrushTool) setEraseStrokes([]);
-                          else setNowmAreas([]);
-                          queueMicrotask(() => commitHistory({
-                            ...stateRef.current,
-                            eraseStrokes: isBrushTool ? [] : stateRef.current.eraseStrokes,
-                            nowmAreas: isBrushTool ? stateRef.current.nowmAreas : [],
-                          }));
-                        }}
-                      >
-                        <ClearOutlined />
-                      </button>
-                    )}
-                    {aiCompareMap.length > 0 && (
-                      <button
-                        type="button"
-                        className={`wide${compareOn ? ' on' : ''}`}
-                        title="对比原图"
-                        onClick={() => setCompareOn((v) => !v)}
-                      >
-                        {compareOn ? '看结果' : '对比'}
-                      </button>
+            {active && !isMerge && (canZoomTool || aiCompareInfo) && (
+              <div className="img-stage-floatbar" role="toolbar" aria-label="画布工具">
+                {canZoomTool && !compareActive && (
+                  <div className="img-zoom-bar">
+                    <button type="button" onClick={() => setPreviewZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))} title="缩小">−</button>
+                    <span>{Math.round(previewZoom * 100)}%</span>
+                    <button type="button" onClick={() => setPreviewZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))} title="放大">＋</button>
+                    {Math.abs(previewZoom - 1) > 0.01 && (
+                      <button type="button" className="fit" onClick={() => setPreviewZoom(1)} title="适应窗口">适应</button>
                     )}
                   </div>
-                  {items.map((it) => (
-              <button
-                key={it.key}
-                type="button"
-                className={`img-tools-thumb${active?.key === it.key ? ' active' : ''}`}
-                onClick={() => setActiveKey(it.key)}
-                title={it.name}
-              >
-                <img src={it.url} alt="" />
-                <span
-                  className="rm"
-                  role="button"
-                  aria-label="移除"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    removeItem(it.key);
-                  }}
-                >
-                  ×
-                </span>
-                {it.status === 'ok' && (
-                  <span className="badge ok" title="已完成" aria-label="已完成">
-                    <CheckOutlined />
-                  </span>
                 )}
-                {it.status === 'fail' && <span className="badge fail" title="失败">!</span>}
-              </button>
-            ))}
+                {aiCompareInfo && (
+                  <button
+                    type="button"
+                    className={`img-compare-toggle${compareOn ? ' on' : ''}`}
+                    onClick={() => setCompareOn((v) => !v)}
+                    title="拖动对比最初原图与当前结果"
+                  >
+                    {compareOn ? '返回结果图' : '对比原图'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
+
+          {active && (
+            <div className="img-meta-strip">
+              <MetaBar active={active} imgNat={imgNat} rotate={rotate} />
+              {hasModified && (
+                <span className="img-dirty-pill">
+                  {hasUnsaved ? '有未保存修改' : '已保存当前版本'}
+                </span>
+              )}
+            </div>
+          )}
+
+          {items.length > 0 && (
+            <div className="img-tools-thumbs">
+              <div className="img-quick-acts" role="toolbar" aria-label="队列操作">
+                <span className="cnt">{items.length}/{MAX_FILES}</span>
+                {(isBrushTool || tool === 'nowm') && (
+                  <button
+                    type="button"
+                    title={isBrushTool ? '清除全部笔画' : '清除全部框选'}
+                    disabled={!(isBrushTool ? eraseStrokes.length : nowmAreas.length)}
+                    onClick={() => {
+                      if (isBrushTool) setEraseStrokes([]);
+                      else setNowmAreas([]);
+                    }}
+                  >
+                    <ClearOutlined />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  title="清空全部图片"
+                  onClick={clearAll}
+                >
+                  清空
+                </button>
+              </div>
+              {items.map((it) => (
+                <button
+                  key={it.key}
+                  type="button"
+                  className={`img-tools-thumb${active?.key === it.key ? ' active' : ''}`}
+                  onClick={() => setActiveKey(it.key)}
+                  title={it.name}
+                >
+                  <img src={it.url} alt="" />
+                  <span
+                    className="rm"
+                    role="button"
+                    aria-label="移除"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeItem(it.key);
+                    }}
+                  >
+                    ×
+                  </span>
+                  {it.status === 'ok' && (
+                    <span className="badge ok" title="已应用" aria-label="已应用">
+                      <CheckOutlined />
+                    </span>
+                  )}
+                  {it.status === 'fail' && <span className="badge fail" title="失败">!</span>}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
 
-        {/* 底部参数坞 */}
-        <aside className="img-tools-dock">
-          <div className="img-tools-dock-top">
-            {/* 页头已有「图片处理」与「添加」，这里只留文件数与本页的破坏性操作 */}
-            <span className="count">{items.length}/{MAX_FILES}</span>
-            <div className="spacer" />
-            <Button size="small" danger icon={<ClearOutlined />} disabled={!items.length} onClick={clearAll}>
-              清空
-            </Button>
-            <input
-              ref={inputRef}
-              type="file"
-              accept={ACCEPT}
-              multiple
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                addFiles(e.target.files);
-                e.target.value = '';
-              }}
-            />
-          </div>
-          {/* 工具切换条：留在参数坞里（分组各占一整行 + 坞内滚动）——
-              搬到页头标题行会把标题挤成好几行，工作区也少一截高度 */}
-          <div className="img-tools-toolbar" role="tablist" aria-label="工具">
-            {TOOL_GROUPS.map((g) => (
-              <React.Fragment key={g.title}>
-                {g.title === '合并' && <span className="tool-sep" />}
-                <div
-                  className={`tool-group-label${g.title === 'AI 增强' ? ' g-ai' : ''}`}
-                >
-                  {g.title}
-                </div>
-                {g.items.map((tb) => (
-                  <button
-                    key={tb.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={tool === tb.key}
-                    className={`img-tool-tab${tool === tb.key ? ' active' : ''}${
-                      g.title === 'AI 增强' ? ' group-ai' : ''
-                    }`}
-                    onClick={() => setTool(tb.key)}
-                    title={tb.label}
-                  >
-                    {tb.icon}
-                    <span>{tb.label}</span>
-                  </button>
-                ))}
-              </React.Fragment>
-            ))}
-          </div>
+        {/* 右侧专注参数坞：不再塞满工具按钮，整列留给参数调节 + 统一「应用 / 保存」操作 */}
+        <aside className="img-inspector">
           <div className="img-tools-dock-head">
             <span className="dock-tool">{toolMeta?.label}</span>
-            {activePreset.length > 0 && (
-              <PresetsBar activePreset={activePreset} applyPreset={applyPreset} />
-            )}
             <div className="spacer" />
             <span className="dock-status">
               {lastResult
                 ? (
                   <>
-                    完成 <b>{lastResult.count}</b>
+                    <b>{lastResult.stepLabel || '已完成'}</b>
                     {lastResult.failed ? <em className="fail"> · 失败 {lastResult.failed}</em> : null}
                     {lastResult.saved === false && <em className="unsaved">未保存</em>}
                     {lastResult.saved === true && <em className="saved">已保存</em>}
@@ -1954,40 +2246,48 @@ export default function ImagesPage({ initialIn, initialIns }) {
                 )
                 : (
                   <>
-                    {okCount > 0 && <span className="ok">{okCount} 成功</span>}
+                    {okCount > 0 && <span className="ok">{okCount} 已应用</span>}
                     {failCount > 0 && <span className="fail">{failCount} 失败</span>}
                     {!okCount && !failCount && <span className="muted">{items.length} 张待处理</span>}
                   </>
                 )}
             </span>
           </div>
-          {lastResult && (
-            <div className="img-result-bar">
-              <span className="sum">
-                处理完成
-              </span>
-              <div className="acts">
-                {lastResult.saved === false && (
-                  <Button size="small" type="primary" loading={savingResults}
-                    onClick={saveAiResults}>
-                    保存
-                  </Button>
-                )}
-                {aiCompareMap.length > 0 && (
-                  <Button size="small" type={compareOn ? 'default' : 'primary'}
-                    ghost={!compareOn}
-                    onClick={() => setCompareOn((v) => !v)}>
-                    {compareOn ? '看结果' : '对比原图'}
-                  </Button>
-                )}
-                <Button size="small" type="link" onClick={resetStatuses}>
-                  继续
-                </Button>
-              </div>
+          {activePreset.length > 0 && (
+            <div className="img-presets-row">
+              <PresetsBar activePreset={activePreset} applyPreset={applyPreset} />
             </div>
           )}
           <div className="img-tools-dock-body"><ParamsPanel {...paramsProps} /></div>
           <div className="img-tools-dock-foot">
+            <div className="dock-actions">
+              <Button
+                type="primary"
+                block
+                icon={busy ? <StopOutlined /> : <PlayCircleOutlined />}
+                loading={busy}
+                disabled={!items.length}
+                onClick={runCurrent}
+              >
+                {isMerge ? '合并并保存' : `应用「${toolMeta?.label || '效果'}」`}
+              </Button>
+              {!isMerge && (
+                <div className="img-save-row">
+                  <Button
+                    block
+                    icon={<SaveOutlined />}
+                    loading={savingResults}
+                    disabled={!items.length}
+                    type={hasUnsaved ? 'default' : 'default'}
+                    className={hasUnsaved ? 'img-btn-unsaved' : ''}
+                    onClick={saveAiResults}
+                    title="保存当前画布全部图片到下方目录 (Ctrl+S)"
+                  >
+                    {hasUnsaved ? '保存修改到目录' : '保存到目录'}
+                  </Button>
+                </div>
+              )}
+            </div>
             <div className="img-tools-folder">
               <Input
                 size="small"
@@ -1999,19 +2299,11 @@ export default function ImagesPage({ initialIn, initialIns }) {
               />
               <Button size="small" icon={<FolderOpenOutlined />} onClick={pickFolder} title="选择文件夹（留空则存数据目录）" />
             </div>
-            <div className="dock-actions">
-              <Button
-                type="primary"
-                block
-                icon={busy ? <StopOutlined /> : <PlayCircleOutlined />}
-                loading={busy}
-                disabled={!items.length}
-                onClick={runCurrent}
-              >
-                开始处理
-              </Button>
+            <div className="dock-hint">
+              {isMerge
+                ? '合并后直接写入上方目录并打开文件夹'
+                : 'Enter 应用到画布（可多步叠加）· Ctrl+Z 撤回 · Ctrl+S 保存'}
             </div>
-            <div className="dock-hint">保存到上方目录 · 完成后自动打开文件夹</div>
           </div>
         </aside>
       </div>

@@ -11,7 +11,7 @@ import TextPane from './TextPreview.jsx';
 import { usePreviewRequest } from './usePreviewRequest.js';
 import { useSkeleton } from '../../lib/ui.jsx';
 import { fmtBytes } from '../../pages/upload/constants.jsx';
-import { fmtStamp } from './fmShared.jsx';
+import { fmIcon, fmKindLabel, fmtStamp } from './fmShared.jsx';
 
 const rawUrl = (p) => `/api/files/raw?path=${encodeURIComponent(p)}`;
 
@@ -30,8 +30,10 @@ function ImagePane({ file }) {
   const [failed, setFailed] = useState(false);
   const viewport = useRef(null);
   const drag = useRef(null);
+  // 浏览器原生支持的常见格式直接走 /api/files/raw 流式解码（比后端 Pillow 重编码快得多）；
+  // 仅对无法原生解码的 TIFF/PSD/TGA 及超 32MB 巨图走后端静态预览。
   const reduced = /\.(tiff?|psd|tga)$/i.test(file.name)
-    || (file.size > 12 * 1024 * 1024 && /\.(jpe?g|png|bmp|webp)$/i.test(file.name));
+    || (file.size > 32 * 1024 * 1024 && /\.(jpe?g|png|bmp|webp)$/i.test(file.name));
 
   const zoom = React.useCallback((factor, cx = 0, cy = 0) => {
     setView(old => {
@@ -62,20 +64,30 @@ function ImagePane({ file }) {
   const swapped = angle % 180 !== 0;
   const fit = size ? Math.min(1, box.width / (swapped ? size.height : size.width),
     box.height / (swapped ? size.width : size.height)) : 0;
+  const actualScale = fit > 0 ? (1 / fit) : 1;
+  const isActual = fit > 0 && Math.abs(scale * fit - 1) < 0.02;
+  const extTag = String(file.ext || '').replace(/^\./, '').toUpperCase();
   const reset = () => setView(initialView);
+  const toggleActual = () => {
+    if (!fit) return;
+    setView(old => (Math.abs(old.scale * fit - 1) < 0.02
+      ? { ...initialView, angle: old.angle }
+      : { ...initialView, angle: old.angle, scale: Math.min(5, Math.max(0.2, actualScale)) }));
+  };
   return (
     <div className="fm-text-wrap">
       <div className="pv-tools">
-        <small>{size && size.width + ' × ' + size.height}{reduced ? ' · 静态预览' : ''}</small>
+        <small>{size ? `${size.width} × ${size.height}` : ''}{extTag ? ` · ${extTag}` : ''}{reduced ? ' · 静态预览' : ''}</small>
         <span className="fm-spacer" />
         <button title="缩小" disabled={scale <= 0.2} onClick={() => zoom(0.8)}>−</button>
-        <button onClick={reset} title="双击图片或点击此处复位">{Math.round(scale * fit * 100)}%</button>
+        <button onClick={reset} title="恢复适屏">{fit ? `${Math.round(scale * fit * 100)}%` : '适屏'}</button>
         <button title="放大" disabled={scale >= 5} onClick={() => zoom(1.25)}>＋</button>
+        <button aria-pressed={isActual} title="切换原始 1:1 像素 / 适屏" onClick={toggleActual}>1:1</button>
         <button onClick={() => setView({ ...initialView, angle: (angle + 90) % 360 })}>旋转</button>
         <button onClick={reset}>复位</button>
       </div>
-      <div className={'fm-img-wrap' + (scale > 1 ? ' fm-img-pan' : '')} ref={viewport}
-        onDoubleClick={reset}
+      <div className={'fm-img-wrap' + (scale * fit > fit + 0.01 || scale > 1 ? ' fm-img-pan' : '')} ref={viewport}
+        onDoubleClick={toggleActual}
         onPointerDown={e => {
           if (e.button || scale <= 1) return;
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -107,6 +119,7 @@ function ImagePane({ file }) {
 function MediaPane({ file, kind }) {
   const ref = useRef(null);
   const [failed, setFailed] = useState(false);
+  const [playing, setPlaying] = useState(false);
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== ' ' || e.repeat) return;
@@ -123,17 +136,43 @@ function MediaPane({ file, kind }) {
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
   }, []);
-  const Tag = kind === 'video' ? 'video' : 'audio';
   if (failed) return <PaneMsg>当前播放器不支持该编码，请用默认程序打开</PaneMsg>;
+  if (kind === 'audio') {
+    const ext = String(file.ext || '').replace(/^\./, '').toUpperCase();
+    return (
+      <div className="pv-audio-card">
+        <div className={`pv-audio-art${playing ? ' playing' : ''}`} aria-hidden="true">
+          <span className="pv-audio-eq"><i /><i /><i /><i /></span>
+        </div>
+        <div className="pv-audio-meta">
+          <strong title={file.name}>{file.name}</strong>
+          <small>{[ext || '音频', fmtBytes(file.size), '空格播放 / 暂停'].filter(Boolean).join(' · ')}</small>
+        </div>
+        <audio
+          ref={ref}
+          className="fm-audio"
+          src={rawUrl(file.path)}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={() => setPlaying(false)}
+          onError={() => setFailed(true)}
+          preload="metadata"
+          controls
+        />
+      </div>
+    );
+  }
   return (
-    <Tag
-      ref={ref}
-      className={kind === 'video' ? 'fm-media' : 'fm-audio'}
-      src={rawUrl(file.path)}
-      onError={() => setFailed(true)}
-      preload="metadata"
-      controls
-    />
+    <div className="pv-video-stage">
+      <video
+        ref={ref}
+        className="fm-media"
+        src={rawUrl(file.path)}
+        onError={() => setFailed(true)}
+        preload="metadata"
+        controls
+      />
+    </div>
   );
 }
 
@@ -256,6 +295,9 @@ function DocxPane({ file }) {
 
 function PptxPane({ file }) {
   const hostRef = useRef(null);
+  const bufRef = useRef(null);
+  const modRef = useRef(null);
+  const widthRef = useRef(0);
   const [state, setState] = useState({ loading: true, error: '' });
   const tooBig = Number(file.size || 0) > PPTX_RENDER_MAX;
   const showLoading = useSkeleton(state.loading, { delay: 200, minShow: 240 });
@@ -263,30 +305,51 @@ function PptxPane({ file }) {
   useEffect(() => {
     if (tooBig) return undefined;
     let alive = true;
+    let timer = null;
     const controller = new AbortController();
     const host = hostRef.current;
+    bufRef.current = null;
+    widthRef.current = 0;
     if (host) host.innerHTML = '';   // 换文件先清上一份
     setState({ loading: true, error: '' });
+
+    const renderSlides = async (targetW) => {
+      if (!alive || !host || !bufRef.current || !modRef.current) return;
+      const w = Math.max(320, Math.round(targetW - 16));
+      if (widthRef.current && Math.abs(w - widthRef.current) < 60) return;
+      widthRef.current = w;
+      host.innerHTML = '';
+      // list 模式：所有幻灯片按序堆叠、滚动阅读（slide 模式自带的翻页按钮样式不跟主题）。
+      // 宽度预留纵向滚动条，避免多出横向滚动条。
+      const viewer = modRef.current.init(host, { width: w, mode: 'list' });
+      await viewer.preview(bufRef.current.slice(0));
+    };
+
+    const observer = host ? new ResizeObserver(([entry]) => {
+      if (!bufRef.current) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        renderSlides(entry.contentRect.width).catch(() => {});
+      }, 160);
+    }) : null;
+    if (host && observer) observer.observe(host);
+
     (async () => {
       try {
-        const { init } = await import('pptx-preview');
+        const mod = await import('pptx-preview');
         const res = await fetch(rawUrl(file.path) + '&preview=office', { signal: controller.signal });
         if (!res.ok) throw new Error(`取文件失败（HTTP ${res.status}）`);
         const buf = await sanitizePptx(await res.arrayBuffer());
         if (!alive || !host) return;
-        // list 模式：所有幻灯片按序堆叠、滚动阅读（slide 模式自带的翻页按钮样式不跟主题）。
-        // 宽度要预留纵向滚动条——幻灯片插入后撑出滚动条，可用宽会缩 8px，按满宽算会多出横向滚动条
-        const viewer = init(host, {
-          width: Math.max(320, host.clientWidth - 16),
-          mode: 'list',
-        });
-        await viewer.preview(buf);
+        modRef.current = mod;
+        bufRef.current = buf;
+        await renderSlides(host.clientWidth || 960);
         if (alive) setState({ loading: false, error: '' });
       } catch (e) {
         if (alive) setState({ loading: false, error: friendlyDocError(e) });
       }
     })();
-    return () => { alive = false; controller.abort(); };
+    return () => { alive = false; clearTimeout(timer); observer?.disconnect(); controller.abort(); };
   }, [file.path, tooBig]);
 
   if (tooBig) {
@@ -553,24 +616,35 @@ function ArchivePane({ file }) {
 /* ---------- 无内置预览：元信息 ---------- */
 
 function MetaPane({ file }) {
+  const ext = String(file.ext || '').replace(/^\./, '').toLowerCase();
+  const [icon] = fmIcon(file.kind, ext);
+  const label = fmKindLabel(file.kind, ext);
   const rows = [
-    ['名称', file.name],
-    ['类型', file.kind === 'dir' ? '文件夹' : (file.ext || '未知')],
-    ['大小', file.is_dir ? '—' : fmtBytes(file.size)],
+    ['类型', file.kind === 'dir' ? '文件夹' : (ext ? `.${ext} · ${label}` : '未知')],
+    ['大小', file.is_dir ? '—' : `${fmtBytes(file.size)}（${Number(file.size || 0).toLocaleString()} 字节）`],
     ['修改时间', fmtStamp(file.mtime)],
     ['路径', file.path],
   ];
   return (
-    <div className="fm-meta">
-      {rows.map(([k, v]) => (
-        <div className="fm-meta-row" key={k}>
-          <span className="fm-meta-k">{k}</span>
-          <span className="fm-meta-v" title={String(v)}>{String(v)}</span>
+    <div className="pv-meta-wrap">
+      <div className="pv-meta-card">
+        <div className="pv-meta-hero">{icon}</div>
+        <div className="pv-meta-title">
+          <strong title={file.path}>{file.name}</strong>
+          <span className="pv-meta-pill">{file.kind === 'dir' ? '文件夹' : (ext ? ext.toUpperCase() : label)}</span>
         </div>
-      ))}
-      {file.kind !== 'dir' ? (
-        <div className="fm-prev-note">该类型暂无内置预览，可「打开」用默认程序查看</div>
-      ) : null}
+        <div className="fm-meta">
+          {rows.map(([k, v]) => (
+            <div className="fm-meta-row" key={k}>
+              <span className="fm-meta-k">{k}</span>
+              <span className="fm-meta-v" title={String(v)}>{String(v)}</span>
+            </div>
+          ))}
+        </div>
+        {file.kind !== 'dir' ? (
+          <div className="fm-prev-note">该类型暂无内置预览，可点右下角「打开」用默认程序查看</div>
+        ) : null}
+      </div>
     </div>
   );
 }

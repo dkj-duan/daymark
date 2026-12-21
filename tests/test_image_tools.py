@@ -391,6 +391,61 @@ class ImageToolsPipelineTest(unittest.TestCase):
         self.assertEqual(result.getpixel((20, 20)), (255, 0, 0))
         self.assertEqual(result.getpixel((0, 0)), (255, 0, 0))
 
+    def test_adjust_filters_and_alpha_preservation(self):
+        """调色滤镜：亮度/灰度/反色/怀旧正确生效且保留 RGBA 透明通道。"""
+        im = Image.new("RGBA", (16, 16), (200, 100, 50, 128))
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        src = buf.getvalue()
+
+        _, out_gray = image_tools.process_one(src, "g.png", {
+            "adjust": {"grayscale": True},
+            "format": "png",
+        })
+        g = Image.open(io.BytesIO(out_gray)).convert("RGBA")
+        r, gr, b, a = g.getpixel((4, 4))
+        self.assertEqual(r, gr)
+        self.assertEqual(gr, b)
+        self.assertEqual(a, 128)
+
+        _, out_inv = image_tools.process_one(src, "i.png", {
+            "adjust": {"invert": True, "brightness": 1.0},
+            "format": "png",
+        })
+        iv = Image.open(io.BytesIO(out_inv)).convert("RGBA")
+        self.assertEqual(iv.getpixel((4, 4)), (55, 155, 205, 128))
+
+        _, out_sep = image_tools.process_one(src, "s.png", {
+            "adjust": {"sepia": True},
+            "format": "png",
+        })
+        sp = Image.open(io.BytesIO(out_sep)).convert("RGBA")
+        sr, sg, sb, sa = sp.getpixel((4, 4))
+        self.assertGreater(sr, sb)
+        self.assertEqual(sa, 128)
+
+    def test_preview_delivery_returns_base64_without_writing_disk(self):
+        """delivery='preview' 不落盘，直接返回结果列表供链式编辑与撤销。"""
+        src = _png_bytes(24, 24, (10, 100, 200, 255))
+        res = image_tools.run({
+            "files": [{"name": "sample.png", "data": _b64(src)}],
+            "options": {"tool": "adjust", "adjust": {"grayscale": True}, "format": "png"},
+            "delivery": "preview",
+        })
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["delivery"], "preview")
+        self.assertEqual(res["count"], 1)
+        self.assertEqual(len(res["results"]), 1)
+        item = res["results"][0]
+        self.assertEqual(item["name"], "sample.png")
+        self.assertGreater(item["size"], 0)
+        import base64
+        decoded = base64.b64decode(item["data"])
+        im = Image.open(io.BytesIO(decoded)).convert("RGB")
+        r, g, b = im.getpixel((4, 4))
+        self.assertEqual(r, g)
+        self.assertEqual(g, b)
+
 
 @unittest.skipUnless(HAS_PIL, "需要 Pillow")
 class CutoutStrokeTest(unittest.TestCase):

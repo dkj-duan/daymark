@@ -136,22 +136,50 @@ def _consistent_text_heights(rows):
 
 
 def scan_glow(size):
-    """一次生成带透明渐变的光带，动画期间只移动它。"""
+    """多段极光柔光扫描带（紫蓝 → 冰青 → 高光锋线），一次生成、动画期零重绘。"""
     from PIL import Image
 
     width, height = size
-    band = min(width, max(16, min(180, width // 3)))
-    mask = Image.new('L', (band, 1))
-    mask.putdata([round(48 * math.sin(math.pi * x / max(1, band - 1)) ** 2)
-                  for x in range(band)])
-    glow = Image.new('RGBA', (band, height), (180, 229, 255, 0))
-    glow.putalpha(mask.resize((band, height)))
+    band = min(width, max(28, min(220, int(width * 0.42))))
+    # 沿 x 轴构造 RGB 渐变与柔和双峰包络透明度（前锋更亮，尾迹更柔）
+    row = Image.new('RGBA', (band, 1))
+    px = row.load()
+    denom = max(1, band - 1)
+    for x in range(band):
+        t = x / denom  # 0=左尾, 1=右锋
+        # 柔和羽化包络 + 前锋略偏亮
+        env = math.sin(math.pi * t) ** 1.65
+        crest = math.exp(-((t - 0.72) / 0.14) ** 2)
+        alpha = int(min(138, round(env * 58 + crest * 64)))
+        # 三色渐变：紫靛 (129,140,248) → 天青 (56,189,248) → 冰白高光 (224,247,255)
+        if t < 0.62:
+            k = t / 0.62
+            r = int(round(129 + (56 - 129) * k))
+            g = int(round(140 + (189 - 140) * k))
+            b = int(round(248 + (248 - 248) * k))
+        else:
+            k = (t - 0.62) / 0.38
+            r = int(round(56 + (224 - 56) * k))
+            g = int(round(189 + (247 - 189) * k))
+            b = int(round(248 + (255 - 248) * k))
+        px[x, 0] = (r, g, b, alpha)
+    glow = row.resize((band, max(1, height)), Image.Resampling.NEAREST)
+    # 顶部与底部叠加一条极细的冰青扫光线，视觉层次更高级
+    if height >= 12:
+        from PIL import ImageDraw
+        d = ImageDraw.Draw(glow)
+        for x in range(band):
+            t = x / denom
+            ea = int(min(185, round((math.sin(math.pi * t) ** 2) * 165)))
+            d.point((x, 0), fill=(96, 210, 255, ea))
+            d.point((x, height - 1), fill=(129, 140, 248, ea))
     return glow
 
 
 def scan_position(width, band, elapsed):
-    """缓入缓出地往返，按实际时间定位以避免掉帧累积漂移。"""
-    return round(max(0, width - band) * (1 - math.cos(math.pi * elapsed / 2.0)) / 2)
+    """丝滑往返缓动（2.0s 一趟），按实际时间定位避免掉帧漂移。"""
+    phase = (1 - math.cos(math.pi * elapsed / 2.0)) / 2
+    return round(max(0, width - band) * phase)
 
 
 def sample_style(image, box):

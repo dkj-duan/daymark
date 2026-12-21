@@ -26,6 +26,7 @@ export default defineConfig({
         notify: resolve(__dirname, 'notify.html'),
         ocrPanel: resolve(__dirname, 'ocr-panel.html'),
         preview: resolve(__dirname, 'preview.html'),
+        pin: resolve(__dirname, 'pin.html'),
       },
     },
   },

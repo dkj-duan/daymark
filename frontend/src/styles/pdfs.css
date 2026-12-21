@@ -1,7 +1,15 @@
-/* PDF 工具集页（pdfs- 前缀）：左轨工作台 + 右舞台预览。
-   布局铁律：页面固定视口高度，全局滚动条消灭——
-   文件列表 / 参数 / 舞台预览各自内部滚动，左轨底部保存位置固定。 */
+/* PDF 工具集页（pdfs- 前缀）：PageHead + SegTabs 分类 + 子工具条 + 左轨工作台 + 右舞台预览。
+   动画遵循全局 --dur / --dur-fast / --ease / --ease-out 令牌，并尊重 prefers-reduced-motion。 */
 .app-content:has(.pdfs-screen) { overflow: hidden; }
+
+@keyframes pdfsStageIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.pdfs-anim-in {
+  animation: pdfsStageIn var(--dur, .22s) var(--ease-out, cubic-bezier(.16, 1, .3, 1)) both;
+}
 
 .page.pdfs-screen {
   height: 100%;
@@ -9,33 +17,43 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
-.pdfs-screen .spacer { flex: 1; }
 
-/* 内滚区通用：细滚动条，贴 Mac 手感 */
 .pdfs-scroll {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
 }
 
-/* 卡片底座（对齐音频页） */
 .pdfs-screen .card {
   background: var(--card, rgba(128, 128, 128, 0.04));
   border: 1px solid var(--border, rgba(128, 128, 128, 0.16));
   border-radius: 12px;
   padding: 12px 14px;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 
-/* ---------- 页头：已统一到 components/PageHead.jsx（base.css 的 .page-head）——
-   原来的 .pdfs-top 工具条外壳已删除（工具清单移进页头第二行 tools）；
-   .pdfs-tools / .pdfs-tool 仍是那排工具清单本身的样式 ---------- */
+/* ---------- 子工具条 ---------- */
+.pdfs-subbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pdfs-subbar-l {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 .pdfs-tools {
   display: flex;
   gap: 4px;
-  padding: 4px;
-  background: var(--surface-3, rgba(128, 128, 128, 0.1));
+  padding: 3px;
+  background: var(--surface-3, rgba(128, 128, 128, 0.09));
   border-radius: 10px;
   flex-wrap: wrap;
 }
@@ -43,22 +61,47 @@
   border: none;
   background: transparent;
   color: inherit;
-  border-radius: 8px;
-  padding: 6px 14px;
+  border-radius: 7px;
+  padding: 5px 13px;
   font-size: 13px;
   cursor: pointer;
-  opacity: 0.72;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease),
+  opacity: 0.74;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease);
 }
-.pdfs-tool:hover { opacity: 1; }
+.pdfs-tool:hover { opacity: 1; background: var(--surface-2, rgba(128, 128, 128, 0.08)); }
+.pdfs-tool:active { transform: scale(0.97); }
 .pdfs-tool.on {
   background: var(--primary, #2563eb);
   color: #fff;
   opacity: 1;
   font-weight: 600;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
 }
+
+/* ---------- 预设快捷条 ---------- */
+.pdfs-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.pdfs-preset-chip {
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  background: var(--surface-2, rgba(128, 128, 128, 0.05));
+  color: inherit;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all var(--dur-fast) var(--ease);
+}
+.pdfs-preset-chip:hover {
+  border-color: var(--primary, #2563eb);
+  color: var(--primary, #2563eb);
+  background: var(--primary-weak, rgba(37, 99, 235, 0.08));
+}
+.pdfs-preset-chip:active { transform: scale(0.96); }
 
 /* ---------- 安装条 ---------- */
 .pdfs-install {
@@ -68,30 +111,30 @@
   gap: 12px;
   justify-content: space-between;
   flex-wrap: wrap;
-  padding: 10px 14px;
+  padding: 9px 14px;
   border-radius: 10px;
   font-size: 13px;
   background: color-mix(in srgb, var(--orange, #f59e0b) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--orange, #f59e0b) 35%, transparent);
 }
 
-/* ---------- 工作台：左轨 + 右舞台 ---------- */
+/* ---------- 工作台 ---------- */
 .pdfs-work {
   flex: 1;
   min-height: 0;
   display: flex;
   gap: 12px;
+  transition: outline-color var(--dur-fast) var(--ease);
 }
 .pdfs-work.drag {
   outline: 2px dashed var(--primary, #2563eb);
-  outline-offset: -6px;
+  outline-offset: -4px;
   border-radius: 12px;
 }
 
-/* 左轨：文件卡吃掉全部余量，参数/保存位置自然沉底（运行主操作在页头 acts 里） */
 .pdfs-rail {
   flex: none;
-  width: 300px;
+  width: 316px;
   min-height: 0;
   overflow: hidden;
   display: flex;
@@ -99,8 +142,8 @@
   gap: 10px;
 }
 .pdfs-rail-files {
-  flex: 1 1 auto;
-  min-height: 120px;
+  flex: 1 1 36%;
+  min-height: 110px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -108,6 +151,24 @@
   padding: 10px 12px;
 }
 .pdfs-rail-files .pdfs-file-list { flex: 1; }
+
+.pdfs-rail-params {
+  flex: 0 1 auto;
+  max-height: 49%;
+  min-height: 88px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.pdfs-params-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 3px;
+}
+
 .pdfs-rail-card-head,
 .pdfs-files-head {
   flex: none;
@@ -119,43 +180,57 @@
   font-weight: 600;
 }
 .pdfs-files-head .anticon { margin-right: 6px; }
-.pdfs-rail-card-head { opacity: 0.75; }
-.pdfs-hint { font-size: 12px; font-weight: 400; opacity: 0.55; }
+.pdfs-rail-card-head { opacity: 0.8; }
+.pdfs-hint { font-size: 12px; font-weight: 400; opacity: 0.56; }
+
 .pdfs-rail-empty {
   flex: 1;
-  min-height: 72px;
+  min-height: 54px;
   display: flex;
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 14px 10px;
-  font-size: 12.5px;
-  opacity: 0.55;
-  border: 1.5px dashed var(--border, rgba(128, 128, 128, 0.3));
-  border-radius: 10px;
+  padding: 10px;
+  font-size: 12px;
+  opacity: 0.52;
+  background: var(--surface-2, rgba(128, 128, 128, 0.04));
+  border-radius: 8px;
 }
 
-/* 文件行 */
-.pdfs-file-list {
-  display: flex;
-  flex-direction: column;
+/* 文件列表 & 拖拽插入指示线 */
+.pdfs-file-list { display: flex; flex-direction: column; }
+.pdfs-file-item {
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.1));
+  padding-bottom: 4px;
+  position: relative;
+  transition: background var(--dur-fast) var(--ease);
 }
+.pdfs-file-item:last-child { border-bottom: none; padding-bottom: 0; }
+.pdfs-file-item.can-order { cursor: grab; }
+.pdfs-file-item.can-order:active { cursor: grabbing; }
+.pdfs-file-item.drop-row::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--primary, #2563eb);
+  box-shadow: 0 0 6px rgba(37, 99, 235, 0.45);
+}
+
 .pdfs-file-row {
   flex: none;
   display: grid;
-  grid-template-columns: 24px minmax(90px, 1fr) auto;
+  grid-template-columns: 22px minmax(70px, 1fr) auto;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 6px 2px;
-  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.1));
   font-size: 13px;
 }
-.pdfs-file-row:last-child { border-bottom: none; }
-/* 可排序工具（合并 / 图片转PDF）的行：整行可拖，抓取光标提示可拖拽 */
-.pdfs-file-row.can-order { cursor: grab; }
-.pdfs-file-row.can-order:active { cursor: grabbing; }
 .pdfs-file-row .idx {
-  font-size: 12px;
+  font-size: 11.5px;
   opacity: 0.5;
   font-variant-numeric: tabular-nums;
 }
@@ -172,62 +247,92 @@
   content: attr(title);
   font-size: 11px;
   font-weight: 400;
-  opacity: 0.5;
+  opacity: 0.48;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  direction: rtl;   /* 长路径靠左省略，保留末段可见 */
+  direction: rtl;
   text-align: left;
 }
 .pdfs-file-row .dir { display: none; }
+.pdfs-merge-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 4px 28px;
+}
+.pdfs-merge-range { flex: 1; font-size: 11.5px; }
 
-/* 左轨参数 */
-.pdfs-rail-params {
-  flex: none;
+/* 表单控件 */
+.pdfs-field { display: flex; flex-direction: column; gap: 5px; }
+.pdfs-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pdfs-opt-label { font-size: 12px; opacity: 0.72; }
+.pdfs-seg { display: flex; width: 100%; }
+.pdfs-seg .ant-radio-button-wrapper { flex: 1; text-align: center; padding-inline: 5px; }
+.pdfs-checks { flex-direction: row; gap: 8px 12px; flex-wrap: wrap; }
+.pdfs-color {
+  width: 34px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px;
+  background: var(--card);
+  cursor: pointer;
+}
+.pdfs-wm-picked {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
 }
-/* 左轨底部的「开始处理」主按钮（工作区内的流程按钮，别搬到页头） */
-.pdfs-rail .ant-btn-primary {
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+.pdfs-wm-picked img {
+  width: 34px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: #fff;
 }
-.pdfs-params-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.pdfs-wm-picked .name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.pdfs-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.pdfs-opt-label { font-size: 12.5px; opacity: 0.7; }
-.pdfs-seg { display: flex; }
-.pdfs-seg .ant-radio-button-wrapper { flex: 1; text-align: center; }
-.pdfs-checks { flex-direction: row; gap: 14px; flex-wrap: wrap; }
+.pdfs-rail .ant-collapse-header { padding: 4px 0 !important; font-size: 12px; opacity: 0.78; }
+.pdfs-rail .ant-collapse-content-box { padding: 6px 0 0 !important; }
 
-/* 左轨底部：保存位置 */
+/* 底部保存坞 */
 .pdfs-savebox {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   padding: 2px;
 }
-.pdfs-savebox-row {
-  display: flex;
-  gap: 6px;
-}
+.pdfs-savebox-row { display: flex; gap: 6px; }
 .pdfs-savebox-row .ant-input { font-size: 12px; }
+.pdfs-rail > .ant-btn-primary {
+  flex: none;
+  box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
+  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.pdfs-rail > .ant-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 5px 14px rgba(37, 99, 235, 0.34);
+}
+.pdfs-rail > .ant-btn-primary:active:not(:disabled) { transform: translateY(0); }
 
-/* 右舞台：预览画布 */
+/* ---------- 右舞台 ---------- */
 .pdfs-stage {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;   /* 矮窗口下在舞台内裁剪/内滚 */
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -236,18 +341,23 @@
   border-radius: var(--radius, 14px);
   padding: 12px;
 }
+.pdfs-stage-fill {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 
-/* 处理中：细进度条 */
 .pdfs-running {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 .pdfs-running .pdfs-hint { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pdfs-running-bar { flex: 1; }
 
-/* 空态：大热区拖放 */
+/* 空态 */
 .pdfs-drop {
   flex: 1;
   min-height: 220px;
@@ -259,33 +369,175 @@
   cursor: pointer;
   border: 1.5px dashed var(--border, rgba(128, 128, 128, 0.3));
   border-radius: 12px;
-  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 .pdfs-drop:hover {
   border-color: var(--primary, #2563eb);
-  background: color-mix(in srgb, var(--primary, #2563eb) 4%, transparent);
+  background: color-mix(in srgb, var(--primary, #2563eb) 4.5%, transparent);
 }
-.pdfs-drop .icon { font-size: 36px; opacity: 0.4; }
-.pdfs-drop .t1 { font-size: 15px; font-weight: 600; }
-.pdfs-drop .t2 { font-size: 12px; opacity: 0.55; }
+.pdfs-drop:hover .icon { transform: translateY(-2px); opacity: 0.72; }
+.pdfs-drop .icon {
+  font-size: 42px;
+  opacity: 0.42;
+  color: var(--primary, #2563eb);
+  transition: transform var(--dur) var(--ease-out), opacity var(--dur-fast) var(--ease);
+}
+.pdfs-drop .t1 { font-size: 15.5px; font-weight: 600; }
+.pdfs-drop .t2 { font-size: 12px; opacity: 0.56; }
+.pdfs-drop-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--primary-weak, rgba(37, 99, 235, 0.08));
+  color: var(--primary, #2563eb);
+}
 
-/* 就绪态：已有文件未运行 */
 .pdfs-idle {
   flex: 1;
-  min-height: 220px;
+  min-height: 200px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border: 1.5px dashed var(--border, rgba(128, 128, 128, 0.3));
-  border-radius: 12px;
+  border: 1px dashed var(--border, rgba(128, 128, 128, 0.28));
+  border-radius: 10px;
 }
 .pdfs-idle .icon { font-size: 32px; opacity: 0.35; }
 .pdfs-idle .t1 { font-size: 14.5px; font-weight: 600; }
 .pdfs-idle .t2 { font-size: 12px; opacity: 0.55; }
 
-/* ---------- 结果卡：head 固定 + body 内滚，预览撑满舞台 ---------- */
+/* 元信息条 */
+.pdfs-meta-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pdfs-meta-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 预览 + 实时水印/盖章叠加层 ---------- */
+.pdfs-preview-wrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.pdfs-preview {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.16));
+  border-radius: 10px;
+  background: #fff;
+}
+
+.pdfs-wm-overlay,
+.pdfs-stamp-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: 10px;
+  overflow: hidden;
+  z-index: 2;
+}
+.pdfs-wm-overlay.layout-tile {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(4, 1fr);
+  align-items: center;
+  justify-items: center;
+}
+.pdfs-wm-overlay.layout-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pdfs-wm-overlay.layout-corner {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 28px 34px;
+}
+.pdfs-wm-cell {
+  font-weight: 700;
+  white-space: nowrap;
+  user-select: none;
+  transition: transform var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
+}
+.pdfs-wm-cell img { max-width: 220px; height: auto; display: block; }
+
+.pdfs-stamp-marker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border: 1.5px dashed var(--primary, #2563eb);
+  background: rgba(37, 99, 235, 0.08);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 4px;
+  transition: left var(--dur-fast) var(--ease), top var(--dur-fast) var(--ease),
+    width var(--dur-fast) var(--ease);
+}
+.pdfs-stamp-marker img { width: 100%; height: auto; display: block; }
+.pdfs-stamp-marker span {
+  font-size: 11px;
+  color: var(--primary, #2563eb);
+  font-weight: 600;
+}
+
+.pdfs-overlay-tag {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.68);
+  color: #fff;
+  backdrop-filter: blur(4px);
+}
+
+/* ---------- Word / PPT 页内预览 ---------- */
+.pdfs-office-wrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.16));
+  border-radius: 10px;
+  overflow: hidden;
+  background: #f8fafc;
+}
+.pdfs-office-body {
+  height: 100%;
+  padding: 12px;
+}
+.pdfs-office-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.8);
+}
+
+/* ---------- 结果卡 ---------- */
 .pdfs-result {
   flex: 1;
   min-height: 0;
@@ -304,7 +556,6 @@
   font-size: 13.5px;
   font-weight: 600;
 }
-.pdfs-stats { flex: none; display: flex; gap: 8px; flex-wrap: wrap; }
 .pdfs-result-body {
   flex: 1;
   display: flex;
@@ -313,88 +564,122 @@
 }
 .pdfs-result-body > * { flex: none; }
 
-/* 提取文字：原文预览（内滚） */
-.pdfs-textout {
+.pdfs-compare {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.pdfs-compare-pane {
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 4px;
 }
+.pdfs-compare-lbl {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.65;
+  padding-left: 2px;
+}
+
+.pdfs-textout { display: flex; flex-direction: column; gap: 12px; }
 .pdfs-text-page .no {
   display: inline-block;
   font-size: 12px;
-  opacity: 0.55;
+  opacity: 0.56;
   margin-bottom: 4px;
 }
 .pdfs-text-page pre {
   margin: 0;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: 8px;
   background: var(--surface-2, rgba(128, 128, 128, 0.06));
-  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.1));
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.12));
   font-size: 12.5px;
-  line-height: 1.6;
+  line-height: 1.65;
   white-space: pre-wrap;
-  word-break: break-all;
-  font-family: inherit;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-/* 单 PDF 产物内嵌预览：吃掉剩余高度，内滚交给阅读器 */
-.pdfs-preview {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.16));
-  border-radius: 10px;
-  background: #fff;
-}
-
-/* 转图片缩略图网格（内滚） */
 .pdfs-img-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+.pdfs-img-single { display: flex; justify-content: center; }
+.pdfs-img-single .pdfs-img-cell { max-width: 560px; width: 100%; }
+.pdfs-img-single .pdfs-img-cell img {
+  height: auto;
+  max-height: 520px;
+  object-fit: contain;
+  background: var(--surface-2);
 }
 .pdfs-img-cell {
   border: 1px solid var(--border, rgba(128, 128, 128, 0.16));
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--card);
+  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
-.pdfs-img-cell img {
-  width: 100%;
-  height: 120px;
-  object-fit: cover;
-  display: block;
+.pdfs-img-cell:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
-.pdfs-img-cell span {
+.pdfs-img-wrap { position: relative; }
+.pdfs-img-badge {
+  position: absolute;
+  left: 6px;
+  top: 6px;
   font-size: 11px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  border-radius: 4px;
+  padding: 0 6px;
+}
+.pdfs-img-cell img { width: 100%; height: 132px; object-fit: cover; display: block; }
+.pdfs-img-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
   padding: 4px 6px;
-  opacity: 0.6;
+}
+.pdfs-img-foot span {
+  font-size: 11.5px;
+  opacity: 0.7;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* 结果文件行：复用 rail 行，去掉路径小字 */
 .pdfs-result .pdfs-file-row {
-  grid-template-columns: 24px minmax(0, 1fr) 90px auto;
+  grid-template-columns: 26px minmax(0, 1fr) 88px auto;
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.1));
 }
+.pdfs-result .pdfs-file-row:last-child { border-bottom: none; }
 .pdfs-result .pdfs-file-row .name::after { content: none; }
 .pdfs-result .pdfs-file-row .dir {
   display: block;
   font-size: 12px;
-  opacity: 0.5;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  opacity: 0.55;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.pdfs-result .pdfs-file-row .icon { opacity: 0.55; justify-self: center; }
+.pdfs-result .pdfs-file-row .icon { font-size: 16px; justify-self: center; color: #dc2626; }
+.pdfs-result .pdfs-file-row .icon.word { color: #2563eb; }
+.pdfs-result .pdfs-file-row .icon.ppt { color: #ea580c; }
+.pdfs-result .pdfs-file-row .icon.excel { color: #16a34a; }
+.pdfs-result .pdfs-file-row .icon.md,
+.pdfs-result .pdfs-file-row .icon.txt { color: #475569; }
+.pdfs-result .pdfs-file-row .icon.zip { color: #7c3aed; }
 
-/* ---------- 页级编辑：缩略图网格（内滚） ---------- */
+/* ---------- 页级编辑 ---------- */
 .pdfs-pages {
   flex: 1;
   min-height: 0;
@@ -427,22 +712,34 @@
 .pdfs-pages-scroll { display: flex; flex-direction: column; padding-right: 4px; }
 .pdfs-pages-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
   gap: 10px;
 }
 .pdfs-page-card {
   border: 1px solid var(--border, rgba(128, 128, 128, 0.16));
   border-radius: 10px;
   padding: 8px;
-  cursor: grab;
+  cursor: pointer;
   background: var(--card);
-  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 .pdfs-page-card:hover {
   border-color: var(--primary, #2563eb);
-  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.12);
+  transform: translateY(-2px);
 }
-.pdfs-page-card:active { cursor: grabbing; }
+.pdfs-page-card.sel {
+  border-color: var(--primary, #2563eb);
+  background: color-mix(in srgb, var(--primary, #2563eb) 6%, var(--card));
+  box-shadow: 0 0 0 1px var(--primary, #2563eb);
+}
+.pdfs-page-card.drop-over {
+  border-style: dashed;
+  border-color: var(--primary, #2563eb);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary, #2563eb) 35%, transparent);
+  transform: scale(1.02);
+}
 .pdfs-page-card .ph {
   height: 140px;
   display: flex;
@@ -457,27 +754,48 @@
   max-width: 100%;
   max-height: 132px;
   object-fit: contain;
-  transition: transform var(--dur-fast) var(--ease);
+  transition: transform var(--dur) var(--ease-out);
+}
+.pdfs-blank-thumb {
+  width: 92px;
+  height: 124px;
+  border: 1px dashed var(--border);
+  background: #fff;
+  color: #94a3b8;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
 }
 .pdfs-page-card .ph .no {
   position: absolute;
   left: 5px;
   top: 5px;
   font-size: 11px;
-  background: rgba(0, 0, 0, 0.55);
+  background: rgba(0, 0, 0, 0.58);
   color: #fff;
   border-radius: 4px;
   padding: 1px 6px;
   pointer-events: none;
 }
+.pdfs-page-card .ph .sel-box { position: absolute; right: 5px; top: 4px; }
 .pdfs-page-card .ops {
   margin-top: 6px;
   display: flex;
   justify-content: center;
-  gap: 2px;
+  gap: 1px;
 }
 
-/* 窄屏：左轨收窄，文件行让出路径小字 */
 @media (max-width: 980px) {
-  .pdfs-rail { width: 250px; }
+  .pdfs-rail { width: 264px; }
+  .pdfs-compare { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pdfs-anim-in,
+  .pdfs-screen * {
+    animation: none !important;
+    transition: none !important;
+  }
 }

@@ -47,6 +47,8 @@ class PeekPopup:
         self._js_api_factory = js_api_factory
         self._force_topmost = force_topmost
         self._win = None
+        self._expanded = False
+        self._normal_rect = None
         self._lock = threading.Lock()
         # HTTP 关闭通道（api/peek_dismiss → peek.dismiss）：预览页 Esc 的
         # 独立保险，绕开 WebView 输入焦点与 pywebview 桥
@@ -75,16 +77,65 @@ class PeekPopup:
             if hwnd and self._win is win and win32._steal_foreground(hwnd):
                 self._focus_preview(win, hwnd)
             return
-        self._rebuild()
+        self._rebuild(path)
 
-    def _rebuild(self):
+    def _pick_size(self, path: str) -> tuple[int, int]:
+        try:
+            _, _, work_w, work_h = win32.cursor_work_area_logical()
+            return peek_mod.preferred_window_size(path, work_w, work_h)
+        except Exception:
+            log.debug("计算预览窗自适应尺寸失败，回退默认尺寸", exc_info=True)
+            return int(self._feature.width), int(self._feature.height)
+
+    def toggle_expand(self) -> dict:
+        """在当前显示器工作区最大化与原尺寸间切换（不遮挡任务栏）。"""
+        with self._lock:
+            win = self._win
+            if win is None:
+                return {"ok": False, "error": "窗口已关闭"}
+            hwnd = win32.window_hwnd(win)
+            if not hwnd:
+                return {"ok": False, "error": "读不到窗口句柄"}
+            if not self._expanded:
+                try:
+                    self._normal_rect = (int(win.x), int(win.y), int(win.width), int(win.height))
+                except Exception:
+                    self._normal_rect = None
+                wl, wt, ww, wh = win32.window_work_area_logical(hwnd)
+                if ww <= 0 or wh <= 0:
+                    return {"ok": False, "error": "读不到工作区"}
+                pad = 8
+                win.move(wl + pad, wt + pad)
+                win.resize(max(460, ww - pad * 2), max(340, wh - pad * 2))
+                self._expanded = True
+            else:
+                rect = self._normal_rect
+                if rect and rect[2] > 0 and rect[3] > 0:
+                    win.move(rect[0], rect[1])
+                    win.resize(rect[2], rect[3])
+                else:
+                    w, h = self._pick_size(peek_mod.CURRENT.get("path") or "")
+                    wl, wt, ww, wh = win32.window_work_area_logical(hwnd)
+                    win.resize(w, h)
+                    if ww > 0 and wh > 0:
+                        win.move(wl + (ww - w) // 2, wt + (wh - h) // 2)
+                self._expanded = False
+            self._js_api_factory.drag_pos.pop(self._feature.key, None)
+            self._js_api_factory.drag_at.pop(self._feature.key, None)
+            return {"ok": True, "expanded": self._expanded}
+
+    def _rebuild(self, path: str = ""):
         """全新建预览窗；旧窗（换文件/过期场景）先真销毁。"""
+        win_w, win_h = self._pick_size(path)
         with self._lock:
             self._destroy_locked()
+            self._expanded = False
+            self._normal_rect = None
             import webview as wv
             win = wv.create_window(
                 self._feature.title, self._url,
-                width=self._feature.width, height=self._feature.height,
+                width=win_w, height=win_h,
+                min_size=(min(460, win_w), min(340, win_h)),
                 resizable=self._feature.resizable, on_top=True,
                 hidden=True, frameless=True, shadow=True, easy_drag=False,
                 # text_select 必须显式开：pywebview 默认 False 时往页面注入

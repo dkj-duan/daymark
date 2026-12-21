@@ -6,6 +6,24 @@ import { fmIcon, fmKindLabel, fmtStamp } from './fmShared.jsx';
 import FmPreview from './FmPreview.jsx';
 import './preview-frame.css';
 
+// 与后端 vigil/peek.py 的 preview_profile 口径一致：按文件类型自适应预览窗尺寸
+export function previewProfile(file) {
+  if (!file) return 'other';
+  const kind = String(file.kind || '');
+  const ext = String(file.ext || '').replace(/^\./, '').toLowerCase();
+  if (kind === 'image') return 'image';
+  if (kind === 'video') return 'video';
+  if (kind === 'audio') return 'audio';
+  if (kind === 'pdf') return 'pdf';
+  if (kind === 'archive' || kind === 'zip') return 'archive';
+  if (kind === 'table' || ['csv', 'tsv', 'tab', 'jsonl', 'ndjson'].includes(ext)) return 'table';
+  if (['xlsx', 'xls', 'ods'].includes(ext)) return 'xlsx';
+  if (['pptx', 'ppt', 'odp'].includes(ext)) return 'pptx';
+  if (['docx', 'doc', 'rtf', 'odt'].includes(ext) || kind === 'office') return 'docx';
+  if (kind === 'text' || kind === 'markdown') return 'text';
+  return 'other';
+}
+
 class PreviewBoundary extends React.Component {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
@@ -24,6 +42,7 @@ export default function PreviewFrame({ file, position, total, onStep, onClose, o
   const ext = String(file.ext || '').replace(/^\./, '').toLowerCase();
   const [icon] = fmIcon(file.kind, ext);
   const type = fmKindLabel(file.kind, ext);
+  const profile = previewProfile(file);
 
   // 连按时立即更新标题，停止切换后再挂载渲染器。
   useEffect(() => {
@@ -64,9 +83,14 @@ export default function PreviewFrame({ file, position, total, onStep, onClose, o
     <button type="button" aria-label={title} title={title} onClick={handler} {...props}>
       {icon}{label && <span>{label}</span>}
     </button>;
-  return <section className="pv-frame" ref={root} tabIndex={-1} role="dialog" aria-modal="true"
+  const handleHeadDoubleClick = (e) => {
+    if (!onExpand) return;
+    if (e.target.closest('button, a, input, select, textarea, nav')) return;
+    onExpand();
+  };
+  return <section className="pv-frame" data-pv-kind={profile} ref={root} tabIndex={-1} role="dialog" aria-modal="true"
     aria-label={'预览 ' + file.name} onKeyDown={handleKey}>
-    <header className="pv-head" onMouseDown={onDrag}>
+    <header className="pv-head" onMouseDown={onDrag} onDoubleClick={handleHeadDoubleClick}>
       <span className="pv-icon">{icon}</span>
       <div className="pv-caption">
         <strong title={file.path}>{file.name}</strong>
@@ -80,8 +104,9 @@ export default function PreviewFrame({ file, position, total, onStep, onClose, o
       </nav>
     </header>
     {details && <div className="pv-details">
+      <b>类型</b><span>{type}{ext ? ' (.' + ext + ')' : ''}</span>
       <b>完整路径</b><span>{file.path}</span>
-      {popup && <><b>快捷键</b><span>F5 刷新预览　Ctrl+Shift+C 复制路径</span></>}
+      {popup && <><b>快捷键</b><span>F5 刷新预览　Ctrl+Shift+C 复制路径　双击顶栏放大/还原</span></>}
       <b>文件大小</b><span>{Number(file.size || 0).toLocaleString()} 字节</span>
     </div>}
     <div className="pv-stage">

@@ -1131,7 +1131,7 @@ class PinZoomRenderContractTest(unittest.TestCase):
         src = inspect.getsource(ocr_tools.pin_image)
         self.assertIn("Image.BILINEAR if fast else Image.LANCZOS", src)
         self.assertIn("render_scale(target, fast=True)", src)
-        self.assertIn("root.after(16, flush_wheel)", src)
+        self.assertIn("root.after(10, flush_wheel)", src)
         self.assertIn("PIN_SETTLE_MS, settle", src)
 
     def test_zoom_anchors_on_tracked_rect(self):

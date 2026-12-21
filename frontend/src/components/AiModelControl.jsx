@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { App as AntApp, AutoComplete, Button, Input, Modal, Popover, Select, Space, Switch } from 'antd';
-import { RobotOutlined } from '@ant-design/icons';
+import { ExportOutlined, RobotOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { formatTokenCount } from '../lib/aiModelTokens.js';
 
@@ -25,6 +25,56 @@ const PROFILE_PRESETS = {
   persona_audience: ['项目经理 / 团队', '管理层', '开发团队', '客户', '自己留档'],
   persona_style: ['结论先行、简洁清晰', '正式书面、客观准确', '技术细节充分', '轻松口语、易读易懂'],
 };
+
+const TRANSLATE_PROVIDERS = {
+  youdao: {
+    label: '有道智云',
+    short: '有道翻译',
+    speed: '~0.2s',
+    signup: 'https://ai.youdao.com/',
+    signupTip: '打开有道智云控制台申请应用 Key（新用户赠体验包）',
+    fields: [
+      { key: 'app_key', label: 'AppKey', placeholder: '输入有道应用 ID / AppKey' },
+      { key: 'app_secret', label: 'AppSecret', placeholder: '输入有道应用密钥', secret: true },
+    ],
+  },
+  baidu: {
+    label: '百度翻译',
+    short: '百度翻译',
+    speed: '~0.25s',
+    signup: 'https://fanyi-api.baidu.com/',
+    signupTip: '打开百度翻译开放平台申请免费 Key（个人版每月 100 万字符免费）',
+    fields: [
+      { key: 'app_id', label: 'AppID', placeholder: '输入百度翻译 AppID' },
+      { key: 'secret_key', label: '密钥', placeholder: '输入百度翻译密钥', secret: true },
+    ],
+  },
+  tencent: {
+    label: '腾讯机器翻译',
+    short: '腾讯翻译',
+    speed: '~0.2s',
+    signup: 'https://console.cloud.tencent.com/tmt',
+    signupTip: '打开腾讯云 TMT 控制台开通（每月 500 万字符免费）',
+    fields: [
+      { key: 'secret_id', label: 'SecretId', placeholder: '输入腾讯云 SecretId' },
+      { key: 'secret_key', label: 'SecretKey', placeholder: '输入腾讯云 SecretKey', secret: true },
+    ],
+  },
+  google: {
+    label: 'Google 翻译',
+    short: 'Google 翻译',
+    speed: '~0.3s',
+    signup: 'https://console.cloud.google.com/apis/library/translate.googleapis.com',
+    signupTip: '打开 Google Cloud 启用 Translation API（需代理，每月 50 万字符免费）',
+    fields: [
+      { key: 'api_key', label: 'API Key', placeholder: '输入 Google Cloud API Key', secret: true },
+    ],
+  },
+};
+
+function openExternalUrl(url) {
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
 
 function selectOptions(values, unit = '', current) {
   const choices = current > 0 && !values.includes(current)
@@ -186,10 +236,78 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
     setDraft((old) => ({ ...old, connection_id: connectionId, model: isDefaultModel ? '' : model }));
   };
 
-  const label = selectedModel || (connections.length ? '选择模型' : '未配置模型');
+  const trEngine = scene === 'translate' ? (draft.engine || 'ai') : 'ai';
+  const trProviderMeta = trEngine !== 'ai' ? TRANSLATE_PROVIDERS[trEngine] : null;
+  const savedTrEngine = scene === 'translate' ? (config.engine || 'ai') : 'ai';
+  const label = (scene === 'translate' && savedTrEngine !== 'ai' && TRANSLATE_PROVIDERS[savedTrEngine])
+    ? TRANSLATE_PROVIDERS[savedTrEngine].short
+    : (selectedModel || (connections.length ? '选择模型' : '未配置模型'));
+  const updateProviderField = (provider, field, val) => {
+    setDraft((old) => ({
+      ...old,
+      providers: {
+        ...(old.providers || {}),
+        [provider]: { ...(old.providers?.[provider] || {}), [field]: val },
+      },
+    }));
+  };
+  const translateEngineHeader = scene === 'translate' && (
+    <>
+      <div className="ai-model-control-heading">翻译引擎（机翻比 AI 快 5~20 倍）</div>
+      <Select
+        className="w-full"
+        value={trEngine}
+        onChange={(value) => setDraft((old) => ({ ...old, engine: value }))}
+        options={[
+          { value: 'ai', label: 'AI 大模型（语境最好 · 约 3~10s）' },
+          ...Object.entries(TRANSLATE_PROVIDERS).map(([k, v]) => ({
+            value: k, label: `${v.label}（${v.speed}）`,
+          })),
+        ]}
+      />
+      {trProviderMeta && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+          {trProviderMeta.fields.map((f) => (
+            <div className="ai-model-control-prompt" key={f.key} style={{ marginTop: 0 }}>
+              <span>{f.label}</span>
+              {f.secret ? (
+                <Input.Password
+                  size="small"
+                  value={draft.providers?.[trEngine]?.[f.key] || ''}
+                  placeholder={f.placeholder}
+                  onChange={(e) => updateProviderField(trEngine, f.key, e.target.value)}
+                />
+              ) : (
+                <Input
+                  size="small"
+                  value={draft.providers?.[trEngine]?.[f.key] || ''}
+                  placeholder={f.placeholder}
+                  onChange={(e) => updateProviderField(trEngine, f.key, e.target.value)}
+                />
+              )}
+            </div>
+          ))}
+          <Button
+            type="link"
+            size="small"
+            icon={<ExportOutlined />}
+            style={{ padding: 0, alignSelf: 'flex-start', height: 'auto' }}
+            onClick={() => openExternalUrl(trProviderMeta.signup)}
+            title={trProviderMeta.signupTip}
+          >
+            没有 Key？点此去 {trProviderMeta.label} 免费申请
+          </Button>
+          <span className="ai-model-control-hint">{trProviderMeta.signupTip}</span>
+        </div>
+      )}
+    </>
+  );
   const modelFields = (
     <>
-      <div className="ai-model-control-heading">当前功能使用的模型</div>
+      {translateEngineHeader}
+      {!(scene === 'translate' && trEngine !== 'ai') && (
+        <>
+          <div className="ai-model-control-heading">当前功能使用的模型</div>
       <Select
         className="w-full"
         showSearch
@@ -250,6 +368,8 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
             }))}
             onChange={(value) => setDraft((old) => ({ ...old, screen_kb: value }))} />
         </div>
+      )}
+        </>
       )}
       {scene === 'translate' && (
         <>
@@ -358,7 +478,7 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
           )}
         </>
       )}
-      {scene !== 'report' && scene !== 'devlog' && (
+      {scene !== 'report' && scene !== 'devlog' && !(scene === 'translate' && trEngine !== 'ai') && (
         <label className="ai-model-control-prompt">
           <span>本功能附加要求</span>
           <Input.TextArea rows={3} maxLength={4000} value={draft.system_extra || ''}
@@ -369,10 +489,10 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
       {!isAutomation && (
         <Button type="primary" block loading={saving} disabled={!settings}
           onClick={() => savePatch(draft)}>
-          保存本功能的 AI 设置
+          {scene === 'translate' ? '保存翻译设置' : '保存本功能的 AI 设置'}
         </Button>
       )}
-      {!connections.length && (
+      {!connections.length && !(scene === 'translate' && trEngine !== 'ai') && (
         <p className="ai-model-control-empty">请先到设置 → AI 设置添加厂商连接和模型。</p>
       )}
     </div>
@@ -381,7 +501,10 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
   const trigger = (
     <Button size="small" loading={saving}
       onClick={useDialog ? () => setOpen(true) : undefined}>
-      <Space size={4}><RobotOutlined />{buttonLabel || label}</Space>
+      <Space size={4}>
+        {scene === 'translate' && savedTrEngine !== 'ai' ? <ThunderboltOutlined /> : <RobotOutlined />}
+        {buttonLabel || label}
+      </Space>
     </Button>
   );
 

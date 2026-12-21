@@ -1350,34 +1350,34 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     </div>
   ) : emptyPane;
 
+  const allNotesCount = useMemo(
+    () => Number(ungrouped || 0) + (groups || []).reduce((acc, g) => acc + Number(g.count || 0), 0),
+    [groups, ungrouped],
+  );
+  const headSub = items
+    ? (folderFilter !== null || q.trim() || tag
+      ? `当前 ${listTotal} / 共 ${allNotesCount || listTotal} 篇`
+      : `${allNotesCount || listTotal} 篇笔记`)
+    : null;
+
   return (
     <div className="notes-page">
       <PageHead
         className="fit-none"
         icon={<FileTextOutlined />}
         title="笔记"
-        sub={items ? `${listTotal} 篇笔记` : null}
-        tools={(
-          <>
-            <SearchInput className="notes-head-search" value={q} onChange={onSearch}
-              placeholder="搜索全部笔记…" aria-label="搜索全部笔记" />
-            <Select className="notes-head-tag" allowClear placeholder="标签" value={tag || undefined}
-              onChange={(value) => onTagFilter(value || null)}
-              options={(tags || []).map((t) => ({ value: t.tag, label: `${t.tag} (${t.count})` }))}
-              aria-label="筛选笔记标签" virtual={false} />
-          </>
-        )}
+        sub={headSub}
         acts={(
           <>
-            <AiModelControl scene="notes" buttonLabel="笔记 AI 设置" />
+            <AiModelControl scene="notes" buttonLabel="AI 设置" />
             <NoteQuickOpen onOpen={openNote} />
-            <NoteExport beforeStart={() => (dirty || timerRef.current || saving) ? saveNow() : Promise.resolve(true)} />
             <Dropdown trigger={['click']} menu={{ items: [
               { key: 'group', label: '新建分组', icon: <FolderAddOutlined />, onClick: () => openGroupModal() },
               { key: 'trash', label: '回收站', icon: <DeleteOutlined />, onClick: openTrash },
             ] }}>
               <Button icon={<MoreOutlined />}>管理</Button>
             </Dropdown>
+            <NoteExport beforeStart={() => (dirty || timerRef.current || saving) ? saveNow() : Promise.resolve(true)} />
             <Button type="primary" icon={<PlusOutlined />} onClick={() => createNote()}>
               新建
             </Button>
@@ -1441,6 +1441,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
             }}
             q={q}
             tag={tag}
+            tags={tags}
             hl={listHl}
             selectedUid={openUid}
             focusNow={focusNow}

@@ -1245,3 +1245,442 @@ html[data-theme="dark"] .settings-about-modal-wrap .ant-modal-mask {
 @media (prefers-reduced-motion: reduce) {
   .settings-about-close { transition: none; }
 }
+
+/* ═══════════════════════════════════════════════════════════════
+   V2 现代分栏设置布局（macOS System Settings / Linear 风格）
+   仅作用于 settings 弹窗，不影响关于页。
+   ═══════════════════════════════════════════════════════════════ */
+.settings-about-dialog.settings-about-dialog-settings {
+  padding: 0;
+  height: min(86vh, 860px);
+  border-radius: 14px;
+}
+.settings-about-dialog-settings .settings-about-close {
+  top: 16px;
+  right: 18px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+
+.settings-about-dialog-settings .settings-page.settings-v2 {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.settings-about-dialog-settings .settings-v2 .settings-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 0;
+  align-items: stretch;
+}
+
+/* ── 左侧导航栏：整边浅底、清爽分组、单行药丸 ── */
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav {
+  position: static;
+  align-self: stretch;
+  max-height: none;
+  height: 100%;
+  margin: 0;
+  padding: 18px 10px 14px;
+  border: 0;
+  border-right: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--surface-2, var(--soft)) 78%, var(--card));
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+.settings-nav-brand {
+  flex: none;
+  padding: 0 8px 2px;
+}
+.settings-nav-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-search {
+  position: static;
+  flex: none;
+  margin: 0;
+  padding: 0 2px;
+  background: transparent;
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-search .ant-input-affix-wrapper {
+  min-height: 32px;
+  padding: 2px 9px;
+  border-radius: 8px !important;
+  background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-search .ant-input-affix-wrapper:hover,
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-search .ant-input-affix-wrapper-focused {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+
+/* 顶部身份快捷卡 */
+.settings-identity-card {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+.settings-identity-card:hover {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  box-shadow: 0 2px 8px rgba(15, 23, 42, .05);
+}
+.settings-identity-card.active {
+  border-color: color-mix(in srgb, var(--primary) 48%, var(--border));
+  background: color-mix(in srgb, var(--primary) 6%, var(--card));
+}
+.sic-avatar {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--brand-gradient, linear-gradient(135deg, #2563eb, #3b82f6));
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  overflow: hidden;
+}
+.sic-avatar.has-img { background: var(--surface-3); }
+.sic-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sic-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sic-meta b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sic-meta span {
+  font-size: 11px;
+  color: var(--text3);
+}
+
+.settings-nav-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-group + .settings-nav-group {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .sng-label {
+  padding: 0 10px 4px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: .06em;
+  color: var(--text3);
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-item {
+  min-height: 32px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  align-items: center;
+  gap: 9px;
+  box-shadow: none;
+  color: var(--text2);
+  transition: background 120ms ease, color 120ms ease;
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-item .sni-ico {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: 13px;
+  background: transparent;
+  color: var(--text3);
+  transform: none;
+  box-shadow: none;
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-item .sni-label {
+  font-size: 13px;
+  font-weight: 500;
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-item:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text);
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-item.active {
+  background: color-mix(in srgb, var(--primary) 11%, transparent);
+  color: var(--primary);
+  box-shadow: inset 2.5px 0 0 var(--primary);
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-item.active .sni-ico {
+  background: transparent;
+  color: var(--primary);
+}
+html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-item.active .sni-label {
+  font-weight: 600;
+  color: var(--primary);
+}
+
+/* ── 右侧主工作区：固定顶栏面包屑 + 居中卡片流 + 固定底栏 ── */
+.settings-stage {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  overflow: hidden;
+}
+.settings-stage-head {
+  flex: none;
+  padding: 18px 60px 14px 28px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  background: var(--card);
+}
+.ssh-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ssh-group {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text3);
+}
+.ssh-sep {
+  font-size: 12px;
+  color: var(--text3);
+  opacity: 0.55;
+}
+.ssh-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 680;
+  letter-spacing: -.015em;
+  color: var(--text);
+  line-height: 1.25;
+}
+.ssh-desc {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--text3);
+}
+
+.settings-about-dialog-settings .settings-v2 .settings-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 20px 28px 32px;
+}
+.settings-content-col {
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
+  animation: settingsV2In 180ms cubic-bezier(.16, 1, .3, 1) both;
+}
+@keyframes settingsV2In {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* 去除面板内重复的大标题 */
+.settings-about-dialog-settings .settings-v2 .settings-main > .settings-content-col > .set-panel {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  overflow: visible;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .set-panel-head {
+  display: none;
+}
+
+/* 每个 SettingsSection 呈现为清爽的 Grouped Card */
+.settings-about-dialog-settings .settings-v2 .settings-main .settings-section {
+  margin: 0 0 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .settings-section + .settings-section {
+  margin-top: 20px;
+  padding-top: 0;
+  border-top: 0;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .settings-section-head {
+  margin: 0 0 8px 2px;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .settings-section-head h3 {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text2);
+  letter-spacing: 0.01em;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .settings-section-head p {
+  font-size: 11.5px;
+  color: var(--text3);
+  margin-top: 2px;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .settings-section-grid {
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-2, var(--soft)) 38%, var(--card));
+  padding: 0 16px;
+  overflow: hidden;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .settings-tile {
+  padding: 13px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .settings-tile:last-child {
+  border-bottom: 0;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .settings-tile-head b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .settings-tile-head span {
+  font-size: 11.5px;
+  color: var(--text3);
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .set-rows {
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-2, var(--soft)) 38%, var(--card));
+  padding: 0 16px;
+  margin-bottom: 14px;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .set-row {
+  padding: 12px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .set-row:last-child {
+  border-bottom: 0;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .hotkey-row {
+  padding: 11px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .hotkey-row:last-child {
+  border-bottom: 0;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .sync-dashboard,
+.settings-about-dialog-settings .settings-v2 .settings-main .sync-maintenance-grid,
+.settings-about-dialog-settings .settings-v2 .settings-main .sync-actions-card,
+.settings-about-dialog-settings .settings-v2 .settings-main .reports-settings-kindbar {
+  margin-left: 0;
+  margin-right: 0;
+}
+.settings-about-dialog-settings .settings-v2 .settings-main .hotkey-settings-content > .settings-section {
+  margin: 0 0 18px;
+}
+
+/* ── 底部状态与保存栏：脏状态高亮 + 放弃更改 ── */
+.settings-about-dialog-settings .settings-v2 .settings-foot {
+  flex: none;
+  margin: 0;
+  padding: 12px 28px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  background: color-mix(in srgb, var(--surface-2, var(--soft)) 55%, var(--card));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  transition: background 180ms ease, border-color 180ms ease;
+}
+.settings-about-dialog-settings .settings-v2 .settings-foot.is-dirty {
+  background: color-mix(in srgb, var(--orange, #d97706) 8%, var(--card));
+  border-top-color: color-mix(in srgb, var(--orange, #d97706) 38%, var(--border));
+}
+.settings-foot-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dirty-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--orange, #d97706);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--orange, #d97706) 22%, transparent);
+}
+.settings-about-dialog-settings .settings-v2 .settings-dirty {
+  font-weight: 600;
+  color: var(--orange, #d97706);
+}
+
+/* ── 响应式 ── */
+@media (max-width: 820px) {
+  .settings-about-dialog-settings .settings-v2 .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    padding: 12px 10px 8px;
+    max-height: 150px;
+  }
+  .settings-identity-card { display: none; }
+  .settings-nav-scroll {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    gap: 6px;
+  }
+  html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-group {
+    flex-direction: row;
+    flex: none;
+    gap: 4px;
+  }
+  html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-group + .settings-nav-group {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+  .settings-stage-head { padding: 14px 48px 12px 16px; }
+  .settings-about-dialog-settings .settings-v2 .settings-main { padding: 16px 16px 24px; }
+  .settings-about-dialog-settings .settings-v2 .settings-foot { padding: 10px 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-content-col { animation: none; }
+}

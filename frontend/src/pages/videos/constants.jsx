@@ -34,9 +34,10 @@ export const CROP_RATIOS = [
 
 export const PRESETS = {
   compress: [
-    { label: '轻量 28', apply: { crf: 28 } },
-    { label: '标准 23', apply: { crf: 23 } },
-    { label: '清晰 18', apply: { crf: 18 } },
+    { label: '微信/QQ', apply: { crf: 28, maxH: 720 } },
+    { label: '社交 1080p', apply: { crf: 23, maxH: 1080 } },
+    { label: '高清归档', apply: { crf: 18, maxH: 0 } },
+    { label: '极限瘦身', apply: { crf: 32, maxH: 720 } },
   ],
   format: [
     { label: '→ MP4', apply: { fmt: 'mp4' } },

@@ -244,12 +244,18 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 return "light"
 
         _ocr_tools.set_panel_opener(open_ocr_panel(url, theme_getter=_panel_theme))
+        from .pin_window import close_all_pin_windows, open_pin_window
+        _ocr_tools.set_pin_opener(
+            open_pin_window(url, theme_getter=_panel_theme),
+            closer=close_all_pin_windows,
+        )
     # AI 翻译（识字结果窗「翻译」按钮）：antd 小窗与 Tk 兜底共用这条注入
     from .. import translate as _translate
     _ocr_tools.set_translator(
         lambda text: _translate.translate_text(storage, text))
     _ocr_tools.set_segment_translator(
-        lambda texts: _translate.translate_segments(storage, texts))
+        lambda texts: _translate.translate_segments(storage, texts),
+        label_fn=lambda: _translate.active_engine_label(storage))
     from ..ocr_format import format_ocr_result
     _ocr_tools.set_ocr_formatter(lambda result: format_ocr_result(storage, result))
 
@@ -317,6 +323,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     # 让小窗的 close_* 能走"隐藏复用"而不是销毁（见 _JsApi._dismiss_feature）
     _JsApi.popups = {k: p for k, p in feature_popups.items()
                      if isinstance(p, WebviewFeaturePopup)}
+    _JsApi.expanders = {k: p for k, p in feature_popups.items()
+                        if hasattr(p, "toggle_expand")}
 
     # 桌面提醒弹窗：提醒触发时在屏幕右上角弹卡片（弹窗不可用时 Notifier 自行回退系统 Toast）
     def _focus_main_panel():

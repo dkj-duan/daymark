@@ -1121,14 +1121,13 @@ class PolicyWiringContractTest(unittest.TestCase):
     def test_filespage_rail_nav_exits_search_view(self):
         """搜索期间点左栏（位置 / 驱动器 / 书签）必须清空搜索再跳转。
 
-        结果视图优先级高于浏览视图：侧栏直接 `load()` 只会加载目录而界面被结果
-        列表盖住，用户看到的就是「点了没反应」（2026-10 用户反馈）。"""
+        结果视图优先级高于浏览视图：侧栏必须走 browseTo（先退出搜索）。"""
         src = self._read(os.path.join("frontend", "src", "pages", "FilesPage.jsx"))
         self.assertIn("const browseTo = useCallback", src)
-        rail = src.split('<aside className="fm-rail', 1)[1].split("</aside>", 1)[0]
-        self.assertNotIn("onClick={() => load(", rail,
-                         "侧栏跳转必须走 browseTo（先退出搜索），不能裸 load()")
-        self.assertGreaterEqual(rail.count("browseTo("), 3)
+        self.assertIn("onBrowse={browseTo}", src)
+        rail = self._read(os.path.join("frontend", "src", "pages", "files", "FmSidebar.jsx"))
+        self.assertNotIn("onClick={() => load(", rail)
+        self.assertGreaterEqual(rail.count("onBrowse("), 3)
 
     def test_fts_column_values_never_read(self):
         """contentless FTS 读列值得到的是 None（不报错）——源码里对 FTS 的

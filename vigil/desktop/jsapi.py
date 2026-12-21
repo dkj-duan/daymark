@@ -30,6 +30,7 @@ def _make_js_api_class(storage, api_holder=None):
     class _JsApi:
         feature_windows = {}  # feature.key -> [打开中的窗口]
         popups = {}           # feature.key -> WebviewFeaturePopup（run_desktop 注入）
+        expanders = {}        # feature.key -> 支持放大/还原的弹窗（如 peek）
         drag_pos = {}         # feature.key -> (x, y)：一次拖动会话里累计的位置
         drag_at = {}          # feature.key -> 上次拖动的时间戳（隔得久＝新手势，重新读窗口位置）
 
@@ -644,6 +645,18 @@ def _make_js_api_class(storage, api_holder=None):
             _JsApi.drag_pos[key] = (x, y)
             _JsApi.drag_at[key] = now
             return {"ok": True, "x": x, "y": y}
+
+        def toggle_feature_expand(self, key):
+            """切换无边框小窗的最大化/还原（目前供 Quick Look 预览窗使用）。"""
+            key = str(key or "")
+            expander = _JsApi.expanders.get(key)
+            if expander is None:
+                return {"ok": False, "error": "窗口不支持放大"}
+            try:
+                return expander.toggle_expand()
+            except Exception as exc:
+                log.exception("切换 %s 小窗大小失败", key)
+                return {"ok": False, "error": str(exc) or "切换失败"}
 
         def nav_main(self, target=""):
             """小窗请求唤起主窗口并跳到指定 hash（搜索小窗「发去工具 / 去建立索引」）。

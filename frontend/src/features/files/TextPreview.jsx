@@ -9,19 +9,29 @@ const CodeMirror = lazy(() => import('@uiw/react-codemirror'));
 const setup = { lineNumbers: true, foldGutter: false, highlightActiveLine: false,
   autocompletion: false, bracketMatching: false, closeBrackets: false, searchKeymap: false };
 
-function RichCode({ file, text }) {
+function RichCode({ file, text, wrap }) {
   const lang = useLanguageExtension(file.name);
   const theme = () => document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   const [mode, setMode] = useState(theme);
+  const [wrapExt, setWrapExt] = useState(null);
   useEffect(() => {
     const observer = new MutationObserver(() => setMode(theme()));
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     return () => observer.disconnect();
   }, []);
-  const plain = <pre className="fm-text fm-scroll">{text}</pre>;
+  useEffect(() => {
+    if (!wrap || wrapExt) return;
+    let alive = true;
+    import('@uiw/react-codemirror').then((mod) => {
+      if (alive && mod.EditorView?.lineWrapping) setWrapExt(mod.EditorView.lineWrapping);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [wrap, wrapExt]);
+  const plain = <pre className={`fm-text fm-scroll${wrap ? '' : ' pv-text-nowrap'}`}>{text}</pre>;
   if (!lang) return plain;
+  const extensions = wrap && wrapExt ? [lang, wrapExt] : [lang];
   return <div className="fm-code"><Suspense fallback={plain}>
-    <CodeMirror value={text} height="100%" theme={mode} extensions={[lang]} editable={false} basicSetup={setup} />
+    <CodeMirror value={text} height="100%" theme={mode} extensions={extensions} editable={false} basicSetup={setup} />
   </Suspense></div>;
 }
 
@@ -30,6 +40,7 @@ function Reader({ file, data, tail, setTail }) {
   const [index, setIndex] = useState(0);
   const [manualPage, setManualPage] = useState(tail ? Infinity : 0);
   const [raw, setRaw] = useState(false);
+  const [wrap, setWrap] = useState(() => !/\.(py|js|jsx|ts|tsx|java|c|cpp|h|hpp|cs|go|rs|sh|ps1|sql|css|html|xml|yml|yaml|toml|ini|json|har)$/i.test(file.name));
   const search = useRef(null);
   const body = useRef(null);
   const source = data.text || '';
@@ -77,6 +88,7 @@ function Reader({ file, data, tail, setTail }) {
         <button title="下一处" onClick={() => move(1)}><RightOutlined /></button></>}
       <span className="fm-spacer" />
       {data.encoding && <small>{data.encoding.replace('utf-8-sig', 'UTF-8').toUpperCase()}</small>}
+      {!(rich && markdown) && <button aria-pressed={wrap} title="切换自动换行" onClick={() => setWrap(v => !v)}>换行</button>}
       {(markdown || formatted) && <button aria-pressed={raw} onClick={() => {
         setRaw(!raw); setIndex(0); setManualPage(0);
       }}>{raw ? '查看排版' : '原文'}</button>}
@@ -85,8 +97,8 @@ function Reader({ file, data, tail, setTail }) {
     {data.note && <div className="fm-prev-note">{data.note}</div>}
     {!text ? <div className="pv-empty">文件内容为空</div>
       : rich && markdown ? <div className="fm-md fm-scroll"><Markdown text={text} /></div>
-      : rich ? <RichCode file={file} text={text} />
-      : <pre className="fm-text fm-scroll" ref={body}>{match < 0 ? text.slice(start, end) : <>
+      : rich ? <RichCode file={file} text={text} wrap={wrap} />
+      : <pre className={`fm-text fm-scroll${wrap ? '' : ' pv-text-nowrap'}`} ref={body}>{match < 0 ? text.slice(start, end) : <>
         {text.slice(start, match)}<mark>{text.slice(match, match + query.length)}</mark>
         {text.slice(match + query.length, end)}</>}</pre>}
     {(data.truncated || pages.length > 1) && <div className="pv-tools pv-text-status">

@@ -357,6 +357,35 @@ def _num(v, default, lo, hi):
     return max(lo, min(hi, x))
 
 
+def _atempo_chain(speed: float) -> list[str]:
+    """FFmpeg atempo 单节点仅接受 [0.5, 2.0]，通过串联支持 0.25×–4.0×。"""
+    s = max(0.25, min(4.0, float(speed)))
+    parts: list[str] = []
+    while s > 2.0 + 1e-6:
+        parts.append("atempo=2.0")
+        s /= 2.0
+    while s < 0.5 - 1e-6:
+        parts.append("atempo=0.5")
+        s /= 0.5
+    if abs(s - 1.0) > 0.005:
+        parts.append(f"atempo={s:.4g}")
+    return parts
+
+
+def _parse_media_fx(options: dict) -> tuple[float, bool, float]:
+    """解析通用的视频输出增强参数：(speed, mute, volume_db)。"""
+    speed_raw = options.get("speed")
+    speed = 1.0
+    if speed_raw not in (None, ""):
+        speed = _num(speed_raw, 1.0, 0.25, 4.0)
+    mute = bool(options.get("mute"))
+    vol_raw = options.get("volume")
+    volume_db = 0.0
+    if vol_raw not in (None, ""):
+        volume_db = _num(vol_raw, 0.0, -24.0, 24.0)
+    return speed, mute, volume_db
+
+
 def _sec(v, default=0.0):
     """支持秒或 HH:MM:SS.mmm"""
     if v is None or v == "":
@@ -413,11 +442,20 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str, ffmpeg:
     # 单输入工具
     src = srcs[0]
     vf_parts: list[str] = []
+    af_parts: list[str] = []
     vcodec = "libx264"
     acodec = "aac"
     crf = 23
     preset = "veryfast"
     extra_out: list[str] = []
+    speed, mute, volume_db = _parse_media_fx(options)
+    if tool in ("compress", "format", "trim", "resize", "transform", "crop"):
+        if abs(speed - 1.0) > 0.005:
+            vf_parts.append(f"setpts=PTS/{speed:.4g}")
+            if not mute:
+                af_parts.extend(_atempo_chain(speed))
+        if not mute and abs(volume_db) > 0.05:
+            af_parts.append(f"volume={volume_db:.1f}dB")
 
     if tool == "trim":
         start = _sec(options.get("start"), 0.0)
@@ -433,9 +471,12 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str, ffmpeg:
             # 是「裁剪没生效」；与音频 _trim_windows 同口径直接报错
             if to <= start:
                 raise VideoToolsError(400, "结束时间必须大于开始时间")
-            args += ["-t", f"{(to - start):.3f}"]
+            out_dur = (to - start) / speed if abs(speed - 1.0) > 0.005 else (to - start)
+            args += ["-t", f"{out_dur:.3f}"]
         elif duration is not None and duration != "":
-            args += ["-t", f"{_sec(duration):.3f}"]
+            dur = _sec(duration)
+            out_dur = dur / speed if abs(speed - 1.0) > 0.005 else dur
+            args += ["-t", f"{out_dur:.3f}"]
         else:
             raise VideoToolsError(400, "时长裁剪需要 end 或 duration")
     elif tool == "crop":
@@ -643,19 +684,23 @@ def build_args(tool: str, options: dict, srcs: list[str], out_path: str, ffmpeg:
 
     if vf_parts:
         args += ["-vf", ",".join(vf_parts)]
+    if mute:
+        audio_tail = ["-an"]
+    else:
+        audio_tail = (["-af", ",".join(af_parts)] if af_parts else []) + ["-c:a", acodec]
 
     # 统一重编码（trim 可能流拷，但为兼容统一编码）
     if tool == "trim":
         # 有 filter 或需要精确时重编码；无 filter 流拷更快
         if vf_parts:
-            args += ["-c:v", vcodec, *extra_out, "-c:a", acodec, out_path]
+            args += ["-c:v", vcodec, *extra_out, *audio_tail, out_path]
         else:
             # 精确裁剪仍重编码保证可播
             args += ["-c:v", vcodec, *extra_out, "-crf", str(crf), "-preset", preset,
-                     "-c:a", acodec, out_path]
+                     *audio_tail, out_path]
         return args
 
-    args += ["-c:v", vcodec, *extra_out, "-c:a", acodec, out_path]
+    args += ["-c:v", vcodec, *extra_out, *audio_tail, out_path]
     return args
 
 

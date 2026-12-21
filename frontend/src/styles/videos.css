@@ -34,6 +34,143 @@
   width: 100%;
 }
 
+/* ---------- V2 统一双栏工作台（对齐 PDF / 图片 / 音频） ---------- */
+.vid-tools-screen.vid-v2 {
+  gap: 10px;
+}
+.vid-ff-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text2);
+  padding: 2px 6px 2px 10px;
+  border-radius: 999px;
+  background: var(--surface-2, var(--card));
+  border: 1px solid var(--border);
+}
+.vid-subbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.vid-subtools {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-3, rgba(128, 128, 128, 0.08));
+}
+.vid-subtool {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text2);
+  font-size: 12.5px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+.vid-subtool:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-2, rgba(128, 128, 128, 0.1));
+}
+.vid-subtool:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.vid-subtool.active {
+  background: var(--primary);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+}
+.vid-subbar-r {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text3);
+}
+.vid-workbench {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 316px;
+  gap: 12px;
+  overflow: hidden;
+}
+.vid-stage-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+.vid-v2 .vid-tools-preview-stage {
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+}
+.vid-v2 .vid-tools-thumbs {
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  flex: none;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  min-height: 50px;
+  max-height: 58px;
+}
+.vid-inspector {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-1);
+  overflow: hidden;
+}
+.vid-presets-row {
+  flex: none;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--soft-border, var(--border));
+}
+.vid-v2 .vid-tools-dock-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.vid-v2 .vid-tools-canvas-wrap video {
+  max-height: min(56vh, 540px);
+}
+@media (max-width: 960px) {
+  .vid-workbench {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+}
+
 /* ---------- main：占满剩余视口，右侧工具浮空 ---------- */
 .vid-tools-main {
   flex: 1;
@@ -65,14 +202,14 @@
   justify-content: center;
   gap: 12px;
   padding: 16px calc(min(320px, 34vw) + 24px) 88px 16px;
-  background:
-    linear-gradient(45deg, var(--border) 25%, transparent 25%),
-    linear-gradient(-45deg, var(--border) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, var(--border) 75%),
-    linear-gradient(-45deg, transparent 75%, var(--border) 75%);
-  background-size: 16px 16px;
-  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
   background-color: var(--bg, #f7f8fa);
+  background-image:
+    linear-gradient(45deg, color-mix(in srgb, var(--text3) 8%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--text3) 8%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--text3) 8%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--text3) 8%, transparent) 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
   overflow: hidden;
 }
 .vid-tools-preview-stage.drag-over {
@@ -392,6 +529,55 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.vid-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, .45);
+  pointer-events: none;
+  z-index: 5;
+}
+.vid-fx-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface-2, var(--bg, #f7f8fa));
+  border: 1px solid var(--soft-border, var(--border));
+}
+.vid-est-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-2, var(--bg, #f7f8fa));
+  border: 1px solid var(--soft-border, var(--border));
+  font-size: 12px;
+}
+.vid-est-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--text2);
+}
+.vid-est-row b {
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.vid-est-row b.accent {
+  color: var(--primary);
+}
+.vid-est-row em {
+  font-style: normal;
+  font-weight: 600;
+  font-size: 11px;
+}
+.vid-est-row em.down { color: var(--green, #16a34a); }
+.vid-est-row em.up { color: var(--orange, #d97706); }
 
 /* ---------- 底部源列表（对齐图片 thumbs） ---------- */
 .vid-tools-thumbs {
@@ -514,7 +700,7 @@
   gap: 4px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
-  max-height: 150px;
+  max-height: 228px;
   overflow: auto;
 }
 .vid-tools-toolbar .tool-sep {

@@ -10,8 +10,11 @@ export const MEDIA_TOOL_LABELS = {
     merge: '视频合并', audio: '音频提取', frames: '帧提取',
   },
   pdf: {
-    merge: '合并', split: '拆分', pages: '页面编辑', compress: '压缩',
-    'to-images': '转图片', text: '提取文字', protect: '加密', unlock: '解密',
+    merge: '合并', split: '拆分', pages: '页面编辑', crop: '裁剪白边',
+    compress: '压缩', 'to-images': '转图片', text: '提取文字', ocr: 'OCR 识别',
+    protect: '加密', unlock: '解密', redact: '真脱敏', metadata: '属性清理',
     images: '图片转 PDF', 'to-word': '转 Word', 'to-ppt': '转 PPT',
+    'to-excel': '转 Excel', 'to-md': '转 Markdown',
+    watermark: '加水印', pagenum: '页码/页眉', stamp: '签名盖章',
   },
 };

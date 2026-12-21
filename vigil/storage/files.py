@@ -75,6 +75,9 @@ class FilesStorageMixin:
     def file_index_vacuum(self):
         return self._index_store().file_index_vacuum()
 
+    def file_index_optimize(self, vacuum: bool = True, on_step=None) -> dict:
+        return self._index_store().file_index_optimize(vacuum=vacuum, on_step=on_step)
+
     def file_index_db_size(self) -> int:
         return self._index_store().file_index_db_size()
 
@@ -111,8 +114,8 @@ class FilesStorageMixin:
             where_sql, args, limit, order_sql=order_sql,
             order_args=order_args, usage_rows=usage)
 
-    def file_index_count_where(self, where_sql: str, args) -> int:
-        return self._index_store().file_index_count_where(where_sql, args)
+    def file_index_count_where(self, where_sql: str, args, cap: int = 0) -> int:
+        return self._index_store().file_index_count_where(where_sql, args, cap=cap)
 
     def file_index_top_files(self, limit: int = 100) -> list:
         return self._index_store().file_index_top_files(limit)

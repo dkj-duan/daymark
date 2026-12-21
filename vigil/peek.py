@@ -109,6 +109,32 @@ _TEXT_EXTS = {".txt", ".log", ".md", ".markdown", ".json", ".py", ".js", ".jsx",
               ".rs", ".rb", ".php", ".sql", ".vue", ".dart", ".lua"}
 
 
+_ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz2",
+                 ".xz", ".txz", ".zst", ".cab", ".iso"}
+_TABLE_EXTS = {".csv", ".tsv", ".tab", ".jsonl", ".ndjson"}
+_DOC_EXTS = {".docx", ".doc", ".rtf", ".odt"}
+_SLIDE_EXTS = {".pptx", ".ppt", ".odp"}
+_SHEET_EXTS = {".xlsx", ".xls", ".ods"}
+
+# 各文件类型的默认预览逻辑尺寸（参考 macOS Quick Look / PowerToys Peek）：
+# 大画幅看图/看表、偏高看 PDF/Word、16:9 看视频/PPT、紧凑卡片听音频/看元信息。
+_DEFAULT_SIZES = {
+    "image": (1240, 860),
+    "video": (1280, 780),
+    "pdf": (1160, 920),
+    "docx": (1080, 880),
+    "pptx": (1280, 820),
+    "xlsx": (1340, 840),
+    "table": (1340, 840),
+    "text": (1140, 840),
+    "archive": (980, 720),
+    "audio": (680, 380),
+    "other": (680, 440),
+}
+_PEEK_CHROME_W = 28
+_PEEK_CHROME_H = 132   # 标题栏 + 工具栏 + 底栏占用的逻辑高度
+
+
 def classify(path: str) -> str:
     """文件 → 预览粗类型：image/video/audio/pdf/text/office/other。
 
@@ -130,6 +156,154 @@ def classify(path: str) -> str:
     if ext in (".docx", ".xlsx", ".pptx"):
         return "office"
     return "other"
+
+
+def preview_profile(path: str) -> str:
+    """预览窗尺寸档位（比 classify 更细，区分 Word/PPT/Excel/压缩包）。"""
+    ext = os.path.splitext(path or "")[1].lower()
+    if ext in _SHEET_EXTS:
+        return "xlsx"
+    if ext in _SLIDE_EXTS:
+        return "pptx"
+    if ext in _DOC_EXTS:
+        return "docx"
+    if ext in _TABLE_EXTS:
+        return "table"
+    if ext in _ARCHIVE_EXTS:
+        return "archive"
+    kind = classify(path or "")
+    if kind == "office":
+        return "docx"
+    return kind
+
+
+def _read_jpeg_size(f) -> tuple[int, int] | None:
+    """只扫描 JPEG 头部 SOF 段获取宽高（遇 SOS 立即停止，不读像素数据）。"""
+    import struct
+    read_budget = 128 * 1024
+    consumed = 2
+    while consumed < read_budget:
+        byte = f.read(1)
+        if not byte:
+            return None
+        consumed += 1
+        while byte == b"\xff":
+            byte = f.read(1)
+            if not byte:
+                return None
+            consumed += 1
+        marker = byte[0]
+        if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+            continue
+        if marker == 0xDA:  # SOS：后面是压缩图像流，停止扫描
+            return None
+        seg_len_b = f.read(2)
+        if len(seg_len_b) < 2:
+            return None
+        consumed += 2
+        seg_len = struct.unpack(">H", seg_len_b)[0]
+        if seg_len < 2:
+            return None
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                      0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            data = f.read(5)
+            if len(data) < 5:
+                return None
+            h, w = struct.unpack(">HH", data[1:5])
+            return (w, h) if w > 0 and h > 0 else None
+        f.seek(seg_len - 2, os.SEEK_CUR)
+        consumed += seg_len - 2
+    return None
+
+
+def _probe_image_size(path: str):
+    """微秒级纯字节头解析图片宽高（零 PIL 导入、绝不扫整文件或解码像素）。
+
+    支持 PNG / GIF / BMP / WebP / JPEG；其他格式直接返回 None 走默认大窗，
+    绝不拖慢空格呼出速度。"""
+    if not path or not os.path.isfile(path):
+        return None
+    import struct
+    try:
+        with open(path, "rb") as f:
+            head = f.read(32)
+            if len(head) < 10:
+                return None
+            # PNG：IHDR 紧跟 8 字节签名
+            if head[:8] == b"\x89PNG\r\n\x1a\n" and len(head) >= 24 and head[12:16] == b"IHDR":
+                w, h = struct.unpack(">II", head[16:24])
+                return (int(w), int(h)) if w > 0 and h > 0 else None
+            # GIF
+            if head[:6] in (b"GIF87a", b"GIF89a"):
+                w, h = struct.unpack("<HH", head[6:10])
+                return (int(w), int(h)) if w > 0 and h > 0 else None
+            # BMP
+            if head[:2] == b"BM" and len(head) >= 26:
+                w, h = struct.unpack("<ii", head[18:26])
+                w, h = abs(w), abs(h)
+                return (int(w), int(h)) if w > 0 and h > 0 else None
+            # WebP
+            if head[:4] == b"RIFF" and head[8:12] == b"WEBP" and len(head) >= 30:
+                chunk = head[12:16]
+                if chunk == b"VP8X":
+                    w = 1 + int.from_bytes(head[24:27], "little")
+                    h = 1 + int.from_bytes(head[27:30], "little")
+                    return (w, h) if w > 0 and h > 0 else None
+                if chunk == b"VP8 " and len(head) >= 30:
+                    w = struct.unpack("<H", head[26:28])[0] & 0x3FFF
+                    h = struct.unpack("<H", head[28:30])[0] & 0x3FFF
+                    return (w, h) if w > 0 and h > 0 else None
+                if chunk == b"VP8L" and len(head) >= 25:
+                    bits = struct.unpack("<I", head[21:25])[0]
+                    w = (bits & 0x3FFF) + 1
+                    h = ((bits >> 14) & 0x3FFF) + 1
+                    return (w, h) if w > 0 and h > 0 else None
+            # JPEG
+            if head[:2] == b"\xff\xd8":
+                f.seek(2)
+                return _read_jpeg_size(f)
+    except Exception:
+        log.debug("读取图片头尺寸失败：%s", path, exc_info=True)
+    return None
+
+
+def preferred_window_size(path: str, work_w: int = 0, work_h: int = 0,
+                          *, image_size=None) -> tuple[int, int]:
+    """根据文件类型与屏幕可用工作区（逻辑像素）计算独立预览窗的初始尺寸。
+
+    图片会尽量按原始宽高比贴合屏幕（竖图高、横图宽、小图不过度留白）；
+    所有类型最终都会收进工作区安全比例，防止越界或遮挡任务栏。"""
+    profile = preview_profile(path)
+    pref_w, pref_h = _DEFAULT_SIZES.get(profile, (1200, 840))
+    max_w = int(work_w * 0.88) if work_w > 0 else 1520
+    max_h = int(work_h * 0.90) if work_h > 0 else 960
+    min_w = min(560, max_w)
+    min_h = min(340, max_h)
+
+    if profile == "image":
+        dims = image_size if image_size is not None else _probe_image_size(path)
+        if dims and dims[0] > 0 and dims[1] > 0:
+            iw, ih = float(dims[0]), float(dims[1])
+            avail_w = max(420.0, max_w - _PEEK_CHROME_W)
+            avail_h = max(320.0, max_h - _PEEK_CHROME_H)
+            # 大图缩进工作区；中等图尽量按 1:1；极小图至少给一个不挤按钮的画布
+            scale = min(1.0, avail_w / iw, avail_h / ih)
+            target_w = int(round(iw * scale)) + _PEEK_CHROME_W
+            target_h = int(round(ih * scale)) + _PEEK_CHROME_H
+            # 普通截图/照片希望视野足够舒展，但保留原始比例
+            floor_w = min(820, max_w)
+            floor_h = min(560, max_h)
+            if target_w < floor_w and target_h < floor_h and max(iw, ih) >= 480:
+                boost = min(floor_w / max(1.0, iw), floor_h / max(1.0, ih), 1.6)
+                target_w = int(round(iw * boost)) + _PEEK_CHROME_W
+                target_h = int(round(ih * boost)) + _PEEK_CHROME_H
+            pref_w = max(min(640, max_w), min(max_w, target_w))
+            pref_h = max(min(480, max_h), min(max_h, target_h))
+            return pref_w, pref_h
+
+    w = max(min_w, min(pref_w, max_w))
+    h = max(min_h, min(pref_h, max_h))
+    return int(w), int(h)
 
 
 

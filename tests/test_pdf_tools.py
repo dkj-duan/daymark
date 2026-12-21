@@ -244,6 +244,189 @@ class PdfToolsTest(unittest.TestCase):
         with self.assertRaises(PdfToolsError):
             run({"tool": "nope", "paths": [self.a]}, self._out())
 
+    def test_split_every_groups_and_odd_even(self):
+        five = _make_pdf(os.path.join(self.dir, "5p.pdf"), 5)
+        res = run({"tool": "split", "paths": [five], "options": {"mode": "every", "step": 2}}, self._out())
+        self.assertEqual(res["count"], 3)
+
+        res_g = run({"tool": "split", "paths": [five], "options": {"mode": "groups", "ranges": "1-2; 3-5"}}, self._out())
+        self.assertEqual(res_g["count"], 2)
+
+        res_oe = run({"tool": "split", "paths": [five], "options": {"mode": "odd_even"}}, self._out())
+        self.assertEqual(res_oe["count"], 2)
+        with pymupdf.open(res_oe["files"][0]["path"]) as d:
+            self.assertEqual(d.page_count, 3)
+
+    def test_merge_bookmarks_and_normalize(self):
+        res = run(
+            {"tool": "merge", "paths": [self.a, self.b],
+             "options": {"add_bookmarks": True, "normalize_size": "a4",
+                         "ranges_map": {self.b: "1-2"}}},
+            self._out(),
+        )
+        self.assertEqual(res["pages"], 4)
+        with pymupdf.open(res["files"][0]["path"]) as d:
+            self.assertEqual(d.page_count, 4)
+            self.assertEqual(len(d.get_toc()), 2)
+
+    def test_to_images_zip_and_jpg_quality(self):
+        res = run({"tool": "to-images", "paths": [self.b],
+                   "options": {"dpi": 96, "format": "jpg", "quality": 70, "zip": True}}, self._out())
+        self.assertTrue(any(f["name"].endswith(".zip") for f in res["files"]))
+        self.assertEqual(sum(1 for f in res["files"] if f["name"].endswith(".jpg")), 3)
+
+    def test_images_to_pdf_a4_and_margin(self):
+        from PIL import Image
+        p = os.path.join(self.dir, "wide.png")
+        Image.new("RGB", (400, 200), (20, 120, 220)).save(p)
+        res = run({"tool": "images", "paths": [p],
+                   "options": {"page_size": "a4", "orientation": "landscape", "margin_mm": 10}}, self._out())
+        with pymupdf.open(res["files"][0]["path"]) as d:
+            self.assertGreater(d[0].rect.width, d[0].rect.height)
+
+    def test_pages_insert_blank_and_duplicate(self):
+        res = run({"tool": "pages", "paths": [self.a],
+                   "options": {"pages": [{"page": 0, "rotate": 0}, {"blank": True}, {"page": 0, "rotate": 90}]}},
+                  self._out())
+        with pymupdf.open(res["files"][0]["path"]) as d:
+            self.assertEqual(d.page_count, 3)
+
+    def test_text_export_txt_and_md(self):
+        res = run({"tool": "text", "paths": [self.a], "options": {"export_format": "md"}}, self._out())
+        self.assertEqual(len(res["files"]), 1)
+        self.assertTrue(res["files"][0]["name"].endswith(".md"))
+
+    def test_watermark_and_pagenum(self):
+        wm = run({"tool": "watermark", "paths": [self.a],
+                  "options": {"kind": "text", "text": "内部资料", "layout": "tile", "opacity": 0.2}},
+                 self._out())
+        self.assertEqual(wm["pages"], 2)
+        with pymupdf.open(wm["files"][0]["path"]) as d:
+            self.assertIn("内部资料", d[0].get_text())
+
+        pn = run({"tool": "pagenum", "paths": [self.a],
+                  "options": {"template": "第 {page} / {total} 页", "header_text": "{name}", "skip_first": True}},
+                 self._out())
+        self.assertEqual(pn["pages"], 1)
+        with pymupdf.open(pn["files"][0]["path"]) as d:
+            self.assertIn("第 2 / 2 页", d[1].get_text())
+
+    @unittest.skipUnless(importlib.util.find_spec("openpyxl"), "未安装 openpyxl")
+    def test_to_excel_extracts_table(self):
+        tbl_pdf = os.path.join(self.dir, "table.pdf")
+        doc = pymupdf.open()
+        page = doc.new_page()
+        # 画简单 2x2 表格
+        for x in (50, 200, 350):
+            page.draw_line((x, 50), (x, 110))
+        for y in (50, 80, 110):
+            page.draw_line((50, y), (350, y))
+        page.insert_text((60, 70), "Name")
+        page.insert_text((210, 70), "Score")
+        page.insert_text((60, 100), "Alice")
+        page.insert_text((210, 100), "95")
+        doc.save(tbl_pdf)
+        doc.close()
+        res = run({"tool": "to-excel", "paths": [tbl_pdf], "options": {"sheet_mode": "per-table"}}, self._out())
+        self.assertEqual(res["tables"], 1)
+        self.assertTrue(res["files"][0]["name"].endswith(".xlsx"))
+
+    def test_to_markdown(self):
+        res = run({"tool": "to-md", "paths": [self.a]}, self._out())
+        self.assertTrue(res["files"][0]["name"].endswith(".md"))
+        self.assertIn("hello p1", res["markdown"])
+
+    def test_inspect_pdf(self):
+        from vigil.tools.pdf_tools import inspect_pdf
+        info = inspect_pdf(self.b)
+        self.assertEqual(info["pages"], 3)
+        self.assertFalse(info["encrypted"])
+        self.assertTrue(info["has_text"])
+
+    @unittest.skipUnless(importlib.util.find_spec("rapidocr_onnxruntime"), "未安装 rapidocr")
+    def test_ocr_searchable_pdf_roundtrip(self):
+        img_pdf = os.path.join(self.dir, "scan.pdf")
+        pix = pymupdf.open(self.a)[0].get_pixmap(matrix=pymupdf.Matrix(2, 2))
+        d = pymupdf.open()
+        p = d.new_page(width=pix.width, height=pix.height)
+        p.insert_image(p.rect, stream=pix.tobytes("png"))
+        d.save(img_pdf)
+        d.close()
+        res = run({"tool": "ocr", "paths": [img_pdf], "options": {"mode": "searchable", "dpi": 150}}, self._out())
+        self.assertEqual(res["mode"], "searchable")
+        with pymupdf.open(res["files"][0]["path"]) as out_doc:
+            self.assertIn("hello", out_doc[0].get_text().lower())
+
+    def test_redact_removes_underlying_text(self):
+        p = os.path.join(self.dir, "secret.pdf")
+        d = pymupdf.open()
+        page = d.new_page()
+        page.insert_text((72, 72), "Phone: 13812345678 Email: foo@bar.com SecretToken")
+        d.save(p)
+        d.close()
+        res = run(
+            {"tool": "redact", "paths": [p],
+             "options": {"patterns": ["phone", "email"], "keywords": "SecretToken"}},
+            self._out(),
+        )
+        self.assertGreaterEqual(res["redactions"], 3)
+        with pymupdf.open(res["files"][0]["path"]) as out_doc:
+            txt = out_doc[0].get_text()
+            self.assertNotIn("13812345678", txt)
+            self.assertNotIn("foo@bar.com", txt)
+            self.assertNotIn("SecretToken", txt)
+
+    def test_metadata_edit_and_clear(self):
+        res = run(
+            {"tool": "metadata", "paths": [self.a],
+             "options": {"title": "测试标题", "author": "小明", "keywords": "a,b"}},
+            self._out(),
+        )
+        with pymupdf.open(res["files"][0]["path"]) as out_doc:
+            self.assertEqual(out_doc.metadata["title"], "测试标题")
+            self.assertEqual(out_doc.metadata["author"], "小明")
+
+        res2 = run(
+            {"tool": "metadata", "paths": [res["files"][0]["path"]],
+             "options": {"clear_all": True}},
+            self._out(),
+        )
+        with pymupdf.open(res2["files"][0]["path"]) as out_doc:
+            self.assertEqual(out_doc.metadata["title"], "")
+
+    def test_crop_auto_and_manual(self):
+        res = run({"tool": "crop", "paths": [self.a], "options": {"mode": "auto", "margin_mm": 5}}, self._out())
+        self.assertEqual(res["cropped"], 2)
+        with pymupdf.open(self.a) as orig, pymupdf.open(res["files"][0]["path"]) as out_doc:
+            self.assertLess(out_doc[0].rect.width, orig[0].rect.width)
+
+        res_m = run({"tool": "crop", "paths": [self.a],
+                     "options": {"mode": "manual", "top_mm": 10, "bottom_mm": 10, "left_mm": 10, "right_mm": 10}},
+                    self._out())
+        self.assertEqual(res_m["cropped"], 2)
+
+    def test_stamp_places_image(self):
+        from PIL import Image
+        seal = os.path.join(self.dir, "seal.png")
+        Image.new("RGBA", (120, 120), (220, 20, 20, 200)).save(seal)
+        res = run(
+            {"tool": "stamp", "paths": [self.b],
+             "options": {"image_path": seal, "target": "last", "pos_x": 0.8, "pos_y": 0.8}},
+            self._out(),
+        )
+        self.assertEqual(res["pages"], 1)
+        with pymupdf.open(res["files"][0]["path"]) as out_doc:
+            self.assertEqual(len(out_doc[0].get_images()), 0)
+            self.assertEqual(len(out_doc[-1].get_images()), 1)
+
+    def test_watermark_underlay_option(self):
+        wm = run({"tool": "watermark", "paths": [self.a],
+                  "options": {"kind": "text", "text": "底层水印", "overlay": False, "layout": "center"}},
+                 self._out())
+        self.assertEqual(wm["pages"], 2)
+        with pymupdf.open(wm["files"][0]["path"]) as d:
+            self.assertIn("底层水印", d[0].get_text())
+
 
 class PdfApiContractTest(unittest.TestCase):
     """路由契约：形状不漂移、参数错误 4xx、保存模型安全。"""

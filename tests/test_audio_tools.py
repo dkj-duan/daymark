@@ -281,6 +281,36 @@ class EndToEndTest(unittest.TestCase):
         with self.assertRaises(VideoToolsError):
             at.run("edit", {"format": "wav"}, [self.wav_a], self._out())
 
+    def test_edit_build_args_fx_chain(self):
+        argv = at.build_args(
+            "edit",
+            {
+                "format": "mp3",
+                "bitrate": "192k",
+                "fade_in": 1.5,
+                "fade_out": 2.0,
+                "speed": 1.25,
+                "loudnorm": "-16",
+                "trim_silence": True,
+            },
+            [self.wav_a],
+            os.path.join(self.tmp.name, "fx.mp3"),
+            "ffmpeg",
+        )
+        af = argv[argv.index("-af") + 1]
+        self.assertIn("silenceremove=", af)
+        self.assertIn("afade=t=in:st=0:d=1.50", af)
+        self.assertIn("loudnorm=I=-16", af)
+        self.assertIn("atempo=1.25", af)
+        with self.assertRaises(VideoToolsError):
+            at.build_args(
+                "convert",
+                {"format": "mp3", "loudnorm": "-99"},
+                [self.wav_a],
+                os.path.join(self.tmp.name, "bad.mp3"),
+                "ffmpeg",
+            )
+
     def test_merge_overlap_starts(self):
         out = self._out()
         res = at.run("merge", {"starts": [0, 0.5], "format": "wav"},

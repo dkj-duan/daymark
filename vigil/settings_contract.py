@@ -90,12 +90,21 @@ DEFAULTS: dict[str, Any] = {
         # github 场景：GitHub 热榜的 LLM 中文总结（trending.summarize）。
         "github": {"connection_id": "", "model": "", "thinking": "auto",
                    "system_extra": "", "temperature": -1, "max_tokens": 4000},
-        # translate 场景：AI 翻译（vigil/translate.py，截图识字「翻译」按钮等）。
-        # target_lang: auto = 中英互译（原文是中文翻英文，否则翻中文）/
-        # zh = 译成中文 / en = 译成英文。
+        # translate 场景：多引擎翻译（vigil/translate.py，截图识字与原位翻译）。
+        # engine: ai / youdao / baidu / tencent / google
         "translate": {"connection_id": "", "model": "",
                       "system_extra": "", "temperature": -1, "max_tokens": 4000,
-                      "target_lang": "auto", "thinking": "off", "ocr_format": False},
+                      "target_lang": "auto", "thinking": "off", "ocr_format": False,
+                      "engine": "ai",
+                      "providers": {
+                          "youdao": {"app_key": "", "app_secret": ""},
+                          "baidu": {"app_id": "", "secret_key": ""},
+                          "tencent": {"secret_id": "", "secret_key": ""},
+                          "google": {"api_key": ""},
+                      }},
+        # files 场景：文件管理页的 AI 批量重命名（vigil/tools/ai_rename.py）。
+        "files": {"connection_id": "", "model": "", "thinking": "off",
+                  "system_extra": "", "temperature": -1, "max_tokens": 4000},
         # auto 场景：自动化任务的 AI 编排（compile_graph）与节点生成（ai_generate）。
         # temperature -1 = 跟随引擎内置（编排 0.2、生成 0.4）；max_tokens 只抬高
         # 节点自身 max_chars 推出的额度，不压低（见 auto_engine._llm_cfg）。
@@ -525,7 +534,7 @@ def _global_llm_params(storage, legacy: dict) -> dict:
 def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) -> dict:
     """调用方统一入口：扁平连接配置（给 reports.llm_call 系列）。
 
-    scene: report / devlog / ssh / notes / github / translate / auto。
+    scene: report / devlog / ssh / notes / github / translate / files / auto。
     = 注册表里选中的连接（厂商/接口/密钥/默认模型）+ 场景的模型覆盖
     + 思考开关（场景→连接→模型默认）+ 全局调用参数 + 报告侧提示词字段。
     scene_cfg 传入时用它代替从存储读场景。
@@ -984,6 +993,34 @@ def _target_lang_val(v) -> str:
     return v if v in ("auto", "zh", "en") else "auto"
 
 
+def _translate_engine_val(raw) -> str:
+    s = str(raw or "").strip().lower()
+    return s if s in ("ai", "youdao", "baidu", "tencent", "google") else "ai"
+
+
+def _translate_providers_val(raw) -> dict:
+    src = raw if isinstance(raw, dict) else {}
+    def _d(name):
+        return src.get(name) if isinstance(src.get(name), dict) else {}
+    return {
+        "youdao": {
+            "app_key": str(_d("youdao").get("app_key") or "").strip(),
+            "app_secret": str(_d("youdao").get("app_secret") or "").strip(),
+        },
+        "baidu": {
+            "app_id": str(_d("baidu").get("app_id") or "").strip(),
+            "secret_key": str(_d("baidu").get("secret_key") or "").strip(),
+        },
+        "tencent": {
+            "secret_id": str(_d("tencent").get("secret_id") or "").strip(),
+            "secret_key": str(_d("tencent").get("secret_key") or "").strip(),
+        },
+        "google": {
+            "api_key": str(_d("google").get("api_key") or "").strip(),
+        },
+    }
+
+
 def _translate_thinking_val(raw) -> str:
     """翻译场景默认关闭，也允许自动跟随连接的思考模式。"""
     value = _thinking_val(raw)
@@ -1034,13 +1071,18 @@ def ai_view(stored: dict | None) -> dict:
     return {"ssh": ssh,
             "notes": scene(raw.get("notes") or {}, "notes"),
             "github": scene(raw.get("github") or {}, "github"),
+            "files": scene(raw.get("files") or {}, "files"),
             "translate": dict(scene(raw.get("translate") or {}, "translate"),
                               target_lang=_target_lang_val(
                                   (raw.get("translate") or {}).get("target_lang")),
                               thinking=_translate_thinking_val(
                                   (raw.get("translate") or {}).get("thinking")),
                               ocr_format=bool((raw.get("translate") or {}).get(
-                                  "ocr_format", DEFAULTS["ai"]["translate"]["ocr_format"]))),
+                                  "ocr_format", DEFAULTS["ai"]["translate"]["ocr_format"])),
+                              engine=_translate_engine_val(
+                                  (raw.get("translate") or {}).get("engine")),
+                              providers=_translate_providers_val(
+                                  (raw.get("translate") or {}).get("providers"))),
             "auto": auto}
 
 

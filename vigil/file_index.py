@@ -40,6 +40,7 @@ DEFAULT_EXCLUDES = frozenset((
     "$recycle.bin", "system volume information", "node_modules", ".git", ".svn",
     ".hg", "__pycache__", ".venv", "venv", ".idea", ".vscode", ".mypy_cache",
     ".pytest_cache", ".tox", "appdata", "temp",
+    ".cache", ".cargo", ".npm", ".nuget", ".gradle", ".next", "site-packages",
 ))
 # 盘根一级目录排除（扫 C:\ 时跳过系统区；用户把根描述直接选到里面则照扫）
 ROOT_LEVEL_EXCLUDES = frozenset((
@@ -130,6 +131,11 @@ def scan(storage, roots, custom_excludes=(), on_progress=None, should_stop=None,
             stats["stopped"] = True
             break
     stats["content_capped"] = ctx["capped"]
+    if not stats["stopped"] and not stats["aborted"]:
+        try:
+            storage.file_index_optimize(vacuum=False)
+        except Exception:
+            log.debug("索引扫描收尾 optimize 失败（忽略）", exc_info=True)
     if on_progress:
         on_progress(stats["scanned"], "")
     return stats
@@ -485,7 +491,11 @@ def search(storage, text: str, limit: int = 200) -> dict:
                      " fi.name COLLATE NOCASE ASC")
     rows = storage.file_index_query(where, args, limit,
                                     order_sql=order_sql, order_args=order_args)
-    total = storage.file_index_count_where(where, args)
+    # 命中未达 limit 时无需再跑第二次查询；满页时用 cap=1000 截断计数，避免宽词全表扫描
+    if len(rows) < limit:
+        total = len(rows)
+    else:
+        total = storage.file_index_count_where(where, args, cap=1000)
     return {"parsed": parsed, "results": rows, "total": total,
             "accounted": len(rows)}
 

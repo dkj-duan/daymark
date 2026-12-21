@@ -1,0 +1,179 @@
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pin-root {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  cursor: grab;
+  background: var(--card, #fff);
+  font-family: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+.pin-root:active { cursor: grabbing; }
+
+.pin-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  image-rendering: auto;
+}
+
+/* 四角等比缩放热区 */
+.pin-corner {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  z-index: 4;
+}
+.pin-corner.nw { top: 0; left: 0; cursor: nwse-resize; }
+.pin-corner.ne { top: 0; right: 0; cursor: nesw-resize; }
+.pin-corner.sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.pin-corner.se { bottom: 0; right: 0; cursor: nwse-resize; }
+
+/* 缩放百分比 / 轻提示胶囊 */
+.pin-hud {
+  position: fixed;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(17, 24, 39, 0.72);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  z-index: 8;
+  font-variant-numeric: tabular-nums;
+  animation: pinFade 140ms ease both;
+}
+
+@keyframes pinFade {
+  from { opacity: 0; transform: translateX(-50%) translateY(3px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+
+/* Chromium 原生抗锯齿右键菜单（毛玻璃 + 真阴影，零锯齿） */
+.pin-menu {
+  position: fixed;
+  width: 232px;
+  padding: 5px;
+  box-sizing: border-box;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(18px) saturate(1.4);
+  border: 1px solid rgba(215, 220, 226, 0.9);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: calc(100vh - 12px);
+  overflow-y: auto;
+  cursor: default;
+  animation: pinMenuIn 140ms cubic-bezier(.16, 1, .3, 1) both;
+}
+html[data-theme='dark'] .pin-menu {
+  background: rgba(26, 27, 30, 0.94);
+  border-color: rgba(57, 62, 71, 0.9);
+  color: #eff1f5;
+}
+
+@keyframes pinMenuIn {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.pin-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #1d2129;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+html[data-theme='dark'] .pin-menu-row { color: #eff1f5; }
+.pin-menu-row > span:not(.anticon) { flex: 1; text-align: left; white-space: nowrap; }
+.pin-menu-row .anticon { flex: none; font-size: 13px; color: #526079; }
+.pin-menu-row:hover { background: #f2f5fa; }
+.pin-menu-row:hover .anticon { color: #2563eb; }
+html[data-theme='dark'] .pin-menu-row:hover { background: #292e36; }
+.pin-menu-row kbd {
+  flex: none;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10px;
+  color: #86909c;
+  background: transparent;
+  white-space: nowrap;
+}
+.pin-menu-row.danger,
+.pin-menu-row.danger .anticon { color: #e5484d; }
+.pin-menu-row.danger:hover { background: #fee2e2; }
+
+.pin-menu-sep {
+  height: 1px;
+  margin: 4px 8px;
+  background: rgba(226, 232, 240, 0.9);
+}
+html[data-theme='dark'] .pin-menu-sep { background: #30353e; }
+
+.pin-menu-alpha {
+  padding: 3px 6px 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pin-menu-alpha > span {
+  font-size: 10.5px;
+  color: #86909c;
+  padding-left: 2px;
+}
+.pin-alpha-chips {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+}
+.pin-alpha-chips button {
+  height: 21px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid #dfe5ef;
+  background: #fff;
+  color: #526079;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+html[data-theme='dark'] .pin-alpha-chips button {
+  background: #22252b;
+  border-color: #393e47;
+  color: #c5cddc;
+}
+.pin-alpha-chips button:hover {
+  border-color: #2563eb;
+  color: #2563eb;
+}
+.pin-alpha-chips button.on {
+  background: #eef4ff;
+  border-color: #2563eb;
+  color: #2563eb;
+}

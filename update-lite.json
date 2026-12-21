@@ -1,6 +1,6 @@
 {
-  "version": "2.3.9",
-  "notes": "SSH 文件传输提速 · 设置与桌面体验优化",
-  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.3.9/VigilSetup-lite-2.3.9.exe",
-  "sha256": "c0ec613f24a1dcda38f2c93d6bda8c2d49ac420d56e928f28b40e81eabc9f60f"
+  "version": "2.4.0",
+  "notes": "媒体与 PDF 工作台重构 · 文件 AI 重命名 · 截图钉图与多引擎翻译",
+  "url": "https://gitee.com/duan_kangjia/vigil/releases/download/v2.4.0/VigilSetup-lite-2.4.0.exe",
+  "sha256": "27b95e25b3620ac7ba26a92310967cc4332436c43b6b31acb0836613b4c01e40"
 }

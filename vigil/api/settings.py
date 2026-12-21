@@ -21,6 +21,8 @@ from ..settings_contract import (
     _ai_temperature,
     _reasoning_effort,
     _target_lang_val,
+    _translate_engine_val,
+    _translate_providers_val,
     _translate_thinking_val,
     _thinking_val,
     ai_view,
@@ -726,9 +728,9 @@ class SettingsApiMixin:
             return
         old = ai_view(self.storage.get_setting("ai", {}))
         new = {"ssh": dict(old["ssh"]), "notes": dict(old["notes"]),
-               "github": dict(old["github"]), "translate": dict(old["translate"]),
-               "auto": dict(old["auto"])}
-        for scene in ("ssh", "notes", "github", "translate", "auto"):
+               "github": dict(old["github"]), "files": dict(old["files"]),
+               "translate": dict(old["translate"]), "auto": dict(old["auto"])}
+        for scene in ("ssh", "notes", "github", "files", "translate", "auto"):
             s_in = a_in.get(scene)
             if not isinstance(s_in, dict):
                 continue
@@ -759,6 +761,16 @@ class SettingsApiMixin:
                     cur["thinking"] = _translate_thinking_val(s_in.get("thinking"))
                 if "ocr_format" in s_in:
                     cur["ocr_format"] = bool(s_in["ocr_format"])
+                if "engine" in s_in:
+                    cur["engine"] = _translate_engine_val(s_in.get("engine"))
+                if isinstance(s_in.get("providers"), dict):
+                    merged = _translate_providers_val(cur.get("providers"))
+                    for pname, pval in s_in["providers"].items():
+                        if pname in merged and isinstance(pval, dict):
+                            for k in list(merged[pname].keys()):
+                                if k in pval:
+                                    merged[pname][k] = str(pval.get(k) or "").strip()
+                    cur["providers"] = merged
             if scene == "auto":
                 # 自动化 AI 的超时与几道上限（0 = 用引擎内置值，见 auto_engine.limit_of）
                 if "timeout_sec" in s_in and s_in["timeout_sec"] is not None:

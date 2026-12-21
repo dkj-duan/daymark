@@ -1068,6 +1068,51 @@ class FileStreamsMixin:
             return self._send_json(400, {"error": f"上传接收失败：{e}"})
         self._send_json(200, {"ok": True, "path": final, "name": name})
 
+    def _pdfs_upload(self, query: dict):
+        """PDF 工具集专用流式上传（PDF 最大 500MB，图片最大 100MB），
+        落盘到 <data>/tmp/pdf-results/uploads/ 供预览与异步任务共用。"""
+        import re as _re
+        import uuid as _uuid
+        from .tools import pdf_tools
+        raw_name = os.path.basename(str((query.get("name") or [""])[0]).replace("\\", "/")).strip()
+        name = _re.sub(r'[<>:"|?*\x00-\x1f]', "_", raw_name) or "upload.pdf"
+        ext = os.path.splitext(name)[1].lower()
+        allowed = {".pdf", *pdf_tools.IMAGE_INPUT_EXTS}
+        if ext not in allowed:
+            return self._send_json(400, {"error": f"不支持的文件类型：{ext or '（无扩展名）'}"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.close_connection = True
+            return self._send_json(411, {"error": "缺少 Content-Length"})
+        limit_mb = pdf_tools.MAX_SINGLE_MB if ext == ".pdf" else pdf_tools.MAX_IMAGE_MB
+        if length > limit_mb * 1024 * 1024:
+            self.close_connection = True
+            return self._send_json(413, {"error": f"文件超过 {limit_mb:g}MB 上限"})
+        data_dir = os.path.dirname(os.path.abspath(self.app.storage.path))
+        updir = os.path.join(data_dir, "tmp", "pdf-results", "uploads")
+        os.makedirs(updir, exist_ok=True)
+        final = os.path.join(updir, f"{_uuid.uuid4().hex[:12]}-{name}")
+        received = 0
+        try:
+            with open(final, "wb") as f:
+                while received < length:
+                    block = self.rfile.read(min(1024 * 1024, length - received))
+                    if not block:
+                        raise ConnectionError("客户端中断了上传")
+                    f.write(block)
+                    received += len(block)
+        except (ConnectionError, OSError) as e:
+            self.close_connection = True
+            try:
+                os.remove(final)
+            except OSError:
+                pass
+            return self._send_json(400, {"error": f"上传接收失败：{e}"})
+        self._send_json(200, {"ok": True, "path": final, "name": name, "size": received})
+
     # ---------- 文件上传到 OSS ----------
 
     def _upload_file_put(self, query: dict):

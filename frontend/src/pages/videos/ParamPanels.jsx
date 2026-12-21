@@ -1,9 +1,60 @@
 import React, { useRef, useState } from 'react';
-import { Button, Input, Slider, Space } from 'antd';
+import { Button, Checkbox, Input, Slider, Space } from 'antd';
 import { FolderOpenOutlined } from '@ant-design/icons';
 import { CROP_RATIOS } from './constants.jsx';
-import { fmtTime } from './utils.js';
+import { fmtTime, formatBytes } from './utils.js';
 import { allowUserPath } from '../../lib/util.js';
+
+const SPEED_CHIPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+
+function OutputFxSection({ speed, setSpeed, mute, setMute, volume, setVolume }) {
+  return (
+    <div className="vid-fx-box">
+      <div className="vid-tools-field">
+        <div className="vid-tools-field-label">
+          <span>播放倍速</span>
+          <b>{speed}×</b>
+        </div>
+        <div className="vid-tools-chip-row">
+          {SPEED_CHIPS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              className={`vid-tools-chip${Math.abs(speed - s) < 0.01 ? ' on' : ''}`}
+              onClick={() => setSpeed(s)}
+            >
+              {s}×
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="vid-tools-field">
+        <Checkbox checked={mute} onChange={(e) => setMute(e.target.checked)}>
+          静音导出（移除音轨）
+        </Checkbox>
+      </div>
+      {!mute && (
+        <div className="vid-tools-field">
+          <div className="vid-tools-field-label">
+            <span>音量调整</span>
+            <b>{volume > 0 ? `+${volume}` : volume} dB</b>
+          </div>
+          <Slider min={-18} max={18} step={1} value={volume} onChange={setVolume} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function estimateVideoBytes(probe, vidH, crf, maxH, speed, mute) {
+  const orig = Number(probe?.size || 0);
+  if (!orig) return null;
+  const crfFactor = Math.pow(2, (23 - Number(crf)) / 6);
+  const resFactor = (maxH > 0 && vidH > maxH) ? Math.pow(maxH / vidH, 1.65) : 1;
+  const spdFactor = 1 / Math.max(0.25, Number(speed) || 1);
+  const audioFactor = mute ? 0.88 : 1;
+  return Math.max(64 * 1024, Math.round(orig * 0.72 * crfFactor * resFactor * spdFactor * audioFactor));
+}
 
 /**
  * 各工具的参数面板（原 VideosPage.renderParams 的 11 个 case）。
@@ -63,7 +114,22 @@ export default function ParamPanels({
   frameMode, setFrameMode, frameVal, setFrameVal, frameFmt, setFrameFmt,
   // gif
   gifFps, setGifFps, gifWidth, setGifWidth,
+  // common fx
+  speed = 1, setSpeed, mute = false, setMute, volume = 0, setVolume,
+  // trim playhead actions
+  currentTime = 0, setInAtCurrent, setOutAtCurrent,
 }) {
+  const fxSection = setSpeed ? (
+    <OutputFxSection
+      speed={speed} setSpeed={setSpeed}
+      mute={mute} setMute={setMute}
+      volume={volume} setVolume={setVolume}
+    />
+  ) : null;
+  const estBytes = estimateVideoBytes(probe, vidH, crf, tool === 'compress' ? maxH : 0, speed, mute);
+  const origBytes = Number(probe?.size || 0);
+  const deltaPct = origBytes && estBytes ? Math.round(((estBytes - origBytes) / origBytes) * 100) : null;
+
   switch (tool) {
     case 'compress':
       return (
@@ -84,11 +150,31 @@ export default function ParamPanels({
                 <button key={n} type="button"
                   className={`vid-tools-chip${maxH === n ? ' on' : ''}`}
                   onClick={() => setMaxH(n)}>
-                  {n === 0 ? '不限' : n}
+                  {n === 0 ? '不限' : `${n}p`}
                 </button>
               ))}
             </div>
           </div>
+          {estBytes && (
+            <div className="vid-est-card">
+              <div className="vid-est-row">
+                <span>原视频体积</span>
+                <b>{formatBytes(origBytes)}</b>
+              </div>
+              <div className="vid-est-row">
+                <span>预估输出</span>
+                <b className="accent">
+                  ≈ {formatBytes(estBytes)}
+                  {deltaPct != null && (
+                    <em className={deltaPct <= 0 ? 'down' : 'up'}>
+                      {deltaPct <= 0 ? ` ${deltaPct}%` : ` +${deltaPct}%`}
+                    </em>
+                  )}
+                </b>
+              </div>
+            </div>
+          )}
+          {fxSection}
         </>
       );
     case 'trim':
@@ -96,10 +182,22 @@ export default function ParamPanels({
         <>
           <h4>时长截取</h4>
           <div className="vid-tools-hint">
-            在下方时间轴上拖动选区；左右手柄调起止。当前
+            拖动时间轴选区，或用 <b>I / O</b> 标记起止、<b>Space</b> 播放暂停。当前
             {' '}
             <b>{fmtTime(trimStart)}</b> – <b>{fmtTime(trimEnd)}</b>
-            {' '}（{Math.max(0, trimEnd - trimStart).toFixed(1)}s）
+            {' '}（{(Math.max(0, trimEnd - trimStart) / Math.max(0.25, speed)).toFixed(1)}s）
+          </div>
+          <div className="vid-tools-chip-row">
+            {setInAtCurrent && (
+              <button type="button" className="vid-tools-chip" onClick={setInAtCurrent}>
+                设起点 ({fmtTime(currentTime)})
+              </button>
+            )}
+            {setOutAtCurrent && (
+              <button type="button" className="vid-tools-chip" onClick={setOutAtCurrent}>
+                设终点 ({fmtTime(currentTime)})
+              </button>
+            )}
           </div>
           <div className="vid-tools-chip-row">
             <button type="button" className="vid-tools-chip" onClick={() => setTrimPreset(0, 0.25)}>前 25%</button>
@@ -115,6 +213,7 @@ export default function ParamPanels({
             <Slider min={0} max={Math.max(1, duration)} step={0.1} value={trimEnd}
               onChange={(v) => setTrimEnd(Math.max(v, trimStart + 0.1))} />
           </div>
+          {fxSection}
         </>
       );
     case 'crop':
@@ -183,6 +282,19 @@ export default function ParamPanels({
               <div className="vid-tools-hint">VP9 编码较慢；CRF 越低越清晰也越慢</div>
             )}
           </div>
+          {estBytes && (
+            <div className="vid-est-card">
+              <div className="vid-est-row">
+                <span>原视频</span>
+                <b>{formatBytes(origBytes)}</b>
+              </div>
+              <div className="vid-est-row">
+                <span>预估输出</span>
+                <b className="accent">≈ {formatBytes(estBytes)}</b>
+              </div>
+            </div>
+          )}
+          {fxSection}
         </>
       );
     case 'resize':
