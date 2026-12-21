@@ -10,7 +10,7 @@ update.json 格式：
 {
   "version": "1.1.0",                          // 最新版本号
   "notes": "修复xxx，新增yyy",                  // 更新说明（展示给用户）
-  "url": "https://.../VigilSetup-1.1.0.exe",    // 安装包下载地址
+  "url": "https://.../DaymarkSetup-1.1.0.exe",    // 安装包下载地址
   "sha256": "可选，安装包校验值"                  // 提供则下载后校验
 }
 """
@@ -54,7 +54,7 @@ def fetch_manifest(url: str = None, timeout: int = 10) -> dict:
     for u in candidates:
         for attempt in range(3):
             try:
-                req = urllib.request.Request(u, headers={"User-Agent": "Vigil-Updater"})
+                req = urllib.request.Request(u, headers={"User-Agent": "Daymark-Updater"})
                 with urllib.request.urlopen(req, timeout=timeout) as r:
                     raw = r.read(65536).decode("utf-8")
                 data = json.loads(raw)
@@ -88,8 +88,8 @@ def download_installer(url: str, dest: str = None, sha256: str = "",
                        progress_cb=None) -> str:
     """下载安装包到临时目录，可选 sha256 校验。返回文件路径。"""
     dest = dest or os.path.join(
-        tempfile.gettempdir(), "VigilSetup_" + os.path.basename(url))
-    req = urllib.request.Request(url, headers={"User-Agent": "Vigil-Updater"})
+        tempfile.gettempdir(), "DaymarkSetup_" + os.path.basename(url))
+    req = urllib.request.Request(url, headers={"User-Agent": "Daymark-Updater"})
     with urllib.request.urlopen(req, timeout=30) as resp, open(dest, "wb") as f:
         total = int(resp.headers.get("Content-Length") or 0)
         done = 0

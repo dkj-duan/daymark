@@ -35,6 +35,53 @@ class AutostartTest(unittest.TestCase):
             self.skipTest("Windows 平台")
         self.assertFalse(autostart.set_enabled(True, value_name=TEST_VALUE))
 
+    def test_default_name_and_legacy_migration(self):
+        from unittest import mock
+
+        store = {autostart._LEGACY_VALUE_NAME: '"C:\\App\\Vigil.exe"'}
+
+        class FakeKey:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        fake_winreg = mock.Mock()
+        fake_winreg.HKEY_CURRENT_USER = object()
+        fake_winreg.REG_SZ = 1
+        fake_winreg.OpenKey.return_value = FakeKey()
+        fake_winreg.CreateKey.return_value = FakeKey()
+
+        def _query(key, name):
+            if name not in store:
+                raise FileNotFoundError(name)
+            return (store[name], 1)
+
+        def _set(key, name, reserved, typ, val):
+            store[name] = val
+
+        def _delete(key, name):
+            if name not in store:
+                raise FileNotFoundError(name)
+            del store[name]
+
+        fake_winreg.QueryValueEx.side_effect = _query
+        fake_winreg.SetValueEx.side_effect = _set
+        fake_winreg.DeleteValue.side_effect = _delete
+
+        self.assertEqual(autostart._VALUE_NAME, "Daymark")
+        with mock.patch.dict(sys.modules, {"winreg": fake_winreg}), \
+             mock.patch.object(autostart, "supported", return_value=True):
+            self.assertTrue(autostart.is_enabled())
+            self.assertTrue(autostart.set_enabled(True))
+            self.assertIn("Daymark", store)
+            self.assertNotIn("Vigil", store)
+            store["Vigil"] = '"C:\\App\\Vigil.exe"'
+            self.assertTrue(autostart.set_enabled(False))
+            self.assertNotIn("Daymark", store)
+            self.assertNotIn("Vigil", store)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@
 
 日迹 Daymark 是**单机自用**工具：
 
-- 默认只监听 `127.0.0.1`；数据在本地 SQLite，密钥（LLM API Key、SMTP 授权码、OSS AccessKey）明文存在本地 `data/vigil.db`。
+- 默认只监听 `127.0.0.1`；数据在本地 SQLite（`vigil.db`）。`llm` / `github` / `notify` / `sync` 等设置域中的敏感字段（LLM API Key、SMTP 授权码、GitHub Token、OSS AccessKey 等）在 Windows 下经 **DPAPI 加密**（`dpapi:v1:`，绑定当前用户与本机）后落库；非 Windows 或 DPAPI 不可用环境会回退明文。密码管理库条目使用 **scrypt + AES-256-GCM** 整体加密且 `/api/passwords` 仅允许本机回环访问。
 - 日志侧会对密钥打码，但**不要把数据目录提交进仓库或打包发给别人**。
 - 对局域网开放（`--host 0.0.0.0`）时，请务必在设置里开启访问密码；会话在内存中，重启需重新登录。
 - 自动更新从项目 Gitee 仓库拉取 `update.json` 与安装包（带 sha256 校验）。

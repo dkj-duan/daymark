@@ -111,7 +111,9 @@ def _rapidocr_rows(png: bytes):
     img = Image.open(io.BytesIO(png)).convert("RGB")
     arr = np.asarray(img)[:, :, ::-1]          # RGB → BGR（cv2 口径）
     with _rapid_lock:
-        result, _elapse = _rapid_ocr(arr)
+        # 桌面截图均为正向文字：关闭角度分类器可提速，并避免宽行英文被误判
+        # 旋转 180° 后整行识别成倒序乱码（如 "dnoa e uaym suieidxa"）。
+        result, _elapse = _rapid_ocr(arr, use_cls=False)
     return result or []
 
 
@@ -3459,12 +3461,13 @@ class SnipTool:
                     rows = snip_translate.ocr_rows(_rapidocr_rows(_img_bytes(crop)), crop.size)
                     if not rows:
                         raise ValueError("未识别到文字，请调整选区")
+                    blocks = snip_translate.group_blocks(rows, crop)
                     phase["text"] = f"2/2 翻译中（{eng_name}）…"
-                    raw, err = _segment_translator([row["text"] for row in rows])
+                    raw, err = _segment_translator([block["source_text"] for block in blocks])
                     if err:
                         raise ValueError(err)
-                    translations = snip_translate.parse_translations(raw, len(rows))
-                    image, overflow = snip_translate.render_translation(crop, rows, translations)
+                    translations = snip_translate.parse_translations(raw, len(blocks))
+                    image, overflow = snip_translate.render_blocks(crop, blocks, translations)
                     replies.put((image, translations, overflow, None))
                 except Exception as exc:
                     log.exception("截图原位翻译失败")

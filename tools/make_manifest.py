@@ -2,13 +2,13 @@
 """生成/更新发布清单 update.json（含安装包 sha256）。
 
 用法：
-    python tools/make_manifest.py dist/VigilSetup-1.0.2.exe --notes "本次更新说明"
-    python tools/make_manifest.py dist/VigilSetup-1.0.3.exe --out update.json
-    python tools/make_manifest.py dist/VigilSetup-lite-1.0.3.exe --out update-lite.json
+    python tools/make_manifest.py dist/DaymarkSetup-1.0.2.exe --notes "本次更新说明"
+    python tools/make_manifest.py dist/DaymarkSetup-1.0.3.exe --out update.json
+    python tools/make_manifest.py dist/DaymarkSetup-lite-1.0.3.exe --out update-lite.json
 
 发布流程：
     1. build_desktop.bat 出安装包；
-    2. 安装包上传 Gitee Release（标签 v<版本>，附件名 VigilSetup-<版本>.exe）；
+    2. 安装包上传 Gitee Release（标签 v<版本>，附件名 DaymarkSetup-<版本>.exe）；
     3. 运行本脚本重新生成 update.json（自动算 sha256）；
     4. 提交推送 update.json —— 应用内「检查更新」即指向新版本。
 """
@@ -44,7 +44,7 @@ def read_release_notes(version: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="生成 update.json 发布清单")
-    ap.add_argument("installer", help="安装包路径（VigilSetup-[lite-]<版本>.exe）")
+    ap.add_argument("installer", help="安装包路径（DaymarkSetup-[lite-]<版本>.exe，兼容旧 VigilSetup-）")
     ap.add_argument("--notes", default=None, help="更新说明（缺省使用本版更新日志标题）")
     ap.add_argument("--url", default=None, help="下载地址（默认按 Gitee Release 约定生成）")
     ap.add_argument("--out", default=None, help="输出路径（默认仓库根 update.json）")
@@ -54,9 +54,9 @@ def main() -> int:
     if not os.path.isfile(path):
         print(f"找不到安装包：{path}", file=sys.stderr)
         return 1
-    m = re.search(r"VigilSetup-(?:lite-)?(.+?)\.exe$", os.path.basename(path))
+    m = re.search(r"(?:Daymark|Vigil)Setup-(?:lite-)?(.+?)\.exe$", os.path.basename(path))
     if not m:
-        print("文件名应符合 VigilSetup-<版本>.exe（轻量包为 VigilSetup-lite-<版本>.exe）",
+        print("文件名应符合 DaymarkSetup-<版本>.exe（轻量包为 DaymarkSetup-lite-<版本>.exe，兼容旧 VigilSetup-）",
               file=sys.stderr)
         return 1
     version = m.group(1)

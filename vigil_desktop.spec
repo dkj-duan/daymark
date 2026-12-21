@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：Vigil 桌面端目录模式（onedir）。
+"""PyInstaller 打包配置：Daymark 桌面端目录模式（onedir）。
 
 用法：
     python -m PyInstaller vigil_desktop.spec --noconfirm
-产物：dist/Vigil/（Vigil.exe + _internal 运行库，由 Inno Setup 整个打进安装包）
+产物：dist/Daymark/（Daymark.exe + _internal 运行库，由 Inno Setup 整个打进安装包）
 
 不用单文件（onefile）的原因：onefile 每次启动把运行时解压到 %TEMP%\_MEIxxxx、
 退出再删除，升级重启的瞬间会出现解压目录被提前回收的竞态，弹
@@ -43,8 +43,8 @@ VSVersionInfo(
         StringStruct('CompanyName', 'Daymark'),
         StringStruct('FileDescription', '日迹 Daymark'),
         StringStruct('FileVersion', '{__version__}'),
-        StringStruct('InternalName', 'Vigil'),
-        StringStruct('OriginalFilename', 'Vigil.exe'),
+        StringStruct('InternalName', 'Daymark'),
+        StringStruct('OriginalFilename', 'Daymark.exe'),
         StringStruct('ProductName', '日迹 Daymark'),
         StringStruct('ProductVersion', '{__version__}')
       ])
@@ -203,7 +203,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,  # onedir：二进制与数据交给下面的 COLLECT 落盘
-    name="Vigil",
+    name="Daymark",
     version=version_file,
     icon=os.path.join(ROOT, "assets", "vigil.ico"),
     debug=False,
@@ -219,7 +219,7 @@ exe = EXE(
     entitlements_file=None,
 )
 
-# 目录模式产物：dist/Vigil/{Vigil.exe, _internal/...}，整体进安装包
+# 目录模式产物：dist/Daymark/{Daymark.exe, _internal/...}，整体进安装包
 coll = COLLECT(
     exe,
     a.binaries,
@@ -228,5 +228,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="Vigil",
+    name="Daymark",
 )

@@ -36,8 +36,8 @@
 ```
 
 - HTTP 层是标准库 `http.server.ThreadingHTTPServer`（`vigil/app.py`），没有 Flask/Django。
-- API 分发在 `vigil/api/__init__.py` 的**显式路由表**里（约 370 条），每条对应一个域 Mixin 的方法。
-- 前端是 **hash 路由的单页应用**（`frontend/src/lib/routes.js`），9 个 Vite 入口：主应用 + 8 个小窗（启动器 / 剪贴板 / 待办 / SSH / IP / 搜索 / 通知 / OCR 面板）。
+- API 分发在 `vigil/api/__init__.py` 的**显式路由表**里（414 条），每条对应一个域 Mixin 的方法。
+- 前端是 **hash 路由的单页应用**（`frontend/src/lib/routes.js`），11 个 Vite 入口：主应用 + 10 个小窗（启动器 / 剪贴板 / 待办 / SSH / IP / 搜索 / 通知 / OCR 面板 / 快速预览 / 钉图）。
 
 ---
 
@@ -88,7 +88,7 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 
 ### 4.2 API 层（`vigil/api/`）
 
-- `__init__.py`：**路由表**（`self.routes`，每项是「方法 + 正则 + handler」，约 370 条），`Api.handle(method, path, query, body) -> (status, dict)`。
+- `__init__.py`：**路由表**（`self.routes`，每项是「方法 + 正则 + handler」，414 条），`Api.handle(method, path, query, body) -> (status, dict)`。
 - `common.py`：`ApiError`、HTTP 方法与区间常量、通用钳制函数。
 - `auth.py`：访问密码（PBKDF2 + Cookie 会话），`/api/passwords` 只允许回环访问。
 - 其余按域一个文件一个 Mixin：`report.py` / `devlog.py` / `notes.py` / `ssh.py` / `files.py` / `auto.py` / `trending.py` / `life.py` / `countdowns.py` / `passwords.py` / `json_tools.py` / `ai.py` / `settings.py` …
@@ -108,14 +108,16 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 
 ### 4.4 其它领域模块
 
-`notes.py`（笔记）、
-`sync.py`（OSS 云同步）、`checker.py`（站点/端口探测）、`scheduler.py`（定时循环）、
-`notify.py`（通知渠道）、`auto_engine.py` + `auto_graph.py`（自动化节点图）、
-`file_index.py`（本地文件索引）、`passwords.py`（加密密码库）、`launcher.py` + `launcher_content.py`（全局启动器）、
+`notes.py`（笔记）、`note_export.py`、`note_links.py`、`inbox.py`（统一收件箱）、
+`sync.py`（OSS 云同步）、`data_snapshots.py`（迁移与周备份）、`checker.py`（站点/端口探测）、`monitor_rules.py`、`scheduler.py`（定时循环）、
+`notify.py`（通知渠道）、`auto_engine.py` + `auto_graph.py` + `auto_sql.py`（自动化节点图与只读 SQL 工具面）、
+`file_index.py`（本地文件索引）、`peek.py`（Quick Look 预览列表与授权）、`passwords.py`（加密密码库）、
+`launcher.py` + `launcher_content.py`（全局启动器）、`pinyin_text.py`（拼音工具）、`json_utils.py`、
 `trending.py` / `trending_search.py`（GitHub 热榜）、`life.py`（人生进度）、`countdowns.py`（倒数日）、
-`clipboard.py`、`memory_tools.py`、`record_tools.py`、`hotkey.py`、`autostart.py`、`updater.py`、`cloud.py`、
-`ip_tools.py`、`ports.py`、`ssh_tools.py`、`cal_tools.py`、`translate.py`、`context_budget.py`（长会话上下文压缩）、
-`lan_share.py`、`process_mgr.py`，以及 `vigil/tools/*`（图片 / 视频 / 音频 / OCR / PDF / 对比 / JSON / 像素化 / 拼豆等重依赖工具）。
+`clipboard.py` + `clipboard_merge.py`、`ocr_format.py` + `ocr_notes.py`、`memory_tools.py`、`record_tools/`、`media_tasks.py`、
+`hotkey.py`、`autostart.py`、`updater.py`、`cloud.py`、`ip_tools.py`、`ports.py`、`ssh_tools.py` + `ssh_transfer.py`、
+`cal_tools.py`、`translate.py`、`context_budget.py`（长会话上下文压缩）、
+`lan_share.py`（手机传文件）+ `lan_transfer.py`（局域网设备直传）、`process_mgr.py`，以及 `vigil/tools/*`（图片 / 视频 / 音频 / 源分离 / OCR / PDF / 对比 / JSON / 像素化 / 拼豆等重依赖工具）。
 
 ### 4.5 存储层（`vigil/storage/`）
 
@@ -130,12 +132,13 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 ### 4.6 桌面壳（`vigil/desktop/`）
 
 `win32.py`（DWM 主题 / 窗口行为）· `runtime.py`（pywebview 生命周期、托盘、热键）·
-`feature_windows.py`（复用主窗口跑小窗）· `popup.py`（桌面通知卡片）· `jsapi.py`（前端 ↔ 原生桥）· `ocr_panel.py`。
+`feature_windows.py`（复用主窗口跑小窗）· `popup.py`（桌面通知卡片）· `jsapi.py`（前端 ↔ 原生桥）·
+`ocr_panel.py`（识字结果小窗）· `peek_window.py`（Quick Look 快速预览小窗）· `pin_window.py`（WebView2 钉图窗）。
 
 ### 4.7 第三方边界
 
-- `requirements.txt`：`jsonschema` / `lunar_python` / `segno` / `ezdxf` / `pypinyin` / `cryptography`。
-- `requirements-desktop.txt`：`pywebview` / `pystray` / `oss2` / `paramiko` / `onnxruntime` / `rapidocr` / `opencv-contrib` / `PyAudioWPatch` / `imageio-ffmpeg` …
+- `requirements.txt`：`jsonschema` / `lunar_python` / `segno` / `ezdxf` / `pypinyin` / `cryptography` / `comtypes`。
+- `requirements-desktop.txt`：`pywebview` / `pystray` / `Pillow` / `oss2` / `pymupdf` / `pdf2docx` / `python-pptx` / `numpy` / `paramiko` / `opencv-contrib-python-headless` / `onnxruntime` / `rapidocr-onnxruntime` / `PyAudioWPatch` / `openpyxl` / `imageio-ffmpeg` …
 - 规则：**每条依赖都必须 try-import + 降级**，缺包时页面给安装提示，主路径照常。
 
 ---
@@ -144,8 +147,8 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 
 ```text
 frontend/
-├── index.html + 8 个小窗 html（quick / clipboard / todo-quick / ssh-quick / ip-quick /
-│                        search-quick / notify / ocr-panel）→ vite.config.js 的 input
+├── index.html + 10 个小窗 html（quick / clipboard / todo-quick / ssh-quick / ip-quick /
+│                        search-quick / notify / ocr-panel / preview / pin）→ vite.config.js 的 input
 ├── scripts/
 │   ├── build.mjs         构建入口：check-jsx → vite build → copy-vditor
 │   └── check-jsx.mjs     JSX 门禁（TDZ、多余自闭合收尾等）
@@ -164,7 +167,7 @@ frontend/
     ├── components/       跨页复用组件（PageHead / SideNav / TopBar / TiptapEditor / SegTabs …）
     ├── styles/           样式与设计令牌：base.css（令牌）/ dark.css（暗色）/ 各域 css
     ├── hooks/            自定义 hook
-    └── entries/          8 个小窗的独立入口
+    └── entries/          10 个小窗的独立入口
 ```
 
 前端没有全局状态库：**页面自己持有状态，跨页/深链需要的状态写进 hash**（如 `#/records?tab=daily&day=…`、`#/reports?kind=monthly&period=2026-10`）。
@@ -174,18 +177,21 @@ frontend/
 | 分组 | 路由 | 页面 | 职责 |
 | --- | --- | --- | --- |
 | 日常 | `#/` | 首页 | 仪表盘：轨迹、待办、倒数日、快捷入口 |
+| | `#/inbox` | 收件 | 统一收件箱：暂存速记、剪贴板与 OCR，转笔记/待办/日报 |
 | | `#/records?tab=daily\|devlog` | 记录 | 日报（随手记 + Git 提交）与开发日志 |
 | | `#/reports?kind=&period=` | 报告 | 周/月/季/年报：左报告库 + 中工作台 + 右 AI 精修 |
-| | `#/notes` | 笔记 | 三段式 Markdown 笔记工作台 |
 | | `#/todo` | 待办 | 优先级 / 标签 / 重复 / 提醒 |
+| | `#/notes` | 笔记 | 三段式 Markdown 笔记工作台 |
 | 工作台 | `#/git` | 仓库 | Git 项目（工作/个人分类）与提交流 |
 | | `#/trending` | 热榜 | GitHub Trending 五口径 + AI 解读 |
 | | `#/auto` | 自动 | 自动化节点图与运行历史 |
+| | `#/media-tasks` | 任务 | 后台任务中心：音视频与 PDF 任务进度/取消/重试/清理 |
 | | `#/ssh` | 终端 | SSH 会话 / SFTP / 转发 / AI 助手 |
 | | `#/sites` | 站点 | HTTP / TCP / Ping 监听与告警 |
 | | `#/toolbox` | 工具 | 工具箱首页（卡片由 `TOOLBOX_GROUPS` 派生） |
-| 工具箱内页 | `#/images` `#/videos` `#/audio` `#/compare` `#/pdftools` `#/pdf2cad` `#/qr` `#/files` `#/json` `#/passwords` `#/ip` `#/mshare` `#/clipboard` `#/countdown` `#/life` `#/decision` `#/upload` `#/screenshot` `#/record` `#/memory` | — | 低频工具页（统一在工具箱内，不进侧栏） |
+| 工具箱内页 | `#/images` `#/videos` `#/audio` `#/compare` `#/pdftools` `#/pdf2cad` `#/qr` `#/files` `#/json` `#/passwords` `#/ip` `#/mshare` `#/lan` `#/clipboard` `#/countdown` `#/life` `#/decision` `#/upload` `#/screenshot` `#/record` `#/memory` | — | 低频工具页（统一在工具箱内，不进侧栏） |
 | 底部 | `#/settings?section=` | 设置 | 分组设置页（AI 设置只登记厂商连接与模型目录；功能页配置自己的模型和生成参数） |
+| | `#/changelog` | 更新日志 | 版本更新记录（顶栏历史图标进入） |
 | | `#/about` | 关于 | 版本与开源信息 |
 
 小窗与启动器是**独立 HTML 入口**（不在这张表里）：`#/` 之外由 `frontend/src/entries/*.jsx` 各自挂载，后端由 `vigil/web_pages.py` 提供兜底 HTML。
@@ -264,10 +270,10 @@ Scheduler._loop（TICK 0.5s）
 
 | 组 | 表 |
 | --- | --- |
-| 记录与报告 | `report_projects`（含 `category`）、`report_entries`、`reports`（含 `meta`）、`devlogs`、`notes`、`note_groups`、`note_revisions`、`attachments`、`blobs` |
-| 任务与自动化 | `auto_tasks`、`auto_runs`、`auto_chat_sessions`、`auto_chat_msgs` |
-| 监控 | `monitors`、`heartbeats`、`incidents`、`cal_days`、`cal_meta` |
-| 工具箱 | `clipboard_items`、`todos`、`uploads`、`share_links`、`captures`、`screen_frames`、`activity_events`、`file_usage`、`launcher_usage` |
+| 记录与报告 | `report_projects`（含 `category`）、`report_entries`、`reports`（含 `meta`）、`devlogs`、`notes`、`note_groups`、`note_revisions`、`note_visits`、`attachments`、`blobs` |
+| 任务与自动化 | `auto_tasks`、`auto_runs`、`auto_chat_sessions`、`auto_chat_msgs`、`media_tasks` |
+| 监控 | `monitors`、`monitor_expiry`、`heartbeats`、`incidents`、`cal_days`、`cal_meta` |
+| 工具箱 | `clipboard_items`、`inbox_items`、`inbox_assets`、`todos`、`uploads`、`share_links`、`captures`、`screen_frames`、`activity_events`、`file_usage`、`launcher_usage`、`lan_peers`、`lan_transfers` |
 | 远程与热榜 | `ssh_hosts`、`ssh_snips`、`ssh_ai_sessions`、`ssh_ai_messages`、`ssh_ai_memory`、`ssh_forwards`、`gh_trending`、`gh_favs` |
 | 其它 | `settings`、`sync_state`、`countdowns`、`password_vault`、`password_entries` |
 
@@ -332,7 +338,7 @@ Scheduler._loop（TICK 0.5s）
 | 默认值单源 | `settings_contract.py` | 不在调用点写魔法默认值 |
 | 注释规范 | 全仓 | 写「为什么」，不写「是什么」；踩过的坑必须写清 |
 | 前端构建门禁 | `frontend/scripts/check-jsx.mjs` | TDZ 引用、多余自闭合收尾等；`npm run build` 先跑它 |
-| 后端测试 | `tests/`（124 个测试模块，2400+ 用例） | `python -m unittest tests.test_xxx` 按域跑；跨域或发布前跑全量 |
+| 后端测试 | `tests/`（144 个测试模块，2674 个用例） | `python -m unittest tests.test_xxx` 按域跑；跨域或发布前跑全量 |
 | 前端契约 | `tests/test_frontend_registry.py` / `test_settings_payload.py` | 前端没有运行器，用**文本契约**锁住注册与 payload |
 | 真实回归 | 手工 | GUI 改动要真机走查；`check-jsx` 过了不代表渲染对了 |
 
@@ -345,7 +351,7 @@ Scheduler._loop（TICK 0.5s）
       → check-jsx 门禁 → vite build（路由级代码分割）→ 复制 vditor
       → 产物写入 vigil/static/（index.html + assets/*）
 
-桌面：build_desktop.bat / python tools/release.py
+桌面：pack.cmd / build_desktop.bat / python tools/release.py
       → PyInstaller onedir（vigil_desktop.spec）+ 内嵌 Python 3.11
       → Inno Setup 打包（installer/vigil.iss）；--lite 产出轻量包
       → update.json / update-lite.json 分开发布通道

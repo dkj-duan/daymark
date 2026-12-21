@@ -147,7 +147,7 @@ class Notifier:
             results.append(("email", self._email(mail, ctx)))
         for name, res in results:
             if res != "ok":
-                print(f"[vigil] 通知渠道 {name} 发送失败：{res}")
+                print(f"[daymark] 通知渠道 {name} 发送失败：{res}")
         return results
 
     # ---------- 文案与上下文 ----------
@@ -297,7 +297,7 @@ class Notifier:
         try:
             msg = MIMEMultipart("alternative")
             msg["Subject"] = Header(subject, "utf-8")
-            msg["From"] = mail.get("from") or mail.get("user") or "vigil"
+            msg["From"] = mail.get("from") or mail.get("user") or "daymark"
             msg["To"] = mail["to"]
             msg.attach(MIMEText(text, "plain", "utf-8"))
             msg.attach(MIMEText(html, "html", "utf-8"))

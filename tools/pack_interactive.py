@@ -55,7 +55,7 @@ def _select_mode(current: str) -> tuple[str, bool, bool] | None:
     while True:
         _clear_screen()
         print("============================================")
-        print("  日迹 Daymark / vigil 交互式打包工具")
+        print("  日迹 Daymark 交互式打包工具")
         print(f"  当前版本：{current}")
         print("============================================")
         print()

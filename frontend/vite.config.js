@@ -7,6 +7,7 @@ import react from '@vitejs/plugin-react';
 // 多页：主应用 index.html + 热键速记 quick.html + 剪贴板历史 clipboard.html
 //       + 待办小窗 todo-quick.html + SSH 小窗 ssh-quick.html + IP 小窗 ip-quick.html
 //       + 文件搜索 search-quick.html + 提醒 notify.html + 截图识字结果窗 ocr-panel.html
+//       + 快速预览 preview.html + 钉图 pin.html
 export default defineConfig({
   plugins: [react()],
   base: '/static/',

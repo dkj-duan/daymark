@@ -288,7 +288,7 @@ python vigil.py --no-browser       # 启动时不自动打开浏览器
 
 ### 前端开发模式（热更新）
 
-前端是 Vite 多页应用（主应用 + 速记/剪贴板/待办/提醒四个热键小窗页），路由级代码分割（每页一个 chunk）：
+前端是 Vite 多页应用（主应用 + 10 个独立小窗页），路由级代码分割（每页一个 chunk）：
 
 ```bash
 # 终端 1：后端 API（8686）
@@ -352,7 +352,7 @@ grep "热键\|桌面\|ERROR" /d/软件/Vigil/data/logs/vigil.log
 
 1. **浏览器调试（推荐）**：桌面端本质是本地 HTTP 服务 + WebView2，桌面端跑起来后直接用浏览器打开 `http://127.0.0.1:<端口>`（端口看数据目录 `port.txt`），就是同一个界面，浏览器 DevTools 全套可用。开发模式走 [5173 热更新](#前端开发模式热更新)。
 2. **WebView2 内调试**：把 `vigil/desktop/__init__.py` 末尾的 `wv.start(gui=None)` 临时改成 `wv.start(gui=None, debug=True)`，pywebview 会启用 WebView2 DevTools（窗口内右键 → 检查）。
-3. **热键小窗页面**也是普通 Vite 入口（`quick.html` / `clipboard.html` / `todo-quick.html` / `notify.html` / `ssh-quick.html` / `ip-quick.html`），浏览器直接访问 `/static/clipboard.html` 即可调（数据自动降级走 HTTP 接口）。
+3. **热键小窗页面**也是普通 Vite 入口（`quick.html` / `clipboard.html` / `todo-quick.html` / `notify.html` / `ssh-quick.html` / `ip-quick.html` / `search-quick.html` / `ocr-panel.html` / `preview.html` / `pin.html`），浏览器直接访问 `/static/clipboard.html` 即可调（数据自动降级走 HTTP 接口）。
 
 ### 后端调试
 
@@ -411,9 +411,9 @@ build_desktop_lite.bat     # 轻量包：剔除旧照修复的上色(436MB)与�
 
 | 产物 | 说明 |
 | --- | --- |
-| `dist/Vigil/` | 程序目录（Vigil.exe + 运行库），目录模式运行、无临时解压 |
-| `dist/VigilSetup-<版本>.exe` | 完整安装包：快捷方式、卸载器、开机自启选项、应用图标与版本信息 |
-| `dist/VigilSetup-lite-<版本>.exe` | 轻量安装包（`release.py --lite`）：剔除上色/人脸增强模型 |
+| `dist/Daymark/` | 程序目录（Daymark.exe + 运行库），目录模式运行、无临时解压 |
+| `dist/DaymarkSetup-<版本>.exe` | 完整安装包：快捷方式、卸载器、开机自启选项、应用图标与版本信息 |
+| `dist/DaymarkSetup-lite-<版本>.exe` | 轻量安装包（`release.py --lite`）：剔除上色/人脸增强模型 |
 
 版本号取自 `vigil/__init__.py` 的 `__version__`。
 
@@ -431,7 +431,7 @@ python tools/release.py 2.2.0 --dry-run   # 只打印将执行的步骤
 python tools/release.py 2.2.0 --lite      # 轻量包：独立安装包 + update-lite.json
 ```
 
-`--lite` 产物是 `dist/VigilSetup-lite-<版本>.exe`，清单写入 `update-lite.json`；
+`--lite` 产物是 `dist/DaymarkSetup-lite-<版本>.exe`，清单写入 `update-lite.json`；
 它**不会改动 `update.json`**，所以应用内自动更新仍指向完整包。轻量包适合单独
 分发或留档；如果希望已装用户自动切到轻量版，需要另做更新通道。
 
@@ -442,8 +442,8 @@ python tools/release.py 2.2.0 --lite      # 轻量包：独立安装包 + update
 # 2. 补更新日志：frontend/src/features/changelog/releases.js 最前面加当前版本条目，
 #    同步 README「功能总览」与关于页功能全景（release.py 不会替你写）
 # 3. 生成带 sha256 的 update.json
-python tools/make_manifest.py dist/VigilSetup-<版本>.exe --notes "本次更新说明"
-# 4. Gitee 发发行版：标签 v<版本>，附件上传 dist/VigilSetup-<版本>.exe
+python tools/make_manifest.py dist/DaymarkSetup-<版本>.exe --notes "本次更新说明"
+# 4. Gitee 发发行版：标签 v<版本>，附件上传 dist/DaymarkSetup-<版本>.exe
 # 5. 确认附件就位后，提交并推送 update.json 与版本号改动
 ```
 
@@ -652,20 +652,23 @@ vigil/
 ├── web_pages.py        # 小窗兜底页与状态徽章：构建产物缺失时的内联 HTML、SVG 徽章
 ├── web_streams.py      # HTTP 流式/文件路由：视频 Range、裸字节上传、附件、头像、静态资源
 │
-├── api/                # ① REST 层：路由门面 + 35 个域 Mixin（另有 __init__ / common / auth 三个共享件）
+├── api/                # ① REST 层：路由门面 + 38 个域 Mixin（共 41 个文件，含 __init__ / common / auth）
 │   ├── __init__.py     #   路由表 routes + Api 组装（原 api.py）
 │   ├── common.py       #   ApiError / MONITOR_TYPES / RANGES 等共享件
-│   └── *.py            #   monitor/report/todo/notes/clipboard/compare/video/upload/
-│                       #   sync/app/settings/images/ocr/auth/ssh/calendar/record/
-│                       #   memory/audio/ai/pdfs/pdf2cad/qr/lan/trending/ip/
-│                       #   home/launcher/devlog —— 每域一个 Mixin
+│   └── *.py            #   monitor/report/todo/notes/note_exports/inbox/clipboard/compare/
+│                       #   video/upload/sync/app/settings/images/ocr/auth/ssh/calendar/
+│                       #   record/memory/media_tasks/jobs/audio/ai/pdfs/pdf2cad/qr/lan/
+│                       #   trending/ip/home/launcher/devlog/files/json_tools/passwords/
+│                       #   countdowns/life —— 每域一个 Mixin
 │
 ├── storage/            # ② SQLite 持久层（WAL）
 │   ├── __init__.py     #   门面：组装 Storage + 历史导出名（原 storage.py）
 │   ├── schema.py       #   DDL（含 FTS 触发器）    ├── util.py  # 时间/过滤/分词基础件
 │   ├── core.py         #   连接、迁移、RLock、_execute
-│   └── *.py            #   monitor/report/clipboard/todo/stats/notes/blobs/sync/upload/
-│                       #   ssh/cal/memory/capture/launcher/trending 域 Mixin
+│   ├── index_store.py  #   独立文件索引库 file_index.db
+│   └── *.py            #   auto/monitor/report/clipboard/inbox/todo/countdowns/stats/
+│                       #   notes/note_lineage/blobs/sync/upload/ssh/cal/memory/
+│                       #   media_tasks/capture/launcher/trending/files/lan/passwords 域 Mixin
 │
 ├── tools/              # ③ 重依赖工具（缺包即降级，主路径不受影响）
 │   ├── image_tools.py  #   图片处理管线（Pillow）+ 去水印修补（OpenCV/LaMa 可选）
@@ -692,25 +695,28 @@ vigil/
 │   ├── feature_windows.py # 热键小窗与主面板唤起（隐藏复用状态机）
 │   ├── popup.py        #   桌面提醒弹窗：右上角卡片堆叠（不抢焦点，10 秒自毁）
 │   ├── jsapi.py        #   window.pywebview.api 桥：速记/剪贴板/待办/附件/对话框
-│   └── ocr_panel.py    #   识别结果小窗
+│   ├── ocr_panel.py    #   识别结果小窗
+│   ├── peek_window.py  #   Quick Look 快速预览小窗
+│   └── pin_window.py   #   WebView2 硬件加速钉图窗
 │
 └── static/             # 前端构建产物（已预构建，无需 Node）
 frontend/               # 前端源码（Vite + React 18 + Ant Design 5，路由级代码分割）
 ├── index.html          # 主应用（首页/记录/笔记/待办/工具箱/Git/监听/端口/设置…）
-├── quick|clipboard|todo-quick|ssh-quick|ip-quick|notify|ocr-panel.html  # 热键小窗与提醒卡片入口
-├── vite.config.js      # 多页构建表（9 个入口：主应用 + 8 个小窗）
+├── quick|clipboard|todo-quick|ssh-quick|ip-quick|search-quick|notify|ocr-panel|preview|pin.html  # 小窗与提醒卡片入口
+├── vite.config.js      # 多页构建表（11 个入口：主应用 + 10 个小窗）
 └── src/
     ├── main.jsx · App.jsx  # 壳：会话 / 路由 / 守卫 / 页面装配
-    ├── entries/        # 各 HTML 入口的挂载点（8 个小窗）
+    ├── entries/        # 各 HTML 入口的挂载点（10 个小窗）
     ├── lib/            # api.js · routes.js · reportPeriod.js · ui.jsx · util.js · charts.js · markdown.jsx · search.jsx
-    ├── components/     # 通用组件（55 个）
-    ├── pages/          # 页面组件（56 个，按域分子目录）
+    ├── components/     # 通用组件（54 个）
+    ├── pages/          # 页面组件（57 个顶层页面，含子目录共 141 个文件）
     ├── features/       # 域内逻辑：ssh/（终端主题·命令守卫·片段）· reports/（报告库·工作台·范围选择）· changelog/（全量版本更新日志数据，页面唯一来源）
     ├── hooks/          # 复用 hooks
-    └── styles/         # 样式与设计令牌（54 个）
+    └── styles/         # 样式与设计令牌（68 个）
 installer/vigil.iss     # Inno Setup 安装包脚本（含 WebView2 引导安装）
 tools/
 ├── release.py          # 一键发布：改版本号 → 打包 → 生成 update.json / update-lite.json
+├── pack_interactive.py # 交互式打包入口（由 pack.cmd 调用）
 ├── make_manifest.py    # 生成带 sha256 的 update.json / update-lite.json
 ├── verify_package_version.ps1  # 校验桌面程序与安装包版本号
 └── secrets_backup.py   # 敏感配置跨机迁移（导出/导入）
@@ -740,7 +746,7 @@ tools/
 
 - Ping 依赖系统 `ping` 命令解析输出，属于尽力而为；精确探测请用 TCP 类型。
 - 访问密码的会话存在内存里，重启服务后需重新登录。
-- 邮箱授权码、LLM API Key 与云同步 AccessKey 明文存本地 SQLite（本工具定位是单机自用，请勿把数据目录提交进仓库；日志与导出侧已做打码）。
+- 邮箱授权码、LLM API Key、GitHub Token 与云同步 AccessKey 在 Windows 下经 **DPAPI 加密**（`dpapi:v1:`）后落库 SQLite（非 Windows 或 DPAPI 不可用环境回退明文；换用户/换机器需重填）；密码管理库使用 **scrypt + AES-256-GCM** 且仅允许本机回环访问。仍请勿把数据目录提交进仓库，日志与导出侧已做脱敏。
 - 云同步走你自己的阿里云 OSS 桶：标准存储约 ¥0.12/GB/月，**外网下行约 ¥0.5/GB 才是大头**——这正是"视频不自动拉、大图手动拉"的原因。
 - 截图框选支持多显示器（抓的是整个虚拟桌面），混合 DPI（两块屏缩放比例不同）也可正常选区。
 - Windows 安装包未签名，首次运行会有 SmartScreen 提示（「仍要运行」即可）。

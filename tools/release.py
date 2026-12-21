@@ -17,7 +17,7 @@
 环境，keyboard 等桌面依赖都在里面），没有 venv 才退回当前解释器——用全局
 Python 调它打出来的包会静默缺桌面依赖（2026-11-06 真实踩坑）。
 
-`--lite` 与完整包并列：安装包命名 VigilSetup-lite-<版本>.exe，清单写
+`--lite` 与完整包并列：安装包命名 DaymarkSetup-lite-<版本>.exe，清单写
 update-lite.json；**不会改动 update.json**，应用内自动更新仍指向完整包。
 轻量包只是独立分发/留档，不会把已装完整版自动换成轻量版。
 
@@ -232,10 +232,10 @@ def _drop_embed_halfway(target: str, exc: Exception) -> None:
     print(_safe(f"⚠ 捆绑内嵌 Python 失败（{exc}）{tail}；脚本节点将退回系统 Python"))
 
 
-def ensure_embedded_python(dist_vigil: str) -> None:
-    """把内嵌 Python 捆绑进 dist/Vigil/python/（脚本节点开箱即用）。
+def ensure_embedded_python(dist_dir: str) -> None:
+    """把内嵌 Python 捆绑进 dist/Daymark/python/（脚本节点开箱即用）。
 
-    打包版里 sys.executable 是 Vigil.exe，脚本节点的 Python 必须有真实
+    打包版里 sys.executable 是 Daymark.exe，脚本节点的 Python 必须有真实
     解释器——捆绑官方 embeddable 包（auto_engine._python_executable 会
     优先找 安装目录/python/python.exe）。流程：缓存下载 → 解压 →
     ._pth 启用 import site → get-pip → 预装 requests（用户脚本最常见依赖）。
@@ -253,9 +253,9 @@ def ensure_embedded_python(dist_vigil: str) -> None:
     ② **判断「已捆绑」要看到成品**（python.exe + site-packages 里的 pip），
        只看 python.exe 会把上面那种半成品当成已捆绑静默跳过。
     """
-    target = os.path.join(dist_vigil, "python")
+    target = os.path.join(dist_dir, "python")
     if _embed_ready(target):
-        print(_safe("✓ 内嵌 Python 已捆绑，跳过（重新捆绑请先删 dist/Vigil/python）"))
+        print(_safe("✓ 内嵌 Python 已捆绑，跳过（重新捆绑请先删 dist/Daymark/python）"))
         return
     zip_path = os.path.join(
         ROOT, "build", f"python-{PYTHON_EMBED_VERSION}-embed-amd64.zip")
@@ -306,7 +306,7 @@ def ensure_embedded_python(dist_vigil: str) -> None:
             if os.path.exists(getpip):
                 os.remove(getpip)
         except OSError as exc:
-            print(_safe(f"⚠ 删不掉 {getpip}（{exc}），它会留在 dist/Vigil/python 里"))
+            print(_safe(f"⚠ 删不掉 {getpip}（{exc}），它会留在 dist/Daymark/python 里"))
     print(_safe(f"✓ 内嵌 Python 已捆绑：{target}（含 pip 与 requests）"))
 
 
@@ -351,8 +351,8 @@ def main() -> int:
         print("⚠ 检测到环境变量 VIGIL_PACK_MODE=lite，按轻量包处理；"
               "建议改用 --lite，避免和其他脚本串模式。")
     os.environ["VIGIL_PACK_MODE"] = "lite" if lite else "full"
-    installer_name = (f"VigilSetup-lite-{args.version}.exe" if lite
-                      else f"VigilSetup-{args.version}.exe")
+    installer_name = (f"DaymarkSetup-lite-{args.version}.exe" if lite
+                      else f"DaymarkSetup-{args.version}.exe")
     installer = os.path.join(ROOT, "dist", installer_name)
     manifest_name = "update-lite.json" if lite else "update.json"
     manifest_out = os.path.join(ROOT, manifest_name)
@@ -380,7 +380,7 @@ def main() -> int:
         print(f"[dry] 校验更新日志、桌面程序和安装包中的版本 {args.version}")
         print("[dry] python -m PyInstaller vigil_desktop.spec --noconfirm"
               f"（VIGIL_PACK_MODE={'lite' if lite else 'full'}）")
-        print("[dry] 捆绑内嵌 Python 到 dist/Vigil/python（缓存下载 + 解压 + pip 装 requests）")
+        print("[dry] 捆绑内嵌 Python 到 dist/Daymark/python（缓存下载 + 解压 + pip 装 requests）")
         print(f"[dry] {' '.join(iscc_cmd)}")
     else:
         run("npm run build", cwd=os.path.join(ROOT, "frontend"))
@@ -389,10 +389,10 @@ def main() -> int:
         # 拿调用方解释器分析 import 会缺 keyboard 这类桌面依赖（2026-11-06）
         run([pack_python(), "-m", "PyInstaller", "vigil_desktop.spec",
              "--noconfirm"])
-        packaged_static = os.path.join(ROOT, "dist", "Vigil", "_internal", "vigil", "static")
+        packaged_static = os.path.join(ROOT, "dist", "Daymark", "_internal", "vigil", "static")
         run(["node", RELEASE_DATA, "verify", args.version, packaged_static])
-        verify_package_version(os.path.join(ROOT, "dist", "Vigil", "Vigil.exe"), args.version)
-        ensure_embedded_python(os.path.join(ROOT, "dist", "Vigil"))
+        verify_package_version(os.path.join(ROOT, "dist", "Daymark", "Daymark.exe"), args.version)
+        ensure_embedded_python(os.path.join(ROOT, "dist", "Daymark"))
         run(iscc_cmd)
         if not os.path.isfile(installer):
             sys.exit(f"✗ 编译完成但找不到安装包：{installer}")

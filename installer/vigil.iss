@@ -1,12 +1,12 @@
-; Inno Setup 脚本：把 PyInstaller 目录模式产物 dist/Vigil/ 打成安装包
+; Inno Setup 脚本：把 PyInstaller 目录模式产物 dist/Daymark/ 打成安装包
 ; 编译（构建脚本 build_desktop.bat 会自动调用，也可手动）：
 ;   ISCC.exe /DAPP_VERSION=1.0.0 installer\vigil.iss
-; 产物：dist/VigilSetup-<版本>.exe
+; 产物：dist/DaymarkSetup-<版本>.exe
 ;
 ; 设计要点：
-; - per-user 安装（无需管理员/UAC），程序装到 %LOCALAPPDATA%\Programs\Vigil
+; - per-user 安装（无需管理员/UAC），程序装到 %LOCALAPPDATA%\Programs\Daymark
 ;   （用户改过目录则向导默认填上次路径）
-; - 目录模式分发（Vigil.exe + _internal/）：无运行时解压，启动快，
+; - 目录模式分发（Daymark.exe + _internal/）：无运行时解压，启动快，
 ;   不会出现 onefile 的「Failed to load Python DLL」升级竞态报错
 ; - 用户数据在 %APPDATA%\vigil，安装/升级/卸载均不触碰
 ; - 应用正在运行时：静默升级（应用内自更新）最多等 30 秒让应用退出，超时
@@ -17,18 +17,20 @@
 ; - 向导语言：简体中文为默认（Inno 自带 ChineseSimplified.isl），可切英文
 
 #define AppName "日迹 Daymark"
-#define AppNameEn "Vigil"
-#define AppExe "Vigil.exe"
-#define AppMutexName "VigilDesktopMutex"
+#define AppNameEn "Daymark"
+#define AppExe "Daymark.exe"
+#define LegacyAppExe "Vigil.exe"
+#define AppMutexName "DaymarkDesktopMutex"
+#define LegacyAppMutexName "VigilDesktopMutex"
 ; 更换图标时递增：不同路径绕开 Explorer 对旧图标文件的缓存。
-#define IconRevision "calendar-1"
+#define IconRevision "bird-1"
 
 #ifndef APP_VERSION
 #define APP_VERSION "0.0.0"
 #endif
 
-; 轻量包发布时传 /DPACK_TAG=-lite，产物为 VigilSetup-lite-<版本>.exe；
-; 完整包不传，保持 VigilSetup-<版本>.exe（两个安装包可同时存在）。
+; 轻量包发布时传 /DPACK_TAG=-lite，产物为 DaymarkSetup-lite-<版本>.exe；
+; 完整包不传，保持 DaymarkSetup-<版本>.exe（两个安装包可同时存在）。
 #ifndef PACK_TAG
 #define PACK_TAG ""
 #endif
@@ -45,7 +47,7 @@ DefaultDirName={autopf}\{#AppNameEn}
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
 OutputDir=..\dist
-OutputBaseFilename=VigilSetup{#PACK_TAG}-{#APP_VERSION}
+OutputBaseFilename=DaymarkSetup{#PACK_TAG}-{#APP_VERSION}
 ; 安装包自身图标 + 卸载项图标（与 exe / 快捷方式同源 assets\vigil.ico）
 SetupIconFile=..\assets\vigil.ico
 UninstallDisplayIcon={app}\{#AppExe}
@@ -68,8 +70,8 @@ Name: "autostart"; Description: "开机自动启动{#AppName}并打开主窗口(
     GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
-; 整个程序目录（Vigil.exe + _internal 运行库），递归打包
-Source: "..\dist\Vigil\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; 整个程序目录（Daymark.exe + _internal 运行库），递归打包
+Source: "..\dist\Daymark\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\assets\vigil.ico"; DestDir: "{app}"; DestName: "daymark-icon-{#IconRevision}.ico"; Flags: ignoreversion
 
 [InstallDelete]
@@ -78,6 +80,8 @@ Source: "..\assets\vigil.ico"; DestDir: "{app}"; DestName: "daymark-icon-{#IconR
 Type: files; Name: "{autodesktop}\日报助手.lnk"
 Type: files; Name: "{commondesktop}\日报助手.lnk"
 Type: files; Name: "{autoprograms}\日报助手.lnk"
+; 清理旧版可执行文件（Vigil.exe → Daymark.exe 改名升级后不留死文件）
+Type: files; Name: "{app}\{#LegacyAppExe}"
 ; PyInstaller 运行库整目录先清再装：Inno 升级只覆盖新包里有的文件，旧版本
 ; 遗留的运行库子目录会留下来。2026-11-06 真实事故：Python 3.10 时代残留的
 ; _internal\backports\zstd 被 urllib3 2.8 的兜底 import 撞上（本包并不携带
@@ -126,10 +130,22 @@ procedure SHChangeNotify(EventId: LongInt; Flags: LongWord; Item1, Item2: LongIn
   external 'SHChangeNotify@shell32.dll stdcall';
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  LegacyRun: String;
+  NewRun: String;
 begin
   if CurStep = ssPostInstall then
+  begin
+    // 旧版自启键值（Run\Vigil）迁移到 Run\Daymark，避免指向已删除的 Vigil.exe
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Vigil', LegacyRun) then
+    begin
+      if not RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#AppNameEn}', NewRun) then
+        RegWriteStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#AppNameEn}', '"' + ExpandConstant('{app}\{#AppExe}') + '"');
+      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Vigil');
+    end;
     // 快捷方式已创建；通知资源管理器重新读取图标关联。
     SHChangeNotify($08000000, 0, 0, 0);
+  end;
 end;
 
 function OpenMutexW(DWAccess: LongInt; BInherit: LongBool; SName: String): LongInt;
@@ -138,11 +154,11 @@ function OpenMutexW(DWAccess: LongInt; BInherit: LongBool; SName: String): LongI
 procedure CloseHandle(H: LongInt);
   external 'CloseHandle@kernel32.dll stdcall';
 
-function AppIsRunning: Boolean;
+function MutexExists(const Name: String): Boolean;
 var
   H: LongInt;
 begin
-  H := OpenMutexW($1F0001, False, '{#AppMutexName}');  // MUTEX_ALL_ACCESS
+  H := OpenMutexW($1F0001, False, Name);  // MUTEX_ALL_ACCESS
   if H <> 0 then
   begin
     CloseHandle(H);
@@ -152,10 +168,23 @@ begin
     Result := False;
 end;
 
+function AppIsRunning: Boolean;
+begin
+  Result := MutexExists('{#AppMutexName}') or MutexExists('{#LegacyAppMutexName}');
+end;
+
+procedure KillRunningApp;
+var
+  R: Integer;
+begin
+  Exec(ExpandConstant('{sys}\cmd.exe'),
+       '/C taskkill /F /IM "{#AppExe}" /IM "{#LegacyAppExe}"', '', SW_HIDE,
+       ewWaitUntilTerminated, R);
+end;
+
 function InitializeSetup(): Boolean;
 var
   Waited: Integer;
-  R: Integer;
 begin
   Result := True;
   if WizardSilent() then
@@ -171,9 +200,7 @@ begin
     begin
       // 兜底：等待超时进程仍在（旧版本升级链路自身缺陷导致退不出去），
       // 强制结束后再继续，避免静默升级无声失败
-      Exec(ExpandConstant('{sys}\cmd.exe'),
-           '/C taskkill /F /IM "{#AppExe}"', '', SW_HIDE,
-           ewWaitUntilTerminated, R);
+      KillRunningApp;
       Sleep(1000);
       if AppIsRunning then
         Result := False;  // 强杀后仍占用：放弃安装（不弹窗）
@@ -183,16 +210,14 @@ begin
   // 交互安装（双击安装包）：检测到运行中 → 问用户是否自动关闭后继续
   while AppIsRunning do
   begin
-    case MsgBox('检测到 {#AppName} ({#AppNameEn}) 正在运行，安装需要先关闭它。' #13#10 #13#10 +
+    case MsgBox('检测到 {#AppName} 正在运行，安装需要先关闭它。' #13#10 #13#10 +
                 '是(Y)：自动关闭应用（含托盘）并继续安装' #13#10 +
                 '否(N)：我已手动退出，重新检测' #13#10 +
                 '取消：退出安装',
                 mbConfirmation, MB_YESNOCANCEL) of
       IDYES:
       begin
-        Exec(ExpandConstant('{sys}\cmd.exe'),
-             '/C taskkill /F /IM "{#AppExe}"', '', SW_HIDE,
-             ewWaitUntilTerminated, R);
+        KillRunningApp;
         Sleep(1500);
         if AppIsRunning then
           MsgBox('自动关闭失败（可能没有权限）。请手动退出应用（含托盘）后再试。',

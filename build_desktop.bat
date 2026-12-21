@@ -1,6 +1,6 @@
 
 @echo off
-rem Vigil desktop packager: frontend -> isolated venv deps -> PyInstaller -> Inno Setup
+rem Daymark desktop packager: frontend -> isolated venv deps -> PyInstaller -> Inno Setup
 rem Pre-req: Inno Setup 6 (optional): winget install -e --id JRSoftware.InnoSetup
 rem FULL build: all AI models ship in the installer (~1.3GB).
 rem For a ~760MB smaller installer without the old-photo models, run
@@ -55,8 +55,8 @@ rem 不在 requirements-desktop.txt 里，漏装 = 打出来的包静默降级�
 
 echo [3/4] Packaging exe...
 "%VENV_PY%" -m PyInstaller vigil_desktop.spec --noconfirm || goto :err
-node frontend\scripts\release-data.mjs verify "%APPVER%" "dist\Vigil\_internal\vigil\static" || goto :err
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\verify_package_version.ps1" -Path "dist\Vigil\Vigil.exe" -Expected "%APPVER%" || goto :err
+node frontend\scripts\release-data.mjs verify "%APPVER%" "dist\Daymark\_internal\vigil\static" || goto :err
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\verify_package_version.ps1" -Path "dist\Daymark\Daymark.exe" -Expected "%APPVER%" || goto :err
 
 echo [4/4] Building installer version %APPVER%...
 set "ISCC="
@@ -64,18 +64,18 @@ if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA
 if not defined ISCC if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
 if not defined ISCC if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
 if not defined ISCC (
-    echo Inno Setup 6 not found. Portable files are still in dist\Vigil\
+    echo Inno Setup 6 not found. Portable files are still in dist\Daymark\
     echo Install Inno Setup or run the installer build yourself later:
     echo     winget install -e --id JRSoftware.InnoSetup
     goto :eof
 )
 "%ISCC%" /DAPP_VERSION=%APPVER% %PACK_TAG_ARG% installer\vigil.iss || goto :err
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\verify_package_version.ps1" -Path "dist\VigilSetup%PACK_TAG%-%APPVER%.exe" -Expected "%APPVER%" || goto :err
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "tools\verify_package_version.ps1" -Path "dist\DaymarkSetup%PACK_TAG%-%APPVER%.exe" -Expected "%APPVER%" || goto :err
 
 echo.
 echo Done:
-echo   Portable dir: dist\Vigil\ (Vigil.exe + bundled libs)
-echo   Installer:    dist\VigilSetup%PACK_TAG%-%APPVER%.exe (shortcuts/uninstall/options)
+echo   Portable dir: dist\Daymark\ (Daymark.exe + bundled libs)
+echo   Installer:    dist\DaymarkSetup%PACK_TAG%-%APPVER%.exe (shortcuts/uninstall/options)
 echo   Venv:         .venv-desktop\ (packaging only; not shipped)
 pause
 goto :eof

@@ -123,24 +123,24 @@ class LaunchInstallTest(unittest.TestCase):
 
     def _generate(self, app_exe):
         import unittest.mock as mock
-        installer = os.path.join(self.tmp, "VigilSetup-9.9.9.exe")
+        installer = os.path.join(self.tmp, "DaymarkSetup-9.9.9.exe")
         with mock.patch("subprocess.Popen"):
             updater.launch_install(installer, app_exe=app_exe)
         with open(installer + "_upgrade.bat", "rb") as f:
             return f.read().decode("gbk")
 
     def test_bat_waits_then_opens_wizard(self):
-        text = self._generate(r"C:\Program Files\Vigil\Vigil.exe")
+        text = self._generate(r"C:\Program Files\Daymark\Daymark.exe")
         self.assertIn("ping -n 2 127.0.0.1 >nul", text)          # 无控制台可用 sleep
         self.assertNotIn("timeout ", text)                        # timeout 在分离进程会立即失败
         self.assertIn(":wait", text)
         self.assertIn(":run", text)
-        self.assertIn('tasklist /FI "IMAGENAME eq Vigil.exe"', text)
+        self.assertIn('tasklist /FI "IMAGENAME eq Daymark.exe"', text)
         # 弹出安装向导：不允许静默参数；重启交给安装器 postinstall
         self.assertNotIn("/VERYSILENT", text)
         self.assertNotIn("/SILENT", text)
-        self.assertNotIn("start \"\" " + chr(34) + r"C:\Program Files\Vigil\Vigil.exe" + chr(34), text)
-        installer = os.path.join(self.tmp, "VigilSetup-9.9.9.exe")
+        self.assertNotIn("start \"\" " + chr(34) + r"C:\Program Files\Daymark\Daymark.exe" + chr(34), text)
+        installer = os.path.join(self.tmp, "DaymarkSetup-9.9.9.exe")
         self.assertIn('start "" ' + chr(34) + installer + chr(34), text)
         self.assertIn('del "%~f0"', text)
         # bat 用 CRLF 行尾
@@ -154,7 +154,7 @@ class LaunchInstallTest(unittest.TestCase):
         self.assertIn('start "" ', text)
 
     def test_bat_gbk_decodable_and_self_delete(self):
-        text = self._generate(r"C:\Program Files\Vigil\Vigil.exe")
+        text = self._generate(r"C:\Program Files\Daymark\Daymark.exe")
         self.assertIn('del "%~f0"', text)
 
 

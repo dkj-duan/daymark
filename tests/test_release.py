@@ -1,6 +1,6 @@
 """发布脚本契约：--lite 的产物名/清单名与 make_manifest 解析保持一致。
 
-轻量包必须和完整包并行存在（VigilSetup-lite-<版本>.exe），且不能覆盖
+轻量包必须和完整包并行存在（DaymarkSetup-lite-<版本>.exe），且不能覆盖
 update.json——否则应用内自动更新会把已装完整版换成轻量版。
 """
 import json
@@ -24,19 +24,20 @@ class ReleaseLiteContractTest(unittest.TestCase):
 
     def test_lite_flag_contract(self):
         release = self._read(os.path.join("tools", "release.py"))
-        for text in ("--lite", "VigilSetup-lite-", "update-lite.json",
+        for text in ("--lite", "DaymarkSetup-lite-", "update-lite.json",
                      "VIGIL_PACK_MODE", "PACK_TAG=-lite"):
             self.assertIn(text, release)
         iss = self._read(os.path.join("installer", "vigil.iss"))
-        self.assertIn("OutputBaseFilename=VigilSetup{#PACK_TAG}-{#APP_VERSION}", iss)
+        self.assertIn("OutputBaseFilename=DaymarkSetup{#PACK_TAG}-{#APP_VERSION}", iss)
         bat = self._read("build_desktop.bat")
         self.assertIn("PACK_TAG_ARG=/DPACK_TAG=-lite", bat)
-        self.assertIn("VigilSetup%PACK_TAG%-%APPVER%.exe", bat)
+        self.assertIn("DaymarkSetup%PACK_TAG%-%APPVER%.exe", bat)
         manifest = self._read(os.path.join("tools", "make_manifest.py"))
-        self.assertIn(r"VigilSetup-(?:lite-)?(.+?)\.exe", manifest)
+        self.assertIn(r"(?:Daymark|Vigil)Setup-(?:lite-)?(.+?)\.exe", manifest)
 
     def test_make_manifest_accepts_full_and_lite_names(self):
-        for name in ("VigilSetup-9.9.9.exe", "VigilSetup-lite-9.9.9.exe"):
+        for name in ("DaymarkSetup-9.9.9.exe", "DaymarkSetup-lite-9.9.9.exe",
+                     "VigilSetup-9.9.9.exe", "VigilSetup-lite-9.9.9.exe"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 installer = os.path.join(tmp, name)
                 out = os.path.join(tmp, "manifest.json")
@@ -54,7 +55,7 @@ class ReleaseLiteContractTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), '需要 Node.js 读取前端更新日志')
     def test_new_manifest_uses_release_data_instead_of_previous_notes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            installer = Path(tmp) / f'VigilSetup-{__version__}.exe'
+            installer = Path(tmp) / f'DaymarkSetup-{__version__}.exe'
             installer.write_bytes(b'package')
             out = Path(tmp) / 'manifest.json'
             out.write_text('{"notes":"stale"}', encoding='utf-8')

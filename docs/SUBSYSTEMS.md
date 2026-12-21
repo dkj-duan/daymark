@@ -14,23 +14,26 @@
 | 日报与记录 | `#/records` | `api/report.py`、`reports_build.py` | `report_entries` | 纯标准库 / git |
 | 开发日志 | `#/records?tab=devlog` | `api/devlog.py`、`devlog.py` | `devlogs` | 标准库 |
 | 周期报告 | `#/reports` | `api/report.py`、`reports*.py` | `reports`、`report_projects` | 标准库 / LLM 可选 |
-| 笔记 | `#/notes` | `api/notes.py`、`notes.py` | `notes`、`note_groups`、`blobs`、`attachments` | 标准库 |
+| 笔记 | `#/notes` | `api/notes.py`、`notes.py` | `notes`、`note_groups`、`note_revisions`、`note_visits`、`blobs`、`attachments` | 标准库 |
+| 统一收件箱 | `#/inbox` | `api/inbox.py`、`inbox.py` | `inbox_items`、`inbox_assets` | 标准库 |
+| 后台任务中心 | `#/media-tasks` | `api/media_tasks.py`、`media_tasks.py` | `media_tasks` | 标准库 |
 | 待办 | `#/todo` | `api/todo.py` | `todos` | 标准库 |
 | 自动化 | `#/auto` | `api/auto.py`、`auto_engine.py`、`auto_graph.py`、`auto_sql.py` | `auto_tasks`、`auto_runs`、`auto_chat_*` | 标准库 / LLM 可选 |
 | Git 仓库 | `#/git` | `api/report.py` | `report_projects` | git 命令 |
 | 热榜 | `#/trending` | `api/trending.py`、`trending.py` | `gh_trending`、`gh_favs` | 标准库 / LLM 可选 |
-| 站点监听 | `#/sites` | `api/monitor.py`、`checker.py` | `monitors`、`heartbeats`、`incidents` | 标准库 |
-| SSH | `#/ssh` | `api/ssh.py`、`ssh_tools.py` | `ssh_*` | paramiko 可选 |
-| 截图 OCR | `#/screenshot` | `api/ocr.py`、`tools/ocr_tools.py` | — | Pillow / RapidOCR 可选 |
+| 站点监听 | `#/sites` | `api/monitor.py`、`checker.py`、`monitor_rules.py` | `monitors`、`monitor_expiry`、`heartbeats`、`incidents` | 标准库 |
+| SSH | `#/ssh` | `api/ssh.py`、`ssh_tools.py`、`ssh_transfer.py` | `ssh_*` | paramiko 可选 |
+| 截图 OCR | `#/screenshot` | `api/ocr.py`、`tools/ocr_tools.py`、`desktop/pin_window.py` | — | Pillow / RapidOCR 可选 |
 | 屏幕录制 | `#/record` | `api/record.py`、`record_tools/` | `captures` | ffmpeg 可选 |
 | 屏幕记忆 | `#/memory` | `api/memory.py`、`memory_tools.py` | `screen_frames`、`activity_events` | Pillow / OCR 可选 |
-| 剪贴板 | 小窗 / `#/clipboard` | `api/clipboard.py`、`clipboard.py` | `clipboard_items` | Pillow 可选 |
+| 剪贴板 | 小窗 / `#/clipboard` | `api/clipboard.py`、`clipboard.py`、`clipboard_merge.py` | `clipboard_items` | Pillow 可选 |
 | 启动器 | 小窗 `quick` | `api/launcher.py`、`launcher.py`、`launcher_content.py` | `launcher_usage` | 标准库 |
-| 文件管理 | `#/files` | `api/files.py`、`tools/file_manager.py`、`file_index.py` | `file_usage`、独立索引库 | pypinyin / PyMuPDF 可选 |
-| 图片 / 视频 / 音频 | `#/images` `#/videos` `#/audio` | `api/images.py` `api/video.py` `api/audio.py` | `uploads` 等 | Pillow / ffmpeg / onnxruntime 可选 |
+| 文件管理 | `#/files` | `api/files.py`、`tools/file_manager.py`、`file_index.py`、`peek.py` | `file_usage`、独立索引库 | pypinyin / PyMuPDF / comtypes 可选 |
+| 图片 / 视频 / 音频 | `#/images` `#/videos` `#/audio` | `api/images.py` `api/video.py` `api/audio.py` `tools/separate_tools.py` | `uploads` 等 | Pillow / ffmpeg / onnxruntime 可选 |
 | PDF / PDF→CAD | `#/pdftools` `#/pdf2cad` | `api/pdfs.py` `api/pdf2cad.py` | — | PyMuPDF / ezdxf 可选 |
 | 对比 | `#/compare` | `api/compare.py`、`tools/compare.py` | — | Pillow / PyMuPDF 可选 |
 | JSON 工作台 | `#/json` | `api/json_tools.py`、`tools/json_tools.py` | — | 标准库 |
+| 局域网传输 | `#/lan` | `api/lan.py`、`lan_transfer.py`、`lan_share.py` | `lan_peers`、`lan_transfers` | 标准库 |
 | 密码库 | `#/passwords` | `api/passwords.py`、`passwords.py` | `password_vault`、`password_entries` | cryptography 必需（缺则整功能不可用） |
 | 云同步 | 顶栏 | `api/sync.py`、`sync.py`、`cloud.py` | `sync_state`、`uploads` | oss2 可选 |
 | 通知 | 设置 | `api/settings.py`、`notify.py` | `settings.notify` | 标准库 |
@@ -50,7 +53,7 @@
 ## A2. HTTP 服务与 API 框架
 
 - `vigil/app.py`：`VigilApp` 持有 storage/scheduler/notifier/api；Handler 负责路由、静态托管、访问密码会话、跨站校验。
-- `vigil/api/__init__.py`：**显式路由表** `self.routes`（约 370 条），每域一个 Mixin 方法，签名 `(match, query, body) -> (status, dict)`；参数非法抛 `ApiError`，HTTP 层转错误响应。
+- `vigil/api/__init__.py`：**显式路由表** `self.routes`（414 条），每域一个 Mixin 方法，签名 `(match, query, body) -> (status, dict)`；参数非法抛 `ApiError`，HTTP 层转错误响应。
 - 裸字节流（上传 / Range / 预览 / 附件 / 头像）在 `vigil/web_streams.py`；用户内容统一带 `nosniff` + CSP sandbox，可执行内容（svg/xml/html）强制 `Content-Disposition: attachment`。
 - 静态缓存三档在 `web_streams._static_cache_policy`：`index.html` no-store；带 hash 的 `assets/*` immutable 长缓存；其余 no-cache + ETag。
 
@@ -79,9 +82,9 @@
 | `vigil/secrets.py` | 凭据加密 | `protect/unprotect`、`encrypt_tree/decrypt_tree`、跨机备份包（scrypt+AES-GCM） |
 | `vigil/vigil_logging.py` | 日志装配 | stderr + `<data>/logs/vigil.log` 轮转；密钥过滤 |
 | `vigil/deps.py` | 可选依赖安装 | pip 镜像链（清华/阿里优先），FFmpeg、PDF 支持共用 |
-| `vigil/autostart.py` | 开机自启 | 读写 `HKCU\...\Run` 键 `Vigil`，与安装器同一键 |
+| `vigil/autostart.py` | 开机自启 | 读写 `HKCU\...\Run` 键 `Daymark`（兼容迁移旧 `Vigil` 键），与安装器同一键 |
 | `vigil/updater.py` | 应用内更新 | 拉 `update.json` → 下载 → 退出生效导 |
-| `vigil/context_budget.py` | 长会话上下文预算 | 四条带记忆的 AI 链共用；按 UTF-8 字节粗估 token，超限折最早几轮成摘要拼 system |
+| `vigil/context_budget.py` | 长会话上下文预算 | 三条带记忆的 AI 链共用（SSH AI、自动化编排、报告精修）；按 UTF-8 字节粗估 token，超限折最早几轮成摘要拼 system |
 
 ## A6. 调度与任务模型
 
@@ -232,6 +235,7 @@
 - 截图工具栏「原位翻译」使用 RapidOCR 坐标及翻译 AI，按编号校验译文后覆盖纯色背景，并按原图估算文字颜色、大小和字重；再次点击切换原文，区域放不下的译文保留原文并在截图界面提示。复杂背景和混色文字只能近似，缺依赖或翻译失败时显示错误。
 - 工具条视觉在 `tools/snip_toolbar.py`（PIL 纯函数，双行浮动面板，布局/命中盒都收在这里）。
 - 识字结果小窗：`desktop/ocr_panel.py`（antd 小窗），pywebview 不可用时回退 Tk 面板。
+- 桌面钉图：`desktop/pin_window.py`（WebView2 硬件加速置顶钉图窗，支持鼠标锚点滚轮缩放与右键菜单），不可用时回退 Tk 置顶窗。
 
 ## E3. 屏幕录制
 
@@ -271,10 +275,12 @@
 
 ## E6. 桌面壳
 
-- `vigil/desktop/__init__.py`：pywebview 窗口 + 托盘 + 三个热键小窗（速记 / 剪贴板 / 待办）。
+- `vigil/desktop/__init__.py`：pywebview 主窗口 + 托盘 + 热键小窗（启动器 / 剪贴板 / 待办 / SSH / IP / 文件搜索等，共 10 个独立小窗入口，含提醒、识字结果、快速预览与钉图）。
 - `desktop/runtime.py`：数据目录、单实例锁、端口挑选（无 GUI 依赖）。
 - `desktop/win32.py`：句柄读取、前台抢焦点、置顶居中、关窗自动粘贴（函数都带注入参数，便于单测打假件）。
 - `desktop/feature_windows.py`：**隐藏复用**小窗（destroy 会拆掉 WebView2 控制器，下次呼出要全额重建）；隐藏超过 `HIDE_TTL`（3 分钟）由 Timer 真销毁，回收该窗口的 WebView2 渲染器（每个 60~130MB），回收/销毁前先摘掉 `_win` 引用，避免与热键呼出并发。
+- `desktop/peek_window.py`：资源管理器 Quick Look 快速预览小窗（依赖可选 `comtypes` 读取选中项）。
+- `desktop/pin_window.py`：WebView2 硬件加速钉图窗（Tk 兜底）。
 - `desktop/popup.py`：右上角桌面提醒卡片，不抢焦点、多条堆叠、10 秒自毁。
 - `desktop/jsapi.py`：`window.pywebview.api` 桥（速记 / 剪贴板 / 待办 / 附件 / 对话框）。
 - 原生标题栏显示「日迹 Daymark」+ 窗口图标（`win32.set_caption_title`），侧栏品牌照旧。
@@ -293,12 +299,12 @@
 
 - `vigil/tools/image_tools.py`：缩放 / 转格式 / 压缩 / 去 EXIF / 水印 / 裁剪旋转（Pillow 可选）。
 - AI 引擎族（`tools/colorizer.py` `restorer.py` `face_restorer.py` `cutout.py` `lama.py` `pixelate.py` `perler.py`）：onnxruntime + 模型文件，缺包或缺模型都只影响对应功能。
-- 模型放 `models/`，随安装包分发；轻量包会剔除（`VIGIL_PACK_MODE`）。
+- 模型放 `models/`，随安装包分发；轻量包会剔除（`VIGIL_PACK_MODE`）。上色模型与音频分离模型共用 `vigil/tools/model_download.py` 按需下载。
 
 ## F2. 视频与音频
 
 - `vigil/tools/video_tools.py`：FFmpeg 探测与参数构建（不经 shell，argv 列表交给 subprocess）；缺 ffmpeg 给安装提示。
-- `vigil/tools/audio_tools.py`：转码 / 裁剪 / 合并 / 渐变音量 / 均衡器 / 降噪 / 人声伴奏分离（中置声道相位抵消，**不是 AI 分离**，界面如实说明）。
+- `vigil/tools/audio_tools.py`：转码 / 裁剪 / 合并 / 渐变音量 / 均衡器 / 降噪 / 人声伴奏分离（优先走 `vigil/tools/separate_tools.py` 的本地 HT-Demucs ONNX 源分离模型；无模型或未装依赖时回落中置声道相位抵消兜底）。
 
 ## F3. PDF 工具与 PDF→CAD
 
@@ -353,7 +359,7 @@
 
 ## G3. 上下文预算与自动压缩
 
-- `vigil/context_budget.py` 是全仓唯一实现，服务四条带记忆的链：SSH AI、自动化编排、报告精修。
+- `vigil/context_budget.py` 是全仓唯一实现，服务三条带记忆的链：SSH AI、自动化编排、报告精修。
 - `estimate_tokens()` 按 UTF-8 字节粗估（汉字 1 字 ≈ 1 token），宁可估保守。
 - 摘要一律拼进 **system**（各家对「消息序列中间的 system」支持不一致）；近期原文保底留住若干条；压完仍超限再从最早端丢弃并记 WARNING。
 
@@ -368,7 +374,7 @@
 
 | 层 | 手段 |
 | --- | --- |
-| 后端 | `tests/` 下 124 个模块、2400+ 用例，`python -m unittest tests.test_xxx` 按域跑 |
+| 后端 | `tests/` 下 144 个模块、2674 个用例，`python -m unittest tests.test_xxx` 按域跑 |
 | 前端 | 无运行器 → **文本契约**（`test_frontend_registry.py` / `test_settings_payload.py`）锁注册与 payload |
 | 构建门禁 | `frontend/scripts/check-jsx.mjs`（TDZ 引用、多余自闭合收尾等） |
 | 手工 | GUI 改动必须真机走查；门禁过了不代表渲染对了 |
