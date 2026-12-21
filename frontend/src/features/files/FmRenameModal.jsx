@@ -455,7 +455,7 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
             <span>批量重命名</span>
             <span className="fm-batch-count">{paths.length} 项</span>
           </div>
-          <AiModelControl scene="files" />
+          <AiModelControl scene="files" size="small" />
         </div>
       )}
       open={open}

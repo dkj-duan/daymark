@@ -507,13 +507,25 @@
 .nt-time { font-size: 11px; color: var(--text3); margin-top: 2px; }
 
 /* ---------- 统一搜索框规格（全站唯一，组件是 components/SearchInput.jsx）：
-   浅灰底、10px 圆角（small 8）、放大镜前缀、悬浮转白、聚焦主色描边；
+   浅灰柔底、细边界、10px 圆角（small 8px）、放大镜前缀、悬浮转白、聚焦主色描边 + 图标高亮；
    Input.Search 的后缀死按钮已退役。剪贴板小窗独立包 clipboard-popup.css 有同规格副本。 */
 .search-input.ant-input-affix-wrapper {
-  border-radius: 10px;
+  height: 32px;
+  padding-inline: 10px;
+  border-radius: var(--radius-control, 10px);
   background: var(--surface-2);
-  border-color: transparent;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  border: 1px solid var(--soft-border);
+  box-shadow: none;
+  transition: background var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease),
+              box-shadow var(--dur-fast) var(--ease);
+}
+.search-input.ant-input-affix-wrapper .ant-input {
+  background: transparent;
+  font-size: 13px;
+}
+.search-input.ant-input-affix-wrapper .ant-input::placeholder {
+  color: var(--text3);
 }
 .search-input.ant-input-affix-wrapper:hover {
   background: var(--card);
@@ -523,7 +535,21 @@
 .search-input.ant-input-affix-wrapper:focus-within {
   background: var(--card);
   border-color: var(--primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 12%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 13%, transparent);
+}
+.search-input .ant-input-prefix {
+  margin-inline-end: 7px;
+  color: var(--text3);
+  transition: color var(--dur-fast) var(--ease);
 }
 .search-input .anticon { color: var(--text3); }
-.search-input.ant-input-affix-wrapper-sm { border-radius: 8px; }
+.search-input:focus-within .ant-input-prefix,
+.search-input:focus-within .ant-input-prefix .anticon { color: var(--primary); }
+.search-input.ant-input-affix-wrapper-sm {
+  height: 28px;
+  padding-inline: 9px;
+  border-radius: var(--radius-control-sm, 8px);
+}
+.search-input.ant-input-affix-wrapper-sm .ant-input {
+  font-size: 12.5px;
+}

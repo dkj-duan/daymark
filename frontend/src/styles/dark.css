@@ -7,19 +7,37 @@ html[data-theme="dark"] .side-user:hover {
   background: var(--hover);
   border-color: var(--border);
 }
-html[data-theme="dark"] .top-search { background: transparent; }
+html[data-theme="dark"] .top-search { background: transparent; border-radius: 11px; }
 html[data-theme="dark"] .top-search input {
   background: var(--surface-2) !important;
-  border-radius: 13px !important;
-  border-color: transparent !important;
+  border-radius: 11px !important;
+  border-color: var(--soft-border) !important;
   color: var(--text) !important;
+}
+html[data-theme="dark"] .top-search input:hover {
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
 }
 html[data-theme="dark"] .top-search input:focus {
   background: var(--surface) !important;
-  border-radius: 13px !important;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, .28);
+  border-radius: 11px !important;
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, .22);
 }
-html[data-theme="dark"] .top-search input:focus { background: var(--surface); }
+html[data-theme="dark"] .search-input.ant-input-affix-wrapper {
+  background: var(--surface-2);
+  border-color: var(--soft-border);
+}
+html[data-theme="dark"] .search-input.ant-input-affix-wrapper:hover {
+  background: var(--surface);
+  border-color: var(--border);
+}
+html[data-theme="dark"] .search-input.ant-input-affix-wrapper-focused,
+html[data-theme="dark"] .search-input.ant-input-affix-wrapper:focus-within {
+  background: var(--surface);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, .22);
+}
 html[data-theme="dark"] .top-ico:hover { background: var(--surface-2); }
 html[data-theme="dark"] .search-panel { background: var(--card); border-color: var(--border); }
 html[data-theme="dark"] .search-item:hover { background: var(--hover); }
@@ -182,7 +200,7 @@ html[data-theme="dark"] .note-card[data-source="manual"] {
 /* 全局搜索：暗色下与全站控件统一为柔和圆角 */
 html[data-theme="dark"] .top-search,
 html[data-theme="dark"] .top-search input {
-  border-radius: 13px !important;
+  border-radius: 11px !important;
 }
 html[data-theme="dark"] .search-sec { color: var(--text3); }
 html[data-theme="dark"] .search-item-title { color: var(--text); }

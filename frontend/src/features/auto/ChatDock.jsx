@@ -164,7 +164,7 @@ export default function ChatDock({ taskId, sessionId, messages, input, setInput,
         <strong className="auto-aibar-title">AI 编排</strong>
         <span className="auto-aibar-count">{busy ? (paused ? '已暂停' : '生成中') : messages.length ? messages.length + ' 条消息' : '新对话'}</span>
         <span className="auto-aibar-spacer" />
-        <AiModelControl scene="auto" />
+        <AiModelControl scene="auto" size="small" />
         {taskId && <SessionMenu taskId={taskId} sessionId={sessionId} disabled={busy} onOpen={id => { clear(); onOpen(id); }} />}
         <Button type="text" size="small" title="新对话" aria-label="新对话" disabled={busy}
           icon={<PlusOutlined />} onClick={() => { clear(); onNew(); }} />

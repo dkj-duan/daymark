@@ -963,7 +963,7 @@ export default function SshPage({ go }) {
               onClick={() => browsing ? focusSession(activeId) : setLibrary(true)}>
               {browsing ? '返回终端' : '主机库'}
             </Button>}
-            {browsing && <Button icon={<RobotOutlined />} title="AI 运维助手" aria-label="AI 运维助手" onClick={openAiPanel} />}
+            {browsing && <Button icon={<RobotOutlined />} title="AI 运维助手" aria-label="AI 运维助手" onClick={openAiPanel}>AI 助手</Button>}
             {browsing && hosts.length > 0 && <Button type="primary" icon={<PlusOutlined />} onClick={() => openHostModal(null)}>新建主机</Button>}
           </>}
         />

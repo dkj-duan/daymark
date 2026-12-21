@@ -1,7 +1,8 @@
-import React, { useRef, useState } from 'react';
-import { App, Button, Input } from 'antd';
+import React, { useEffect, useRef, useState } from 'react';
+import { App, Button } from 'antd';
 import { InboxOutlined, PaperClipOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import PageHead from '../components/PageHead.jsx';
+import SearchInput from '../components/SearchInput.jsx';
 import RecordWorkspace, {
   WorkspaceDetailPane, WorkspaceError, WorkspaceFilters, WorkspaceList, WorkspaceRow, WorkspaceState,
 } from '../components/RecordWorkspace.jsx';
@@ -108,7 +109,23 @@ export default function InboxPage({ itemId, go }) {
     },
   });
   const changeView = (next) => { setView(next); setPage(1); go(BASE_ROUTE); };
-  const searchInbox = (value) => { setQuery(value.trim()); setPage(1); go(BASE_ROUTE); };
+  const searchInbox = (value) => {
+    const trimmed = String(value || '').trim();
+    setQuery(trimmed);
+    setPage(1);
+    go(BASE_ROUTE);
+  };
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (trimmed === query) return undefined;
+    const timer = setTimeout(() => {
+      setQuery(trimmed);
+      setPage(1);
+      go(BASE_ROUTE);
+    }, 240);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search]);
   const detailPending = selected ? !detail : !list;
 
   return <div className="page record-workspace inbox-page">
@@ -118,8 +135,24 @@ export default function InboxPage({ itemId, go }) {
       onBack={() => go(BASE_ROUTE)}
       list={<WorkspaceList header={<>
         <WorkspaceFilters label="收件状态" value={view} options={VIEWS} onChange={changeView} />
-        <Input.Search allowClear aria-label="搜索收件" placeholder="搜索标题和正文" value={search}
-          onChange={(event) => setSearch(event.target.value)} onSearch={searchInbox} />
+        <SearchInput
+          aria-label="搜索收件"
+          placeholder="搜索标题和正文…"
+          value={search}
+          onChange={(event) => {
+            const v = event.target.value;
+            setSearch(v);
+            if (!v.trim()) searchInbox('');
+          }}
+          onPressEnter={() => searchInbox(search)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && search) {
+              event.preventDefault();
+              setSearch('');
+              searchInbox('');
+            }
+          }}
+        />
       </>} total={list?.result?.total} page={page} onPage={(next) => { setPage(next); go(BASE_ROUTE); }} noun="条收件">
         <InboxRows snapshot={list} selected={selected} onSelect={select} onReload={reload} view={view} query={query} />
       </WorkspaceList>}

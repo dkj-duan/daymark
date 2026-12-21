@@ -15,6 +15,7 @@ import { api } from '../lib/api.js';
 import { allowUserPath } from '../lib/util.js';
 import PageHead from '../components/PageHead.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
+import SearchInput from '../components/SearchInput.jsx';
 import { useSkeleton, BackToTop } from '../lib/ui.jsx';
 import PreviewFrame, { previewProfile } from '../features/files/PreviewFrame.jsx';
 import FmRenameModal from '../features/files/FmRenameModal.jsx';
@@ -1181,10 +1182,8 @@ export default function FilesPage({ go }) {
         )}
         tools={(
           <div className="fm-tools">
-            <Input
+            <SearchInput
               ref={searchRef}
-              allowClear
-              prefix={<SearchOutlined />}
               className="fm-search"
               placeholder="全盘搜索：名称 / 拼音 / ext:pdf size:>10M（Ctrl+K）"
               value={searchQ}

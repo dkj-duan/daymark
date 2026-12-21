@@ -169,7 +169,7 @@ export default function AiSummaryModal({
           <RobotOutlined />
           <span>AI 提交总结</span>
           <div className="gt-ai-model-slot">
-            <AiModelControl scene="git" />
+            <AiModelControl scene="git" size="small" />
           </div>
         </div>
       }

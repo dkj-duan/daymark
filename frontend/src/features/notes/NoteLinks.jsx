@@ -1,6 +1,7 @@
 /** 笔记关联面板：搜索目标并插入链接，或查看引用当前笔记的来源。 */
 import React, { useEffect, useState } from 'react';
-import { Alert, Button, Empty, Input, Modal, Spin } from 'antd';
+import { Alert, Button, Empty, Modal, Spin } from 'antd';
+import SearchInput from '../../components/SearchInput.jsx';
 import { api } from '../../lib/api.js';
 
 export default function NoteLinks({ uid, onClose, onInsert, onNavigate }) {
@@ -33,8 +34,12 @@ export default function NoteLinks({ uid, onClose, onInsert, onNavigate }) {
   return (
     <Modal open title="关联笔记" footer={null} onCancel={onClose} width={620}>
       <p>选择笔记插入链接。正文中按住 Ctrl 并点击链接可打开；链接按笔记 ID 定位。</p>
-      <Input.Search value={query} onChange={(e) => setQuery(e.target.value)}
-        placeholder="搜索标题或正文，选择要关联的笔记" aria-label="搜索要关联的笔记" allowClear />
+      <SearchInput
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="搜索标题或正文，选择要关联的笔记…"
+        aria-label="搜索要关联的笔记"
+      />
       {error && <Alert type="error" showIcon message={error}
         action={<Button size="small" onClick={() => setRetry((n) => n + 1)}>重试</Button>} />}
       {busy ? <Spin /> : <div className="note-links-list">

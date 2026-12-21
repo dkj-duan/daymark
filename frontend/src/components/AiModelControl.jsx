@@ -121,7 +121,7 @@ function updateBody(scene, kind, patch) {
  * Feature-page model selector. Reads the same connection catalog as Settings and saves
  * only the active scene's patch so unrelated settings cannot be overwritten.
  */
-export default function AiModelControl({ scene, kind = '', buttonLabel }) {
+export default function AiModelControl({ scene, kind = '', buttonLabel, size = 'middle' }) {
   const { message } = AntApp.useApp();
   const [settings, setSettings] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -499,7 +499,7 @@ export default function AiModelControl({ scene, kind = '', buttonLabel }) {
   );
 
   const trigger = (
-    <Button size="small" loading={saving}
+    <Button size={size} className="ai-model-trigger" loading={saving}
       onClick={useDialog ? () => setOpen(true) : undefined}>
       <Space size={4}>
         {scene === 'translate' && savedTrEngine !== 'ai' ? <ThunderboltOutlined /> : <RobotOutlined />}

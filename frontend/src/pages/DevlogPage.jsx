@@ -257,7 +257,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
         />
         <div className="dl-actions-r">
           <span className={`dl-status${dirty ? ' dirty' : ''}`}>{status}</span>
-          <AiModelControl scene="devlog" />
+          <AiModelControl scene="devlog" size="small" />
           <Tooltip title={llmCfg ? '生成时用大模型把素材写成日志（日志独立开关）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
             <Button
               size="small"

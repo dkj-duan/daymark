@@ -66,7 +66,8 @@
   --enter-y: 8px;     /* 进场位移，唯一一档 */
   --radius: 16px;
   --radius-panel: 16px;
-  --radius-control: 8px;
+  --radius-control: 10px;
+  --radius-control-sm: 8px;
   /* 品牌渐变（侧栏 logo、设置头部、Git 头像等共用，别再各写一份） */
   --brand-gradient: linear-gradient(135deg, #60a5fa, #7c5cfc);
   /* 品牌字：日迹＝楷体，Daymark＝人文衬线（与开屏口径一致） */
@@ -141,16 +142,59 @@ body {
 /* 控件外观与 Bento 表面系统对齐，同时保留 antd 的语义色。 */
 .ant-input-affix-wrapper, .ant-input, .ant-input-number, .ant-select-selector,
 .ant-picker {
-  border-radius: var(--radius-control, 8px) !important;
+  border-radius: var(--radius-control, 10px);
 }
-.ant-input-affix-wrapper { padding-inline: 12px; }
+.ant-input-affix-wrapper-sm, .ant-input-sm, .ant-input-number-sm,
+.ant-select-sm .ant-select-selector, .ant-picker-small {
+  border-radius: var(--radius-control-sm, 8px);
+}
+.ant-input-affix-wrapper { padding-inline: 11px; }
 /* Affix input shares the wrapper's border; a second rounded layer clips text selection at both ends. */
 .ant-input-affix-wrapper .ant-input { border-radius: 0 !important; padding-inline: 0; }
 .ant-input-affix-wrapper:focus-within, .ant-input-number-focused,
 .ant-select-focused .ant-select-selector, .ant-picker-focused {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent) !important;
 }
-.ant-btn { border-radius: var(--radius-control, 8px); }
+/* 按钮圆角与高度统一：默认 32px/10px，small 24px/8px，lg 12px；不破坏圆形/胶囊/Space.Compact 接缝 */
+.ant-btn:not(.ant-btn-circle):not(.ant-btn-round):not(.ant-btn-compact-item) {
+  border-radius: var(--radius-control, 10px);
+}
+.ant-btn-sm:not(.ant-btn-circle):not(.ant-btn-round):not(.ant-btn-compact-item) {
+  border-radius: var(--radius-control-sm, 8px);
+}
+.ant-btn-lg:not(.ant-btn-circle):not(.ant-btn-round):not(.ant-btn-compact-item) {
+  border-radius: 12px;
+}
+.ant-btn-compact-item {
+  border-radius: 0;
+}
+.ant-btn-compact-item.ant-btn-compact-first-item {
+  border-start-start-radius: var(--radius-control, 10px);
+  border-end-start-radius: var(--radius-control, 10px);
+}
+.ant-btn-compact-item.ant-btn-compact-last-item {
+  border-start-end-radius: var(--radius-control, 10px);
+  border-end-end-radius: var(--radius-control, 10px);
+}
+.ant-btn-sm.ant-btn-compact-item.ant-btn-compact-first-item {
+  border-start-start-radius: var(--radius-control-sm, 8px);
+  border-end-start-radius: var(--radius-control-sm, 8px);
+}
+.ant-btn-sm.ant-btn-compact-item.ant-btn-compact-last-item {
+  border-start-end-radius: var(--radius-control-sm, 8px);
+  border-end-end-radius: var(--radius-control-sm, 8px);
+}
+.ant-btn-compact-item.ant-btn-primary:not(.ant-btn-compact-first-item) {
+  border-inline-start: 1px solid rgba(255, 255, 255, .24);
+}
+.ant-btn-default {
+  border-color: var(--border);
+  color: var(--text);
+}
+.ant-btn-default:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  color: var(--primary);
+}
 .ant-modal-content, .ant-drawer-content, .ant-popover-inner,
 .ant-dropdown-menu, .ant-select-dropdown { border-radius: var(--radius-panel, 16px); }
 .ant-modal-content, .ant-drawer-content, .ant-popover-inner, .ant-dropdown-menu {

@@ -587,7 +587,7 @@ export default function SshAiPanel({
           title="关闭 AI 助手" aria-label="关闭 AI 助手" />
       </div>
       {view === 'chat' && <div className="sf-ai-tools">
-        <AiModelControl scene="ssh" />
+        <AiModelControl scene="ssh" size="small" />
         <Button size="small" type="text" icon={<PlusOutlined />} disabled={aiBusy} onClick={newChat}>新对话</Button>
       </div>}
       {view === 'hist' ? (

@@ -455,9 +455,9 @@
 .gen-action-div { width: 1px; height: 16px; background: var(--soft-border); margin: 0 4px; }
 .gen-pill, .gen-icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  gap: 6px; height: 34px; padding: 0 12px; border-radius: 10px;
+  gap: 6px; height: 32px; padding: 0 13px; border-radius: var(--radius-control, 10px);
   border: 1px solid var(--border); background: var(--card);
-  color: var(--text2); font-size: 13px; line-height: 1; white-space: nowrap;
+  color: var(--text2); font-size: 13px; font-weight: 500; line-height: 1; white-space: nowrap;
   cursor: pointer; transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .gen-pill .anticon, .gen-icon-btn .anticon { font-size: 14px; color: inherit; }

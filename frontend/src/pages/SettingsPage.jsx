@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   App as AntApp, Button, Input, Modal, Space,
 } from 'antd';
-import { SaveOutlined, SearchOutlined } from '@ant-design/icons';
+import { SaveOutlined } from '@ant-design/icons';
+import SearchInput from '../components/SearchInput.jsx';
 import { api } from '../lib/api.js';
 import { PageLoadingDeferred } from '../lib/ui.jsx';
 import { SECTION_GROUPS, SECTIONS, SECTION_ALIASES } from './settings/settingsMeta.js';
@@ -953,10 +954,8 @@ export default function SettingsPage({
           </div>
 
           <div className="settings-nav-search">
-            <Input
-              allowClear
+            <SearchInput
               size="small"
-              prefix={<SearchOutlined />}
               aria-label="搜索设置分类"
               placeholder="搜索设置…"
               value={sectionQuery}
