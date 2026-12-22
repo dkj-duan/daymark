@@ -27,6 +27,7 @@ const TodoPage = lazy(() => import('./pages/TodoPage.jsx'));
 const GitPage = lazy(() => import('./pages/GitPage.jsx'));
 const SitesPage = lazy(() => import('./pages/SitesPage.jsx'));
 const PortsPage = lazy(() => import('./pages/PortsPage.jsx'));
+const ProxyPage = lazy(() => import('./pages/ProxyPage.jsx'));
 const ClipboardPage = lazy(() => import('./pages/ClipboardPage.jsx'));
 const ImagesPage = lazy(() => import('./pages/ImagesPage.jsx'));
 const VideosPage = lazy(() => import('./pages/VideosPage.jsx'));
@@ -214,7 +215,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   const page = route.page;
   const fit = page === 'home' || page === 'git' || page === 'records' || page === 'reports'
     || page === 'notes' || page === 'mediaTasks' || page === 'inbox'
-    || page === 'sites' || page === 'monitor' || page === 'ports'
+    || page === 'sites' || page === 'monitor' || page === 'ports' || page === 'proxy'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo'
     || page === 'compare' || page === 'toolbox' || page === 'upload' || page === 'screenshot'
     || page === 'record' || page === 'memory' || page === 'pdf2cad'
@@ -274,6 +275,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'ports' && (
               <PortsPage initialQ={route.q || ''} selectedPid={route.pid ?? null} />
             )}
+            {page === 'proxy' && <ProxyPage go={go} />}
             {page === 'clipboard' && <ClipboardPage initialQ={route.q} />}
             {page === 'images' && <ImagesPage initialIn={route.in} initialIns={route.ins} />}
             {page === 'videos' && <VideosPage initialTool={route.tool} initialIns={route.ins} />}

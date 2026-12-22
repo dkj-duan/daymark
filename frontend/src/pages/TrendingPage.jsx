@@ -1,34 +1,36 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Button, DatePicker, Input, Modal, Select, Space, Tag, Tooltip } from 'antd';
+import {
+  App as AntApp, Button, DatePicker, Dropdown, Input, Modal, Segmented, Select,
+  Space, Tag, Tooltip,
+} from 'antd';
 import dayjs from 'dayjs';
 import {
-  AppstoreOutlined, CloudServerOutlined, GithubOutlined, HistoryOutlined, ReloadOutlined,
-  RobotOutlined, SearchOutlined, StarFilled, StarOutlined, ToolOutlined,
+  AppstoreOutlined, BarsOutlined, BellOutlined, CheckSquareOutlined,
+  CloudServerOutlined, CopyOutlined, DiffOutlined, DownloadOutlined,
+  EyeInvisibleOutlined, FileTextOutlined, GithubOutlined, HistoryOutlined, KeyOutlined,
+  LinkOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, SearchOutlined,
+  StarFilled, StarOutlined, StopOutlined, SyncOutlined, TagOutlined,
+  ToolOutlined, TranslationOutlined, UnorderedListOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
-import { AiText } from '../components/AiText.jsx';
-import { BackToTop, FreshAt, PageEmpty, useSkeleton } from '../lib/ui.jsx';
+import { BackToTop, FreshAt, PageEmpty } from '../lib/ui.jsx';
+import { Sparkline } from '../features/trending/Sparkline.jsx';
+import RepoDetailDrawer from '../features/trending/RepoDetailDrawer.jsx';
+import CompareModal from '../features/trending/CompareModal.jsx';
+import PrefsModal from '../features/trending/PrefsModal.jsx';
+import DigestModal from '../features/trending/DigestModal.jsx';
+import GithubAuthDrawer from '../features/trending/GithubAuthDrawer.jsx';
+import {
+  cloneCmd, FAV_STATUS_OPTIONS, favStatusMeta, fmtDelta, fmtStars,
+  langColor, matchBlockedReason, matchSubKeywords,
+} from '../features/trending/langColors.js';
 import '../styles/trending.css';
-
-/* GitHub 热榜：多口径 + 语言维度 + 日环比，本地按天缓存。
- *
- * 口径与语言的**真源在后端**（vigil/trending.py 的 _SCOPE_SPECS / LANGS），随接口一起回，
- * 页签与下拉都由它渲染。AI 找项目与我的收藏是**前端合成的两个 tab**（后端注册表里
- * 没有它们——它们不是榜单，没有日期/语言参数，塞进注册表会污染 scopes 语义），
- * 用 `__ai__` / `__favs__` 前缀与榜单 scope 区分（scope 里已有 value='ai' 的 AI 主题榜，
- * 不能撞名）。
- *
- * 三个视图的卡片共用 RepoCard：榜单专属的 rank/环比/连续天数通过 props 传入，
- * AI 结果与收藏卡的解读走 search-summarize（结果缓存 key=search:<repo>，已收藏
- * 会同步回收藏行），榜单卡的解读走 item-summarize——入口不同，弹窗相同。 */
 
 let metaCache = null;
 
-/* AI 找项目空态：给「能问什么」直接可点的例子（点击即搜），比一句提示有用。
-   分组只是入口示例，不是检索口径——真正翻译成什么条件由后端 AI 决定。 */
 const AI_IDEAS = [
   { key: 'self', icon: <CloudServerOutlined />, title: '自托管', items: ['自托管网盘', '个人相册管理'] },
   { key: 'agent', icon: <RobotOutlined />, title: 'AI & Agent', items: ['AI 代码审查', '本地大模型客户端'] },
@@ -38,33 +40,24 @@ const AI_IDEAS = [
 const AI_RECENT_KEY = 'vigil_trend_ai_q';
 const AI_RECENT_MAX = 6;
 
-const fmtStars = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
-
-const fmtDelta = (n) => {
-  const a = Math.abs(n);
-  const s = a >= 1000 ? `${(a / 1000).toFixed(a >= 10000 ? 0 : 1)}k` : String(a);
-  if (n > 0) return `+${s}`;
-  return n < 0 ? `-${s}` : '0';
-};
-
-/* 列表骨架：与 RepoCard 同构（排名块 / 标题 / 描述 / 标签 / 右侧星标 + 按钮）。
-   原先三条通栏灰块既不像卡片、也撑不满首屏，撤掉时整页会往下跳一截 */
-function TrendSkeleton() {
+function TrendSkeleton({ compact = false }) {
   return (
-    <div className="trend-skel" aria-hidden="true">
+    <div className={`trend-skel${compact ? ' is-compact' : ''}`} aria-hidden="true">
       {[0, 1, 2, 3, 4, 5].map((i) => (
         <div key={i} className="trend-skel-card card">
           <span className="trend-skel-rank skl" />
           <span className="trend-skel-main">
             <span className="trend-skel-name skl" />
-            <span className="trend-skel-desc skl" />
-            <span className="trend-skel-chips">
-              <span className="skl" /><span className="skl" /><span className="skl" />
-            </span>
+            {!compact && <span className="trend-skel-desc skl" />}
+            {!compact && (
+              <span className="trend-skel-chips">
+                <span className="skl" /><span className="skl" /><span className="skl" />
+              </span>
+            )}
           </span>
           <span className="trend-skel-side">
             <span className="trend-skel-stars skl" />
-            <span className="trend-skel-btn skl" />
+            {!compact && <span className="trend-skel-btn skl" />}
           </span>
         </div>
       ))}
@@ -72,8 +65,6 @@ function TrendSkeleton() {
   );
 }
 
-/* AI 找项目的空态：灵感分组 + 本地最近搜索，点一下直接搜。
-   空着只放一句提示时整页太空（2026-10 用户反馈），这里把「能问什么」摊开。 */
 function AiSearchEmpty({ onPick, recent, onClearRecent }) {
   return (
     <div className="trend-ai-empty">
@@ -84,36 +75,27 @@ function AiSearchEmpty({ onPick, recent, onClearRecent }) {
           <p>说清楚用途、语言或场景，AI 会翻译成 GitHub 检索条件（主题 / 语言 / 星标），再挑出值得看的项目。</p>
         </div>
       </div>
-
       <div className="trend-ai-ideas">
         {AI_IDEAS.map((g) => (
           <div className="trend-ai-idea" key={g.key}>
             <span className="trend-ai-idea-t">{g.icon}{g.title}</span>
             {g.items.map((q) => (
-              <button type="button" key={q} className="trend-ai-pick"
-                      onClick={() => onPick(q)}>
-                {q}
-              </button>
+              <button type="button" key={q} className="trend-ai-pick" onClick={() => onPick(q)}>{q}</button>
             ))}
           </div>
         ))}
       </div>
-
       {recent.length > 0 && (
         <div className="trend-ai-recent">
           <span className="trend-ai-recent-t"><HistoryOutlined /> 最近搜索</span>
           <div className="trend-ai-recent-list">
             {recent.map((q) => (
-              <button type="button" key={q} className="trend-ai-pick recent"
-                      onClick={() => onPick(q)}>
-                {q}
-              </button>
+              <button type="button" key={q} className="trend-ai-pick recent" onClick={() => onPick(q)}>{q}</button>
             ))}
           </div>
           <Button type="text" size="small" onClick={onClearRecent}>清空</Button>
         </div>
       )}
-
       <p className="trend-ai-foot">
         AI 会结合语言、主题、星标与活跃度筛选；没配 AI 时按原文关键词直搜，入口始终可用。
       </p>
@@ -121,234 +103,261 @@ function AiSearchEmpty({ onPick, recent, onClearRecent }) {
   );
 }
 
-function RepoCard({ it, index, fav, onToggleFav, aiBusy, onAi, extraTags = null,
-  delta = null, createdLabel = '' }) {
-  return (
-    <div className="trend-card card">
-      <div className="trend-row">
-        <a className="trend-item" href={it.url || 'https://github.com'}
-           target="_blank" rel="noreferrer">
-          {index != null && <span className="trend-rank">{index}</span>}
-          <span className="trend-main">
-            <span className="trend-name">
-              <GithubOutlined className="trend-gh" />
-              {it.full_name}
-            </span>
-            {it.desc && <span className="trend-desc">{it.desc}</span>}
-            <span className="trend-meta">
-              {it.lang && <Tag className="trend-lang">{it.lang}</Tag>}
-              {extraTags}
-              {(it.topics || []).slice(0, 4).map((t) => (
-                <Tag key={t} className="trend-topic">{t}</Tag>
-              ))}
-              {createdLabel
-                ? <span className="trend-created">{createdLabel}</span>
-                : (it.created_at && <span className="trend-created">{it.created_at} 创建</span>)}
-            </span>
-          </span>
-        </a>
-        <div className="trend-side">
-          <div className="trend-stats">
-            <span className="trend-stars" title={`${it.stars} stars`}>
-              <StarOutlined /> {fmtStars(it.stars || 0)}
-            </span>
-            {delta}
-          </div>
-          <div className="trend-acts">
-            {onAi && (
-              <Button
-                size="small"
-                className="trend-ai-btn"
-                icon={<RobotOutlined />}
-                loading={aiBusy}
-                onClick={onAi}
-              >
-                {it.ai ? '查看解读' : 'AI 解读'}
-              </Button>
-            )}
-            <Tooltip title={fav ? '取消收藏' : '收藏（我的收藏页随时回看）'}>
-              <Button
-                size="small"
-                className={`trend-fav${fav ? ' on' : ''}`}
-                icon={fav ? <StarFilled /> : <StarOutlined />}
-                onClick={() => onToggleFav(it)}
-              />
-            </Tooltip>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-export default function TrendingPage({ initialDate = null, initialLang = null }) {
+export default function TrendingPage() {
   const { message } = AntApp.useApp();
-  const [meta, setMeta] = useState(metaCache);    // {scopes, langs}：后端注册表给的
-  const [tab, setTab] = useState('board');        // board=榜单 | __ai__ | __favs__
-  const [scope, setScope] = useState('hot');      // 榜单口径（仅 board 视图使用）
-  const [lang, setLang] = useState(initialLang || '');
-  const [date, setDate] = useState(() => initialDate || dayjs().format('YYYY-MM-DD'));
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);          // 刷新
-  const [aiRepo, setAiRepo] = useState(null);       // 正在解读的 repo
-  const [view, setView] = useState(null);           // 弹窗展示的项目（含 ai）
-  const [aiQuery, setAiQuery] = useState('');       // AI 找项目：一句话需求
-  const [aiRes, setAiRes] = useState(null);         // AI 搜索结果（__ai__ tab 展示）
-  const [aiSearching, setAiSearching] = useState(false);
-  const [recent, setRecent] = useState(() => {      // 最近搜过什么（本地便利项）
-    try {
-      const raw = JSON.parse(localStorage.getItem(AI_RECENT_KEY) || '[]');
-      return Array.isArray(raw)
-        ? raw.filter((x) => typeof x === 'string').slice(0, AI_RECENT_MAX) : [];
-    } catch {
-      return [];                                    // 历史损坏就当没有，不挡页面
-    }
-  });
-  const [favs, setFavs] = useState(new Set());      // 已收藏 repo 集合（卡片标记）
-  const [favItems, setFavItems] = useState([]);     // 收藏列表（__favs__ tab）
-  const bodyRef = useRef(null);                     // 列表滚动容器（返回顶部监听它）
-  const showSkeleton = useSkeleton(loading, { delay: 200, minShow: 260 });
   const today = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
+
+  // 顶层视图：board（热榜） | __ai__（AI 找项目） | __favs__（我的收藏）
+  const [mainTab, setMainTab] = useState('board');
+  const [meta, setMeta] = useState(metaCache);
+  const [scope, setScope] = useState('hot');
+  const [lang, setLang] = useState('');
+  const [date, setDate] = useState(today);
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  // 视图与二次筛选状态
+  const [viewMode, setViewMode] = useState(() => localStorage.getItem('vigil_trend_view') || 'card');
+  const [transMode, setTransMode] = useState('orig'); // orig | both | zh
+  const [transMap, setTransMap] = useState({});
+  const [translating, setTranslating] = useState(false);
+  const [filterText, setFilterText] = useState('');
+  const [sortBy, setSortBy] = useState('default'); // default | gained | stars | created
+  const [onlyNew, setOnlyNew] = useState(false);
+  const [onlyUnread, setOnlyUnread] = useState(false);
+  const [hideSuspect, setHideSuspect] = useState(false);
+  const [hideFav, setHideFav] = useState(false);
+  const [showBlocked, setShowBlocked] = useState(false);
+
+  // 用户状态：收藏 / 已读 / 账号 Star / 屏蔽与订阅偏好
+  const [favItems, setFavItems] = useState([]);
+  const [favs, setFavs] = useState(() => new Set());
+  const [readSet, setReadSet] = useState(() => new Set());
+  const readSetRef = useRef(readSet);
+  readSetRef.current = readSet;
+  const [starredSet, setStarredSet] = useState(() => new Set());
+  const [prefs, setPrefs] = useState(null);
+
+  // 收藏夹筛选与备注编辑弹窗
+  const [favStatusFilter, setFavStatusFilter] = useState('all');
+  const [favTagFilter, setFavTagFilter] = useState('');
+  const [favSearch, setFavSearch] = useState('');
+  const [checkingReleases, setCheckingReleases] = useState(false);
+  const [syncingStars, setSyncingStars] = useState(false);
+  const [editingFav, setEditingFav] = useState(null);
+  const [favTagsDraft, setFavTagsDraft] = useState('');
+  const [favNoteDraft, setFavNoteDraft] = useState('');
+  const [favStatusDraft, setFavStatusDraft] = useState('');
+
+  // AI 找项目
+  const [aiQuery, setAiQuery] = useState('');
+  const [aiRes, setAiRes] = useState(null);
+  const [aiSearching, setAiSearching] = useState(false);
+  const [recent, setRecent] = useState(() => {
+    try {
+      const arr = JSON.parse(localStorage.getItem(AI_RECENT_KEY) || '[]');
+      return Array.isArray(arr) ? arr.slice(0, AI_RECENT_MAX) : [];
+    } catch { return []; }
+  });
+
+  // 抽屉与弹窗
+  const [drawerRepo, setDrawerRepo] = useState('');
+  const [compareRepos, setCompareRepos] = useState([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [digestOpen, setDigestOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+
+  const bodyRef = useRef(null);
   const isToday = date === today;
   const scopeMeta = useMemo(
-    () => (meta?.scopes || []).find((s) => s.value === scope) || null,
-    [meta, scope]);
+    () => (meta?.scopes || []).find((s) => s.value === scope),
+    [meta, scope],
+  );
 
-  const load = useCallback(async (s, d, l, force = false) => {
-    setLoading(true);
+  const loadBoard = useCallback(async (opts = {}) => {
+    const sc = opts.scope ?? scope;
+    const lg = opts.lang ?? lang;
+    const dt = opts.date ?? date;
+    const force = Boolean(opts.refresh);
+    if (force) setBusy(true);
+    else setLoading(true);
     try {
-      const sp = new URLSearchParams({ scope: s, date: d });
-      if (l) sp.set('lang', l);
-      if (force) sp.set('refresh', '1');
-      const res = await api('GET', `/api/trending?${sp}`);
+      const qs = new URLSearchParams({ scope: sc, date: dt });
+      if (lg) qs.set('lang', lg);
+      if (force) qs.set('refresh', '1');
+      const res = await api('GET', `/api/trending?${qs.toString()}`);
       setData(res);
-      if (res.scopes?.length) {
-        const m = { scopes: res.scopes, langs: res.langs || [] };
-        metaCache = m;
-        setMeta(m);
+      if (res.scopes && res.langs) {
+        metaCache = { scopes: res.scopes, langs: res.langs };
+        setMeta(metaCache);
       }
-      if (force && res.ok) message.success(res.cached ? '已读取缓存' : '榜单已刷新');
-      if (res.stale_error) message.warning('刷新失败，已回退到当天缓存');
+      if (Array.isArray(res.read_repos)) setReadSet(new Set(res.read_repos));
+      if (Array.isArray(res.starred_repos)) setStarredSet(new Set(res.starred_repos));
+      if (res.prefs) setPrefs(res.prefs);
+      if (force) message.success('榜单已刷新');
     } catch (e) {
-      setData({
-        ok: false, scope: s, date: d, lang: l, items: [], llm: '', error: e.message,
-      });
+      message.error(e.message || '加载热榜失败');
     } finally {
       setLoading(false);
+      setBusy(false);
     }
-  }, [message]);
+  }, [scope, lang, date, message]);
 
-  useEffect(() => { load(scope, date, lang); }, [scope, date, lang, load]);
-  useEffect(() => { setView(null); }, [tab, scope, date, lang]); // 切视图/口径关弹窗
-  // 搜索/启动器带 ?date=&lang= 跳进来：同步到本地状态（同页再点另一条会更新 prop）
-  useEffect(() => {
-    if (initialDate && initialDate !== date) setDate(initialDate);
-    setLang(initialLang || '');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialDate, initialLang]);
-
-  // 口径清单的真源在后端注册表：万一它改了自己的默认/键名，本地那个初值就作废，
-  // 回落到接口给的第一项，别让页签和请求参数对不上
-  useEffect(() => {
-    const list = meta?.scopes;
-    if (tab === 'board' && list?.length && !list.some((s) => s.value === scope)) {
-      setScope(list[0].value);
-    }
-  }, [meta, scope, tab]);
-
-  // 收藏集合：页面打开拉一次；收藏/取消动作只更新本地集合 + 列表，不再回源
   const loadFavs = useCallback(async () => {
     try {
-      const d = await api('GET', '/api/trending/favs');
-      setFavs(new Set(d.favs || []));
-      setFavItems(d.items || []);
-    } catch { /* 收藏拉不到不挡榜单，卡片少个星标而已 */ }
+      const res = await api('GET', '/api/trending/favs');
+      setFavItems(res.items || []);
+      setFavs(new Set(res.favs || []));
+    } catch {
+      // 忽略辅助加载失败
+    }
   }, []);
 
   useEffect(() => { loadFavs(); }, [loadFavs]);
-  // 收藏会随云同步在后台变化：切到收藏页或回到窗口时重拉一次，避免旧列表一直挂着
+  useEffect(() => { loadBoard({ scope, lang, date }); }, [scope, lang, date]);
   useEffect(() => {
-    if (tab === '__favs__') loadFavs();
-  }, [tab, loadFavs]);
-  useEffect(() => {
-    const refreshFavs = () => loadFavs();
-    window.addEventListener('focus', refreshFavs);
-    window.addEventListener('vigil-sync-done', refreshFavs);
-    return () => {
-      window.removeEventListener('focus', refreshFavs);
-      window.removeEventListener('vigil-sync-done', refreshFavs);
+    const onSyncDone = () => {
+      loadFavs();
+      loadBoard({ scope, lang, date });
     };
-  }, [loadFavs]);
+    window.addEventListener('vigil-sync-done', onSyncDone);
+    return () => window.removeEventListener('vigil-sync-done', onSyncDone);
+  }, [loadFavs, loadBoard, scope, lang, date]);
 
-  const refresh = async () => {
-    if (!isToday) return;                          // 历史只读，别覆盖
-    setBusy(true);
-    await load(scope, date, lang, true);
-    setBusy(false);
-  };
-
-  const genAi = async (item, regen) => {
-    const repo = item.full_name;
-    if (!repo) return;
-    setAiRepo(repo);
+  // 翻译逻辑：切到 both / zh 时自动批量翻译当前可见列表中未缓存的描述
+  const translateItems = useCallback(async (itemsList) => {
+    const pending = (itemsList || []).filter((it) => {
+      const r = it.full_name || it.repo;
+      return r && it.desc && !transMap[r];
+    }).map((it) => ({ repo: it.full_name || it.repo, desc: it.desc }));
+    if (!pending.length) return;
+    setTranslating(true);
     try {
-      const d = await api('POST', '/api/trending/item-summarize',
-        { scope, lang, date, repo, ...(regen ? { regen: true } : {}) });
-      const mine = (d.items || []).find((x) => x.full_name === repo);
-      if (d.llm === 'no_key') {
-        message.info('还没配置 AI：到热榜页面的 AI 设置中选择模型');
-      } else if (mine?.ai) {
-        setData((prev) => ({ ...(prev || {}), ...d }));
-        setView(mine);                   // 生成成功 → 弹窗卡片展示
-        if (regen) message.success('已重新解读');
-      } else if (d.error) {
-        message.error(d.error);
+      const res = await api('POST', '/api/trending/translate', { items: pending });
+      if (res.ok && res.translations) {
+        setTransMap((prev) => ({ ...prev, ...res.translations }));
+        if (res.warning) message.warning(res.warning);
+      } else if (res.error) {
+        message.error(`翻译失败：${res.error}`);
       }
     } catch (e) {
-      message.error(e.message || 'AI 解读失败');
+      message.error(e.message || '翻译请求失败');
+    } finally {
+      setTranslating(false);
     }
-    setAiRepo(null);
+  }, [transMap, message]);
+
+  const changeTransMode = (mode) => {
+    setTransMode(mode);
+    if (mode !== 'orig') {
+      const activeList = mainTab === '__ai__'
+        ? (aiRes?.items || [])
+        : mainTab === '__favs__'
+          ? favItems
+          : (data?.items || []);
+      translateItems(activeList);
+    }
   };
 
-  const toggleAi = async (item) => {
-    if (!item.full_name) return;
-    if (item.ai) {                       // 已解读：直接弹窗（重新解读在弹窗里）
-      setView(item);
-      return;
-    }
-    await genAi(item, false);
+  useEffect(() => {
+    if (transMode === 'orig') return;
+    const activeList = mainTab === '__ai__'
+      ? (aiRes?.items || [])
+      : mainTab === '__favs__'
+        ? favItems
+        : (data?.items || []);
+    if (activeList.length) translateItems(activeList);
+  }, [data?.items, mainTab, aiRes?.items]);
+
+  // 切双视图记忆
+  const changeViewMode = (mode) => {
+    setViewMode(mode);
+    try { localStorage.setItem('vigil_trend_view', mode); } catch { /* ignore */ }
   };
 
-  /* AI 找项目 / 收藏条目的解读：走 search-summarize（独立缓存 search:<repo>），
-     与榜单解读（item-summarize）缓存互不相通——榜单缓存按天会换榜，搜索结果不会 */
-  const summarizeSearch = async (repo, regen = false) => {
-    if (!repo) return;
-    setAiRepo(repo);
-    try {
-      const d = await api('POST', '/api/trending/search-summarize',
-        { repo, ...(regen ? { regen: true } : {}) });
-      if (d.llm === 'no_key') {
-        message.info('还没配置 AI：到热榜页面的 AI 设置中选择模型');
-      } else if (d.ok && d.item) {
-        setView(d.item);
-        // 解读结果就地更新：AI 结果列表与收藏列表同步，收藏行后端也已写入
-        setAiRes((prev) => (prev ? {
-          ...prev, items: (prev.items || []).map(
-            (x) => (x.full_name === repo ? { ...x, ai: d.item.ai } : x)),
-        } : prev));
-        setFavItems((prev) => prev.map(
-          (x) => (x.repo === repo ? { ...x, ai: d.item.ai } : x)));
-        if (regen) message.success('已重新解读');
-      } else if (d.error) {
-        message.error(d.error);
+  // ---------- 筛选与排序 ----------
+  const rawBoardItems = data?.items || [];
+  const { visibleItems, blockedCount } = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    let blocked = 0;
+    const list = [];
+    rawBoardItems.forEach((it, idx) => {
+      const repo = it.full_name || '';
+      const bReason = matchBlockedReason(it, prefs);
+      if (bReason) {
+        blocked += 1;
+        if (!showBlocked) return;
       }
-    } catch (e) {
-      message.error(e.message || 'AI 解读失败');
-    }
-    setAiRepo(null);
-  };
+      if (onlyNew && !it.new_entry) return;
+      if (onlyUnread && readSet.has(repo)) return;
+      if (hideSuspect && it.suspect) return;
+      if (hideFav && favs.has(repo)) return;
+      if (q) {
+        const hay = `${repo} ${it.desc || ''} ${transMap[repo] || ''} ${it.lang || ''} ${(it.topics || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return;
+      }
+      list.push({ ...it, _origRank: idx + 1, _blockedReason: bReason });
+    });
 
+    if (sortBy === 'gained') {
+      list.sort((a, b) => (Number(b.gained || b.delta_stars || 0) - Number(a.gained || a.delta_stars || 0)));
+    } else if (sortBy === 'stars') {
+      list.sort((a, b) => Number(b.stars || 0) - Number(a.stars || 0));
+    } else if (sortBy === 'created') {
+      list.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    }
+    return { visibleItems: list, blockedCount: blocked };
+  }, [rawBoardItems, prefs, showBlocked, onlyNew, onlyUnread, hideSuspect, hideFav, filterText, transMap, sortBy, readSet, favs]);
+
+  // 收藏夹全部标签与筛选结果
+  const allFavTags = useMemo(() => {
+    const s = new Set();
+    favItems.forEach((f) => (f.tags || []).forEach((t) => s.add(t)));
+    return Array.from(s).sort();
+  }, [favItems]);
+
+  const visibleFavs = useMemo(() => {
+    const q = favSearch.trim().toLowerCase();
+    return favItems.filter((f) => {
+      if (favStatusFilter !== 'all' && (f.status || '') !== favStatusFilter) return false;
+      if (favTagFilter && !(f.tags || []).includes(favTagFilter)) return false;
+      if (q) {
+        const hay = `${f.repo} ${f.desc || ''} ${f.note || ''} ${(f.tags || []).join(' ')} ${f.lang || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [favItems, favStatusFilter, favTagFilter, favSearch]);
+
+  const digestBoardItems = useMemo(
+    () => visibleItems.map((it) => ({ ...it, desc_zh: transMap[it.full_name] || '' })),
+    [visibleItems, transMap],
+  );
+  const digestFavItems = useMemo(
+    () => favItems.map((it) => ({ ...it, desc_zh: transMap[it.repo] || '' })),
+    [favItems, transMap],
+  );
+
+  // 抽屉上/下一个切换列表
+  const activeNavList = mainTab === '__ai__'
+    ? (aiRes?.items || []).map((x) => x.full_name)
+    : mainTab === '__favs__'
+      ? visibleFavs.map((x) => x.repo)
+      : visibleItems.map((x) => x.full_name);
+  const drawerIdx = drawerRepo ? activeNavList.indexOf(drawerRepo) : -1;
+  const drawerInitialItem = useMemo(() => {
+    if (!drawerRepo) return null;
+    const pool = [
+      ...(data?.items || []),
+      ...(aiRes?.items || []),
+      ...favItems,
+    ];
+    return pool.find((x) => (x.full_name || x.repo) === drawerRepo) || null;
+  }, [drawerRepo, data?.items, aiRes?.items, favItems]);
+
+  // ---------- 操作动作 ----------
   const toggleFav = async (it) => {
     const repo = it.full_name || it.repo;
     if (!repo) return;
@@ -368,49 +377,183 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
           topics: it.topics || [],
           ai: it.ai || '',
         });
-        message.success('已收藏');
+        message.success('已加入收藏');
       }
-      setFavs((prev) => {
-        const next = new Set(prev);
-        if (wasFav) next.delete(repo); else next.add(repo);
-        return next;
-      });
-      if (wasFav) setFavItems((prev) => prev.filter((x) => x.repo !== repo));
-      else setFavItems((prev) => [{ ...(it.repo ? it : { ...it, repo }), repo }, ...prev]);
+      await loadFavs();
     } catch (e) {
       message.error(e.message || '收藏操作失败');
     }
   };
 
-  const copyAi = async () => {
+  const markRead = useCallback(async (repo, read = true) => {
+    if (!repo) return;
+    const already = readSetRef.current.has(repo);
+    if (read ? already : !already) return;
+    setReadSet((prev) => {
+      if (read ? prev.has(repo) : !prev.has(repo)) return prev;
+      const next = new Set(prev);
+      if (read) next.add(repo); else next.delete(repo);
+      readSetRef.current = next;
+      return next;
+    });
     try {
-      await navigator.clipboard.writeText(view?.ai || '');
-      message.success('解读已复制');
+      await api('POST', '/api/trending/read', { repo, read });
+    } catch { /* ignore */ }
+  }, []);
+
+  const handleMarkedRead = useCallback((r) => markRead(r, true), [markRead]);
+
+  const toggleCompare = (repo) => {
+    setCompareRepos((prev) => {
+      if (prev.includes(repo)) return prev.filter((x) => x !== repo);
+      if (prev.length >= 4) {
+        message.info('最多同时对比 4 个项目');
+        return prev;
+      }
+      message.success(`已加入对比（${prev.length + 1}/4）`);
+      return [...prev, repo];
+    });
+  };
+
+  const blockRepo = async (repo) => {
+    const cur = prefs?.blocked_repos || [];
+    if (cur.includes(repo)) return;
+    try {
+      const res = await api('POST', '/api/trending/prefs', {
+        blocked_repos: [...cur, repo],
+      });
+      setPrefs(res.prefs);
+      message.success(`已屏蔽 ${repo}（可在「订阅与屏蔽」中撤销）`);
+    } catch (e) {
+      message.error(e.message || '屏蔽失败');
+    }
+  };
+
+  const copyText = async (txt, label) => {
+    try {
+      await navigator.clipboard.writeText(txt);
+      message.success(label);
     } catch {
       message.error('复制失败');
     }
   };
 
-  /* AI 找项目：一句话 → 后端翻译成检索条件 → GitHub 结果（独立 tab，不再覆盖榜单）。
-     没配 AI Key 后端自动降级为原文直搜，这条入口永远可用。
-     arg 可以是点选示例带来的字符串；回车触发时传进来的是事件，回落到输入框。
-     搜索历史只是便利项，localStorage 写不进去也不挡搜索。 */
+  const sendToTodo = async (it) => {
+    const repo = it.full_name || it.repo;
+    try {
+      await api('POST', '/api/trending/to-todo', {
+        repo,
+        desc: transMap[repo] || it.desc || '',
+        url: it.url || `https://github.com/${repo}`,
+        lang: it.lang || '',
+      });
+      message.success(`已加入待办：试用 ${repo}`);
+    } catch (e) {
+      message.error(e.message || '加入待办失败');
+    }
+  };
+
+  const sendToNote = async (it) => {
+    const repo = it.full_name || it.repo;
+    try {
+      await api('POST', '/api/trending/to-note', {
+        repo,
+        desc: transMap[repo] || it.desc || '',
+        url: it.url || `https://github.com/${repo}`,
+        stars: it.stars || 0,
+        lang: it.lang || '',
+        ai: it.ai || '',
+        note: it.note || '',
+        readme: it.readme || '',
+      });
+      message.success(`已存为笔记「调研：${repo}」（GitHub 分组）`);
+    } catch (e) {
+      message.error(e.message || '保存笔记失败');
+    }
+  };
+
+  const openEditFav = (fav) => {
+    setEditingFav(fav);
+    setFavTagsDraft((fav.tags || []).join(', '));
+    setFavNoteDraft(fav.note || '');
+    setFavStatusDraft(fav.status || '');
+  };
+
+  const saveFavMeta = async () => {
+    if (!editingFav) return;
+    const tags = favTagsDraft.split(/[,，;\s]+/).map((x) => x.trim()).filter(Boolean);
+    try {
+      const res = await api('POST', '/api/trending/fav/meta', {
+        repo: editingFav.repo,
+        tags,
+        note: favNoteDraft,
+        status: favStatusDraft,
+      });
+      setFavItems(res.items || []);
+      setEditingFav(null);
+      message.success('收藏备注与标签已保存');
+    } catch (e) {
+      message.error(e.message || '保存失败');
+    }
+  };
+
+  const checkReleases = async () => {
+    setCheckingReleases(true);
+    try {
+      const res = await api('POST', '/api/trending/fav/check-releases');
+      if (res.items) setFavItems(res.items);
+      if (res.ok) message.success(`巡检完成：检测 ${res.checked} 个，发现 ${res.updated} 个新版本`);
+      else message.warning(res.error || '部分检查未完成');
+    } catch (e) {
+      message.error(e.message || '检查 Release 失败');
+    } finally {
+      setCheckingReleases(false);
+    }
+  };
+
+  const syncStars = async (importToFavs = false) => {
+    setSyncingStars(true);
+    try {
+      const res = await api('POST', '/api/trending/github-stars/sync', { import_to_favs: importToFavs });
+      if (!res.ok) {
+        message.warning(res.error || '同步 Star 失败');
+      } else {
+        setStarredSet(new Set(res.starred_repos || []));
+        if (importToFavs) {
+          await loadFavs();
+          message.success(`已同步 ${res.count} 个 Star，新导入 ${res.imported} 个到收藏夹`);
+        } else {
+          message.success(`已同步账号 ${res.count} 个已 Star 项目`);
+        }
+      }
+    } catch (e) {
+      message.error(e.message || '同步失败');
+    } finally {
+      setSyncingStars(false);
+    }
+  };
+
+  const handleAiSaved = useCallback((repo, text) => {
+    setData((prev) => {
+      if (!prev?.items) return prev;
+      return {
+        ...prev,
+        items: prev.items.map((x) => (x.full_name === repo ? { ...x, ai: text } : x)),
+      };
+    });
+    setFavItems((prev) => prev.map((x) => (x.repo === repo ? { ...x, ai: text } : x)));
+  }, []);
+
+  // AI 找项目
   const rememberQuery = (q) => {
     const next = [q, ...recent.filter((x) => x !== q)].slice(0, AI_RECENT_MAX);
     setRecent(next);
-    try { localStorage.setItem(AI_RECENT_KEY, JSON.stringify(next)); } catch { /* 忽略 */ }
-  };
-  const clearRecent = () => {
-    setRecent([]);
-    try { localStorage.removeItem(AI_RECENT_KEY); } catch { /* 忽略 */ }
+    try { localStorage.setItem(AI_RECENT_KEY, JSON.stringify(next)); } catch { /* ignore */ }
   };
 
   const runAiSearch = async (arg) => {
     const q = (typeof arg === 'string' ? arg : aiQuery).trim();
-    if (!q) {
-      message.info('先描述一下想找什么，比如「自托管网盘」');
-      return;
-    }
+    if (!q) { message.info('先描述一下想找什么，比如「自托管网盘」'); return; }
     if (q !== aiQuery) setAiQuery(q);
     rememberQuery(q);
     setAiSearching(true);
@@ -418,11 +561,8 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
     try {
       const d = await api('POST', '/api/trending/ai-search', { q, limit: 20 });
       setAiRes(d);
-      if (d.llm === 'no_key') {
-        message.info('还没配置 AI（请到热榜页面的 AI 设置中选择模型），本次按原文关键词直搜');
-      } else if (d.ok && d.items?.length) {
-        message.success(`命中 ${d.total} 个项目，展示前 ${d.items.length} 个`);
-      }
+      if (d.llm === 'no_key') message.info('还没配置 AI，本次按原文关键词直搜');
+      else if (d.ok && d.items?.length) message.success(`命中 ${d.total} 个项目，展示前 ${d.items.length} 个`);
     } catch (e) {
       setAiRes({ ok: false, items: [], error: e.message, plan: null });
       message.error(e.message || '搜索失败');
@@ -430,91 +570,407 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
     setAiSearching(false);
   };
 
-  const items = data?.items || [];
-  const aiItems = aiRes?.items || [];
-  const sub = tab === '__ai__' ? 'AI 找项目 · 一句话描述，AI 去 GitHub 帮你检索'
-    : tab === '__favs__' ? `我的收藏 · ${favItems.length} 个项目`
-      : `${scopeMeta?.sub || 'GitHub 热门项目'} · ${date}`
-        + `${isToday ? '（今天）' : '（历史）'}`
-        + (lang ? ` · ${lang}` : '');
-
-  // AI 找项目 / 我的收藏是前端合成的 tab（它们不是榜单，后端注册表里没有）。
-  // value='ai' 已被后端「AI 主题榜」占用，所以用 __ 前缀避免撞名。
-  const tabItems = [
-    ...(meta?.scopes || []),
-    { value: '__ai__', label: 'AI 找项目' },
-    { value: '__favs__', label: '我的收藏' },
-  ];
-  const onTabChange = (v) => {
-    if (v === '__ai__' || v === '__favs__') setTab(v);
-    else { setTab('board'); setScope(v); }
+  const renderDesc = (repo, origDesc) => {
+    if (!origDesc) return null;
+    const zh = transMap[repo];
+    if (transMode === 'zh' && zh) return <span className="trend-desc">{zh}</span>;
+    if (transMode === 'both' && zh && zh !== origDesc) {
+      return (
+        <span className="trend-desc-both">
+          <span className="trend-desc-zh">{zh}</span>
+          <span className="trend-desc-orig">{origDesc}</span>
+        </span>
+      );
+    }
+    return <span className="trend-desc">{origDesc}</span>;
   };
-  const isBoard = tab === 'board';
 
-  /** AI 结果与收藏共用的卡片回调：解读走 search-summarize */
-  const searchCardAi = (it) => () => (
-    it.ai ? setView(it) : summarizeSearch(it.full_name || it.repo)
-  );
+  const renderCard = (it, { showRank = false, isFavView = false } = {}) => {
+    const repo = it.full_name || it.repo || '';
+    const isFav = favs.has(repo);
+    const isRead = readSet.has(repo);
+    const isStarred = starredSet.has(repo);
+    const inCmp = compareRepos.includes(repo);
+    const gained = Number(it.gained || 0);
+    const hasDelta = typeof it.delta_stars === 'number';
+    const rankChg = Number(it.rank_change || 0);
+    const streak = Number(it.streak_days || 0);
+    const subHits = matchSubKeywords(it, prefs);
+    const statusInfo = isFavView ? favStatusMeta(it.status) : null;
+
+    if (viewMode === 'compact' && !isFavView) {
+      return (
+        <div
+          key={repo}
+          className={`trend-crow${isRead ? ' is-read' : ''}${it._blockedReason ? ' is-blocked' : ''}`}
+          onClick={() => setDrawerRepo(repo)}
+        >
+          <span className="trend-crow-rank">
+            {showRank && (
+              <b className={it._origRank <= 3 ? 'top' : ''}>{it._origRank}</b>
+            )}
+            {it.new_entry ? <em className="new">新</em>
+              : rankChg > 0 ? <em className="up">↑{rankChg}</em>
+                : rankChg < 0 ? <em className="down">↓{-rankChg}</em> : null}
+          </span>
+          <div className="trend-crow-main">
+            <div className="trend-crow-name-row">
+              <span className="trend-name">{repo}</span>
+              {isStarred && <Tag color="gold" className="trend-mini-tag">已 Star</Tag>}
+              {subHits.length > 0 && <Tag color="blue" className="trend-mini-tag">订阅:{subHits[0]}</Tag>}
+              {it.suspect && <Tooltip title={`疑似刷星：${it.suspect}`}><Tag className="trend-tag-suspect">存疑</Tag></Tooltip>}
+              {it._blockedReason && <Tag className="trend-mini-tag">{it._blockedReason}</Tag>}
+            </div>
+            <div className="trend-crow-desc">
+              {transMode === 'both' && transMap[repo] && transMap[repo] !== it.desc ? (
+                <span className="trend-crow-both">
+                  <span className="trend-crow-zh">{transMap[repo]}</span>
+                  <span className="trend-crow-orig">{it.desc || ''}</span>
+                </span>
+              ) : (
+                (transMode === 'zh' && transMap[repo]) ? transMap[repo] : (it.desc || '暂无简介')
+              )}
+            </div>
+          </div>
+          <span className="trend-crow-lang">
+            {it.lang && (
+              <>
+                <i className="trend-lang-dot" style={{ background: langColor(it.lang) }} />
+                <span>{it.lang}</span>
+              </>
+            )}
+          </span>
+          <span className="trend-crow-spark">
+            <Sparkline points={it.spark} width={62} height={18} />
+          </span>
+          <span className="trend-crow-stars">
+            <StarOutlined /> {fmtStars(it.stars || 0)}
+          </span>
+          <span className="trend-crow-gain">
+            {(gained > 0 || hasDelta) ? (
+              <span className={`trend-delta${gained > 0 || it.delta_stars > 0 ? ' up' : ' down'}`}>
+                {gained > 0 ? `+${fmtStars(gained)}` : fmtDelta(it.delta_stars)}
+              </span>
+            ) : '-'}
+          </span>
+          <span className="trend-crow-acts" onClick={(e) => e.stopPropagation()}>
+            <Tooltip title="复制 git clone"><Button size="small" type="text" icon={<CopyOutlined />} onClick={() => copyText(cloneCmd(repo), '已复制 git clone')} /></Tooltip>
+            <Tooltip title={inCmp ? '移出对比' : '加入趋势对比'}><Button size="small" type="text" style={inCmp ? { color: 'var(--primary)' } : undefined} icon={<DiffOutlined />} onClick={() => toggleCompare(repo)} /></Tooltip>
+            <Tooltip title={isFav ? '取消收藏' : '收藏'}><Button size="small" type="text" style={isFav ? { color: '#faad14' } : undefined} icon={isFav ? <StarFilled /> : <StarOutlined />} onClick={() => toggleFav(it)} /></Tooltip>
+            <Button size="small" className="trend-ai-btn" icon={<RobotOutlined />} onClick={() => setDrawerRepo(repo)}>解读</Button>
+          </span>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        key={repo}
+        className={`trend-card card${isRead && !isFavView ? ' is-read' : ''}${it._blockedReason ? ' is-blocked' : ''}`}
+      >
+        <div className="trend-row">
+          <div className="trend-item" onClick={() => setDrawerRepo(repo)} role="button" tabIndex={0}
+            onKeyDown={(e) => { if (e.key === 'Enter') setDrawerRepo(repo); }}>
+            {showRank && (
+              <span className="trend-rank-col">
+                <span className={`trend-rank${it._origRank <= 3 ? ' top' : ''}`}>{it._origRank}</span>
+                {it.new_entry ? <span className="trend-rank-badge new">新</span>
+                  : rankChg > 0 ? <span className="trend-rank-badge up">↑{rankChg}</span>
+                    : rankChg < 0 ? <span className="trend-rank-badge down">↓{-rankChg}</span> : null}
+              </span>
+            )}
+            <span className="trend-main">
+              <span className="trend-name-line">
+                <GithubOutlined className="trend-gh" />
+                <span className="trend-name">{repo}</span>
+                {isStarred && <Tag color="gold" className="trend-mini-tag">已 Star</Tag>}
+                {subHits.length > 0 && <Tag color="blue" className="trend-mini-tag">订阅: {subHits[0]}</Tag>}
+                {isFavView && statusInfo?.value && (
+                  <Tag color={statusInfo.color} className="trend-mini-tag">{statusInfo.label}</Tag>
+                )}
+                {isFavView && it.latest_release && (
+                  <Tag color="cyan" className="trend-mini-tag"><TagOutlined /> {it.latest_release}</Tag>
+                )}
+                {it.suspect && (
+                  <Tooltip title={`疑似刷星：${it.suspect}`}>
+                    <Tag className="trend-tag-suspect">数据存疑</Tag>
+                  </Tooltip>
+                )}
+                {it._blockedReason && <Tag className="trend-mini-tag">{it._blockedReason}</Tag>}
+              </span>
+              {renderDesc(repo, it.desc)}
+              {isFavView && it.note && (
+                <div className="trend-fav-note">备注：{it.note}</div>
+              )}
+              <span className="trend-meta">
+                {it.lang && (
+                  <span className="trend-lang-dot-wrap">
+                    <i className="trend-lang-dot" style={{ background: langColor(it.lang) }} />
+                    <span>{it.lang}</span>
+                  </span>
+                )}
+                {isFavView && (it.tags || []).map((t) => (
+                  <Tag key={t} color="processing" className="trend-mini-tag">{t}</Tag>
+                ))}
+                {(it.topics || []).slice(0, 4).map((t) => (
+                  <Tag key={t} className="trend-topic">{t}</Tag>
+                ))}
+                {streak > 1 && <span className="trend-created">连续 {streak} 天</span>}
+                {isFavView && it.created_at
+                  ? <span className="trend-created">收藏于 {dayjs(it.created_at).format('MM-DD')}</span>
+                  : (it.created_at && <span className="trend-created">{it.created_at} 创建</span>)}
+              </span>
+            </span>
+          </div>
+
+          <div className="trend-side">
+            <div className="trend-stats">
+              <Sparkline points={it.spark} width={68} height={20} />
+              <span className="trend-stars" title={`${Number(it.stars || 0).toLocaleString()} stars`}>
+                <StarOutlined /> {fmtStars(it.stars || 0)}
+              </span>
+              {(gained > 0 || hasDelta) && (
+                <span className={`trend-delta${gained > 0 || it.delta_stars > 0 ? ' up' : ' down'}`}
+                  title={gained > 0 ? `官方标注：+${gained.toLocaleString()} ${it.gain_window || ''}` : `较上期 ${fmtDelta(it.delta_stars)}`}>
+                  {gained > 0 ? `+${fmtStars(gained)}` : (it.delta_stars === 0 ? '持平' : fmtDelta(it.delta_stars))}
+                </span>
+              )}
+            </div>
+            <div className="trend-acts">
+              <div className="trend-hover-acts">
+                <Tooltip title="复制 git clone">
+                  <Button size="small" type="text" icon={<CopyOutlined />}
+                    onClick={() => copyText(cloneCmd(repo), '已复制 git clone')} />
+                </Tooltip>
+                <Tooltip title="在 GitHub 打开">
+                  <Button size="small" type="text" icon={<LinkOutlined />}
+                    href={it.url || `https://github.com/${repo}`} target="_blank" />
+                </Tooltip>
+                <Tooltip title="加入趋势对比">
+                  <Button size="small" type="text"
+                    style={inCmp ? { color: 'var(--primary)' } : undefined}
+                    icon={<DiffOutlined />} onClick={() => toggleCompare(repo)} />
+                </Tooltip>
+                <Tooltip title="加入待办试用">
+                  <Button size="small" type="text" icon={<CheckSquareOutlined />} onClick={() => sendToTodo(it)} />
+                </Tooltip>
+                <Tooltip title="存为调研笔记">
+                  <Button size="small" type="text" icon={<FileTextOutlined />} onClick={() => sendToNote(it)} />
+                </Tooltip>
+                {!isFavView && (
+                  <Tooltip title="屏蔽此仓库">
+                    <Button size="small" type="text" icon={<StopOutlined />} onClick={() => blockRepo(repo)} />
+                  </Tooltip>
+                )}
+                {isFavView && (
+                  <Tooltip title="编辑标签与备注">
+                    <Button size="small" type="text" icon={<PlusOutlined />} onClick={() => openEditFav(it)} />
+                  </Tooltip>
+                )}
+              </div>
+              <Button
+                size="small"
+                className="trend-ai-btn"
+                icon={<RobotOutlined />}
+                onClick={() => setDrawerRepo(repo)}
+              >
+                {it.ai ? '查看解读' : '解读'}
+              </Button>
+              <Tooltip title={isFav ? '取消收藏' : '收藏'}>
+                <Button
+                  size="small"
+                  type={isFav ? 'primary' : 'default'}
+                  ghost={isFav}
+                  icon={isFav ? <StarFilled /> : <StarOutlined />}
+                  onClick={() => toggleFav(it)}
+                />
+              </Tooltip>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const ruleBadgeCount = (prefs?.blocked_repos?.length || 0)
+    + (prefs?.blocked_owners?.length || 0)
+    + (prefs?.blocked_keywords?.length || 0)
+    + (prefs?.sub_keywords?.length || 0);
+
+  const subText = mainTab === '__ai__'
+    ? '自然语言检索 GitHub 项目'
+    : mainTab === '__favs__'
+      ? `我的收藏 · ${favItems.length} 个项目`
+      : `${scopeMeta?.sub || 'GitHub 热门项目'} · ${date}${lang ? ` · ${lang}` : ''}`;
+
+  const moreSyncMenu = {
+    items: [
+      { key: 'sync', label: '同步账号已 Star 标记' },
+      { key: 'import', label: '同步并导入我的收藏夹' },
+    ],
+    onClick: ({ key }) => syncStars(key === 'import'),
+  };
 
   return (
     <div className="page-screen trend-page">
       <PageHead
         icon={<GithubOutlined />}
         title="GitHub 热榜"
-        sub={sub}
-        tools={(
-          <>
-            {meta ? (
-              <SegTabs items={tabItems} value={isBoard ? scope : tab}
-                       onChange={onTabChange} ariaLabel="榜单口径" />
-            ) : (
-              <div className="trend-tabs-skel" aria-hidden="true"><i /><i /><i /></div>
-            )}
-            {isBoard && (meta?.langs?.length || 0) > 1 && (
-              <Select
-                className="trend-lang-select"
-                value={lang}
-                onChange={setLang}
-                options={meta.langs.map((l) => ({ value: l.value, label: l.label }))}
-              />
-            )}
-            {isBoard && (
-              <DatePicker
-                className="trend-date"
-                value={dayjs(date)}
-                allowClear={false}
-                format="YYYY-MM-DD"
-                placeholder="选择日期"
-                disabledDate={(d) => !!(d && d.isAfter(dayjs(), 'day'))}
-                onChange={(v) => { if (v) setDate(v.format('YYYY-MM-DD')); }}
-              />
-            )}
-            {isBoard && !isToday && (
-              <Button size="small" onClick={() => setDate(today)}>回到今天</Button>
-            )}
-          </>
-        )}
+        sub={subText}
         acts={(
           <>
             <AiModelControl scene="github" />
-            <FreshAt time={isBoard ? (data?.fetched_at || 0) : 0} />
-            {isBoard && (
-              <Tooltip title={isToday ? '重新抓取今天的榜单（覆盖当天缓存与解读）'
-                                      : '历史日期为只读，不能刷新'}>
-                <span>
-                  <Button icon={<ReloadOutlined />} disabled={!isToday}
-                          loading={busy} onClick={refresh}>刷新</Button>
-                </span>
-              </Tooltip>
+            <Button
+              icon={<KeyOutlined style={prefs?.has_token ? { color: 'var(--green)' } : undefined} />}
+              onClick={() => setAuthOpen(true)}
+            >
+              {prefs?.has_token ? '已授权' : '授权'}
+            </Button>
+            <Button icon={<BellOutlined />} onClick={() => setPrefsOpen(true)}>
+              订阅/屏蔽{ruleBadgeCount > 0 ? ` (${ruleBadgeCount})` : ''}
+            </Button>
+            <Button icon={<DownloadOutlined />} onClick={() => setDigestOpen(true)}>简报</Button>
+            <Dropdown menu={moreSyncMenu} trigger={['click']}>
+              <Button icon={<SyncOutlined spin={syncingStars} />}>Star 同步</Button>
+            </Dropdown>
+            <FreshAt time={mainTab === 'board' ? (data?.fetched_at || 0) : 0} />
+            {mainTab === 'board' && (
+              <Button type="primary" icon={<ReloadOutlined />} disabled={!isToday}
+                loading={busy} onClick={() => loadBoard({ refresh: true })}>
+                刷新
+              </Button>
             )}
+          </>
+        )}
+        tools={(
+          <>
+            <SegTabs
+              items={[
+                { value: 'board', label: '热门榜单' },
+                { value: '__ai__', label: 'AI 找项目' },
+                { value: '__favs__', label: `我的收藏 (${favItems.length})` },
+              ]}
+              value={mainTab}
+              onChange={setMainTab}
+              ariaLabel="主视图"
+            />
+            <Space size={8} wrap>
+              {compareRepos.length > 0 && (
+                <Button size="small" type="primary" ghost icon={<DiffOutlined />} onClick={() => setCompareOpen(true)}>
+                  趋势对比 ({compareRepos.length})
+                </Button>
+              )}
+              <Segmented
+                size="small"
+                value={transMode}
+                onChange={changeTransMode}
+                options={[
+                  { value: 'orig', label: '原文' },
+                  { value: 'both', label: translating ? '译中…' : '双语' },
+                  { value: 'zh', label: '中文' },
+                ]}
+              />
+              {mainTab === 'board' && (
+                <Segmented
+                  size="small"
+                  value={viewMode}
+                  onChange={changeViewMode}
+                  options={[
+                    { value: 'card', icon: <UnorderedListOutlined />, label: '卡片' },
+                    { value: 'compact', icon: <BarsOutlined />, label: '紧凑' },
+                  ]}
+                />
+              )}
+            </Space>
           </>
         )}
       />
 
-      {tab === '__ai__' && (
+      {/* 榜单独立筛选条（告别拥挤折行） */}
+      {mainTab === 'board' && (
+        <div className="trend-toolbar card">
+          <div className="trend-toolbar-row">
+            {meta ? (
+              <SegTabs
+                items={meta.scopes || []}
+                value={scope}
+                onChange={setScope}
+                ariaLabel="榜单口径"
+              />
+            ) : (
+              <div className="trend-tabs-skel" aria-hidden="true"><i /><i /><i /></div>
+            )}
+            <Space size={8} wrap style={{ marginLeft: 'auto' }}>
+              <Select
+                size="small"
+                className="trend-lang-select"
+                value={lang}
+                onChange={setLang}
+                options={(meta?.langs || []).map((l) => ({
+                  value: l.value,
+                  label: l.value ? (
+                    <span className="trend-lang-dot-wrap">
+                      <i className="trend-lang-dot" style={{ background: langColor(l.value) }} />
+                      <span>{l.label}</span>
+                    </span>
+                  ) : l.label,
+                }))}
+              />
+              <DatePicker
+                size="small"
+                className="trend-date"
+                value={dayjs(date)}
+                allowClear={false}
+                format="YYYY-MM-DD"
+                disabledDate={(d) => !!(d && d.isAfter(dayjs(), 'day'))}
+                onChange={(v) => { if (v) setDate(v.format('YYYY-MM-DD')); }}
+              />
+              {!isToday && (
+                <Button size="small" onClick={() => setDate(today)}>回到今天</Button>
+              )}
+            </Space>
+          </div>
+          <div className="trend-toolbar-row sub">
+            <Input
+              size="small"
+              allowClear
+              prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+              placeholder="筛仓库名 / 简介 / 主题…"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+              style={{ width: 220 }}
+            />
+            <Select
+              size="small"
+              value={sortBy}
+              onChange={setSortBy}
+              style={{ width: 118 }}
+              options={[
+                { value: 'default', label: '默认排名' },
+                { value: 'gained', label: '新增星标 ↓' },
+                { value: 'stars', label: '总星标 ↓' },
+                { value: 'created', label: '最新创建' },
+              ]}
+            />
+            <div className="trend-filter-chips">
+              <button type="button" className={`trend-fchip${onlyNew ? ' active' : ''}`} onClick={() => setOnlyNew((v) => !v)}>仅新进榜</button>
+              <button type="button" className={`trend-fchip${onlyUnread ? ' active' : ''}`} onClick={() => setOnlyUnread((v) => !v)}>仅未读</button>
+              <button type="button" className={`trend-fchip${hideSuspect ? ' active' : ''}`} onClick={() => setHideSuspect((v) => !v)}>隐藏存疑</button>
+              <button type="button" className={`trend-fchip${hideFav ? ' active' : ''}`} onClick={() => setHideFav((v) => !v)}>隐藏已收藏</button>
+            </div>
+            {blockedCount > 0 && (
+              <button type="button" className="trend-blocked-toggle" onClick={() => setShowBlocked((v) => !v)}>
+                <EyeInvisibleOutlined />
+                <span>{showBlocked ? `隐藏已屏蔽 (${blockedCount})` : `已屏蔽折叠 ${blockedCount} 条`}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* AI 找项目 */}
+      {mainTab === '__ai__' && (
         <>
-          {/* AI 找项目：一句话描述 → 后端用 AI 翻译成检索条件 → GitHub 结果。
-              没配 AI Key 后端自动降级为原文直搜，这条入口永远可用。 */}
           <div className="trend-ai-bar card">
             <SearchOutlined className="trend-ai-ico" />
             <Input
@@ -526,134 +982,119 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
               onPressEnter={runAiSearch}
               allowClear
             />
-            <Button type="primary" icon={<RobotOutlined />}
-                    loading={aiSearching} onClick={runAiSearch}>
+            <Button type="primary" icon={<RobotOutlined />} loading={aiSearching} onClick={runAiSearch}>
               AI 找项目
             </Button>
           </div>
-          {aiSearching ? (
-            <TrendSkeleton />
-          ) : (
+          {aiSearching ? <TrendSkeleton compact={viewMode === 'compact'} /> : (
             <div className="trend-body switch-enter" ref={bodyRef}>
-              {aiRes?.plan?.note && <div className="trend-note">🧭 {aiRes.plan.note}</div>}
-              {aiRes?.llm === 'no_key' && (
-                <div className="trend-note">未配置 AI（请到热榜页面的 AI 设置中选择模型），本次按原文关键词直搜</div>
-              )}
+              {aiRes?.plan?.note && <div className="trend-note">检索理解：{aiRes.plan.note}</div>}
               {!!aiRes?.error && <div className="trend-note">搜索失败：{aiRes.error}</div>}
-              {aiItems.length ? (
-                <section className="trend-list">
-                  {aiItems.map((it) => (
-                    <RepoCard key={it.full_name} it={it} fav={favs.has(it.full_name)}
-                              onToggleFav={toggleFav} aiBusy={aiRepo === it.full_name}
-                              onAi={searchCardAi(it)} />
-                  ))}
+              {(aiRes?.items || []).length ? (
+                <section className={`trend-list${viewMode === 'compact' ? ' is-compact card' : ''}`}>
+                  {aiRes.items.map((it) => renderCard(it, { showRank: false }))}
                 </section>
               ) : (
-                <AiSearchEmpty onPick={runAiSearch} recent={recent}
-                               onClearRecent={clearRecent} />
+                <AiSearchEmpty onPick={runAiSearch} recent={recent} onClearRecent={() => {
+                  setRecent([]);
+                  try { localStorage.removeItem(AI_RECENT_KEY); } catch { /* ignore */ }
+                }} />
               )}
             </div>
           )}
         </>
       )}
 
-      {tab === '__favs__' && (
-        <div className="trend-body switch-enter" ref={bodyRef}>
-          <section className="trend-list">
-            {favItems.map((it) => (
-              <RepoCard key={it.repo} it={{ ...it, full_name: it.repo, url: it.url }}
-                        fav onToggleFav={toggleFav} aiBusy={aiRepo === it.repo}
-                        createdLabel={it.created_at
-                          ? `收藏于 ${dayjs(it.created_at).format('MM-DD HH:mm')}` : ''}
-                        onAi={() => (it.ai ? setView({ ...it, full_name: it.repo }) : summarizeSearch(it.repo))} />
-            ))}
-            {!favItems.length && (
-              <div className="trend-empty-wrap">
-                <PageEmpty
-                  description="还没有收藏。榜单或 AI 搜索结果里点星标收藏，这里随时回看"
-                  minHeight={64}
-                />
+      {/* 进阶收藏夹 */}
+      {mainTab === '__favs__' && (
+        <>
+          <div className="trend-toolbar card">
+            <div className="trend-toolbar-row">
+              <Segmented
+                size="small"
+                value={favStatusFilter}
+                onChange={setFavStatusFilter}
+                options={[
+                  { value: 'all', label: '全部状态' },
+                  ...FAV_STATUS_OPTIONS.filter((x) => x.value).map((x) => ({ value: x.value, label: x.label })),
+                ]}
+              />
+              <Input
+                size="small"
+                allowClear
+                prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
+                placeholder="搜收藏仓库 / 备注 / 标签"
+                value={favSearch}
+                onChange={(e) => setFavSearch(e.target.value)}
+                style={{ width: 210 }}
+              />
+              <Space size={8} style={{ marginLeft: 'auto' }}>
+                <Button size="small" icon={<TagOutlined />} loading={checkingReleases} onClick={checkReleases}>
+                  检测 Release 更新
+                </Button>
+                <Button size="small" icon={<SyncOutlined />} loading={syncingStars} onClick={() => syncStars(true)}>
+                  导入 GitHub Star
+                </Button>
+              </Space>
+            </div>
+            {allFavTags.length > 0 && (
+              <div className="trend-toolbar-row sub">
+                <div className="trend-filter-chips">
+                  <button type="button" className={`trend-fchip${!favTagFilter ? ' active' : ''}`} onClick={() => setFavTagFilter('')}>全部标签</button>
+                  {allFavTags.map((t) => (
+                    <button key={t} type="button" className={`trend-fchip${favTagFilter === t ? ' active' : ''}`}
+                      onClick={() => setFavTagFilter(favTagFilter === t ? '' : t)}>{t}</button>
+                  ))}
+                </div>
               </div>
             )}
-          </section>
-        </div>
+          </div>
+          <div className="trend-body switch-enter" ref={bodyRef}>
+            <section className="trend-list">
+              {visibleFavs.map((it) => renderCard({ ...it, full_name: it.repo }, { isFavView: true }))}
+              {!visibleFavs.length && (
+                <div className="trend-empty-wrap">
+                  <PageEmpty description={favItems.length ? '当前筛选下无收藏项目' : '还没有收藏。榜单或 AI 搜索结果里点星标收藏，这里随时回看与管理'} minHeight={64} />
+                </div>
+              )}
+            </section>
+          </div>
+        </>
       )}
 
-      {isBoard && (
-        showSkeleton ? (
-          <TrendSkeleton />
+      {/* 热门榜单 */}
+      {mainTab === 'board' && (
+        loading && !rawBoardItems.length ? (
+          <TrendSkeleton compact={viewMode === 'compact'} />
         ) : (
           <div className="trend-body switch-enter" ref={bodyRef}>
-            {/* 缺上一期榜单时后端会给一句 note：如实说明哪些字段算不出来，别默默少掉 */}
-            {!!items.length && data?.note && (
+            {!!rawBoardItems.length && data?.note && (
               <div className="trend-note">{data.note}</div>
             )}
-            <section className="trend-list">
-              {items.map((it, i) => {
-                const repo = it.full_name || '';
-                const busyOne = aiRepo === repo;
-                const hasDelta = typeof it.delta_stars === 'number';
-                // 官方榜自带 gained（页面标注的「今日/本周/本月新增」），有就用它，
-                // 没有再退回我们自己两次快照的差
-                const gained = Number(it.gained || 0);
-                const rank = Number(it.rank_change || 0);
-                const streak = Number(it.streak_days || 0);
-                const delta = (gained > 0 || hasDelta) ? (
-                  <span className={`trend-delta${
-                    gained > 0 || it.delta_stars > 0 ? ' up' : ' down'
-                  }`}
-                        title={gained > 0
-                          ? `官方标注：${gained.toLocaleString()} stars ${it.gain_window || ''}`
-                          : `与上一期相比 ${fmtDelta(it.delta_stars)} ★`}>
-                    {gained > 0 ? `+${fmtStars(gained)}`
-                      : (it.delta_stars === 0 ? '持平' : fmtDelta(it.delta_stars))}
-                  </span>
-                ) : null;
-                return (
-                  <RepoCard
-                    key={repo || i} it={it} index={i + 1}
-                    fav={favs.has(repo)} onToggleFav={toggleFav}
-                    aiBusy={busyOne} onAi={() => toggleAi(it)}
-                    delta={delta}
-                    extraTags={(
-                      <>
-                        {it.new_entry ? <Tag className="trend-tag-new">新进榜</Tag> : null}
-                        {rank > 0 ? (
-                          <Tag className="trend-tag-up" title={`上一期第 ${i + 1 + rank} 位`}>
-                            ↑{rank}
-                          </Tag>
-                        ) : null}
-                        {rank < 0 ? (
-                          <Tag className="trend-tag-down" title={`上一期第 ${i + 1 + rank} 位`}>
-                            ↓{-rank}
-                          </Tag>
-                        ) : null}
-                        {streak > 0 ? (
-                          <Tag className="trend-topic" title={`连续 ${streak} 天都在榜`}>
-                            连续 {streak} 天
-                          </Tag>
-                        ) : null}
-                        {it.suspect ? (
-                          <Tooltip title={`疑似刷星：${it.suspect}`}>
-                            <Tag className="trend-tag-suspect">数据存疑</Tag>
-                          </Tooltip>
-                        ) : null}
-                      </>
-                    )}
-                  />
-                );
-              })}
-              {!items.length && !loading && (
+            <section className={`trend-list${viewMode === 'compact' ? ' is-compact card' : ''}`}>
+              {visibleItems.map((it) => renderCard(it, { showRank: true }))}
+              {!visibleItems.length && !loading && (
                 <div className="trend-empty-wrap">
                   <PageEmpty
-                    description={data?.error || '榜单还没有数据'}
+                    description={rawBoardItems.length ? '当前筛选条件下没有匹配项目' : (data?.error || '榜单还没有数据')}
                     minHeight={64}
                   />
-                  {isToday && data?.error && (
+                  {rawBoardItems.length ? (
                     <div className="trend-empty-actions">
-                      <Button onClick={refresh} loading={busy}>重试</Button>
+                      <Button onClick={() => {
+                        setFilterText('');
+                        setOnlyNew(false);
+                        setOnlyUnread(false);
+                        setHideSuspect(false);
+                        setHideFav(false);
+                        setShowBlocked(true);
+                      }}>重置筛选条件</Button>
                     </div>
-                  )}
+                  ) : (isToday && data?.error && (
+                    <div className="trend-empty-actions">
+                      <Button onClick={() => loadBoard({ refresh: true })} loading={busy}>重试</Button>
+                    </div>
+                  ))}
                 </div>
               )}
             </section>
@@ -661,51 +1102,102 @@ export default function TrendingPage({ initialDate = null, initialLang = null })
         )
       )}
 
-      {/* 解读弹窗卡片：生成成功与查看都从这里出 */}
+      <BackToTop containerRef={bodyRef} threshold={160} />
+
+      {/* 右侧详情预览抽屉（README + 流式 AI 解读与追问 + 星标曲线） */}
+      <RepoDetailDrawer
+        open={Boolean(drawerRepo)}
+        repo={drawerRepo}
+        initialItem={drawerInitialItem}
+        scope={scope}
+        lang={lang}
+        date={date}
+        isFav={favs.has(drawerRepo)}
+        isStarred={starredSet.has(drawerRepo)}
+        inCompare={compareRepos.includes(drawerRepo)}
+        onClose={() => setDrawerRepo('')}
+        hasPrev={drawerIdx > 0}
+        hasNext={drawerIdx >= 0 && drawerIdx < activeNavList.length - 1}
+        onPrev={() => { if (drawerIdx > 0) setDrawerRepo(activeNavList[drawerIdx - 1]); }}
+        onNext={() => { if (drawerIdx >= 0 && drawerIdx < activeNavList.length - 1) setDrawerRepo(activeNavList[drawerIdx + 1]); }}
+        onToggleFav={toggleFav}
+        onToggleCompare={toggleCompare}
+        onBlockRepo={(r) => { blockRepo(r); setDrawerRepo(''); }}
+        onMarkedRead={handleMarkedRead}
+        onAiSaved={handleAiSaved}
+        onToNote={sendToNote}
+        onToTodo={sendToTodo}
+      />
+
+      {/* 多项目星标趋势对比 */}
+      <CompareModal
+        open={compareOpen}
+        repos={compareRepos}
+        onClose={() => setCompareOpen(false)}
+        onRemove={(r) => setCompareRepos((prev) => prev.filter((x) => x !== r))}
+      />
+
+      {/* 订阅提醒与屏蔽规则 */}
+      <PrefsModal
+        open={prefsOpen}
+        prefs={prefs}
+        onClose={() => setPrefsOpen(false)}
+        onSaved={(p) => setPrefs(p)}
+      />
+
+      {/* GitHub 授权与每日快照（复用设置面板） */}
+      <GithubAuthDrawer
+        open={authOpen}
+        onClose={() => setAuthOpen(false)}
+        onChanged={(patch) => setPrefs((prev) => ({ ...(prev || {}), ...patch }))}
+      />
+
+      {/* 简报导出与存笔记 */}
+      <DigestModal
+        open={digestOpen}
+        boardItems={digestBoardItems}
+        favItems={digestFavItems}
+        scopeLabel={scopeMeta?.label}
+        date={date}
+        onClose={() => setDigestOpen(false)}
+      />
+
+      {/* 收藏备注与标签编辑弹窗 */}
       <Modal
-        open={!!view}
-        onCancel={() => setView(null)}
-        width={680}
-        title={view ? (
-          <span className="trend-modal-title">
-            <GithubOutlined />
-            {view.full_name}
-            <Tag className="trend-lang"><StarOutlined /> {fmtStars(view.stars || 0)}</Tag>
-            {view.lang && <Tag className="trend-lang">{view.lang}</Tag>}
-            {view.suspect ? (
-              <Tooltip title={`疑似刷星：${view.suspect}`}>
-                <Tag className="trend-tag-suspect">数据存疑</Tag>
-              </Tooltip>
-            ) : null}
-          </span>
-        ) : ''}
-        footer={(
-          <Space>
-            {view?.url && (
-              <Button href={view.url} target="_blank">在 GitHub 打开</Button>
-            )}
-            <Button onClick={copyAi}>复制解读</Button>
-            <Button loading={aiRepo === view?.full_name}
-                    onClick={() => {
-                      const repo = view?.full_name;
-                      const fromSearch = aiRes?.items?.some((x) => x.full_name === repo)
-                        || favItems.some((x) => x.repo === repo);
-                      if (fromSearch) summarizeSearch(repo, true);
-                      else genAi(view, true);
-                    }}>
-              重新解读
-            </Button>
-            <Button type="primary" onClick={() => setView(null)}>关闭</Button>
-          </Space>
-        )}
+        open={Boolean(editingFav)}
+        onCancel={() => setEditingFav(null)}
+        onOk={saveFavMeta}
+        title={editingFav ? `管理收藏 · ${editingFav.repo}` : ''}
+        okText="保存"
       >
-        <div className="trend-modal-body">
-          <AiText text={view?.ai || ''} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 12, color: 'var(--text3)', marginBottom: 4 }}>试用状态</div>
+            <Segmented
+              value={favStatusDraft}
+              onChange={setFavStatusDraft}
+              options={FAV_STATUS_OPTIONS.map((x) => ({ value: x.value, label: x.label }))}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, color: 'var(--text3)', marginBottom: 4 }}>自定义标签（逗号或空格分隔）</div>
+            <Input
+              value={favTagsDraft}
+              onChange={(e) => setFavTagsDraft(e.target.value)}
+              placeholder="如：自托管, AI, 待试用"
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, color: 'var(--text3)', marginBottom: 4 }}>个人备注</div>
+            <Input.TextArea
+              rows={4}
+              value={favNoteDraft}
+              onChange={(e) => setFavNoteDraft(e.target.value)}
+              placeholder="记录你的试用感受、部署地址或替代方案…"
+            />
+          </div>
         </div>
       </Modal>
-
-      {/* 全站统一返回顶部（ui.jsx）：监听列表容器滚动，绝对定位挂本页右下 */}
-      <BackToTop containerRef={bodyRef} threshold={160} />
     </div>
   );
 }

@@ -104,6 +104,18 @@ class FileStreamsMixin:
             return self._send_json(404, {'error': '收件图片已不存在'})
         return self._attachment_download(*asset)
 
+    def _proxy_cert_download(self, query):
+        from pathlib import Path
+        from .tools import proxy_sys
+        data_dir = os.path.dirname(os.path.abspath(self.app.storage.path))
+        info = proxy_sys.ensure_ca_cert(data_dir)
+        fmt = str((query.get("fmt") or ["pem"])[0] or "pem").strip().lower()
+        target = info.get("cer_path") if fmt == "cer" else info.get("pem_path")
+        if not target or not os.path.isfile(target):
+            return self._send_json(404, {"error": info.get("error") or "CA 证书尚未生成"})
+        ext = ".cer" if fmt == "cer" else ".pem"
+        return self._attachment_download(Path(target), f"daymark-proxy-ca{ext}")
+
     def _attachment_download(self, path, name):
         try:
             source = path.open('rb')

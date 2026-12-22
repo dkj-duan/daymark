@@ -1,26 +1,50 @@
-/* 文件库 · 网格视图：压矮磁贴卡片（2:1），图片行磁贴显示 OSS 缩略图
-   （加载失败回退渐变字形），悬停磁贴浮出操作层。
-   每卡五个动作：查看详情 / 下载 / 分享链接 / 编辑 / 删除（done 行）；
-   上传中在磁贴底部走细进度条。磁贴渐变与工具箱图标块同一套语言。 */
-import React from 'react';
-import { Button, Progress, Tag, Tooltip } from 'antd';
+/* 文件库 · 网格视图：缩略图磁贴卡片，支持批量勾选、一键复制链接与悬停操作层。 */
+import React, { useState } from 'react';
+import { App as AntApp, Button, Checkbox, Progress, Tag, Tooltip } from 'antd';
 import {
-  DeleteOutlined, DownloadOutlined, EditOutlined, EyeOutlined,
-  ShareAltOutlined,
+  CheckOutlined, CopyOutlined, DeleteOutlined, DownloadOutlined, EditOutlined,
+  EyeOutlined, ShareAltOutlined,
 } from '@ant-design/icons';
 import { fmtTime } from '../../lib/util.js';
 import { fmtBytes, STATE_TAG, TYPE_GLYPH } from './constants.jsx';
 
-export default function FileGridView({ rows, freshId, onPreview, onDetail, onShare, onRemove }) {
+export default function FileGridView({
+  rows, freshId, selectMode, selectedIds, onToggleSelect,
+  onPreview, onDetail, onShare, onRemove,
+}) {
+  const { message } = AntApp.useApp();
+  const [copiedId, setCopiedId] = useState(null);
+
+  const copyUrl = async (row, e) => {
+    e.stopPropagation();
+    if (!row.url) return;
+    try {
+      await navigator.clipboard.writeText(row.url);
+      setCopiedId(row.id);
+      setTimeout(() => setCopiedId((cur) => (cur === row.id ? null : cur)), 1500);
+      message.success('已复制 24 小时直链');
+    } catch {
+      message.warning('复制失败');
+    }
+  };
+
   return (
     <div className="fl-grid">
       {rows.map((row) => {
         const done = row.state === 'done' && !!row.url;
-        const openRow = () => (row.state === 'done' ? onPreview(row) : onDetail(row));
+        const checked = Boolean(selectedIds?.has(row.id));
+        const openRow = () => {
+          if (selectMode) {
+            onToggleSelect?.(row.id);
+            return;
+          }
+          if (row.state === 'done') onPreview(row);
+          else onDetail(row);
+        };
         return (
           <article
             key={row.id}
-            className={`fl-card type-${row.type}${freshId === row.id ? ' fresh' : ''}`}
+            className={`fl-card type-${row.type}${freshId === row.id ? ' fresh' : ''}${checked ? ' is-selected' : ''}`}
           >
             <div
               className={`fl-tile${row.state === 'uploading' ? ' has-progress' : ''}`}
@@ -35,6 +59,11 @@ export default function FileGridView({ rows, freshId, onPreview, onDetail, onSha
                 }
               }}
             >
+              {selectMode && (
+                <div className="fl-tile-check" onClick={(e) => e.stopPropagation()}>
+                  <Checkbox checked={checked} onChange={() => onToggleSelect?.(row.id)} />
+                </div>
+              )}
               {row.thumb_url
                 ? <img className="fl-tile-img" src={row.thumb_url} alt=""
                     loading="lazy"
@@ -59,18 +88,28 @@ export default function FileGridView({ rows, freshId, onPreview, onDetail, onSha
                   <span className="fl-tile-pct">{row.progress || 0}%</span>
                 </>
               )}
-              {row.state !== 'uploading' && (
+              {!selectMode && row.state !== 'uploading' && (
                 <div className="fl-tile-overlay">
                   {done && (
                     <>
-                      <Tooltip title="查看详情">
+                      <Tooltip title="预览">
                         <Button
                           size="small"
                           type="text"
                           className="fl-tile-btn"
                           icon={<EyeOutlined />}
-                          aria-label="查看详情"
+                          aria-label="预览"
                           onClick={(e) => { e.stopPropagation(); onPreview(row); }}
+                        />
+                      </Tooltip>
+                      <Tooltip title="复制直链">
+                        <Button
+                          size="small"
+                          type="text"
+                          className="fl-tile-btn"
+                          icon={copiedId === row.id ? <CheckOutlined /> : <CopyOutlined />}
+                          aria-label="复制直链"
+                          onClick={(e) => copyUrl(row, e)}
                         />
                       </Tooltip>
                       <Tooltip title="下载">
@@ -85,7 +124,7 @@ export default function FileGridView({ rows, freshId, onPreview, onDetail, onSha
                           onClick={(e) => e.stopPropagation()}
                         />
                       </Tooltip>
-                      <Tooltip title="分享链接">
+                      <Tooltip title="分享">
                         <Button
                           size="small"
                           type="text"
@@ -122,7 +161,13 @@ export default function FileGridView({ rows, freshId, onPreview, onDetail, onSha
               )}
             </div>
             <div className="fl-card-body">
-              <h4 className="fl-card-name" title={row.name}>{row.name}</h4>
+              <h4
+                className={`fl-card-name${done ? ' clickable' : ''}`}
+                title={row.name}
+                onClick={openRow}
+              >
+                {row.name}
+              </h4>
               <p className="fl-card-desc" title={row.desc}>
                 {row.desc || <span className="fl-no-desc">未填写描述</span>}
               </p>

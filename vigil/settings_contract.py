@@ -207,6 +207,11 @@ DEFAULTS: dict[str, Any] = {
         "token": "",
         "auto_fetch": True,
         "fetch_time": "09:00",
+        "blocked_repos": [],
+        "blocked_owners": [],
+        "blocked_keywords": [],
+        "sub_keywords": [],
+        "sub_notify": True,
     },
     # 文件管理 / 本地搜索索引。roots = 要扫描建立索引的根目录（绝对路径，最多
     # 20 个；「一键全盘」= 全部本地磁盘的盘符根）；auto_interval_min = 定时增量
@@ -260,6 +265,23 @@ DEFAULTS: dict[str, Any] = {
         "inbox": "",
         "port": 45301,
         "pair_code": "",
+    },
+    # 网络抓包代理（#/proxy，基于 mitmproxy）：
+    # 运行状态不落库，只持久化监听参数、上游代理策略、解密模式（all/allowlist/off）、
+    # 白名单/透传域名和最大条数。
+    "proxy": {
+        "listen_host": "0.0.0.0",
+        "port": 8888,
+        "https_decrypt": True,
+        "decrypt_mode": "all",       # all / allowlist / off
+        "auto_sysproxy": True,
+        "capture_lan": False,        # True = 从系统代理绕过表移除 10.*/172.16-31.*/192.168.* 等局域网段
+        "upstream_mode": "auto",     # auto / custom / direct
+        "upstream_url": "",
+        "ssl_insecure": True,
+        "max_flows": 5000,
+        "ignore_hosts": [],
+        "allow_hosts": [],
     },
 }
 
@@ -913,13 +935,84 @@ def lan_settings(storage) -> dict:
     return lan_view(storage.get_setting("lan", {}))
 
 
+def proxy_view(stored: dict | None) -> dict:
+    """proxy 域（网络抓包代理）输出形状与边界钳制。"""
+    raw = dict(DEFAULTS["proxy"])
+    raw.update(stored or {})
+    host = str(raw.get("listen_host") or "0.0.0.0").strip()
+    if host not in ("0.0.0.0", "127.0.0.1"):
+        host = "0.0.0.0"
+    umode = str(raw.get("upstream_mode") or "auto").strip().lower()
+    if umode not in ("auto", "custom", "direct"):
+        umode = "auto"
+    stored_dict = stored if isinstance(stored, dict) else {}
+    if "decrypt_mode" in stored_dict and str(stored_dict.get("decrypt_mode") or "").strip():
+        raw_dmode = str(stored_dict.get("decrypt_mode")).strip().lower()
+        dmode = raw_dmode if raw_dmode in ("all", "allowlist", "off") else "all"
+    elif "https_decrypt" in stored_dict:
+        dmode = "all" if bool(stored_dict.get("https_decrypt")) else "off"
+    else:
+        dmode = str(DEFAULTS["proxy"].get("decrypt_mode") or "all")
+    https_decrypt = dmode != "off"
+    raw_ignore = raw.get("ignore_hosts")
+    ignore_hosts = (
+        [str(x).strip() for x in raw_ignore if str(x).strip()]
+        if isinstance(raw_ignore, list) else []
+    )
+    raw_allow = raw.get("allow_hosts")
+    allow_hosts = (
+        [str(x).strip() for x in raw_allow if str(x).strip()]
+        if isinstance(raw_allow, list) else []
+    )
+    return {
+        "listen_host": host,
+        "port": _clamp_int(raw.get("port"), 1, 65535, 8888),
+        "https_decrypt": https_decrypt,
+        "decrypt_mode": dmode,
+        "auto_sysproxy": bool(raw.get("auto_sysproxy", True)),
+        "capture_lan": bool(raw.get("capture_lan", False)),
+        "upstream_mode": umode,
+        "upstream_url": str(raw.get("upstream_url") or "").strip()[:200],
+        "ssl_insecure": bool(raw.get("ssl_insecure", True)),
+        "max_flows": _clamp_int(raw.get("max_flows"), 200, 20000, 5000),
+        "ignore_hosts": ignore_hosts[:200],
+        "allow_hosts": allow_hosts[:200],
+    }
+
+
+def _clean_str_list(val, max_items: int = 200, max_len: int = 80) -> list[str]:
+    if not isinstance(val, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in val:
+        s = str(item or "").strip()[:max_len]
+        if not s:
+            continue
+        k = s.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(s)
+        if len(out) >= max_items:
+            break
+    return out
+
+
 def github_view(stored: dict | None) -> dict:
     """github 域输出形状：token 永不回前端，只给 has_token 标记。"""
     raw = stored or {}
-    return {"has_token": bool(str(raw.get("token") or "").strip()),
-            "auto_fetch": bool(raw.get("auto_fetch",
-                                       DEFAULTS["github"]["auto_fetch"])),
-            "fetch_time": _hhmm(raw.get("fetch_time"))}
+    return {
+        "has_token": bool(str(raw.get("token") or "").strip()),
+        "auto_fetch": bool(raw.get("auto_fetch",
+                                   DEFAULTS["github"]["auto_fetch"])),
+        "fetch_time": _hhmm(raw.get("fetch_time")),
+        "blocked_repos": _clean_str_list(raw.get("blocked_repos")),
+        "blocked_owners": _clean_str_list(raw.get("blocked_owners")),
+        "blocked_keywords": _clean_str_list(raw.get("blocked_keywords")),
+        "sub_keywords": _clean_str_list(raw.get("sub_keywords")),
+        "sub_notify": bool(raw.get("sub_notify", DEFAULTS["github"]["sub_notify"])),
+    }
 
 
 _HHMM_RE = re.compile(r"^(\d{1,2}):(\d{2})$")

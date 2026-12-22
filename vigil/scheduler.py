@@ -438,16 +438,41 @@ class Scheduler:
         if time.time() < self._trending_retry_at:
             return
         failed = []
+        fresh_items = []
         for scope in trending.SCOPES:
             if self.storage.gh_trending_get(
                     trending.cache_key(today, scope)) is not None:
                 continue
             out = trending.get_day(self.storage, scope, today)
             if out.get("ok"):
+                items = out.get("items") or []
+                fresh_items.extend(items)
                 log.info("热榜自动落库 scope=%s（%d 项）",
-                         scope, len(out.get("items") or []))
+                         scope, len(items))
             else:
                 failed.append(f"{scope}: {out.get('error') or '无数据'}")
+        # 每日抓榜完成后，自动检查关键词订阅并推送桌面通知
+        if fresh_items:
+            try:
+                from . import trending_extra
+                hits = trending_extra.match_subscriptions(self.storage, fresh_items)
+                if hits:
+                    seen = set()
+                    uniq = []
+                    for it, kw in hits:
+                        r = str(it.get("full_name") or "")
+                        if r and r not in seen:
+                            seen.add(r)
+                            uniq.append(f"{r}（{kw}）")
+                    if uniq:
+                        preview = "、".join(uniq[:3]) + (f" 等 {len(uniq)} 个项目" if len(uniq) > 3 else "")
+                        self.notifier.send_state(
+                            {"name": "GitHub 热榜订阅命中", "id": None},
+                            "remind",
+                            preview,
+                        )
+            except Exception:
+                log.warning("热榜订阅通知检查失败", exc_info=True)
         if failed:
             self._trending_retry_at = time.time() + self.TRENDING_RETRY_AFTER
             log.warning("热榜自动落库还有 %d 个口径没成功，%d 分钟后重试：%s",

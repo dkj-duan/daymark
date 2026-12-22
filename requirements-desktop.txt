@@ -37,4 +37,9 @@ imageio-ffmpeg>=0.4.9   # 打包时自带 ffmpeg.exe，录屏/视频处理开箱
 # 日常的 DPAPI 加密不依赖它（走 ctypes 调 crypt32）；只有「导出到跨机备份」才需要。
 # pip install cryptography
 
+# 网络抓包工具（vigil/tools/proxy_engine.py，可选；缺包时页面提供一键安装，不影响主路径）：
+# 注：bcrypt 锁定 <5.0 以兼容 mitmproxy 依赖的 passlib 1.7.4
+mitmproxy>=10.0
+bcrypt>=4.0,<5.0
+
 # Packaging also needs: pip install pyinstaller

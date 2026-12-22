@@ -522,21 +522,47 @@ CREATE TABLE IF NOT EXISTS gh_trending (
 -- 同步元数据与笔记/倒数日同一套 LWW；repo 是跨设备身份（id 不参与同步），
 -- 删除写墓碑（deleted_at 非空），否则离线设备复活时会把已删收藏推回来。
 CREATE TABLE IF NOT EXISTS gh_favs (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    repo       TEXT NOT NULL UNIQUE,
-    name       TEXT NOT NULL DEFAULT '',
-    desc       TEXT NOT NULL DEFAULT '',
-    url        TEXT NOT NULL DEFAULT '',
-    stars      INTEGER NOT NULL DEFAULT 0,
-    lang       TEXT NOT NULL DEFAULT '',
-    topics     TEXT NOT NULL DEFAULT '[]',
-    ai         TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL,
-    device_id  TEXT NOT NULL DEFAULT '',
-    rev        INTEGER NOT NULL DEFAULT 1,
-    rev_at     INTEGER NOT NULL DEFAULT 0,
-    updated_at INTEGER NOT NULL DEFAULT 0,
-    deleted_at INTEGER
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo           TEXT NOT NULL UNIQUE,
+    name           TEXT NOT NULL DEFAULT '',
+    desc           TEXT NOT NULL DEFAULT '',
+    url            TEXT NOT NULL DEFAULT '',
+    stars          INTEGER NOT NULL DEFAULT 0,
+    lang           TEXT NOT NULL DEFAULT '',
+    topics         TEXT NOT NULL DEFAULT '[]',
+    ai             TEXT NOT NULL DEFAULT '',
+    tags           TEXT NOT NULL DEFAULT '[]',
+    note           TEXT NOT NULL DEFAULT '',
+    status         TEXT NOT NULL DEFAULT '',
+    latest_release TEXT NOT NULL DEFAULT '',
+    release_at     TEXT NOT NULL DEFAULT '',
+    created_at     INTEGER NOT NULL,
+    device_id      TEXT NOT NULL DEFAULT '',
+    rev            INTEGER NOT NULL DEFAULT 1,
+    rev_at         INTEGER NOT NULL DEFAULT 0,
+    updated_at     INTEGER NOT NULL DEFAULT 0,
+    deleted_at     INTEGER
+);
+
+-- GitHub 热榜描述译文缓存（跨重启 0ms 瞬开、不重复耗翻译额度）
+CREATE TABLE IF NOT EXISTS gh_desc_i18n (
+    key        TEXT PRIMARY KEY,
+    orig_text  TEXT NOT NULL DEFAULT '',
+    translated TEXT NOT NULL DEFAULT '',
+    engine     TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+);
+
+-- GitHub 热榜已读记录（点开详情/README 抽屉即记已读，列表微弱置灰）
+CREATE TABLE IF NOT EXISTS gh_read_repos (
+    repo    TEXT PRIMARY KEY,
+    read_at INTEGER NOT NULL
+);
+
+-- GitHub 账号已 Star 仓库缓存（配 Token 同步后在热榜里直接标记「已 Star」）
+CREATE TABLE IF NOT EXISTS gh_starred_cache (
+    repo      TEXT PRIMARY KEY,
+    synced_at INTEGER NOT NULL
 );
 
 -- 自动化任务的 AI 编排会话（flow-chat 落库）：一个任务一份「最近会话」，
@@ -617,6 +643,32 @@ CREATE TABLE IF NOT EXISTS password_entries (
     blob       TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
+);
+
+-- 网络抓包规则：Map Local (Mock) / Map Remote / Rewrite / Breakpoint / Bypass。
+CREATE TABLE IF NOT EXISTS proxy_rules (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL DEFAULT '',
+    rule_type   TEXT NOT NULL DEFAULT 'map_local',
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    match_mode  TEXT NOT NULL DEFAULT 'wildcard',
+    pattern     TEXT NOT NULL DEFAULT '',
+    methods     TEXT NOT NULL DEFAULT '[]',
+    priority    INTEGER NOT NULL DEFAULT 0,
+    config      TEXT NOT NULL DEFAULT '{}',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+
+-- 网络抓包会话归档：保存重要调试会话（HAR JSON 文本）以便日后回看与对比。
+CREATE TABLE IF NOT EXISTS proxy_sessions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL DEFAULT '',
+    note        TEXT NOT NULL DEFAULT '',
+    flow_count  INTEGER NOT NULL DEFAULT 0,
+    size_bytes  INTEGER NOT NULL DEFAULT 0,
+    har_json    TEXT NOT NULL DEFAULT '{}',
+    created_at  INTEGER NOT NULL
 );
 
 -- 局域网设备直传：配对设备（secret 是 DPAPI 加密的共享密钥，不进云同步）

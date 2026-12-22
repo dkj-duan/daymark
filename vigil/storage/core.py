@@ -24,6 +24,7 @@ from .media_tasks import MediaTaskStorageMixin
 from .monitor import MonitorStorageMixin
 from .notes import NotesStorageMixin
 from .passwords import PasswordsStorageMixin
+from .proxy import ProxyStorageMixin
 from .report import ReportStorageMixin
 from .stats import StatsStorageMixin
 from .ssh import SshStorageMixin
@@ -65,6 +66,7 @@ class Storage(
     TrendingStorageMixin,
     FilesStorageMixin,
     LanStorageMixin,
+    ProxyStorageMixin,
 ):
     def __init__(self, path: str):
         self.path = os.path.abspath(path)
@@ -179,6 +181,13 @@ class Storage(
 
     def _migrate(self):
         """轻量迁移：给老库补新列（IF NOT EXISTS 建表只对新建库生效）。"""
+        # GitHub 收藏进阶字段：标签、备注、试用状态、最新 Release
+        for col, ddl in (("tags", "TEXT NOT NULL DEFAULT '[]'"),
+                         ("note", "TEXT NOT NULL DEFAULT ''"),
+                         ("status", "TEXT NOT NULL DEFAULT ''"),
+                         ("latest_release", "TEXT NOT NULL DEFAULT ''"),
+                         ("release_at", "TEXT NOT NULL DEFAULT ''")):
+            self._add_column("gh_favs", col, ddl)
         # 自动化任务从「AI 现场编排」改成「节点图」：老库补 graph 列，
         # 存量任务 graph 为空——界面会提示「还没有流程，用一句话生成一个」。
         self._add_column("auto_tasks", "graph", "TEXT NOT NULL DEFAULT '{}'")

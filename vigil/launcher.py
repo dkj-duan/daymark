@@ -231,6 +231,8 @@ ACTIONS = [
      "href": "#/compare"},
     {"id": "act-ports", "kind": "page", "title": "打开端口监听", "sub": "端口占用排查",
      "href": "#/ports"},
+    {"id": "act-proxy", "kind": "page", "title": "打开网络抓包", "sub": "HTTP/HTTPS/WS 抓包 · Mock / 改写 / 断点 / 重放",
+     "href": "#/proxy"},
     {"id": "act-upload", "kind": "page", "title": "打开文件上传", "sub": "文件库 · OSS 直传 · 分享链接",
      "href": "#/upload"},
     {"id": "act-files", "kind": "page", "title": "打开文件管理", "sub": "浏览 / 预览 / 整理本地文件",

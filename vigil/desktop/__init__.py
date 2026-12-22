@@ -417,6 +417,11 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
         if server is not None:
             server.shutdown()
         log.info("退出清理：HTTP 服务已停止")
+        try:
+            from ..tools import proxy_engine
+            proxy_engine.shutdown_all()
+        except Exception:
+            log.warning("退出清理：停止抓包代理/还原系统代理失败", exc_info=True)
         scheduler.stop()
         for listener in hotkey_listeners:
             try:

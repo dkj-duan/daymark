@@ -47,6 +47,7 @@ export function fmtBytes(n) {
 /* ---------- 在线预览分发表 ----------
    预览能力按 kind 分派（image/video/pdf/text），新类型在
    previewKindOf 里加一行判定即可接入 FilePreviewModal。 */
+export const AUDIO_EXTS = ['mp3', 'wav', 'm4a', 'ogg', 'flac', 'aac', 'wma'];
 export const TEXT_EXTS = ['txt', 'md', 'csv', 'json', 'xml', 'log', 'yml', 'yaml',
   'sql', 'html', 'htm', 'js', 'ts', 'jsx', 'tsx', 'css', 'py', 'java', 'go', 'sh'];
 
@@ -57,10 +58,11 @@ export function extOf(name) {
 
 export function previewKindOf(row) {
   if (!row || row.state !== 'done' || !row.url) return null;
+  const ext = extOf(row.name);
+  if (AUDIO_EXTS.includes(ext)) return 'audio';
   const kind = rowType(row);
   if (kind === 'img') return 'image';
   if (kind === 'video') return 'video';
-  const ext = extOf(row.name);
   if (ext === 'pdf') return 'pdf';
   if (TEXT_EXTS.includes(ext)) return 'text';
   return null;

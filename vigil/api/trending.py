@@ -30,8 +30,13 @@ class TrendingApiMixin:
         refresh = q("refresh") in ("1", "true", "yes")
         out = trending.get_day(self.storage, scope, date,
                                refresh=refresh, lang=lang)
+        from .. import trending_extra
+        trending_extra.attach_sparklines(self.storage, out.get("items") or [])
         out["scopes"] = trending.scope_specs()
         out["langs"] = trending.lang_specs()
+        out["read_repos"] = sorted(self.storage.gh_read_set())
+        out["starred_repos"] = sorted(self.storage.gh_starred_set())
+        out["prefs"] = trending_extra.get_prefs(self.storage)
         return 200, out
 
     def trending_item_summarize(self, match, query, body):
@@ -126,3 +131,264 @@ class TrendingApiMixin:
         if not code:
             raise ApiError(400, "缺少 device_code")
         return 200, trending.device_auth_poll(self.storage, code)
+
+    # ---------- 详情抽屉 / 流式 AI 解读 / 追问 ----------
+
+    def trending_detail(self, match, query, body):
+        """GET /api/trending/detail?repo=owner/name&refresh=1"""
+        from .. import trending_extra
+        repo = str((query.get("repo") or [""])[0] or "").strip()
+        if not repo or "/" not in repo:
+            raise ApiError(400, "缺少有效 repo（owner/name）")
+        refresh = str((query.get("refresh") or [""])[0] or "").lower() in ("1", "true", "yes")
+        return 200, trending_extra.repo_detail(self.storage, repo, refresh=refresh)
+
+    def trending_ai_stream(self, match, query, body):
+        """POST /api/trending/ai-stream {repo, scope?, lang?, date?, question?, regen?}
+        复用 /api/ai/chat/result 与 /api/ai/chat/stop 实现流式解读与追问。"""
+        import json as _json
+        import threading
+        import time
+        import uuid
+        from .. import reports as reports_mod
+        from .. import trending, trending_extra, trending_search
+        from ..settings_contract import ai_scene_settings, llm_config, scene_llm_params
+
+        b = body or {}
+        repo = str(b.get("repo") or "").strip()
+        if not repo or "/" not in repo:
+            raise ApiError(400, "缺少有效 repo（owner/name）")
+        scope = str(b.get("scope") or "").strip()
+        lang = str(b.get("lang") or "").strip()
+        date = str(b.get("date") or "").strip() or trending._today_str()
+        question = str(b.get("question") or "").strip()
+
+        cfg = llm_config(self.storage, "github")
+        if not (cfg.get("api_key") and cfg.get("base_url")):
+            raise ApiError(400, "未配置 AI：请先在热榜页右上角 AI 设置中选择模型并填写 API Key")
+        scene = ai_scene_settings(self.storage, "github")
+        temperature, max_tokens = scene_llm_params(
+            self.storage, "github", temp_fallback=0.35, tokens_fallback=2048)
+
+        # 获取仓库元数据和 README（优先走短时详情缓存，避免重复请求 API）
+        detail = trending_extra.repo_detail(self.storage, repo, refresh=False)
+        meta = detail.get("meta") or {}
+        readme = str(detail.get("readme") or "")
+        extra = str(scene.get("system_extra") or "").strip()
+        system = trending._ITEM_SYSTEM + (f"\n\n【追加要求】\n{extra}" if extra else "")
+
+        payload = {
+            "repo": repo,
+            "desc": meta.get("desc") or "",
+            "stars": meta.get("stars") or 0,
+            "forks": meta.get("forks") or 0,
+            "lang": meta.get("lang") or "",
+            "license": meta.get("license") or "",
+            "created": meta.get("created_at") or "",
+            "topics": meta.get("topics") or [],
+        }
+        user = f"项目数据（JSON）：\n{_json.dumps(payload, ensure_ascii=False)}"
+        if readme:
+            user += f"\n\nREADME（解读主要依据）：\n{readme[:trending.README_MAX_CHARS]}"
+        if question:
+            prev_ai = str(b.get("prev_ai") or detail.get("ai") or "").strip()
+            system = (
+                "你是资深开源项目分析师，结合项目元数据与 README 回答用户的具体追问。"
+                "使用简洁简体中文 Markdown，命令/配置须忠实于 README，绝不编造。"
+                + (f"\n\n【追加要求】\n{extra}" if extra else "")
+            )
+            if prev_ai:
+                user += f"\n\n【此前解读摘要】\n{prev_ai[:3000]}"
+            user += f"\n\n【用户追问】\n{question}"
+
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+
+        job_id = uuid.uuid4().hex
+        job = {
+            "text": "",
+            "reasoning": "",
+            "done": False,
+            "error": None,
+            "stop": False,
+            "created": time.time(),
+            "meta": {"repo": repo, "model": cfg.get("model") or "", "is_followup": bool(question)},
+            "lock": threading.Lock(),
+        }
+        self._ai_jobs()[job_id] = job
+
+        def _work():
+            def on_delta(text, reasoning):
+                with job["lock"]:
+                    if job["stop"]:
+                        return
+                    job["text"] = text
+                    job["reasoning"] = reasoning
+
+            try:
+                final_text, _, err = reports_mod.llm_call_stream(
+                    messages, cfg,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    on_delta=on_delta,
+                )
+            except Exception as exc:
+                err = f"解读异常终止：{exc}"
+                final_text = ""
+
+            with job["lock"]:
+                stopped = bool(job["stop"])
+                if err and not job["text"] and not stopped:
+                    job["error"] = err
+                out_text = job["text"] or final_text or ""
+                job["done"] = True
+
+            # 首次完整解读写回对应缓存（追问不覆盖主解读）
+            if not question and not stopped and out_text.strip():
+                try:
+                    # 1) 同步到榜单缓存（若命中）
+                    if scope and scope in trending.SCOPES:
+                        k = trending.cache_key(date, scope, lang)
+                        row = self.storage.gh_trending_get(k)
+                        if row and isinstance(row.get("items"), list):
+                            changed = False
+                            for it in row["items"]:
+                                if str(it.get("full_name")) == repo:
+                                    it["ai"] = out_text
+                                    changed = True
+                                    break
+                            if changed:
+                                self.storage.gh_trending_set(k, row)
+                    # 2) 同步到搜索缓存与收藏行
+                    self.storage.gh_trending_set(f"search:{repo}", {"ai": out_text})
+                    if self.storage.gh_fav_get(repo) is not None:
+                        self.storage.gh_fav_update_meta(repo, ai=out_text)
+                except Exception:
+                    pass
+
+        job["thread"] = threading.Thread(target=_work, name=f"gh-ai-{job_id[:6]}", daemon=True)
+        job["thread"].start()
+        return 200, {"ok": True, "job_id": job_id, "model": cfg.get("model") or ""}
+
+    # ---------- 翻译 / 对比 / 已读 / 偏好 ----------
+
+    def trending_translate(self, match, query, body):
+        """POST /api/trending/translate {items: [{repo, desc}]}"""
+        from .. import trending_extra
+        items = (body or {}).get("items") or []
+        return 200, trending_extra.translate_descriptions(self.storage, items)
+
+    def trending_compare(self, match, query, body):
+        """POST /api/trending/compare {repos: ['owner/a', 'owner/b']}"""
+        from .. import trending_extra
+        repos = (body or {}).get("repos") or []
+        return 200, trending_extra.compare_repos(self.storage, repos)
+
+    def trending_read(self, match, query, body):
+        """POST /api/trending/read {repos: [...], read?: true}"""
+        b = body or {}
+        repos = b.get("repos") or ([] if not b.get("repo") else [b.get("repo")])
+        read = bool(b.get("read", True))
+        self.storage.gh_read_mark(repos, read=read)
+        return 200, {"ok": True, "read_repos": sorted(self.storage.gh_read_set())}
+
+    def trending_prefs_get(self, match, query, body):
+        from .. import trending_extra
+        return 200, {"ok": True, "prefs": trending_extra.get_prefs(self.storage)}
+
+    def trending_prefs_save(self, match, query, body):
+        from .. import trending_extra
+        prefs = trending_extra.save_prefs(self.storage, body or {})
+        return 200, {"ok": True, "prefs": prefs}
+
+    # ---------- 收藏进阶 / Release 巡检 / GitHub 账号 Star ----------
+
+    def trending_fav_meta(self, match, query, body):
+        """POST /api/trending/fav/meta {repo, tags?, note?, status?}"""
+        b = body or {}
+        repo = str(b.get("repo") or "").strip()
+        if not repo:
+            raise ApiError(400, "缺少 repo")
+        updated = self.storage.gh_fav_update_meta(
+            repo,
+            tags=b.get("tags") if "tags" in b else None,
+            note=b.get("note") if "note" in b else None,
+            status=b.get("status") if "status" in b else None,
+        )
+        if updated is None:
+            raise ApiError(404, "该仓库尚未收藏")
+        return 200, {"ok": True, "item": updated, "items": self.storage.gh_fav_list()}
+
+    def trending_fav_check_releases(self, match, query, body):
+        """POST /api/trending/fav/check-releases"""
+        from .. import trending_extra
+        return 200, trending_extra.check_fav_releases(self.storage)
+
+    def trending_github_stars_get(self, match, query, body):
+        return 200, {"ok": True, "starred_repos": sorted(self.storage.gh_starred_set())}
+
+    def trending_github_stars_sync(self, match, query, body):
+        from .. import trending_extra
+        import_to_favs = bool((body or {}).get("import_to_favs", False))
+        return 200, trending_extra.sync_github_stars(self.storage, import_to_favs=import_to_favs)
+
+    # ---------- 简报导出 & 联动笔记/待办 ----------
+
+    def trending_export_digest(self, match, query, body):
+        """POST /api/trending/export-digest {title?, items, include_ai?, save_note?}"""
+        from .. import trending_extra
+        b = body or {}
+        items = b.get("items") or []
+        if not isinstance(items, list) or not items:
+            raise ApiError(400, "没有可导出的项目")
+        title = str(b.get("title") or "").strip()
+        md = trending_extra.build_digest_markdown(
+            title, items, include_ai=bool(b.get("include_ai", True)))
+        note_uid = ""
+        if b.get("save_note"):
+            created = self.storage.add_note(
+                title=title or f"GitHub 热榜简报",
+                body=md,
+                tags="github,热榜简报",
+                folder="GitHub",
+            )
+            note_uid = created.get("uid") or ""
+        return 200, {"ok": True, "markdown": md, "note_uid": note_uid}
+
+    def trending_to_note(self, match, query, body):
+        """POST /api/trending/to-note {repo, desc?, url?, stars?, lang?, ai?, note?, readme?}"""
+        from .. import trending_extra
+        b = body or {}
+        repo = str(b.get("repo") or "").strip()
+        if not repo or "/" not in repo:
+            raise ApiError(400, "缺少 repo（owner/name）")
+        created = trending_extra.create_research_note(
+            self.storage,
+            repo,
+            desc=str(b.get("desc") or ""),
+            url=str(b.get("url") or ""),
+            stars=int(b.get("stars") or 0),
+            lang=str(b.get("lang") or ""),
+            ai=str(b.get("ai") or ""),
+            note=str(b.get("note") or ""),
+            readme_excerpt=str(b.get("readme") or ""),
+        )
+        return 200, {"ok": True, "note": created}
+
+    def trending_to_todo(self, match, query, body):
+        """POST /api/trending/to-todo {repo, desc?, url?, lang?}"""
+        from .. import trending_extra
+        b = body or {}
+        repo = str(b.get("repo") or "").strip()
+        if not repo or "/" not in repo:
+            raise ApiError(400, "缺少 repo（owner/name）")
+        todo_id = trending_extra.create_trial_todo(
+            self.storage,
+            repo,
+            desc=str(b.get("desc") or ""),
+            url=str(b.get("url") or ""),
+            lang=str(b.get("lang") or ""),
+        )
+        return 200, {"ok": True, "todo_id": todo_id}

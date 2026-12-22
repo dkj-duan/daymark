@@ -198,22 +198,54 @@ def _translate_baidu(texts: list[str], target: str, creds: dict) -> list[str]:
     if not app_id or not secret:
         raise ValueError("百度翻译未配置 AppID 或密钥")
     to_lang = "zh" if target == "zh" else "en"
-    joined = "\n".join(texts)
-    salt = str(random.randint(100000, 99999999))
-    sign = hashlib.md5(f"{app_id}{joined}{salt}{secret}".encode("utf-8")).hexdigest()
-    data = _http_post_form("https://fanyi-api.baidu.com/api/trans/vip/translate", {
-        "q": joined, "from": "auto", "to": to_lang,
-        "appid": app_id, "salt": salt, "sign": sign,
-    }, direct=True)
-    if data.get("error_code"):
-        raise RuntimeError(f"百度错误 {data.get('error_code')}: {data.get('error_msg') or ''}")
-    items = data.get("trans_result") or []
-    out = [str(it.get("dst") or "").strip() for it in items]
-    if len(out) == len(texts):
+    # 剥离单条文本内的换行，避免破坏批量换行分隔边界
+    clean_texts = [re.sub(r"[\r\n]+", " ", str(t or "")).strip() for t in texts]
+
+    def _call(q: str) -> list[str]:
+        last_err: Exception | None = None
+        for attempt in range(3):
+            salt = str(random.randint(100000, 99999999))
+            sign = hashlib.md5(f"{app_id}{q}{salt}{secret}".encode("utf-8")).hexdigest()
+            data = _http_post_form("https://fanyi-api.baidu.com/api/trans/vip/translate", {
+                "q": q, "from": "auto", "to": to_lang,
+                "appid": app_id, "salt": salt, "sign": sign,
+            }, direct=True)
+            code = str(data.get("error_code") or "")
+            if code == "54003" and attempt < 2:
+                # 免费版 QPS 受限，稍等后重试
+                last_err = RuntimeError(f"百度错误 {code}: {data.get('error_msg') or ''}")
+                time.sleep(1.05)
+                continue
+            if code:
+                raise RuntimeError(f"百度错误 {code}: {data.get('error_msg') or ''}")
+            items = data.get("trans_result") or []
+            return [str(it.get("dst") or "").strip() for it in items]
+        raise last_err or RuntimeError("百度翻译请求失败")
+
+    if len(clean_texts) == 1:
+        out = _call(clean_texts[0])
+        return ["\n".join(out).strip() or texts[0]] if out else [texts[0]]
+
+    out = _call("\n".join(clean_texts))
+    if len(out) == len(clean_texts):
         return [a or b for a, b in zip(out, texts)]
-    if len(texts) == 1 and out:
-        return ["\n".join(out)]
-    raise RuntimeError(f"百度返回行数不匹配（{len(out)}/{len(texts)}）")
+
+    # 百度有时会把多行合并进 1 条 dst（内部仍保留 \n），优先零额外请求拆回
+    if len(out) == 1 and "\n" in out[0]:
+        parts = [p.strip() for p in out[0].split("\n") if p.strip()]
+        if len(parts) == len(clean_texts):
+            return [a or b for a, b in zip(parts, texts)]
+
+    # 确实丢失分隔边界时自动降级逐条翻译，彻底避免「返回行数不匹配」
+    log.warning("百度批量翻译返回行数不匹配（%d/%d），自动降级逐条翻译", len(out), len(clean_texts))
+    fallback: list[str] = []
+    for orig, q in zip(texts, clean_texts):
+        if not q:
+            fallback.append(orig)
+            continue
+        single = _call(q)
+        fallback.append(" ".join(single).strip() or orig)
+    return fallback
 
 
 def _tc3_hmac(key: bytes, msg: str) -> bytes:

@@ -27,9 +27,13 @@
 """
 from __future__ import annotations
 
+import fnmatch
 import ipaddress
 import logging
+import os
+import sys
 import threading
+import urllib.parse
 import urllib.request
 from urllib.parse import urlsplit
 
@@ -95,16 +99,83 @@ def _is_local_host(host: str) -> bool:
         return False
 
 
-def proxy_bypass(host: str) -> bool:
-    """该主机是否应绕过代理（本机 / ProxyOverride / no_proxy 里的直连项）。
+def _windows_override_bypass(host: str) -> bool | None:
+    """无 DNS 阻断的 Windows ProxyOverride 匹配（避开 stdlib proxy_bypass_registry
+    在含 127.*/192.168.* 时对域名调 socket.gethostbyname() 卡死 5~16s 的坑）。
 
-    只在确有代理时才有意义，所以调用方先看代理表：没代理就没这回事。"""
+    返回 True/False；非 Windows 或读注册表失败返回 None 交给调用方兜底。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ) as k:
+            raw_override, _ = winreg.QueryValueEx(k, "ProxyOverride")
+    except OSError:
+        return None
+    raw_override = str(raw_override or "").strip()
+    if not raw_override:
+        return False
+    bare = _bare_host(host)
+    if not bare:
+        return True
+    is_ip = False
+    try:
+        ipaddress.ip_address(bare)
+        is_ip = True
+    except ValueError:
+        is_ip = False
+    for entry in raw_override.split(";"):
+        pat = entry.strip().lower()
+        if not pat:
+            continue
+        if pat == "<local>":
+            if "." not in bare and ":" not in bare:
+                return True
+            continue
+        # 仅当目标本身是 IP 字面量时才拿 IP 规则匹配；域名绝不做阻塞 DNS 解析
+        if not is_ip and pat.replace(".", "").replace("*", "").isdigit():
+            continue
+        if bare == pat or fnmatch.fnmatchcase(bare, pat):
+            return True
+    return False
+
+
+def _env_no_proxy_bypass(host: str) -> bool:
+    no_proxy = os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or ""
+    if not no_proxy:
+        return False
+    bare = _bare_host(host)
+    for item in no_proxy.split(","):
+        pat = item.strip().lower()
+        if not pat:
+            continue
+        if pat == "*":
+            return True
+        norm = pat.lstrip(".")
+        if bare == norm or bare.endswith("." + norm):
+            return True
+    return False
+
+
+def proxy_bypass(host: str) -> bool:
+    """该主机是否应绕过代理（本机 / no_proxy / Windows ProxyOverride 直连项）。
+
+    只在确有代理时才有意义，所以调用方先看代理表：没代理就没这回事。
+    Windows 下优先走无 DNS 匹配的 `_windows_override_bypass`，防止
+    `urllib.request.proxy_bypass_registry` 调 `socket.gethostbyname` 造成数秒卡顿。"""
     if _is_local_host(host):
         return True
     if not host:
         return False
+    if _env_no_proxy_bypass(host):
+        return True
+    win_hit = _windows_override_bypass(host)
+    if win_hit is not None:
+        return win_hit
     try:
-        # Windows 上会读 ProxyOverride，别自己再实现一套 fnmatch 列表
         return bool(urllib.request.proxy_bypass(host))
     except Exception:  # noqa: BLE001 - 判定失败按「不绕过」，与装饰器口径一致
         log.debug("proxy_bypass(%s) 判定失败", host, exc_info=True)
@@ -224,6 +295,19 @@ class _VigilProxyHandler(urllib.request.ProxyHandler):
     （先认本机地址，再问 ProxyOverride/no_proxy）。"""
 
     def proxy_open(self, req, proxy, type):
+        import base64
+        orig_type = req.type
+        proxy_type, user, password, hostport = urllib.request._parse_proxy(proxy)
+        if proxy_type is None:
+            proxy_type = orig_type
         if proxy_bypass(_host_of(req)):
             return None
-        return super().proxy_open(req, proxy, type)
+        if user and password:
+            user_pass = f"{urllib.parse.unquote(user)}:{urllib.parse.unquote(password)}"
+            creds = base64.b64encode(user_pass.encode("ascii")).strip()
+            req.add_header("Proxy-authorization", "Basic " + creds.decode("ascii"))
+        hostport = urllib.parse.unquote(hostport)
+        req.set_proxy(hostport, proxy_type)
+        if orig_type == proxy_type or orig_type == "https":
+            return None
+        return self.parent.open(req, timeout=req.timeout)

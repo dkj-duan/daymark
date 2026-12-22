@@ -20,6 +20,7 @@ import {
   FilePdfOutlined, QrcodeOutlined, AudioOutlined, MobileOutlined, CodeOutlined, WifiOutlined,
   ThunderboltOutlined, FolderOpenOutlined, AimOutlined, HourglassOutlined,
   LockOutlined, FundProjectionScreenOutlined, ShareAltOutlined, InboxOutlined, ProfileOutlined,
+  RadarChartOutlined,
 } from '@ant-design/icons';
 
 const ico = (C) => createElement(C);
@@ -43,6 +44,7 @@ export const PAGES = {
   git: { hash: '#/git', label: '仓库', tip: 'Git 项目', icon: ico(GithubOutlined) },
   sites: { hash: '#/sites', label: '站点', tip: '站点监控', icon: ico(GlobalOutlined) },
   ports: { hash: '#/ports', label: '端口监听', icon: ico(ApiOutlined) },
+  proxy: { hash: '#/proxy', label: '网络抓包', icon: ico(RadarChartOutlined) },
   upload: { hash: '#/upload', label: '文件上传', icon: ico(CloudUploadOutlined) },
   screenshot: { hash: '#/screenshot', label: '截图 OCR', icon: ico(CameraOutlined) },
   record: { hash: '#/record', label: '屏幕录制', icon: ico(VideoCameraAddOutlined) },
@@ -162,6 +164,10 @@ export const TOOLBOX_GROUPS = [
   {
     title: '网络与传输',
     tools: [
+      {
+        key: 'proxy', title: '网络抓包', tone: 'blue',
+        desc: 'HTTP/HTTPS/WebSocket 代理抓包、进程归属、Mock/转发/改写/断点、重放发包与 HAR 归档',
+      },
       {
         key: 'ports', title: '端口监听', tone: 'amber',
         desc: '查看本机 TCP 监听与 UDP 绑定，定位占用进程，追踪端口变化',
@@ -324,6 +330,7 @@ export function parseHashRoute() {
   if (h.startsWith('#/countdown')) return { page: 'countdown' };
   if (h.startsWith('#/life')) return { page: 'life' };
   if (h.startsWith('#/ip')) return { page: 'ip' };
+  if (h.startsWith('#/proxy')) return { page: 'proxy' };
   if (h.startsWith('#/trending')) {
     const qi = h.indexOf('?');
     const sp = qi >= 0 ? new URLSearchParams(h.slice(qi + 1)) : null;

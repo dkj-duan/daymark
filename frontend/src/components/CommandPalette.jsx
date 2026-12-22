@@ -7,7 +7,7 @@ import {
   HomeOutlined, HourglassOutlined, InboxOutlined, LockOutlined, MobileOutlined, PictureOutlined, QrcodeOutlined,
   PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
   ProfileOutlined, VideoCameraAddOutlined, VideoCameraOutlined, WifiOutlined,
-  ShareAltOutlined,
+  ShareAltOutlined, RadarChartOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { Hi, searchSnippet, dueShort } from '../lib/search.jsx';
@@ -52,6 +52,7 @@ const ACTIONS = [
   { id: 'go-auto', title: '打开自动化任务', sub: '定时取数 · AI 生成报告并提交', icon: <ThunderboltOutlined />, href: '#/auto' },
   { id: 'go-ip', title: '打开 IP 工具', sub: '内网 / 公网 / 延迟 / DNS 出口', icon: <WifiOutlined />, href: '#/ip' },
   { id: 'go-ports', title: '打开端口监听', sub: '进程 · 端口 · CPU / 内存', icon: <ApiOutlined />, href: '#/ports' },
+  { id: 'go-proxy', title: '打开网络抓包', sub: 'HTTP/HTTPS/WS 抓包 · Mock / 改写 / 断点 / HAR', icon: <RadarChartOutlined />, href: '#/proxy' },
   { id: 'go-sites', title: '打开站点监控', sub: '服务状态', icon: <GlobalOutlined />, href: '#/sites' },
   { id: 'go-screenshot', title: '打开截图 OCR', sub: '框选标注 · 离线识字 · 钉桌面', icon: <CameraOutlined />, href: '#/screenshot' },
   { id: 'go-record', title: '打开屏幕录制', sub: '全屏 / 窗口 / 区域 · 录制文件库', icon: <VideoCameraAddOutlined />, href: '#/record' },

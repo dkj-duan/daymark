@@ -293,6 +293,9 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
         # 文件上传到 OSS：裸字节流式落 tmp 后转后台任务（未配置 OSS 先拒）
         if path == "/api/upload/file" and method == "POST":
             return self._upload_file_put(query)
+        # 网络抓包 CA 根证书文件下载（.pem / .cer）
+        if path == "/api/proxy/cert/download" and method == "GET":
+            return self._proxy_cert_download(query)
         try:
             body = self._read_json() if method in ("POST", "PUT", "DELETE") else {}
             if body is None:

@@ -1,15 +1,17 @@
-/* 文件库 · 分享链接弹窗：选时效（卡片选择器）→ 生成签名链接 → 一键复制。
-   时效透传给后端（后端钳制 1 分钟 ~ 30 天）。签名即授权，过期自动失效。 */
+/* 文件库 · 分享链接弹窗：选时效（1小时 / 24小时 / 7天 / 30天）→ 生成签名链接
+   → 二维码扫码下载 + 一键复制直链 / Markdown。时效透传后端（1 分钟 ~ 30 天）。 */
 import React, { useEffect, useState } from 'react';
-import { App as AntApp, Button, Input, Modal, Spin } from 'antd';
-import { CheckOutlined, LinkOutlined, ShareAltOutlined } from '@ant-design/icons';
+import { App as AntApp, Button, Input, Modal, QRCode, Spin } from 'antd';
+import { CheckOutlined, CopyOutlined, LinkOutlined, ShareAltOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../../lib/api.js';
+import { rowType } from './constants.jsx';
 
 const EXPIRY_OPTIONS = [
   { value: 3600, label: '1 小时', hint: '临时给同事看一眼' },
   { value: 86400, label: '24 小时', hint: '日常默认' },
-  { value: 604800, label: '7 天', hint: '长期可用' },
+  { value: 604800, label: '7 天', hint: '本周内有效' },
+  { value: 2592000, label: '30 天', hint: '最长保留期' },
 ];
 
 export default function ShareModal({ file, onClose }) {
@@ -17,10 +19,10 @@ export default function ShareModal({ file, onClose }) {
   const [expires, setExpires] = useState(86400);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState(''); // '' | 'url' | 'md'
 
   useEffect(() => {
-    if (file) { setExpires(86400); setResult(null); setCopied(false); }
+    if (file) { setExpires(86400); setResult(null); setCopied(''); }
   }, [file]);
 
   const generate = async () => {
@@ -36,21 +38,28 @@ export default function ShareModal({ file, onClose }) {
     }
   };
 
-  const copy = async () => {
+  const copyText = async (text, kind) => {
     try {
-      await navigator.clipboard.writeText(result.url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      await navigator.clipboard.writeText(text);
+      setCopied(kind);
+      setTimeout(() => setCopied(''), 1600);
+      message.success(kind === 'md' ? '已复制 Markdown 引用' : '已复制分享链接');
     } catch {
       message.warning('复制失败，请手动选中链接复制');
     }
   };
 
+  const mdSnippet = result && file
+    ? (rowType(file) === 'img'
+      ? `![${file.name}](${result.url})`
+      : `[${file.name}](${result.url})`)
+    : '';
+
   return (
     <Modal
       open={!!file}
       title={file ? `分享「${file.name}」` : '分享'}
-      width={480}
+      width={500}
       onCancel={onClose}
       footer={result ? (
         <Button type="primary" onClick={onClose}>完成</Button>
@@ -67,24 +76,40 @@ export default function ShareModal({ file, onClose }) {
       {!file ? null : result ? (
         <div className="fl-share-result">
           <div className="fl-share-ok"><CheckOutlined /> 链接已生成</div>
-          <div className="fl-share-link">
-            <Input
-              readOnly
-              value={result.url}
-              onFocus={(e) => e.target.select()}
-            />
-            <Button
-              type="primary"
-              icon={copied ? <CheckOutlined /> : <LinkOutlined />}
-              onClick={copy}
-            >
-              {copied ? '已复制' : '复制' }
-            </Button>
+          <div className="fl-share-qr-row">
+            <div className="fl-share-qr-box">
+              <QRCode value={result.url} size={112} bordered={false} />
+              <span>手机扫码打开</span>
+            </div>
+            <div className="fl-share-qr-side">
+              <div className="fl-share-link">
+                <Input
+                  readOnly
+                  value={result.url}
+                  onFocus={(e) => e.target.select()}
+                />
+              </div>
+              <div className="fl-share-acts">
+                <Button
+                  type="primary"
+                  icon={copied === 'url' ? <CheckOutlined /> : <LinkOutlined />}
+                  onClick={() => copyText(result.url, 'url')}
+                >
+                  {copied === 'url' ? '已复制' : '复制直链'}
+                </Button>
+                <Button
+                  icon={copied === 'md' ? <CheckOutlined /> : <CopyOutlined />}
+                  onClick={() => copyText(mdSnippet, 'md')}
+                >
+                  {copied === 'md' ? '已复制' : 'Markdown'}
+                </Button>
+              </div>
+              <p className="fl-share-hint">
+                将于 <b>{dayjs(result.expireAt).format('M月D日 HH:mm')}</b> 过期；
+                失效前拿到链接的任何人均可直接访问。
+              </p>
+            </div>
           </div>
-          <p className="fl-share-hint">
-            链接将于 {dayjs(result.expireAt).format('M月D日 HH:mm')} 过期，届时需重新生成。
-            在此之前，拿到链接的任何人都可直接下载该文件。
-          </p>
         </div>
       ) : (
         <div className="fl-share-body">

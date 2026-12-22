@@ -72,11 +72,11 @@ export default function AutoHistoryModal({ task, open, onClose }) {
   return (
     <Modal
       open={open}
-      width={920}
+      width={Math.min(1060, typeof window !== 'undefined' ? window.innerWidth - 48 : 1060)}
       centered
       onCancel={onClose}
       footer={null}
-      styles={{ body: { height: 560, padding: '12px 16px 16px', overflow: 'hidden' } }}
+      styles={{ body: { height: 'min(640px, 78vh)', padding: '12px 16px 16px', overflow: 'hidden' } }}
       title={(
         <div className="auto-result-head">
           <span>执行历史</span>

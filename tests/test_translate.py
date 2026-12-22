@@ -196,6 +196,28 @@ class TranslateApiTest(unittest.TestCase):
         self.assertTrue(tr.needs_translation("工作了 46s"))
         self.assertTrue(tr.needs_translation("Save PNG"))
 
+    def test_baidu_handles_merged_lines_and_fallback(self):
+        creds = {"app_id": "123", "secret_key": "sec"}
+        # 情况 1：合并为 1 条但 dst 内含 \n
+        with mock.patch.object(tr, "_http_post_form", return_value={
+            "trans_result": [{"dst": "第一行\n第二行\n第三行"}],
+        }) as m_post:
+            out = tr._translate_baidu(["line 1", "line 2", "line 3"], "zh", creds)
+            self.assertEqual(out, ["第一行", "第二行", "第三行"])
+            self.assertEqual(m_post.call_count, 1)
+
+        # 情况 2：批量返回 1/3 且无 \n，自动降级逐条翻译
+        replies = [
+            {"trans_result": [{"dst": "被合并的一整段"}]},
+            {"trans_result": [{"dst": "甲"}]},
+            {"trans_result": [{"dst": "乙"}]},
+            {"trans_result": [{"dst": "丙"}]},
+        ]
+        with mock.patch.object(tr, "_http_post_form", side_effect=replies) as m_post:
+            out = tr._translate_baidu(["a", "b", "c"], "zh", creds)
+            self.assertEqual(out, ["甲", "乙", "丙"])
+            self.assertEqual(m_post.call_count, 4)
+
     def test_translate_segments_provider_and_cache(self):
         import json
         tr._CACHE.clear()

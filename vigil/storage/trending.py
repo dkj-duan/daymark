@@ -58,11 +58,23 @@ class TrendingStorageMixin:
             topics = json.loads(r["topics"] or "[]")
         except ValueError:
             topics = []
+        keys = r.keys() if hasattr(r, "keys") else ()
+        raw_tags = r["tags"] if "tags" in keys else "[]"
+        try:
+            tags = json.loads(raw_tags or "[]")
+        except ValueError:
+            tags = []
         return {
             "repo": r["repo"], "name": r["name"], "desc": r["desc"],
             "url": r["url"], "stars": r["stars"], "lang": r["lang"],
             "topics": topics if isinstance(topics, list) else [],
-            "ai": r["ai"], "created_at": r["created_at"],
+            "ai": r["ai"],
+            "tags": tags if isinstance(tags, list) else [],
+            "note": (r["note"] if "note" in keys else "") or "",
+            "status": (r["status"] if "status" in keys else "") or "",
+            "latest_release": (r["latest_release"] if "latest_release" in keys else "") or "",
+            "release_at": (r["release_at"] if "release_at" in keys else "") or "",
+            "created_at": r["created_at"],
         }
 
     def gh_fav_add(self, meta: dict) -> None:
@@ -136,6 +148,142 @@ class TrendingStorageMixin:
         rows = self._fetch_all(
             "SELECT repo FROM gh_favs WHERE deleted_at IS NULL")
         return {r["repo"] for r in rows}
+
+    def gh_fav_update_meta(self, repo: str, *, tags=None, note=None,
+                           status=None, latest_release=None,
+                           release_at=None, stars=None, ai=None) -> dict | None:
+        """更新已收藏项目的进阶元数据（标签/备注/状态/最新 Release/星标/解读）。"""
+        repo = str(repo or "").strip()
+        if not repo:
+            return None
+        sets: list[str] = []
+        params: list = []
+        if tags is not None:
+            clean_tags = [str(x).strip()[:24] for x in (tags if isinstance(tags, (list, tuple)) else []) if str(x).strip()]
+            sets.append("tags = ?")
+            params.append(json.dumps(list(dict.fromkeys(clean_tags))[:12], ensure_ascii=False))
+        if note is not None:
+            sets.append("note = ?")
+            params.append(str(note)[:4000])
+        if status is not None:
+            st = str(status).strip().lower()
+            if st not in ("", "todo", "using", "archived"):
+                st = ""
+            sets.append("status = ?")
+            params.append(st)
+        if latest_release is not None:
+            sets.append("latest_release = ?")
+            params.append(str(latest_release)[:80])
+        if release_at is not None:
+            sets.append("release_at = ?")
+            params.append(str(release_at)[:32])
+        if stars is not None:
+            sets.append("stars = ?")
+            params.append(to_int(stars))
+        if ai is not None and str(ai).strip():
+            sets.append("ai = ?")
+            params.append(str(ai))
+        if not sets:
+            return self.gh_fav_get(repo)
+        device = self.sync_device_id()
+        with self._lock:
+            row = self._db.execute(
+                "SELECT id FROM gh_favs WHERE repo = ? AND deleted_at IS NULL",
+                (repo,)).fetchone()
+            if row is None:
+                return None
+            t = now_ms()
+            sets.extend(["device_id = ?", "rev = rev + 1", "rev_at = ?", "updated_at = ?"])
+            params.extend([device, self._hlc_next(), t, repo])
+            self._db.execute(
+                f"UPDATE gh_favs SET {', '.join(sets)} WHERE repo = ? AND deleted_at IS NULL",
+                tuple(params))
+            self._db.commit()
+        return self.gh_fav_get(repo)
+
+    # ---------- 历史曲线 / 已读 / 译文缓存 / 账号 Star ----------
+
+    def gh_trending_history_rows(self, limit_rows: int = 400) -> list[dict]:
+        """按日期升序取全部缓存行 [{key, payload}]，供 sparkline 与多项目历史对比使用。"""
+        rows = self._fetch_all(
+            "SELECT key, payload FROM gh_trending ORDER BY key DESC LIMIT ?",
+            (max(1, int(limit_rows)),))
+        out = []
+        for r in reversed(rows):
+            try:
+                payload = json.loads(r["payload"])
+            except ValueError:
+                continue
+            if isinstance(payload, dict):
+                out.append({"key": r["key"], "payload": payload})
+        return out
+
+    def gh_read_set(self) -> set[str]:
+        rows = self._fetch_all("SELECT repo FROM gh_read_repos")
+        return {r["repo"] for r in rows}
+
+    def gh_read_mark(self, repos: list[str], read: bool = True) -> None:
+        clean = [str(r).strip() for r in (repos or []) if str(r).strip()]
+        if not clean:
+            return
+        t = now_ms()
+        with self._lock:
+            if read:
+                self._db.executemany(
+                    "INSERT INTO gh_read_repos (repo, read_at) VALUES (?, ?) "
+                    "ON CONFLICT(repo) DO UPDATE SET read_at = excluded.read_at",
+                    [(r, t) for r in clean])
+            else:
+                self._db.executemany(
+                    "DELETE FROM gh_read_repos WHERE repo = ?",
+                    [(r,) for r in clean])
+            self._db.commit()
+
+    def gh_i18n_get_many(self, keys: list[str]) -> dict[str, dict]:
+        clean = [str(k) for k in (keys or []) if k]
+        if not clean:
+            return {}
+        out: dict[str, dict] = {}
+        # 分批防 SQLite 参数上限
+        for i in range(0, len(clean), 200):
+            chunk = clean[i:i + 200]
+            ph = ",".join("?" for _ in chunk)
+            rows = self._fetch_all(
+                f"SELECT key, translated, engine FROM gh_desc_i18n WHERE key IN ({ph})",
+                tuple(chunk))
+            for r in rows:
+                out[r["key"]] = {"translated": r["translated"], "engine": r["engine"]}
+        return out
+
+    def gh_i18n_put_many(self, items: list[tuple[str, str, str, str]]) -> None:
+        """items: [(key, orig_text, translated, engine), ...]"""
+        if not items:
+            return
+        t = now_ms()
+        with self._lock:
+            self._db.executemany(
+                "INSERT INTO gh_desc_i18n (key, orig_text, translated, engine, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET translated = excluded.translated, "
+                "engine = excluded.engine, updated_at = excluded.updated_at",
+                [(k, o, tr, eng, t) for (k, o, tr, eng) in items])
+            self._db.commit()
+
+    def gh_starred_set(self) -> set[str]:
+        rows = self._fetch_all("SELECT repo FROM gh_starred_cache")
+        return {r["repo"] for r in rows}
+
+    def gh_starred_replace(self, repos: list[str]) -> int:
+        clean = list(dict.fromkeys(str(r).strip() for r in (repos or []) if str(r).strip() and "/" in str(r)))
+        t = now_ms()
+        with self._lock:
+            self._db.execute("DELETE FROM gh_starred_cache")
+            if clean:
+                self._db.executemany(
+                    "INSERT INTO gh_starred_cache (repo, synced_at) VALUES (?, ?)",
+                    [(r, t) for r in clean])
+            self._db.commit()
+        return len(clean)
 
     def apply_remote_fav(self, row: dict) -> str:
         """远端收藏按 repo 落库，保留它的 rev/rev_at（后续 LWW 才稳定）。

@@ -152,6 +152,25 @@ except ImportError:
     print("[spec] 警告：构建环境未安装 imageio-ffmpeg，"
           "安装包的录屏/视频处理需运行时一键安装 FFmpeg")
 
+# 网络抓包引擎：mitmproxy 运行时按需 import，构建环境装了就一并收包。
+_mitm_hidden = []
+try:
+    from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
+    import importlib.util as _ilu
+    if _ilu.find_spec("mitmproxy") is not None:
+        _mitm_hidden = collect_submodules("mitmproxy")
+        _datas += collect_data_files("mitmproxy")
+        for _pkg in ("mitmproxy_rs", "mitmproxy_windows", "aioquic", "brotli", "zstandard"):
+            if _ilu.find_spec(_pkg) is not None:
+                _binaries += collect_dynamic_libs(_pkg)
+                _datas += collect_data_files(_pkg)
+                _mitm_hidden += collect_submodules(_pkg)
+        print(f"[spec] mitmproxy 已收集（hidden={len(_mitm_hidden)}）")
+    else:
+        print("[spec] 提示：构建环境未安装 mitmproxy，安装包网络抓包需运行时补装或安装完整包")
+except Exception as _e:
+    print(f"[spec] 提示：收集 mitmproxy 跳过（{_e}）")
+
 _models_dir = os.path.join(ROOT, "models")
 if os.path.isdir(_models_dir):
     for _name in os.listdir(_models_dir):
@@ -186,6 +205,8 @@ a = Analysis(
         *_audio_hidden,
         # FFmpeg 定位：pip 一键装后 find_ffmpeg 会 import imageio_ffmpeg
         "imageio_ffmpeg",
+        # 网络抓包引擎（mitmproxy，按需 import）
+        *_mitm_hidden,
     ],
     hookspath=[],
     hooksconfig={},
