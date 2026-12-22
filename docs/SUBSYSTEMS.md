@@ -20,8 +20,9 @@
 | 待办 | `#/todo` | `api/todo.py` | `todos` | 标准库 |
 | 自动化 | `#/auto` | `api/auto.py`、`auto_engine.py`、`auto_graph.py`、`auto_sql.py` | `auto_tasks`、`auto_runs`、`auto_chat_*` | 标准库 / LLM 可选 |
 | Git 仓库 | `#/git` | `api/report.py` | `report_projects` | git 命令 |
-| 热榜 | `#/trending` | `api/trending.py`、`trending.py` | `gh_trending`、`gh_favs` | 标准库 / LLM 可选 |
+| 热榜 | `#/trending` | `api/trending.py`、`trending.py` | `gh_trending`、`gh_favs`、`gh_desc_i18n`、`gh_read_repos`、`gh_starred_cache` | 标准库 / LLM 可选 |
 | 站点监听 | `#/sites` | `api/monitor.py`、`checker.py`、`monitor_rules.py` | `monitors`、`monitor_expiry`、`heartbeats`、`incidents` | 标准库 |
+| 网络抓包 | `#/proxy` | `api/proxy.py`、`tools/proxy_*.py` | `proxy_rules`、`proxy_sessions` | `mitmproxy` 可选 |
 | SSH | `#/ssh` | `api/ssh.py`、`ssh_tools.py`、`ssh_transfer.py` | `ssh_*` | paramiko 可选 |
 | 截图 OCR | `#/screenshot` | `api/ocr.py`、`tools/ocr_tools.py`、`desktop/pin_window.py` | — | Pillow / RapidOCR 可选 |
 | 屏幕录制 | `#/record` | `api/record.py`、`record_tools/` | `captures` | ffmpeg 可选 |
@@ -53,7 +54,7 @@
 ## A2. HTTP 服务与 API 框架
 
 - `vigil/app.py`：`VigilApp` 持有 storage/scheduler/notifier/api；Handler 负责路由、静态托管、访问密码会话、跨站校验。
-- `vigil/api/__init__.py`：**显式路由表** `self.routes`（414 条），每域一个 Mixin 方法，签名 `(match, query, body) -> (status, dict)`；参数非法抛 `ApiError`，HTTP 层转错误响应。
+- `vigil/api/__init__.py`：**显式路由表** `self.routes`，每域一个 Mixin 方法，签名 `(match, query, body) -> (status, dict)`；参数非法抛 `ApiError`，HTTP 层转错误响应。
 - 裸字节流（上传 / Range / 预览 / 附件 / 头像）在 `vigil/web_streams.py`；用户内容统一带 `nosniff` + CSP sandbox，可执行内容（svg/xml/html）强制 `Content-Disposition: attachment`。
 - 静态缓存三档在 `web_streams._static_cache_policy`：`index.html` no-store；带 hash 的 `assets/*` immutable 长缓存；其余 no-cache + ETag。
 
@@ -339,6 +340,11 @@
 - `vigil/tools/qr_tools.py`：生成（segno，可选）与识别（OpenCV QRCodeDetector，可选）**各自独立降级**。
 - `vigil/passwords.py`：scrypt 派生 256-bit 密钥（只在进程内存，`IDLE_SEC` 空闲清除）；条目 JSON 整体 AES-256-GCM 加密，AAD 绑定条目 id；**缺 cryptography 则整功能不可用，绝不退化为明文**；`/api/passwords` 只允许回环访问。
 
+## F8. 网络抓包（mitmproxy）
+
+- `vigil/api/proxy.py` + `vigil/tools/proxy_engine.py` / `proxy_rules.py` / `proxy_har.py` / `proxy_sys.py`：基于 `mitmproxy` 的可选 HTTPS/WebSocket/SSE 抓包代理工作台（缺包支持页内安装，不拖垮主路径）。
+- 系统代理接管优先自动识别 Clash / V2Ray 等上游代理，停止或异常退出时还原原有设置；通过 Win32 `GetExtendedTcpTable` 定位来源进程；支持 Mock/Map Remote/改写/实时断点、多语言代码复制、标准 HAR 导入导出与 `proxy_rules` / `proxy_sessions` 持久化。
+
 ---
 
 # G. 跨域机制
@@ -374,7 +380,7 @@
 
 | 层 | 手段 |
 | --- | --- |
-| 后端 | `tests/` 下 144 个模块、2674 个用例，`python -m unittest tests.test_xxx` 按域跑 |
+| 后端 | `tests/` 模块化 `unittest` 套件，`python -m unittest tests.test_xxx` 按域跑 |
 | 前端 | 无运行器 → **文本契约**（`test_frontend_registry.py` / `test_settings_payload.py`）锁注册与 payload |
 | 构建门禁 | `frontend/scripts/check-jsx.mjs`（TDZ 引用、多余自闭合收尾等） |
 | 手工 | GUI 改动必须真机走查；门禁过了不代表渲染对了 |
@@ -455,7 +461,7 @@
 
 ## 附录 A · 子系统索引（按字母）
 
-automation 自动化任务（D1）· ai 引擎族（F1）· clipboard 剪贴板（E5）· cloud 云存储（G1）· compare 对比（F4）· context budget 上下文预算（G3）· countdown 倒数日（D4）· devlog 开发日志（B2）· files 文件管理与索引（F6）· Git 提交收集（B1）· hotkey 全局热键（A5/E1）· ip 工具（D4）· JSON 工作台（F5）· launcher 启动器（E5）· life 人生进度（D4）· memory 屏幕记忆（E4）· notes 笔记（C1）· notify 通知（E7）· OCR 截图识字（E2）· passwords 密码库（F7）· ports 端口监听（D3）· record 屏幕录制（E3）· reports 周期报告（B3/B4）· secrets 凭据加密（A5）· sites 站点监听（D3）· ssh SSH（E1）· sync 云同步（G1）· todo 待办（C3）· trending 热榜（D2）· updater 自更新（A5）· video/audio 视频音频（F2）· PDF 与 CAD（F3）
+automation 自动化任务（D1）· ai 引擎族（F1）· clipboard 剪贴板（E5）· cloud 云存储（G1）· compare 对比（F4）· context budget 上下文预算（G3）· countdown 倒数日（D4）· devlog 开发日志（B2）· files 文件管理与索引（F6）· Git 提交收集（B1）· hotkey 全局热键（A5/E1）· ip 工具（D4）· JSON 工作台（F5）· launcher 启动器（E5）· life 人生进度（D4）· memory 屏幕记忆（E4）· notes 笔记（C1）· notify 通知（E7）· OCR 截图识字（E2）· passwords 密码库（F7）· ports 端口监听（D3）· proxy 网络抓包（F8）· record 屏幕录制（E3）· reports 周期报告（B3/B4）· secrets 凭据加密（A5）· sites 站点监听（D3）· ssh SSH（E1）· sync 云同步（G1）· todo 待办（C3）· trending 热榜（D2）· updater 自更新（A5）· video/audio 视频音频（F2）· PDF 与 CAD（F3）
 
 ## 附录 B · 术语
 
