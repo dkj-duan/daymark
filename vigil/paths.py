@@ -22,7 +22,15 @@ import sys
 __all__ = [
     "package_root", "repo_root", "is_frozen", "app_dir", "meipass_dir",
     "assets_dir", "static_dir", "models_dir", "model_dirs",
+    "set_model_data_dir", "model_data_dir",
 ]
+
+# 进程级「模型数据目录」：由入口（vigil.py / run_desktop）在数据目录确定后注册一次。
+# 为什么需要：推理引擎（lama / cutout / restorer / colorizer）是在 image_tools 深处被
+# 无参调用的，没有 data_dir 可传——应用内下载的模型落在 `<data_dir>/bin`，
+# 不注册就永远找不到（下载完仍显示「模型未就绪」）。
+# 只在入口调用，测试里不会被污染（model_dirs() 默认值保持空）。
+_MODEL_DATA_DIR = ""
 
 
 def package_root() -> str:
@@ -68,6 +76,17 @@ def models_dir() -> str:
     return os.path.join(repo_root(), "models")
 
 
+def set_model_data_dir(data_dir: str) -> None:
+    """登记模型数据目录（入口调用一次；传空串即取消登记）。"""
+    global _MODEL_DATA_DIR
+    _MODEL_DATA_DIR = os.path.abspath(data_dir) if data_dir else ""
+
+
+def model_data_dir() -> str:
+    """已登记的模型数据目录（未登记为空串）。"""
+    return _MODEL_DATA_DIR
+
+
 def model_dirs(data_dir: str = "") -> list:
     """AI 模型候选目录，**顺序即优先级**（`vigil/tools` 的 5 个推理引擎共用）：
 
@@ -75,8 +94,10 @@ def model_dirs(data_dir: str = "") -> list:
     ② 打包资源根         —— PyInstaller 解包目录 / exe 所在目录
     ③ 仓库 `models/`     —— 仅源码运行命中
 
-    `data_dir` 为空（未配置数据目录）时跳过 ①，与各引擎历史行为一致。
+    `data_dir` 为空时回落入口登记的模型数据目录（`set_model_data_dir`）；
+    两者都没有才跳过 ①，与各引擎历史行为一致。
     """
+    data_dir = data_dir or _MODEL_DATA_DIR
     dirs = []
     if data_dir:
         dirs.append(os.path.join(data_dir, "bin"))

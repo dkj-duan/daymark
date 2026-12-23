@@ -59,35 +59,38 @@ VSVersionInfo(
 # *.LICENSE / NOTICE.md 必须随包，满足第三方开源模型再分发署名要求。
 #
 # 打包模式（环境变量 VIGIL_PACK_MODE，默认 full）：
-#   full — 全部模型随包（去水印/抠图/清晰化/上色/人脸增强/人脸检测）
-#   lite — 轻量包：剔除「旧照修复」专属的两个大模型
-#          （colorize.onnx 上色 436MB + gfpgan_v1.4.onnx 人脸增强 325MB），
-#          安装包小 ~760MB。运行时表现：旧照修复仍可用（LaMa 修损伤），
-#          仅无人脸增强；上色模型可用设置内的模型下载功能按需补装。
-#   注意：人声分离模型 htdemucs.onnx（158MB）**任何包都不带**——用户选了
-#          「应用内按需下载」，不占安装包体积（界面下载后落 <数据目录>/bin/）。
+#   full — 离线完整包：全部模型随包（LaMa/抠图/清晰化/上色/人脸增强/人脸检测），
+#          供无网络环境分发。
+#   lite — 轻量包：带人脸检测 + LaMa/抠图/清晰化（约 530MB），剔除上色与
+#          人脸增强；上色仍可在应用内按需下载，人脸增强关闭。
+#   slim — 精简包（pack.cmd 默认项）：只带人脸检测 yunet_face.onnx（0.2MB），
+#          前四个大模型支持应用内「按需下载」（落 <数据目录>/bin/）；
+#          人脸增强（GFPGAN）不开放下载，slim 下自动关闭。
+#   注意：人声分离模型 htdemucs.onnx 任何包都不带，界面按需下载。
 PACK_MODE = os.environ.get("VIGIL_PACK_MODE", "full").strip().lower() or "full"
-_LITE = PACK_MODE == "lite"
+if PACK_MODE not in ("full", "lite", "slim"):
+    PACK_MODE = "full"
 print(f"[spec] 打包模式：{PACK_MODE.upper()}"
-      + ("（不含上色与人脸增强模型）" if _LITE else "（全部模型随包）"))
+      + {"full": "（离线完整包：全部模型随包）",
+         "lite": "（轻量包：带修补/抠图/清晰化，不含上色/人脸增强）",
+         "slim": "（精简包：仅人脸检测随包，大模型应用内按需下载）"}[PACK_MODE])
 
 _datas = [
     (os.path.join(ROOT, "vigil", "static"), "vigil/static"),
     (os.path.join(ROOT, "assets", "daymark-icon.png"), "assets"),
     (os.path.join(ROOT, "assets", "vigil.ico"), "assets"),
 ]
-_MODELS = ["lama_fp32.onnx", "realesrgan_x4.onnx", "u2net_human_seg.onnx",
-           "yunet_face.onnx"]
-if not _LITE:
+_MODELS = ["yunet_face.onnx"]
+if PACK_MODE != "slim":
+    _MODELS += ["lama_fp32.onnx", "realesrgan_x4.onnx", "u2net_human_seg.onnx"]
+if PACK_MODE == "full":
     _MODELS += ["colorize.onnx", "gfpgan_v1.4.onnx"]
 for _model in _MODELS:
     _mp = os.path.join(ROOT, "models", _model)
     if os.path.isfile(_mp):
         _datas.append((_mp, "."))
-    elif _model == "colorize.onnx":
-        print(f"[spec] 提示：models/{_model} 不存在，安装包不含上色能力")
     else:
-        print(f"[spec] 警告：models/{_model} 不存在，安装包将不含对应 AI 能力")
+        print(f"[spec] 警告：models/{_model} 不存在，安装包将不含该随包模型（可应用内补装的仍可下载）")
 # 第三方协议与说明（与权重同级分发，法律上必须带上）
 # AI 推理运行时：onnxruntime 不在 desktop.py 的显式 import 链上（运行时按需
 # import），PyInstaller 仅凭自动探测偶尔收集不到原生 DLL（capi/*.dll、
@@ -138,17 +141,14 @@ except ImportError:
           "安装包将无法录制扬声器（麦克风仍可用）。"
           "打包机先执行 pip install -r requirements-desktop.txt")
 
-# 录屏/视频 FFmpeg：构建时装了 imageio-ffmpeg 就把自带的 ffmpeg.exe
-# 打进包内 bin/，目标机开箱可用，无需再点一键安装。
-try:
-    from imageio_ffmpeg import get_ffmpeg_exe as _get_ff
-    _ff_exe = _get_ff()
-    if _ff_exe and os.path.isfile(_ff_exe):
-        _binaries.append((_ff_exe, "bin"))
-        print(f"[spec] 已捆绑 ffmpeg → bin/ffmpeg.exe（{os.path.getsize(_ff_exe)//1024} KB）")
-    else:
-        print("[spec] 警告：imageio-ffmpeg 未找到可执行文件，安装包需运行时再装 FFmpeg")
-except ImportError:
+# 录屏/视频 FFmpeg：imageio-ffmpeg 的 PyInstaller hook 会自动把其
+# imageio_ffmpeg/binaries/ffmpeg-*.exe 收进包（约 100MB）。
+# 不要再往 _binaries 塞第二份到 bin/——那样一份包里有 200MB 重复 ffmpeg，
+# 而 find_ffmpeg 最终走 imageio_ffmpeg.get_ffmpeg_exe() 定位这一份。
+import importlib.util as _ilu_ff
+if _ilu_ff.find_spec("imageio_ffmpeg") is not None:
+    print("[spec] ffmpeg 由 imageio_ffmpeg hook 随包提供（单份，去重后省约 100MB）")
+else:
     print("[spec] 警告：构建环境未安装 imageio-ffmpeg，"
           "安装包的录屏/视频处理需运行时一键安装 FFmpeg")
 
@@ -174,13 +174,9 @@ except Exception as _e:
 _models_dir = os.path.join(ROOT, "models")
 if os.path.isdir(_models_dir):
     for _name in os.listdir(_models_dir):
-        # 模型协议只随对应权重一起分发（lite 模式下不带被剔除模型的协议）；
-        # NOTICE.md / LICENSE 总是随包
-        _stem = _name[:-len(".LICENSE")] if _name.endswith(".LICENSE") else None
-        if _stem is not None:
-            if _stem in _MODELS or not _LITE:
-                _datas.append((os.path.join(_models_dir, _name), "."))
-        elif _name in ("NOTICE.md", "LICENSE"):
+        # .LICENSE 仅几 KB，全部随包保留——lite 下未随包的模型支持应用内下载，
+        # 下载后的权重同样需要对应开源许可文本；NOTICE.md / LICENSE 总是随包。
+        if _name.endswith(".LICENSE") or _name in ("NOTICE.md", "LICENSE"):
             _datas.append((os.path.join(_models_dir, _name), "."))
 
 a = Analysis(

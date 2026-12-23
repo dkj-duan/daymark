@@ -1133,7 +1133,7 @@ def remove_watermark_one(arr, mask, algo: str, radius: int,
         from . import lama
         if not lama.available():
             raise ImageToolsError(
-                503, "AI 修补引擎未就绪（需 onnxruntime 与模型文件）")
+                503, "LaMa AI 修补模型未就绪：请在右侧「AI 修补」处点击下载模型（约 198 MB），或改用 Telea / 纹理修补算法")
         inpainted = lama.run(small, small_mask)
     elif algo == "shiftmap":
         # 碎片搬运修补：从画面其他区域搬真实纹理块拼合，纹理延续远好于
@@ -1242,7 +1242,7 @@ def process_cutout(files: list[tuple[str, bytes]], strokes: list = None,
     from . import cutout
     if not cutout.available():
         raise ImageToolsError(
-            503, "人像抠图引擎未就绪（需 onnxruntime 与模型文件）")
+            503, "人像分割模型未就绪：请在右侧「人像抠图」面板点击下载模型（约 168 MB）后重试")
     strokes = strokes or []
     outputs, failed = [], []
     for i, (name, data) in enumerate(files):

@@ -62,7 +62,8 @@ def main():
 
     data_dir = args.data_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
     os.makedirs(data_dir, exist_ok=True)
-    from vigil import vigil_logging
+    from vigil import paths as _paths, vigil_logging
+    _paths.set_model_data_dir(data_dir)   # 应用内下载的 AI 模型落在 <数据目录>/bin
     log_file = vigil_logging.setup(data_dir)
     port = args.port or 8686
 

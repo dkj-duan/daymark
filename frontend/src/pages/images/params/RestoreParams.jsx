@@ -3,6 +3,7 @@ import { App as AntApp, Button, Input, Progress, Segmented, Slider, Switch } fro
 import { DownloadOutlined, DownOutlined, RightOutlined } from '@ant-design/icons';
 import { api } from '../../../lib/api.js';
 import EngineChips from '../components/EngineChips.jsx';
+import ModelDownloadBox from '../components/ModelDownloadBox.jsx';
 
 export default function RestoreParams({
   cvLama, cvShiftmap, nowmAlgo, setNowmAlgo,
@@ -151,12 +152,15 @@ export default function RestoreParams({
               )}
             </div>
           )}
-          {(enhanceOn === false) && (
-            <div className="img-tools-hint">
-              未找到 Real-ESRGAN，清晰化将退回普通锐化。
-            </div>
-          )}
         </div>
+      )}
+      {enhanceOn === false && (
+        <ModelDownloadBox
+          modelKey="enhance"
+          title="Real-ESRGAN 清晰化模型"
+          sizeMb={64}
+          note="用于旧照修复的细节重建；未下载时退回普通锐化。"
+        />
       )}
     </>
   );

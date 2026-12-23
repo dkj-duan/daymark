@@ -29,7 +29,8 @@
 #define APP_VERSION "0.0.0"
 #endif
 
-; 轻量包发布时传 /DPACK_TAG=-lite，产物为 DaymarkSetup-lite-<版本>.exe；
+; 轻量包传 /DPACK_TAG=-lite（DaymarkSetup-lite-<版本>.exe），
+; 精简包传 /DPACK_TAG=-slim（DaymarkSetup-slim-<版本>.exe）；
 ; 完整包不传，保持 DaymarkSetup-<版本>.exe（两个安装包可同时存在）。
 #ifndef PACK_TAG
 #define PACK_TAG ""

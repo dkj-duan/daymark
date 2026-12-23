@@ -355,14 +355,14 @@ Scheduler._loop（TICK 0.5s）
 桌面：pack.cmd / build_desktop.bat / python tools/release.py
       → PyInstaller onedir（vigil_desktop.spec）+ 内嵌 Python 3.11
       → Inno Setup 打包（installer/vigil.iss）；--lite 产出轻量包
-      → update.json / update-lite.json 分开发布通道
+      → update.json / update-lite.json / update-slim.json 分开发布通道
 ```
 
 注意：
 
 - 前端产物 **进 git**（`vigil/static/`），发版后必须连同 `index.html` 一起更新；`index.html` 是 `no-store`，其余带 hash 的产物长缓存。
 - 打包为 onedir（一键 onefile 在 Windows 上有 `%TEMP%` DLL 竞态）。
-- 轻量包走 `VIGIL_PACK_MODE` 剔除 ONNX 模型；两个通道的 `update*.json` 不能混用。
+- 三档打包：`slim` 精简包（`--slim`，只带 `yunet_face.onnx`，四个大模型支持应用内按需下载：`tools/vision_models.py` + `/api/images/models/*`）、`lite` 轻量包（`--lite`，带修补/抠图/清晰化，不含上色/人脸增强）、`full` 离线完整包（全部模型随包）；三档均只带单份 `imageio_ffmpeg` ffmpeg，人脸增强仅 `full` 自带；清单分别写 `update-slim.json` / `update-lite.json` / `update.json`（应用内自动更新只读 `update.json`）。
 
 ---
 
@@ -386,7 +386,7 @@ Scheduler._loop（TICK 0.5s）
 - SQLite 单连接：长事务会阻塞其它读写；大体量数据（文件索引）已拆独立库，其它域仍共用。
 - 前端无自动化测试：靠文本契约 + 构建门禁 + 手工走查兜底。
 - 云同步是「多设备」而非「多用户」：没有冲突合并算法，只有整块覆盖 + 设备级合并标记。
-- 打包体积与可选依赖强相关：ONNX/OCR 模型是体积主要来源，轻量包会缺能力（界面给降级提示，不静默失败）。
+- 打包体积与可选依赖强相关：精简包已把五大视觉模型改为按需下载、ffmpeg 去重（仅人脸增强在精简包下关闭，其余有传统算法兜底或面板一键补装，不静默失败）。
 - 报告的「个人项目」只影响**自动周期报告**；日报、开发日志仍包含全部项目（与产品口径一致）。
 
 ---

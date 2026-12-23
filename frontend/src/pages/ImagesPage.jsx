@@ -485,8 +485,16 @@ export default function ImagesPage({ initialIn, initialIns }) {
     }).catch(() => { if (alive) setCvReady(false); });
     const onRefresh = () => {
       api('GET', '/api/images/cv').then((d) => {
+        setCvLama(!!d?.lama);
+        setCvCutout(!!d?.cutout);
         setCvColorize(d?.colorize !== false);
         setCvEnhance(d?.enhance !== false);
+        setCvFace(d?.face !== false);
+        if (d?.lama) {
+          setNowmAlgo((a) => (a === 'telea' || a === 'ns' ? 'lama' : a));
+        } else {
+          setNowmAlgo((a) => (a === 'lama' ? (d?.shiftmap ? 'shiftmap' : 'telea') : a));
+        }
       }).catch(() => {});
     };
     window.addEventListener('vigil-cv-refresh', onRefresh);
@@ -623,7 +631,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
       return;
     }
     if (isCutout && !cvCutout) {
-      message.warning('人像分割模型未就绪（完整安装包自带模型）');
+      message.warning('人像分割模型未就绪，请在右侧面板点击「下载模型」安装（约 168 MB）');
       return;
     }
     const preItems = items;
@@ -1685,7 +1693,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
     cvLama, cvShiftmap, nowmAlgo, setNowmAlgo,
     nowmRadius, setNowmRadius,
     nowmAreas, setNowmAreas,
-    cutoutAlphaState,
+    cutoutAlphaState, cvCutout,
     eraseSize, setEraseSize,
     eraseStrokes, setEraseStrokes,
     eraseErase, setEraseErase,

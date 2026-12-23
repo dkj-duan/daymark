@@ -51,7 +51,7 @@ def _clear_screen() -> None:
         os.system("cls")
 
 
-def _select_mode(current: str) -> tuple[str, bool, bool] | None:
+def _select_mode(current: str) -> tuple[str, str, bool] | None:
     while True:
         _clear_screen()
         print("============================================")
@@ -59,30 +59,36 @@ def _select_mode(current: str) -> tuple[str, bool, bool] | None:
         print(f"  当前版本：{current}")
         print("============================================")
         print()
-        print("  [1] 完整包（含全部 AI 模型，生成 update.json）")
-        print("  [2] 轻量包（不含上色/人脸增强模型，生成 update-lite.json）")
-        print("  [3] 演练检查（Dry-run，不改版本号、不实际构建）")
+        print("  [1] 精简包（最小约 142MB：仅人脸检测随包，大模型按需下载，生成 update-slim.json）")
+        print("  [2] 轻量包（约 530MB：带修补/抠图/清晰化，不含上色/人脸增强，生成 update-lite.json）")
+        print("  [3] 离线完整包（全部 AI 模型随包，适合无网络环境，生成 update.json）")
+        print("  [4] 演练检查（Dry-run，不改版本号、不实际构建）")
         print("  [0] 退出")
         print()
-        choice = _prompt("请选择打包模式 [1/2/3/0，默认 1]: ", default="1")
+        choice = _prompt("请选择打包模式 [1/2/3/4/0，默认 1]: ", default="1")
         if choice == "0":
             return None
         if choice == "1":
-            return ("完整包", False, False)
+            return ("精简包", "slim", False)
         if choice == "2":
-            return ("轻量包", True, False)
+            return ("轻量包", "lite", False)
         if choice == "3":
+            return ("离线完整包", "full", False)
+        if choice == "4":
             print()
-            print("  [1] 演练完整包")
+            print("  [1] 演练精简包")
             print("  [2] 演练轻量包")
-            sub = _prompt("请选择演练类型 [1/2，默认 1]: ", default="1")
-            if sub == "2":
-                return ("轻量包（演练）", True, True)
+            print("  [3] 演练离线完整包")
+            sub = _prompt("请选择演练类型 [1/2/3，默认 1]: ", default="1")
             if sub == "1":
-                return ("完整包（演练）", False, True)
+                return ("精简包（演练）", "slim", True)
+            if sub == "2":
+                return ("轻量包（演练）", "lite", True)
+            if sub == "3":
+                return ("离线完整包（演练）", "full", True)
             print(f"[提示] 无效的演练类型：{sub}")
             continue
-        print(f"\n[提示] 无效选择：{choice}，请输入 1 / 2 / 3 / 0。")
+        print(f"\n[提示] 无效选择：{choice}，请输入 1 / 2 / 3 / 4 / 0。")
 
 
 def _ask_version(current: str, dry_run: bool) -> str:
@@ -111,14 +117,16 @@ def main() -> int:
     picked = _select_mode(current)
     if picked is None:
         return 0
-    mode_name, lite, dry_run = picked
+    mode_name, pack_mode, dry_run = picked
 
     ver = _ask_version(current, dry_run)
     print()
     notes = _prompt("更新说明（可选，直接回车默认取更新日志标题）: ", default="")
 
     cmd = [sys.executable, str(RELEASE_PY), ver]
-    if lite:
+    if pack_mode == "slim":
+        cmd.append("--slim")
+    elif pack_mode == "lite":
         cmd.append("--lite")
     if dry_run:
         cmd.append("--dry-run")

@@ -110,15 +110,24 @@ cd frontend && npm run build
 ### 打包 Windows 安装包
 
 ```bash
-# 交互式打包向导（支持完整包 / 轻量包 / 版本号与日志校验）
+# 交互式打包向导（[1] 精简包默认 / [2] 轻量包 / [3] 离线完整包 / [4] 演练检查）
 pack.cmd
 
 # 或直接使用批处理脚本
-build_desktop.bat        # 完整包（含全部可选 AI 模型）
-build_desktop_lite.bat   # 轻量包（剔除大体积视觉模型，按需下载）
+build_desktop_slim.bat   # 精简包（约 142MB：仅人脸检测随包，其余大模型应用内按需下载）
+build_desktop_lite.bat   # 轻量包（约 530MB：带 LaMa/抠图/清晰化，不含上色/人脸增强）
+build_desktop.bat        # 离线完整包（全部 AI 模型随包，供无网络环境分发）
 ```
 
-> 使用 PyInstaller + Inno Setup 6（`installer/vigil.iss`）。发版辅助脚本见 [tools/release.py](tools/release.py)。
+> 使用 PyInstaller + Inno Setup 6（`installer/vigil.iss`）。发版辅助脚本见 [tools/release.py](tools/release.py)，
+> 三档对应参数与产物（三个更新清单互相独立，应用内自动更新只读 `update.json`）：
+> - 精简包：`--slim`（`VIGIL_PACK_MODE=slim`）→ `DaymarkSetup-slim-<版本>.exe` + `update-slim.json`；
+> - 轻量包：`--lite`（`VIGIL_PACK_MODE=lite`）→ `DaymarkSetup-lite-<版本>.exe` + `update-lite.json`；
+> - 离线完整包：默认 → `DaymarkSetup-<版本>.exe` + `update.json`。
+>
+> 三档均已去掉重复的 ffmpeg（仅保留 `imageio_ffmpeg` 单份）。精简包不随包的大模型可在「图片处理」
+> 对应参数面板点击「下载模型」按需补装（LaMa 约 198 MB、抠图约 168 MB、清晰化约 64 MB、上色约 435 MB），
+> 下载后校验 sha256 并落在 `<数据目录>/bin/`（多源回退：清单 → hf-mirror → huggingface.co）。
 
 ### 运行测试
 
@@ -151,5 +160,5 @@ python -m unittest tests.test_storage
 ## 声明与开源协议
 
 - **许可证**：[MIT License](LICENSE)
-- **Fork 提示**：应用内更新清单默认指向作者 Gitee 仓库，二次分发请修改 `update.json` / `update-lite.json` 对应源地址。
+- **Fork 提示**：应用内更新清单默认指向作者 Gitee 仓库，二次分发请修改 `update.json` / `update-lite.json` / `update-slim.json` 对应源地址。
 - **第三方资源**：截图工具条图标使用 [Material Symbols](https://fonts.google.com/icons)（Apache-2.0），随包附带许可与修改声明（`frontend/public/fonts/`）。

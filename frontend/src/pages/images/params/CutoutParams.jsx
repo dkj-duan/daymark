@@ -1,7 +1,9 @@
 import BrushControls from '../components/BrushControls.jsx';
+import ModelDownloadBox from '../components/ModelDownloadBox.jsx';
 
 export default function CutoutParams({
   cutoutAlphaState,
+  cvCutout,
   tool, eraseSize, setEraseSize,
   eraseStrokes, setEraseStrokes,
   eraseErase, setEraseErase,
@@ -14,6 +16,14 @@ export default function CutoutParams({
         AI 漏掉的用<b>画笔涂绿</b>补上，多识别的用<b>橡皮擦</b>擦掉
         （橡皮可直接清除 AI 识别区）。批量处理时逐张检测人物，笔画套用到所有同尺寸图片。
       </div>
+      {cvCutout === false && (
+        <ModelDownloadBox
+          modelKey="cutout"
+          title="人像分割模型"
+          sizeMb={168}
+          note="下载后自动识别人物主体；未下载时可直接用下方画笔手动涂抹保留区域。"
+        />
+      )}
       {cutoutAlphaState === 'loading' && (
         <div className="img-tools-hint">正在识别画面中的人物…</div>
       )}

@@ -196,6 +196,8 @@ class Api(
             ("GET", re.compile(r"^/api/images/result$"), self.images_result),
             ("GET", re.compile(r"^/api/images/cv$"), self.images_cv_status),
             ("POST", re.compile(r"^/api/images/cv/install$"), self.images_cv_install),
+            ("GET", re.compile(r"^/api/images/models/status$"), self.images_models_status),
+            ("POST", re.compile(r"^/api/images/models/download$"), self.images_models_download),
             ("GET", re.compile(r"^/api/images/colorize/manifest$"), self.images_colorize_manifest),
             ("POST", re.compile(r"^/api/images/colorize/download$"), self.images_colorize_download),
             ("GET", re.compile(r"^/api/images/colorize/progress$"), self.images_colorize_progress),

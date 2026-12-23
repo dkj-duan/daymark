@@ -46,7 +46,7 @@ def _load_session(data_dir: str = ""):
     import onnxruntime
     path = model_path(data_dir)
     if not path:
-        raise RestorerUnavailable("未找到 Real-ESRGAN 模型文件")
+        raise RestorerUnavailable("未找到 Real-ESRGAN 模型文件，可在图片处理页面按需下载")
     return onnxruntime.InferenceSession(
         path, providers=["CPUExecutionProvider"])
 

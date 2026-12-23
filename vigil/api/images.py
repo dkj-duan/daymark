@@ -320,6 +320,7 @@ class ImagesApiMixin:
         from ..tools import colorizer as colorizer_mod
         from ..tools import restorer as restorer_mod
         from ..tools import face_restorer as face_mod
+        from ..tools import vision_models
         return 200, {
             "available": image_tools.cv2_available(),
             "shiftmap": image_tools.shiftmap_available(),
@@ -331,7 +332,45 @@ class ImagesApiMixin:
             "enhance": restorer_mod.available(),
             "face": face_mod.available(),
             "colorize_dl": colorizer_mod.download_state(),
+            "models": vision_models.all_status(self.images_data_base_dir()),
         }
+
+    def images_models_status(self, match, query, body):
+        """四个按需图片模型（lama/cutout/enhance/colorize）的安装与下载进度。"""
+        from ..tools import vision_models
+        data_dir = self.images_data_base_dir()
+        return 200, {"ok": True, "models": vision_models.all_status(data_dir)}
+
+    def images_models_download(self, match, query, body):
+        """按需下载图片模型（body.model = lama|cutout|enhance|colorize）。"""
+        from ..tools import vision_models
+        body = dict(body or {})
+        try:
+            key = vision_models._check_key(body.get("model"))
+        except ValueError as e:
+            raise ApiError(400, str(e)) from e
+        data_dir = self.images_data_base_dir()
+        st = vision_models.download_state(key)
+        if st.get("status") == "downloading":
+            return 200, {"ok": True, "started": False, "message": "已在下载中",
+                         "model": key, "models": vision_models.all_status(data_dir)}
+        if vision_models.is_installed(key, data_dir) and not body.get("force"):
+            return 200, {"ok": True, "started": False, "message": "模型已就绪",
+                         "model": key, "models": vision_models.all_status(data_dir)}
+        url = str(body.get("url") or "").strip()
+        sha = str(body.get("sha256") or "").strip()
+        label = vision_models.status(key, data_dir)["label"]
+        vision_models.mark_started(key, f"正在下载{label}…")
+
+        def _work():
+            try:
+                vision_models.download_model(key, url, sha, data_dir=data_dir)
+            except Exception as e:
+                vision_models.mark_failed(key, str(e) or "下载失败")
+
+        threading.Thread(target=_work, daemon=True).start()
+        return 200, {"ok": True, "started": True, "message": f"开始下载{label}…",
+                     "model": key, "models": vision_models.all_status(data_dir)}
 
     def images_colorize_manifest(self, match, query, body):
         """查询上色模型清单（下载地址/校验/来源）。query.manifest_url 可选。"""
@@ -386,7 +425,7 @@ class ImagesApiMixin:
 
     def images_cv_install(self, match, query, body):
         """一键安装去水印依赖（contrib 版 OpenCV + onnxruntime，国内镜像链）。
-        模型文件随安装包分发，不在安装期下载。装完无需重启。"""
+        LaMa 模型在精简包需按需下载（/api/images/models/download），装完无需重启。"""
         from ..tools import image_tools
         if image_tools.cv2_available() and image_tools.shiftmap_available():
             return 200, {"ok": True, "message": "去水印引擎已就绪"}

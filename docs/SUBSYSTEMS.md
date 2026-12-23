@@ -302,7 +302,7 @@
 
 - `vigil/tools/image_tools.py`：缩放 / 转格式 / 压缩 / 去 EXIF / 水印 / 裁剪旋转（Pillow 可选）。
 - AI 引擎族（`tools/colorizer.py` `restorer.py` `face_restorer.py` `cutout.py` `lama.py` `pixelate.py` `perler.py`）：onnxruntime + 模型文件，缺包或缺模型都只影响对应功能。
-- 模型放 `models/`，随安装包分发；轻量包会剔除（`VIGIL_PACK_MODE`）。上色模型与音频分离模型共用 `vigil/tools/model_download.py` 按需下载。
+- 模型放 `models/`；精简包（`VIGIL_PACK_MODE=slim`）仅随包 `yunet_face.onnx`，轻量包（`lite`）随包人脸检测 + LaMa/抠图/清晰化，LaMa / 抠图 / 清晰化 / 上色均可经 `tools/vision_models.py` 在应用内按需下载（统一走 `model_download.py`：Gitee 清单 → hf-mirror → huggingface.co，sha256 校验，落 `<数据目录>/bin/` 并即时生效）。
 
 ## F2. 视频与音频
 
@@ -377,7 +377,7 @@
 - 前端：`cd frontend && npm run build` = `check-jsx` 门禁 → vite build（路由级代码分割）→ 复制 vditor → 产物写 `vigil/static/`（**进 git**）。
 - 桌面：`build_desktop.bat` / `python tools/release.py` → PyInstaller **onedir**（`vigil_desktop.spec`）+ 内嵌 Python 3.11 + Inno Setup（`installer/vigil.iss`）。
 - 门禁校验前端构建和包内实际入口引用的更新日志，并读取桌面程序与安装包资源中的产品版本。清单缺省说明取本版日志标题。
-- 两个发布通道：完整包与轻量包（`--lite`，剔除 ONNX 模型），`update.json` / `update-lite.json` 不可混用。
+- 三个发布通道：离线完整包（`update.json`）、轻量包（`--lite`，`update-lite.json`）与精简包（`--slim`，`update-slim.json`），清单不可混用，应用内自动更新只读 `update.json`。
 
 ## G5. 测试体系与质量门禁
 

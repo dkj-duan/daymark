@@ -1,0 +1,8 @@
+{
+  "url": "https://hf-mirror.com/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
+  "sha256": "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+  "size": 208044816,
+  "source": "https://huggingface.co/Carve/LaMa-ONNX",
+  "license": "Apache-2.0",
+  "notes": "LaMa fp32 ONNX（lama_fp32.onnx）。精简包不随包分发，应用内按需下载到 <数据目录>/bin/；清单拉不到时自动回退内置 hf-mirror / huggingface.co 直链。"
+}

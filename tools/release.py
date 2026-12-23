@@ -3,7 +3,8 @@
 
 用法：
     python tools/release.py 1.0.4
-    python tools/release.py 1.0.4 --lite           # 轻量包（剔除上色/人脸增强模型）
+    python tools/release.py 1.0.4 --slim           # 精简包（仅人脸检测随包，大模型按需下载）
+    python tools/release.py 1.0.4 --lite           # 轻量包（带修补/抠图/清晰化，不含上色/人脸增强）
     python tools/release.py 1.0.4 --notes "修复升级流程"
     python tools/release.py 1.0.4 --dry-run        # 只打印将执行的步骤，不动任何文件
 
@@ -17,9 +18,11 @@
 环境，keyboard 等桌面依赖都在里面），没有 venv 才退回当前解释器——用全局
 Python 调它打出来的包会静默缺桌面依赖（2026-11-06 真实踩坑）。
 
-`--lite` 与完整包并列：安装包命名 DaymarkSetup-lite-<版本>.exe，清单写
-update-lite.json；**不会改动 update.json**，应用内自动更新仍指向完整包。
-轻量包只是独立分发/留档，不会把已装完整版自动换成轻量版。
+`--slim`（精简包）与 `--lite`（轻量包）都与完整包并列独立分发：
+精简包安装包 `DaymarkSetup-slim-<版本>.exe`、清单 `update-slim.json`；
+轻量包安装包 `DaymarkSetup-lite-<版本>.exe`、清单 `update-lite.json`。
+两者**都不会改动 update.json**（应用内自动更新只读 update.json），
+也不会把已装完整版自动换成精简/轻量版。
 
 剩下两步必须人工完成，顺序不能反：
     1. 到 Gitee 发发行版：标签 v<版本>，附件上传对应的安装包；
@@ -328,8 +331,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="一键发布：改版本 → 打包 → 生成更新清单")
     ap.add_argument("version", help="新版本号，如 1.0.4")
     ap.add_argument("--notes", default=None, help="更新说明（缺省使用本版更新日志标题）")
-    ap.add_argument("--lite", action="store_true",
-                    help="轻量包：剔除上色/人脸增强模型，产物与清单独立命名")
+    mode_group = ap.add_mutually_exclusive_group()
+    mode_group.add_argument("--lite", action="store_true",
+                            help="轻量包：带修补/抠图/清晰化，不含上色/人脸增强（DaymarkSetup-lite / update-lite.json）")
+    mode_group.add_argument("--slim", action="store_true",
+                            help="精简包：仅人脸检测随包、大模型应用内按需下载（DaymarkSetup-slim / update-slim.json）")
     ap.add_argument("--dry-run", action="store_true", help="只打印步骤，不执行构建、不改版本号")
     ap.add_argument("--no-pause", action="store_true", help="结束后不停顿（供脚本调用）")
     args = ap.parse_args()
@@ -344,22 +350,37 @@ def main() -> int:
         print(f"⚠ 新版本与当前版本相同（{current}）：适用于同版本重新打包（注意重新生成清单后"
               " sha256 会变，需替换 Gitee 上的附件）")
 
-    # 显式 --lite 优先；也兼容旧习惯（外部已设 VIGIL_PACK_MODE=lite）。
+    # 显式参数优先；也兼容外部已设 VIGIL_PACK_MODE 的批处理调用。
     env_mode = os.environ.get("VIGIL_PACK_MODE", "").strip().lower()
-    lite = bool(args.lite or env_mode == "lite")
-    if env_mode == "lite" and not args.lite:
-        print("⚠ 检测到环境变量 VIGIL_PACK_MODE=lite，按轻量包处理；"
-              "建议改用 --lite，避免和其他脚本串模式。")
-    os.environ["VIGIL_PACK_MODE"] = "lite" if lite else "full"
-    installer_name = (f"DaymarkSetup-lite-{args.version}.exe" if lite
-                      else f"DaymarkSetup-{args.version}.exe")
+    if args.slim:
+        pack_mode = "slim"
+    elif args.lite:
+        pack_mode = "lite"
+    elif env_mode in ("lite", "slim"):
+        pack_mode = env_mode
+        print(f"⚠ 检测到环境变量 VIGIL_PACK_MODE={env_mode}，"
+              f"建议改用 --{env_mode} 参数，避免和其他脚本串模式。")
+    else:
+        pack_mode = "full"
+    os.environ["VIGIL_PACK_MODE"] = pack_mode
+
+    installer_name = {
+        "full": f"DaymarkSetup-{args.version}.exe",
+        "lite": f"DaymarkSetup-lite-{args.version}.exe",
+        "slim": f"DaymarkSetup-slim-{args.version}.exe",
+    }[pack_mode]
+    mode_labels = {"full": "完整", "lite": "轻量", "slim": "精简"}
+    tag_args = {"lite": "/DPACK_TAG=-lite", "slim": "/DPACK_TAG=-slim"}
     installer = os.path.join(ROOT, "dist", installer_name)
-    manifest_name = "update-lite.json" if lite else "update.json"
+    manifest_name = {
+        "full": "update.json",
+        "lite": "update-lite.json",
+        "slim": "update-slim.json",
+    }[pack_mode]
     manifest_out = os.path.join(ROOT, manifest_name)
     iscc = None if args.dry_run else find_iscc()
 
-    print(f"\n=== 发布 {args.version}（当前 {current}，"
-          f"{'轻量' if lite else '完整'}包） ===")
+    print(f"\n=== 发布 {args.version}（当前 {current}，{mode_labels[pack_mode]}包） ===")
 
     # 1. 构建环境自举（新机器只需 Python/Node/Inno，其余自动补齐）
     ensure_build_env(dry_run=args.dry_run)
@@ -372,14 +393,14 @@ def main() -> int:
 
     # 2. 打包（与 build_desktop.bat 相同三步 + 捆绑内嵌 Python）
     iscc_cmd = [iscc or "ISCC", f"/DAPP_VERSION={args.version}"]
-    if lite:
-        iscc_cmd.append("/DPACK_TAG=-lite")
+    if pack_mode in tag_args:
+        iscc_cmd.append(tag_args[pack_mode])
     iscc_cmd.append(os.path.join("installer", "vigil.iss"))
     if args.dry_run:
         print("[dry] cd frontend && npm run build")
         print(f"[dry] 校验更新日志、桌面程序和安装包中的版本 {args.version}")
         print("[dry] python -m PyInstaller vigil_desktop.spec --noconfirm"
-              f"（VIGIL_PACK_MODE={'lite' if lite else 'full'}）")
+              f"（VIGIL_PACK_MODE={pack_mode}）")
         print("[dry] 捆绑内嵌 Python 到 dist/Daymark/python（缓存下载 + 解压 + pip 装 requests）")
         print(f"[dry] {' '.join(iscc_cmd)}")
     else:
@@ -399,7 +420,7 @@ def main() -> int:
         verify_package_version(installer, args.version)
 
     # 3. 更新清单（版本号取自安装包文件名，sha256 自动计算）
-    # 轻量包写独立清单，绝不覆盖应用内更新读取的 update.json。
+    # 轻量包/精简包写独立清单，绝不覆盖应用内更新读取的 update.json。
     manifest_cmd = [sys.executable, MANIFEST_PY, installer,
                     "--out", manifest_out]
     if args.notes is not None:
@@ -409,14 +430,14 @@ def main() -> int:
     else:
         run(manifest_cmd)
 
-    if lite:
+    if pack_mode != "full":
         follow_up = f"""
-=== 本地发布步骤完成（轻量包） ===
+=== 本地发布步骤完成（{mode_labels[pack_mode]}包） ===
 产物：dist\\{installer_name}
 清单：{manifest_name}（version={args.version}，已含 sha256）
 
-注意：update-lite.json 不参与应用内自动更新（那边只读 update.json），
-本次发布不会把已装完整版换成轻量版，只适合独立分发/留档。
+注意：{manifest_name} 不参与应用内自动更新（那边只读 update.json），
+本次发布不会把已装完整版换成{mode_labels[pack_mode]}包，只适合独立分发/留档。
 
 接下来人工完成：
   1. Gitee 仓库页「发行动作/新建发行版」：标签 v{args.version}，

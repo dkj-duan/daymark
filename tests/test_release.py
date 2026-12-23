@@ -24,19 +24,22 @@ class ReleaseLiteContractTest(unittest.TestCase):
 
     def test_lite_flag_contract(self):
         release = self._read(os.path.join("tools", "release.py"))
-        for text in ("--lite", "DaymarkSetup-lite-", "update-lite.json",
-                     "VIGIL_PACK_MODE", "PACK_TAG=-lite"):
+        for text in ("--lite", "--slim", "DaymarkSetup-lite-", "update-lite.json",
+                     "DaymarkSetup-slim-", "update-slim.json",
+                     "VIGIL_PACK_MODE", "PACK_TAG=-lite", "PACK_TAG=-slim"):
             self.assertIn(text, release)
         iss = self._read(os.path.join("installer", "vigil.iss"))
         self.assertIn("OutputBaseFilename=DaymarkSetup{#PACK_TAG}-{#APP_VERSION}", iss)
         bat = self._read("build_desktop.bat")
         self.assertIn("PACK_TAG_ARG=/DPACK_TAG=-lite", bat)
+        self.assertIn("PACK_TAG_ARG=/DPACK_TAG=-slim", bat)
         self.assertIn("DaymarkSetup%PACK_TAG%-%APPVER%.exe", bat)
         manifest = self._read(os.path.join("tools", "make_manifest.py"))
-        self.assertIn(r"(?:Daymark|Vigil)Setup-(?:lite-)?(.+?)\.exe", manifest)
+        self.assertIn(r"(?:Daymark|Vigil)Setup-(?:(?:lite|slim)-)?(.+?)\.exe", manifest)
 
     def test_make_manifest_accepts_full_and_lite_names(self):
         for name in ("DaymarkSetup-9.9.9.exe", "DaymarkSetup-lite-9.9.9.exe",
+                     "DaymarkSetup-slim-9.9.9.exe",
                      "VigilSetup-9.9.9.exe", "VigilSetup-lite-9.9.9.exe"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 installer = os.path.join(tmp, name)

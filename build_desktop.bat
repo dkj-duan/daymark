@@ -2,9 +2,9 @@
 @echo off
 rem Daymark desktop packager: frontend -> isolated venv deps -> PyInstaller -> Inno Setup
 rem Pre-req: Inno Setup 6 (optional): winget install -e --id JRSoftware.InnoSetup
-rem FULL build: all AI models ship in the installer (~1.3GB).
-rem For a ~760MB smaller installer without the old-photo models, run
-rem build_desktop_lite.bat instead (sets VIGIL_PACK_MODE=lite).
+rem Default (FULL) build: all AI models ship in the installer (offline full pack).
+rem VIGIL_PACK_MODE=lite -> light pack (LaMa/cutout/enhance bundled, ~530MB);
+rem VIGIL_PACK_MODE=slim -> slim pack (on-demand models, ~142MB).
 cd /d "%~dp0"
 
 rem Force UTF-8 so pip can read UTF-8 requirements files on Chinese Windows (GBK default)
@@ -14,16 +14,22 @@ chcp 65001 >nul
 
 set "PACK_TAG="
 set "PACK_TAG_ARG="
-if /i "%VIGIL_PACK_MODE%"=="lite" (
+if /i "%VIGIL_PACK_MODE%"=="slim" (
+    set "PACK_TAG=-slim"
+    set "PACK_TAG_ARG=/DPACK_TAG=-slim"
+    echo ============================================
+    echo  打包模式：SLIM 精简包（仅人脸检测随包，大模型应用内下载）
+    echo ============================================
+) else if /i "%VIGIL_PACK_MODE%"=="lite" (
     set "PACK_TAG=-lite"
     set "PACK_TAG_ARG=/DPACK_TAG=-lite"
     echo ============================================
-    echo  打包模式：LITE 轻量包（不含上色/人脸增强模型）
+    echo  打包模式：LITE 轻量包（带修补/抠图/清晰化，不含上色/人脸增强）
     echo ============================================
 ) else (
     set "VIGIL_PACK_MODE=full"
     echo ============================================
-    echo  打包模式：FULL 完整包（全部 AI 模型随包）
+    echo  打包模式：FULL 离线完整包（全部 AI 模型随包）
     echo ============================================
 )
 

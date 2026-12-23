@@ -176,6 +176,9 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
 
     data_dir = data_dir or default_data_dir()
     os.makedirs(data_dir, exist_ok=True)
+    # 应用内下载的 AI 模型落在 <数据目录>/bin，引擎查找模型时要认得这个目录
+    from .. import paths as _paths
+    _paths.set_model_data_dir(data_dir)
     # windowed exe 没有 stderr，文件日志是唯一的排查入口；要在拿单实例锁之前挂上，
     # 否则"已在运行"这条最该留痕的失败只会打到看不见的地方
     from .. import vigil_logging

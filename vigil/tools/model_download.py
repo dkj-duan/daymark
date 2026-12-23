@@ -23,15 +23,34 @@ import urllib.request
 log = logging.getLogger("vigil.modeldl")
 
 
+class _Redirect308Handler(urllib.request.HTTPRedirectHandler):
+    """Python 3.10 的 urllib 不识别 308（hf-mirror 会 308 跳 huggingface.co）。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if code == 308 and req.get_method() in ("GET", "HEAD"):
+            return super().redirect_request(req, fp, 307, msg, headers, newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+
+
+_OPENER = urllib.request.build_opener(_Redirect308Handler)
+
+
 class ModelDownloader:
     """单个模型的下载器（线程安全状态机）。
 
     status: idle | downloading | done | error
     """
 
-    def __init__(self, model_name: str, manifest_urls: list, label: str = "模型"):
+    def __init__(self, model_name: str, manifest_urls: list, label: str = "模型",
+                 default_sources: list = None, default_sha256: str = ""):
+        """default_sources：内置直链列表（按优先级），清单拉不到或清单源下载失败时依次回退；
+        default_sha256：内置直链对应的校验值（所有内置源必须是同一个文件）。"""
         self.model_name = model_name
         self.manifest_urls = [str(u) for u in manifest_urls if str(u).strip()]
+        self.default_sources = [str(u).strip() for u in (default_sources or []) if str(u).strip()]
+        self.default_sha256 = str(default_sha256 or "").strip().lower()
         self.label = label
         self._lock = threading.Lock()
         self._state = {
@@ -81,7 +100,7 @@ class ModelDownloader:
         for u in candidates:
             try:
                 req = urllib.request.Request(u, headers={"User-Agent": "Daymark-ModelDl"})
-                with urllib.request.urlopen(req, timeout=timeout) as r:
+                with _OPENER.open(req, timeout=timeout) as r:
                     raw = r.read(262144)
                 data = json.loads(raw.decode("utf-8", "replace"))
                 # contents API 可能返回 list（目录）→ 取第一个 JSON 文件
@@ -105,70 +124,110 @@ class ModelDownloader:
 
     # ---------- 下载 ----------
 
+    def _candidate_sources(self, url: str, sha: str) -> list:
+        """下载源列表 [(url, sha256)]：显式 url → 清单 → 内置直链。
+
+        显式 url（用户粘贴的自定义直链）只用它自己；否则清单优先（项目方可随时
+        改指向），清单不可用再落到内置直链——内置直链有 default_sha256 兑底，稳定可用。
+        """
+        if url:
+            return [(url, sha)]
+        out = []
+        manifest_err = None
+        try:
+            m = self.fetch_manifest()
+            if m["url"]:
+                out.append((m["url"], sha or m["sha256"]))
+        except Exception as e:
+            manifest_err = e
+        for u in self.default_sources:
+            if all(u != x[0] for x in out):
+                out.append((u, sha or self.default_sha256))
+        if not out:
+            if manifest_err is not None:
+                raise manifest_err
+            raise ValueError(f"清单里没有可用下载地址，请粘贴{self.label}直链")
+        if manifest_err is not None:
+            log.info("%s清单不可用，改用内置下载源：%s", self.label, manifest_err)
+        return out
+
+    def _fetch_one(self, part: str, url: str, sha: str, progress_cb=None) -> None:
+        """从单个源下载到 part 并校验；失败抛异常（调用方负责清理 part）。"""
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "Daymark-ModelDl"})
+        with _OPENER.open(req, timeout=30) as resp, open(part, "wb") as f:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                pct = min(100, int(done * 100 / total)) if total > 0 else 0
+                self._update(percent=pct, downloaded=done, total=total)
+                if progress_cb:
+                    try:
+                        progress_cb(done, total)
+                    except Exception as e:
+                        log.debug("下载进度回调抛错（不中断下载）：%s", e)
+            if total > 0 and done != total:
+                raise ValueError(f"下载不完整（{done}/{total} 字节）")
+        if sha:
+            h = hashlib.sha256()
+            with open(part, "rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            if h.hexdigest().lower() != sha:
+                raise ValueError("模型校验失败（sha256 不匹配），已删除下载文件")
+
     def download(self, dest: str, url: str = "", sha256: str = "",
                  progress_cb=None, after_install=None) -> str:
         """下载模型到 dest，可选 sha256 校验；原子替换（先写 .part 再 os.replace）。
 
-        url 为空时先拉清单。线程安全状态见 state()。
+        url 为空时按「清单 → 内置直链」的顺序逐个尝试，第一个成功的为准；
+        网络错误、不完整、校验不匹配都会换下一个源。线程安全状态见 state()。
         """
         url = str(url or "").strip()
         sha = str(sha256 or "").strip().lower()
-        if not url:
-            try:
-                m = self.fetch_manifest()
-            except Exception as e:
-                self._update(status="error", error=str(e), message=str(e))
-                raise
-            url = m["url"]
-            sha = sha or m["sha256"]
-            if not url:
-                err = f"清单里没有可用下载地址，请粘贴{self.label}直链"
-                self._update(status="error", error=err, message=err)
-                raise ValueError(err)
+        try:
+            sources = self._candidate_sources(url, sha)
+        except Exception as e:
+            self._update(status="error", error=str(e), message=str(e))
+            raise
 
-        self._update(status="downloading", percent=0, downloaded=0, total=0,
-                     error="", path="", message=f"正在下载{self.label}…")
         part = dest + ".part"
         os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-        try:
-            req = urllib.request.Request(
-                url, headers={"User-Agent": "Daymark-ModelDl"})
-            with urllib.request.urlopen(req, timeout=30) as resp, open(part, "wb") as f:
-                total = int(resp.headers.get("Content-Length") or 0)
-                done = 0
-                while True:
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    done += len(chunk)
-                    pct = min(100, int(done * 100 / total)) if total > 0 else 0
-                    self._update(percent=pct, downloaded=done, total=total)
-                    if progress_cb:
-                        try:
-                            progress_cb(done, total)
-                        except Exception as e:
-                            log.debug("下载进度回调抛错（不中断下载）：%s", e)
-            if sha:
-                h = hashlib.sha256()
-                with open(part, "rb") as f:
-                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                        h.update(chunk)
-                if h.hexdigest().lower() != sha:
-                    os.remove(part)
-                    err = "模型校验失败（sha256 不匹配），已删除下载文件"
-                    self._update(status="error", error=err, message=err)
-                    raise ValueError(err)
-            if os.path.isfile(dest):
-                os.remove(dest)
-            os.replace(part, dest)
+        last_err = None
+        for idx, (src, src_sha) in enumerate(sources, 1):
+            tail = f"（源 {idx}/{len(sources)}）" if len(sources) > 1 else ""
+            self._update(status="downloading", percent=0, downloaded=0, total=0,
+                         error="", path="", message=f"正在下载{self.label}…{tail}")
+            try:
+                self._fetch_one(part, src, src_sha, progress_cb)
+            except Exception as e:
+                last_err = e
+                log.warning("%s下载失败（%s）：%s", self.label, src, e)
+                try:
+                    if os.path.isfile(part):
+                        os.remove(part)
+                except OSError:
+                    pass
+                continue
+            try:
+                if os.path.isfile(dest):
+                    os.remove(dest)
+                os.replace(part, dest)
+            except OSError as e:
+                last_err = e
+                break
             # 旁路写一份来源说明（便于用户知情；LICENSE 可另放）
             try:
                 with open(dest + ".SOURCE.txt", "w", encoding="utf-8") as f:
-                    f.write(f"source_url: {url}\nsha256: {sha or '(未提供)'}\n"
+                    f.write(f"source_url: {src}\nsha256: {src_sha or '(未提供)'}\n"
                             f"downloaded_at: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
-            except OSError:
-                pass
+            except OSError as e:
+                log.debug("写模型来源说明失败（不影响安装）：%s", e)
             if after_install:
                 try:
                     after_install()
@@ -177,12 +236,13 @@ class ModelDownloader:
             self._update(status="done", percent=100, path=dest, error="",
                          message=f"{self.label}已就绪")
             return dest
-        except Exception as e:
-            try:
-                if os.path.isfile(part):
-                    os.remove(part)
-            except OSError:
-                pass
-            msg = str(e) or "下载失败"
-            self._update(status="error", error=msg, message=msg)
-            raise
+
+        msg = str(last_err) or "下载失败"
+        if len(sources) > 1:
+            msg = f"已尝试 {len(sources)} 个下载源均失败：{msg}"
+        self._update(status="error", error=msg, message=msg)
+        if len(sources) == 1 and last_err is not None:
+            raise last_err          # 单源：保持原异常类型（调用方按类型处理）
+        if isinstance(last_err, ValueError):
+            raise last_err
+        raise RuntimeError(msg) from last_err

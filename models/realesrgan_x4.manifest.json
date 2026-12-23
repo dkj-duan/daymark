@@ -1,0 +1,8 @@
+{
+  "url": "https://hf-mirror.com/anakhiu/realesrgan-onnx/resolve/main/realesrgan_x4plus.onnx",
+  "sha256": "1c0fc21d1d6d7df7f39c1fa23c73138a87a01ea0b3ac56ebd0ea943e62e12800",
+  "size": 67051616,
+  "source": "https://huggingface.co/anakhiu/realesrgan-onnx",
+  "license": "BSD-3-Clause",
+  "notes": "Real-ESRGAN x4plus ONNX 动态输入导出（落盘为 realesrgan_x4.onnx，约 64MB）。精简包不随包分发，应用内按需下载到 <数据目录>/bin/；清单拉不到时自动回退内置直链。"
+}

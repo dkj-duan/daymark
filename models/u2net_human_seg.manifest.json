@@ -1,0 +1,8 @@
+{
+  "url": "https://hf-mirror.com/f5aiteam/rembg/resolve/main/u2net_human_seg.onnx",
+  "sha256": "01eb6a29a5c4d8edb30b56adad9bb3a2a0535338e480724a213e0acfd2d1c73c",
+  "size": 175997641,
+  "source": "https://huggingface.co/f5aiteam/rembg",
+  "license": "Apache-2.0",
+  "notes": "U²-Net 人像分割 ONNX（u2net_human_seg.onnx，约 168MB）。精简包不随包分发，应用内按需下载到 <数据目录>/bin/；清单拉不到时自动回退内置直链。"
+}

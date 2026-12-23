@@ -18,19 +18,25 @@
 
 **打包模式**
 
-- `build_desktop.bat`（完整包，默认）：全部模型随包，协议文件全带。
-- `build_desktop_lite.bat`（轻量包）：剔除 `colorize.onnx` 与 `gfpgan_v1.4.onnx`
-  （旧照修复的上色与人脸增强，约 760MB），这两个模型的协议文件不随
-  轻量包分发，其余协议与 NOTICE 照常随包。轻量包运行时表现：
-  旧照修复仍可用（LaMa 修损伤），仅无人脸增强；上色模型可在应用内
-  按需下载补装（补装后同样适用本说明）。
+- `slim` 精简包（`pack.cmd` 第 1 项 / `build_desktop_slim.bat`）：只带 `yunet_face.onnx`
+  与全部 `*.LICENSE` / `NOTICE.md`；`lama_fp32.onnx`、`u2net_human_seg.onnx`、
+  `realesrgan_x4.onnx`、`colorize.onnx`、`gfpgan_v1.4.onnx` 五个大模型不随包。
+  前四个在应用内按需下载补装；`gfpgan_v1.4.onnx`（人脸增强，340MB）不开放下载，
+  精简包下自动关闭人脸增强，其余功能可用传统算法/启发式上色兜底。
+- `lite` 轻量包（`pack.cmd` 第 2 项 / `build_desktop_lite.bat`）：带 `yunet_face.onnx`、
+  `lama_fp32.onnx`、`u2net_human_seg.onnx`、`realesrgan_x4.onnx`，只剔除上色与人脸增强；
+  上色仍可在应用内按需下载。
+- `full` 离线完整包（`pack.cmd` 第 3 项 / `build_desktop.bat`）：全部模型随包，
+  供无网络环境分发，协议文件全带。
 
-**按需下载的模型（不随包分发）**
+**按需下载的模型（精简包不随包分发）**
 
-- `htdemucs.onnx`（人声/伴奏分离，158MB，MIT）：**不随任何安装包分发**，
-  首次使用「人声伴奏分离」时在界面点「下载模型」补装，落 `<数据目录>/bin/`，
-  下载后校验 sha256（清单见 `models/htdemucs.manifest.json`）。
-- `colorize.onnx`：完整包随带，轻量包按需下载（同上机制）。
+- `htdemucs.onnx`（人声/伴奏分离，158MB，MIT）：不随任何安装包分发，在「人声伴奏分离」下载。
+- `lama_fp32.onnx`（LaMa 修补，198MB，Apache-2.0）、`u2net_human_seg.onnx`（人像抠图，168MB，Apache-2.0）、
+  `realesrgan_x4.onnx`（Real-ESRGAN 清晰化，64MB，BSD-3-Clause）、`colorize.onnx`（AI 上色，435MB，Apache-2.0）：
+  精简包不随包（上色在轻量包也不随包），在「图片处理」对应参数面板点「下载模型」补装。
+- 上述模型均落 `<数据目录>/bin/`，校验 sha256（清单见 `models/*.manifest.json`，
+  清单不可达时回退内置 hf-mirror / huggingface.co 直链）。
 
 **使用声明**
 
