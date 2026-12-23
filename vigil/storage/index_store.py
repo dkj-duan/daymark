@@ -45,6 +45,7 @@ import logging
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
 
 from .util import (_like_token, content_seg, fts_match, fts_seg_text,
                    is_hanzi)
@@ -199,7 +200,9 @@ class FileIndexStore:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         # 读性能 PRAGMA：针对百万行 / 数 GB 索引库大幅减少系统调用与磁盘抖动
-        self._db.execute("PRAGMA temp_store=MEMORY")
+        # 扫描的已见路径可达数十万条，临时页写磁盘并限制其缓存。
+        self._db.execute("PRAGMA temp_store=FILE")
+        self._db.execute("PRAGMA temp.cache_size=-8192")
         self._db.execute("PRAGMA cache_size=-64000")      # 64MB 页缓存（默认仅 2MB）
         self._db.execute("PRAGMA mmap_size=268435456")    # 256MB 内存映射读
         self._db.execute("PRAGMA busy_timeout=5000")
@@ -295,7 +298,7 @@ class FileIndexStore:
         for row in rows:
             dedup[row[0]] = row          # 批内同 path_key 去重（重复 rowid 插入会约束报错）
         rows = list(dedup.values())
-        with self._lock:
+        with self._lock, self._db:
             self._db.executemany(
                 "INSERT INTO file_index (path_key, name, dir, ext, size, mtime,"
                 " is_dir, root, py_init, py_full, has_content)"
@@ -325,7 +328,6 @@ class FileIndexStore:
                     self._db.executemany(
                         "INSERT INTO file_content_fts (rowid, body)"
                         " VALUES (?,?)", content_rows)
-            self._commit()
         return len(rows)
 
     def file_index_delete_paths(self, path_keys) -> int:
@@ -344,30 +346,15 @@ class FileIndexStore:
             self._commit()
         return len(keys)
 
-    def file_index_stat_map(self, root: str) -> dict:
-        """一整根文件的 (size, mtime, is_dir, 有内容?, 有拼音?) 快照：增量扫描据此跳过未变行。
-
-        分块读取、块间释放锁——百万级索引一次性 fetchall 会把锁按住数秒
-        （每小时的增量刷新都会来一发），分块后其它请求能插空执行。
-        has_content 是 v3 的标记列（正文本身在 FTS，主表不存原文）。
-        """
-        out = {}
-        last_id = 0
-        while True:
-            with self._lock:
-                rows = self._db.execute(
-                    "SELECT id, path_key, size, mtime, is_dir,"
-                    " has_content,"
-                    " (py_init != '') AS has_py"
-                    " FROM file_index WHERE root = ? AND id > ? ORDER BY id LIMIT 20000",
-                    (root, last_id)).fetchall()
-            if not rows:
-                break
-            for row in rows:
-                out[row["path_key"]] = (row["size"], row["mtime"], row["is_dir"],
-                                        row["has_content"], row["has_py"])
-            last_id = rows[-1]["id"]
-        return out
+    def file_index_stat_map(self, root: str, path_keys) -> dict:
+        """按扫描批次读取增量比对字段。路径索引全局唯一，根仍参与比对。"""
+        marks = ",".join("?" * len(path_keys))
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT path_key, size, mtime, is_dir, has_content,"
+                f" (py_init != '') FROM file_index WHERE path_key IN ({marks}) AND root = ?",
+                (*path_keys, root))
+            return {row[0]: tuple(row)[1:] for row in rows}
 
     def file_index_clear(self):
         with self._lock:
@@ -447,20 +434,22 @@ class FileIndexStore:
 
     # ---------- 扫描会话（seen 集合 → 删陈旧行） ----------
 
-    def file_index_scan_begin(self):
+    @contextmanager
+    def file_index_scan_session(self):
+        """单个索引根的临时已见集合，扫描成功、中断或失败时都销毁。"""
         with self._lock:
-            self._db.execute("CREATE TEMP TABLE IF NOT EXISTS file_scan_seen"
-                             " (path_key TEXT PRIMARY KEY)")
-            self._db.execute("DELETE FROM file_scan_seen")
-            self._commit()
+            self._db.execute("CREATE TEMP TABLE file_scan_seen"
+                             " (path_key TEXT PRIMARY KEY) WITHOUT ROWID")
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._db.execute("DROP TABLE temp.file_scan_seen")
 
     def file_index_scan_touch(self, path_keys):
-        if not path_keys:
-            return
-        with self._lock:
+        with self._lock, self._db:
             self._db.executemany("INSERT OR IGNORE INTO file_scan_seen (path_key)"
-                                 " VALUES (?)", [tuple(k) for k in path_keys])
-            self._commit()
+                                 " VALUES (?)", ((key,) for key in path_keys))
 
     def file_index_scan_finish(self, root: str) -> int:
         """删掉本根下这轮没见到的行，主表与两 FTS 行按 id 精确同删。
@@ -475,7 +464,7 @@ class FileIndexStore:
         last_id = 0
         while True:
             rows, stale = [], []
-            with self._lock:
+            with self._lock, self._db:
                 rows = self._db.execute(
                     "SELECT id, path_key FROM file_index"
                     " WHERE root = ? AND id > ? ORDER BY id LIMIT ?",
@@ -495,7 +484,6 @@ class FileIndexStore:
                                 "DELETE FROM file_fts WHERE rowid = ?", stale)
                             self._db.executemany(
                                 "DELETE FROM file_content_fts WHERE rowid = ?", stale)
-                    self._commit()
             if not rows:
                 return removed
             removed += len(stale)

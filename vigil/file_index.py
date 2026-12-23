@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+from contextlib import closing
 
 from . import pinyin_text
 from .tools import file_manager as _fm
@@ -174,41 +175,21 @@ def _content_ctx(storage, content_roots, content_budget_mb) -> dict:
 
 def _scan_root(storage, root, excludes, stats, on_progress, should_stop, ctx):
     root_norm = os.path.normcase(root.rstrip("\\/"))
+    with storage.file_index_scan_session():
+        _scan_root_entries(storage, root, root_norm, excludes, stats,
+                           on_progress, should_stop, ctx)
+
+
+def _scan_root_entries(storage, root, root_norm, excludes, stats,
+                       on_progress, should_stop, ctx):
     root_on = root_norm in ctx["roots"]
-    known = storage.file_index_stat_map(root_norm)     # path_key -> (size,mtime,dir,内容?,拼音?)
     pinyin_ok = pinyin_available()                     # 装了 pypinyin：缺拼音的旧行本轮补上
-    storage.file_index_scan_begin()
-    rows, seen = [], []
-    stack = [(root, 1)]
-    aborted = False
-    while stack:
-        if should_stop and should_stop():
-            aborted = True
-            break
-        current, depth = stack.pop()
-        try:
-            entries = list(os.scandir(current))
-        except OSError as e:
-            _note_error(stats, f"无法读取：{current}（{e}）")
-            continue
-        for pos, entry in enumerate(entries):
-            # 目录内分段查停止（目录边界刚查过，pos=0 不重复调）：
-            # 一次 scandir 的条目可能非常多，不能等整目录走完才响应
-            if should_stop and pos and pos % STOP_CHECK_EVERY == 0 and should_stop():
-                aborted = True
-                break
-            try:
-                st = entry.stat(follow_symlinks=False)
-                is_dir = entry.is_dir(follow_symlinks=False)
-            except OSError:
-                continue    # 单个条目 stat 失败（被占用/损坏）：跳过，下轮再遇
-            if is_dir and _skip_dir(entry.name, depth, excludes):
-                continue
-            path = entry.path
-            key = os.path.normcase(path)
-            size = 0 if is_dir else int(st.st_size)
-            mtime = int(st.st_mtime * 1000)
-            seen.append((key,))
+    rows, batch = [], []
+
+    def flush_batch():
+        keys = [entry[0] for entry in batch]
+        known = storage.file_index_stat_map(root_norm, keys)
+        for key, path, name, size, mtime, is_dir in batch:
             known_row = known.get(key)
             # 预算到顶：先摘掉本轮后续行的内容口径（含回填触发，防写放大）
             content_on = root_on and not ctx["capped"]
@@ -219,7 +200,7 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop, ctx):
             need_clear = (not root_on) and known_row is not None and known_row[3]
             if need_clear or _is_changed(known_row, size, mtime, is_dir,
                                          content_on,
-                                         entry.name if not is_dir else "",
+                                         name if not is_dir else "",
                                          pinyin_ok=pinyin_ok):
                 content = ""
                 if content_on and not is_dir:
@@ -232,27 +213,53 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop, ctx):
                         ctx["capped"] = True
                 # 列序 = storage.index_store.FILE_ROW_COLS（唯一真源）；
                 # path 不再入库——显示路径由 dir+name 合成。
-                rows.append((key, entry.name, os.path.dirname(path),
-                             "" if is_dir else _ext_of(entry.name),
+                rows.append((key, name, os.path.dirname(path),
+                             "" if is_dir else _ext_of(name),
                              size, mtime, 1 if is_dir else 0, root_norm,
-                             *(_pinyin_columns(entry.name)), content))
+                             *(_pinyin_columns(name)), content))
             stats["scanned"] += 1
-            if is_dir:
-                stack.append((path, depth + 1))
             if len(rows) >= BATCH_ROWS:
                 stats["updated"] += storage.file_index_upsert_batch(rows)
-                rows = []
-            if len(seen) >= BATCH_TOUCH:
-                storage.file_index_scan_touch(seen)
-                seen = []
+                rows.clear()
             if on_progress and stats["scanned"] % 400 == 0:
-                on_progress(stats["scanned"], current)
+                on_progress(stats["scanned"], os.path.dirname(path))
+        storage.file_index_scan_touch(keys)
+        batch.clear()
+
+    stack = [(root, 1)]
+    aborted = False
+    while stack:
+        if should_stop and should_stop():
+            aborted = True
+            break
+        current, depth = stack.pop()
+        with closing(_directory_entries(current, stats)) as entries:
+            for pos, entry in enumerate(entries):
+                # 目录内分段查停止，避免大目录阻塞取消。
+                if should_stop and pos and pos % STOP_CHECK_EVERY == 0 and should_stop():
+                    aborted = True
+                    break
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    continue    # 单个条目 stat 失败（被占用/损坏）：跳过，下轮再遇
+                if is_dir and _skip_dir(entry.name, depth, excludes):
+                    continue
+                path = entry.path
+                if is_dir:
+                    stack.append((path, depth + 1))
+                batch.append((os.path.normcase(path), path, entry.name,
+                              0 if is_dir else int(st.st_size),
+                              int(st.st_mtime * 1000), is_dir))
+                if len(batch) >= BATCH_TOUCH:
+                    flush_batch()
         if aborted:
             break
+    if batch:
+        flush_batch()
     if rows:
         stats["updated"] += storage.file_index_upsert_batch(rows)
-    if seen:
-        storage.file_index_scan_touch(seen)
     if aborted:
         # 中断收尾只落已扫到的行，绝不做陈旧行清理：file_index_scan_finish 的
         # 语义是「本轮 seen 里没有 = 磁盘上已删除」，而中断时 seen 只有半棵树
@@ -266,6 +273,14 @@ def _scan_root(storage, root, excludes, stats, on_progress, should_stop, ctx):
                     "未遍历到的行留给下一轮完整扫描", root_norm, stats["scanned"])
         return
     stats["removed"] += storage.file_index_scan_finish(root_norm)
+
+
+def _directory_entries(directory, stats):
+    try:
+        with os.scandir(directory) as entries:
+            yield from entries
+    except OSError as e:
+        _note_error(stats, f"无法读取：{directory}（{e}）")
 
 
 def _is_changed(known_row, size: int, mtime: int, is_dir: bool,

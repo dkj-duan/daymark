@@ -67,6 +67,17 @@ class ScanTest(ScanBase):
         self.assertEqual(stats["removed"], 1)
         self.assertEqual(self.storage.file_index_count(), 2)
 
+    def test_incremental_lookup_is_bounded(self):
+        for i in range(7):
+            _write(os.path.join(self.root, f"file-{i}.txt"))
+        self._scan()
+        with mock.patch.object(FI, "BATCH_TOUCH", 3), \
+                mock.patch.object(self.storage, "file_index_stat_map",
+                                  wraps=self.storage.file_index_stat_map) as lookup:
+            stats = self._scan()
+        self.assertEqual([len(call.args[1]) for call in lookup.call_args_list], [3, 3, 1])
+        self.assertEqual((stats["scanned"], stats["updated"], stats["removed"]), (7, 0, 0))
+
     def test_excludes_default_and_custom(self):
         _write(os.path.join(self.root, "node_modules", "x.js"), "x")
         # 整盘索引的兜底排除：系统/缓存区（AppData、Temp）与依赖目录
@@ -265,6 +276,10 @@ class ScanStopSafetyTest(ScanBase):
                 self._scan()
         fin.assert_not_called()
         self.assertEqual(self.storage.file_index_count(), 6)   # 行都还在
+        store = self.storage._index_store()
+        self.assertIsNone(store._db.execute(
+            "SELECT 1 FROM sqlite_temp_master WHERE name = 'file_scan_seen'").fetchone())
+        self.assertFalse(self._scan()["aborted"])
 
 
 class QueryParseTest(unittest.TestCase):

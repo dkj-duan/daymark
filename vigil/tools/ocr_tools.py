@@ -23,6 +23,7 @@ import threading
 import time
 from concurrent.futures import Future
 
+from .model_slot import ModelSlot
 from .ocr_text import normalize_ocr_text
 from .snip_sensitive import REDACTION_FILL, REDACTION_EDGE
 from .snip_annot import (
@@ -97,35 +98,35 @@ def ocr_status() -> dict:
     return {"available": bool(engines), "engines": engines, "platform": sys.platform}
 
 
+def _load_rapid_ocr(_data_dir):
+    from rapidocr_onnxruntime import RapidOCR
+
+    # 限制推理并行度，给前台操作留出 CPU。
+    return RapidOCR(intra_op_num_threads=4)
+
+
+# 截图、屏幕记忆和 PDF 共用模型。给连续识别留两分钟，空闲后由调度器释放。
+_rapid_slot = ModelSlot("本地 OCR", _load_rapid_ocr, idle_seconds=120.0)
+_rapid_lock = threading.Lock()
+
+
 def _rapidocr_rows(png: bytes):
     """返回原始识别行，保留坐标；与全文识别共用模型和锁。"""
-    from rapidocr_onnxruntime import RapidOCR
-    global _rapid_ocr
-    with _rapid_lock:
-        if _rapid_ocr is None:
-            # 限 4 线程：不设就是 onnxruntime 默认吃满全部核心，
-            # 屏幕记忆后台 OCR 会把整机 CPU 打到 90%+（单帧全屏识别数秒）
-            _rapid_ocr = RapidOCR(intra_op_num_threads=4)
-    import numpy as np
-    from PIL import Image
-    img = Image.open(io.BytesIO(png)).convert("RGB")
-    arr = np.asarray(img)[:, :, ::-1]          # RGB → BGR（cv2 口径）
-    with _rapid_lock:
-        # 桌面截图均为正向文字：关闭角度分类器可提速，并避免宽行英文被误判
-        # 旋转 180° 后整行识别成倒序乱码（如 "dnoa e uaym suieidxa"）。
-        result, _elapse = _rapid_ocr(arr, use_cls=False)
+    with _rapid_slot.use() as engine:
+        import numpy as np
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(png)).convert("RGB")
+        arr = np.asarray(img)[:, :, ::-1]      # RGB → BGR（cv2 口径）
+        with _rapid_lock:
+            # 关闭角度分类器，避免宽行英文被误判旋转 180°。
+            result, _elapse = engine(arr, use_cls=False)
     return result or []
 
 
 def _ocr_rapidocr(png: bytes) -> str:
     """PaddleOCR 模型 + onnxruntime，离线本地识别。"""
     return "\n".join(str(line[1]) for line in _rapidocr_rows(png) if len(line) > 1).strip()
-
-
-_rapid_ocr = None
-# 屏幕记忆的后台 OCR 线程与截图 OCR 的请求线程共用一个引擎实例，
-# onnxruntime 推理不保证并发安全：所有调用串行过这把锁
-_rapid_lock = threading.Lock()
 
 
 def rapid_ocr_available() -> bool:

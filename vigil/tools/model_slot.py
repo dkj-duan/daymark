@@ -6,7 +6,7 @@
 模块级全局对象、永不释放，用户用过一次就一直占着，直到退出应用。
 
 怎么释放：调度器每 2 秒调 release_idle_all()，某会话「上一次推理结束」
-超过 IDLE_RELEASE_SEC（10 秒，用户口径）且当前没有推理在跑，就丢引用并
+超过该会话的空闲时限（默认 IDLE_RELEASE_SEC，10 秒）且没有推理在跑，就丢引用并
 gc；下次 use() 时由 loader 重新建会话（大模型 1~3 秒，界面本来就有处理中态）。
 
 并发约束：ONNX Runtime 的 run() 不能与「丢弃 session」并发，所以槽里维护
@@ -31,10 +31,12 @@ _slots_lock = threading.Lock()
 class ModelSlot:
     """一个惰性加载、可按空闲释放的模型会话。"""
 
-    def __init__(self, name: str, loader, clock=time.monotonic):
+    def __init__(self, name: str, loader, clock=time.monotonic, *,
+                 idle_seconds: float = IDLE_RELEASE_SEC):
         self.name = name
         self._loader = loader
         self._clock = clock
+        self._idle_seconds = idle_seconds
         self._lock = threading.RLock()
         self._sess = None
         self._in_use = 0
@@ -64,16 +66,17 @@ class ModelSlot:
                 self._in_use -= 1
                 self._last_used = self._clock()
 
-    def release_idle(self, ttl: float = IDLE_RELEASE_SEC) -> bool:
+    def release_idle(self, ttl: float | None = None) -> bool:
+        timeout = self._idle_seconds if ttl is None else ttl
         with self._lock:
             if self._sess is None or self._in_use > 0:
                 return False
-            if not self._force_release and self._clock() - self._last_used < ttl:
+            if not self._force_release and self._clock() - self._last_used < timeout:
                 return False
             self._sess = None
             self._force_release = False
         gc.collect()
-        log.info("模型会话已释放：%s（空闲超过 %.0f 秒）", self.name, ttl)
+        log.info("模型会话已释放：%s（空闲超过 %.0f 秒）", self.name, timeout)
         return True
 
     def reset(self) -> bool:
@@ -90,7 +93,7 @@ class ModelSlot:
         return True
 
 
-def release_idle_all(ttl: float = IDLE_RELEASE_SEC) -> int:
+def release_idle_all(ttl: float | None = None) -> int:
     with _slots_lock:
         slots = list(_slots)
     released = 0

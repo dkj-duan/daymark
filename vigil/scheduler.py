@@ -150,7 +150,7 @@ class Scheduler:
     TRENDING_CHECK_EVERY = 600   # 热榜自动落库的检查周期（每天一轮，失败按退避再来）
     TRENDING_RETRY_AFTER = 1800  # 抓取失败后的退避（秒）——别每 10 分钟重打一次 API
     FILES_INDEX_CHECK_EVERY = 60  # 文件索引增量刷新的检查周期（秒）
-    MODEL_IDLE_CHECK_EVERY = 2    # 图片/音频模型会话空闲释放的检查周期（秒）
+    MODEL_IDLE_CHECK_EVERY = 2    # 本地模型会话空闲释放的检查周期（秒）
 
     def __init__(self, storage, notifier, stop_event: threading.Event, max_workers: int = 12):
         from .media_tasks import MediaTaskRunner
@@ -337,7 +337,7 @@ class Scheduler:
             self.stop_event.wait(self.TICK)
 
     def _release_idle_models(self):
-        """图片/音频 ONNX 会话空闲 10 秒即卸载（下次用时由各引擎重新加载）。
+        """按各引擎的空闲时限卸载 ONNX 会话，下次使用时重新加载。
 
         直接在本线程跑：只遍历几个槽，真正释放时才 gc（丢几百 MB 引用后
         回收是毫秒级），不值得再占一个 worker。推理中的会话由槽的 in_use

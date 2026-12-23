@@ -114,9 +114,26 @@ class ModelSlotTest(unittest.TestCase):
         self.assertGreaterEqual(model_slot.release_idle_all(), 1)
         self.assertFalse(self.slot.loaded)
 
+    def test_registry_respects_per_model_timeout(self):
+        longer = model_slot.ModelSlot("OCR", self._load, clock=self.clock,
+                                      idle_seconds=120.0)
+        try:
+            with self.slot.use(), longer.use():
+                pass
+            self.clock.advance(model_slot.IDLE_RELEASE_SEC)
+            model_slot.release_idle_all()
+            self.assertFalse(self.slot.loaded)
+            self.assertTrue(longer.loaded)
+            self.clock.advance(110.0)
+            model_slot.release_idle_all()
+            self.assertFalse(longer.loaded)
+        finally:
+            with model_slot._slots_lock:
+                model_slot._slots.remove(longer)
+
 
 class EngineWiringTest(unittest.TestCase):
-    """源码契约：六个重模型引擎必须共用 ModelSlot，调度器必须定时扫一遍。
+    """源码契约：本地模型引擎共用 ModelSlot，调度器负责定时检查空闲。
 
     行为断言需要真加载 200~450MB 模型、并等调度线程跑满 10 秒，测试成本远高于
     收益；这里锁的是「接线」——模块里出现 ModelSlot(、调度循环里出现释放调用，
@@ -127,8 +144,8 @@ class EngineWiringTest(unittest.TestCase):
         import inspect
 
         from vigil.tools import (colorizer, cutout, face_restorer, lama,
-                                 restorer, separate_tools)
-        for mod in (colorizer, cutout, face_restorer, lama, restorer,
+                                 ocr_tools, restorer, separate_tools)
+        for mod in (colorizer, cutout, face_restorer, lama, ocr_tools, restorer,
                     separate_tools):
             src = inspect.getsource(mod)
             self.assertIn("ModelSlot(", src, mod.__name__)

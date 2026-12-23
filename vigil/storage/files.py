@@ -57,11 +57,11 @@ class FilesStorageMixin:
     def file_index_delete_paths(self, path_keys) -> int:
         return self._index_store().file_index_delete_paths(path_keys)
 
-    def file_index_stat_map(self, root: str) -> dict:
-        return self._index_store().file_index_stat_map(root)
+    def file_index_stat_map(self, root: str, path_keys) -> dict:
+        return self._index_store().file_index_stat_map(root, path_keys)
 
-    def file_index_scan_begin(self):
-        return self._index_store().file_index_scan_begin()
+    def file_index_scan_session(self):
+        return self._index_store().file_index_scan_session()
 
     def file_index_scan_touch(self, path_keys):
         return self._index_store().file_index_scan_touch(path_keys)
