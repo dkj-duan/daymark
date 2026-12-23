@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, App as AntApp, Button, Empty, Form, Input, Modal, Radio, Space, Spin, Tag } from 'antd';
-import { GithubOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, StarFilled } from '@ant-design/icons';
+import { Alert, App as AntApp, Button, Empty, Form, Input, Modal, Radio, Skeleton, Spin, Tooltip } from 'antd';
+import { BranchesOutlined, FolderOutlined, GithubOutlined, LockOutlined, PlusOutlined, ReloadOutlined, StarFilled } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
+import SearchInput from '../../components/SearchInput.jsx';
 import RepoWorkspace from './RepoWorkspace.jsx';
 import { REPOS_API } from './repoWorkspace.js';
 import '../../styles/repo-workspace.css';
@@ -17,6 +18,65 @@ function storedPins(login) {
   } catch {
     return [];
   }
+}
+
+function RepositoryRail({ login, count, items, pinned, active, filter, setFilter, select, create, refresh, canWrite, loading }) {
+  const groups = [
+    { label: '已置顶', repos: items.filter((repo) => pinned.includes(String(repo.id))), pinned: true },
+    { label: '仓库', repos: items.filter((repo) => !pinned.includes(String(repo.id))), pinned: false },
+  ];
+  return (
+    <aside className="repo-work-rail card" aria-label="个人仓库列表">
+      <div className="repo-work-rail-head">
+        <div className="repo-work-account">
+          <span className="repo-work-account-icon"><GithubOutlined /></span>
+          <div className="repo-work-account-name">
+            <strong title={login}>{login}</strong>
+            <span>{count} 个个人仓库</span>
+          </div>
+          <Tooltip title="刷新仓库">
+            <Button size="small" type="text" icon={<ReloadOutlined spin={loading} />}
+              aria-label="刷新仓库" disabled={loading} onClick={refresh} />
+          </Tooltip>
+        </div>
+        <div className="repo-work-rail-tools">
+          <SearchInput size="small" aria-label="搜索个人仓库" placeholder="搜索仓库"
+            value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <Tooltip title="新建仓库">
+            <Button size="small" type="primary" icon={<PlusOutlined />}
+              aria-label="新建仓库" disabled={!canWrite} onClick={create} />
+          </Tooltip>
+        </div>
+      </div>
+      <div className="repo-work-rail-list">
+        {groups.filter((group) => group.repos.length).map((group) => (
+          <div className="repo-work-rail-group" key={group.label}>
+            <div className="repo-work-rail-label">{group.label}</div>
+            {group.repos.map((repo) => {
+              const selected = repo.id === active?.id;
+              const meta = [repo.default_branch, repo.language].filter(Boolean);
+              return (
+                <button type="button" key={repo.id}
+                  className={`repo-work-rail-item${selected ? ' is-active' : ''}`}
+                  aria-current={selected ? 'true' : undefined} onClick={() => select(repo, login)}>
+                  <span className="repo-work-rail-icon">{group.pinned ? <StarFilled /> : <FolderOutlined />}</span>
+                  <span className="repo-work-rail-copy">
+                    <strong title={repo.name}>{repo.name}</strong>
+                    {!!meta.length && <small><BranchesOutlined /> {meta.join(' · ')}</small>}
+                  </span>
+                  {repo.archived ? <span className="repo-work-rail-flag">归档</span>
+                    : repo.private ? <LockOutlined className="repo-work-rail-lock" aria-label="私有" /> : null}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+        {!items.length && !loading && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={filter ? '没有匹配的仓库' : '暂无可见个人仓库'} />}
+        {loading && <div className="repo-work-state"><Spin size="small" /></div>}
+      </div>
+    </aside>
+  );
 }
 
 export default function MyReposPanel({ onAuth, authRevision, go }) {
@@ -44,7 +104,7 @@ export default function MyReposPanel({ onAuth, authRevision, go }) {
   const needle = filter.trim().toLocaleLowerCase();
   const listed = (data?.items || []).filter((item) => (
     `${item.name} ${item.description} ${item.language}`.toLocaleLowerCase().includes(needle)
-  )).sort((a, b) => Number(pinned.includes(String(b.id))) - Number(pinned.includes(String(a.id))));
+  ));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -132,50 +192,38 @@ export default function MyReposPanel({ onAuth, authRevision, go }) {
   const creating = dialog?.kind === 'create';
   const action = dialog?.repo?.archived ? '恢复' : '归档';
   const subject = dialog?.repo && `${dialog.login}/${dialog.repo.name}`;
+  const refresh = () => setRevision((n) => n + 1);
 
   return (
     <section className="trend-my-repos" aria-label="我的 GitHub 仓库" aria-busy={!current}>
-      <div className="trend-toolbar card">
-        <div className="trend-toolbar-row">
-          {data && <Tag icon={<GithubOutlined />}>{data.login}</Tag>}
-          <Space wrap className="trend-my-repo-toolbar-actions">
-            <Button icon={<ReloadOutlined />} loading={!current || current.loading} onClick={() => setRevision((n) => n + 1)}>刷新</Button>
-            <Button type="primary" icon={<PlusOutlined />} disabled={!canWrite} onClick={() => openDialog('create')}>新建仓库</Button>
-          </Space>
-        </div>
-      </div>
-      {!current && <div className="trend-my-repo-state"><Spin /></div>}
       {current?.error && (
         <Alert type="warning" showIcon message={current.error}
-          action={<Button size="small" onClick={onAuth}>打开授权设置</Button>} />
+          action={<div className="repo-work-actions">
+            <Button size="small" onClick={refresh}>重试</Button>
+            <Button size="small" onClick={onAuth}>授权设置</Button>
+          </div>} />
       )}
       {data && (!canWrite || publicOnly) && (
         <Alert type="info" showIcon
           message={publicOnly ? '当前 Token 只能管理公开仓库。' : '当前 Token 仅有读取权限。'}
           action={<Button size="small" onClick={onAuth}>重新授权</Button>} />
       )}
+      {!current && <div className="repo-work-layout" aria-label="正在读取仓库">
+        <div className="repo-work-rail card"><Skeleton active paragraph={{ rows: 5 }} /></div>
+        <div className="repo-work-placeholder card"><Skeleton active paragraph={{ rows: 5 }} /></div>
+      </div>}
       {data && (
         <div className="repo-work-layout">
-          <aside className="repo-work-rail card">
-            <Input allowClear prefix={<SearchOutlined />} aria-label="搜索个人仓库" placeholder="搜索仓库"
-              value={filter} onChange={(e) => setFilter(e.target.value)} />
-            <div className="repo-work-rail-list">
-              {listed.map((repo) => <button type="button" key={repo.id}
-                className={`repo-work-rail-item${repo.id === active?.id ? ' is-active' : ''}`}
-                aria-current={repo.id === active?.id ? 'true' : undefined} onClick={() => select(repo, data.login)}>
-                <span>{pinned.includes(String(repo.id)) && <StarFilled />} {repo.name}</span>
-                <span className="repo-work-muted">{repo.archived ? '归档' : repo.private ? '私有' : '公开'}</span>
-              </button>)}
-              {!listed.length && !current.loading && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={filter ? '没有匹配的仓库' : '暂无可见个人仓库'} />}
-              {current.loading && <div className="repo-work-state"><Spin size="small" /></div>}
-            </div>
-          </aside>
+          <RepositoryRail login={data.login} count={data.items.length} items={listed} active={active} pinned={pinned}
+            filter={filter} setFilter={setFilter} select={select} create={() => openDialog('create')}
+            refresh={refresh} canWrite={canWrite} loading={current.loading} />
           {active ? <RepoWorkspace key={`${data.login}:${active.id}`} repo={active} login={data.login}
             canWrite={canWrite && !(publicOnly && active.private)}
             pinned={pinned.includes(String(active.id))} togglePin={() => togglePin(active)}
             onEdit={(repo) => openDialog('edit', repo)} onArchive={(repo) => openDialog('archive', repo)} go={go} />
-            : <Empty className="repo-work-state" image={Empty.PRESENTED_IMAGE_SIMPLE} description="请选择仓库" />}
+            : <div className="repo-work-placeholder card">
+              {current.loading ? <Spin /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请选择仓库" />}
+            </div>}
         </div>
       )}
       <Modal open={Boolean(dialog)} forceRender

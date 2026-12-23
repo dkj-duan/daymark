@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Alert, App as AntApp, AutoComplete, Button, Checkbox, Empty, Form, Input, Space, Tag } from 'antd';
-import { ArrowLeftOutlined, DiffOutlined, PlusOutlined, RobotOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, DiffOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, TagOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { RepoMarkdown, WorkspacePages, WorkspaceState } from './RepoWorkspaceParts.jsx';
+import { RepoMarkdown, WorkspacePages, WorkspaceRecord, WorkspaceState } from './RepoWorkspaceParts.jsx';
 import { useRepo, useRepoData } from './repoWorkspace.js';
 
 function ReleaseState({ release }) {
@@ -80,7 +80,8 @@ function ReleaseEditor({ release, baseTag, cancel, saved }) {
     }
   };
   return <div className="repo-work-stack">
-    <Button icon={<ArrowLeftOutlined />} className="repo-work-align-start" disabled={busy} onClick={cancel}>返回发布列表</Button>
+    <Button type="text" size="small" icon={<ArrowLeftOutlined />} className="repo-work-align-start"
+      disabled={busy} onClick={cancel}>返回发布列表</Button>
     <CompareCommits initialBase={baseTag || ''} initialHead={release?.target || repo.default_branch || ''}
       apply={(text) => form.setFieldValue('body', text)} />
     <section className="repo-work-box">
@@ -89,7 +90,7 @@ function ReleaseEditor({ release, baseTag, cancel, saved }) {
       <Form form={form} layout="vertical" onFinish={save} disabled={busy}
         initialValues={{ tag: release?.tag || '', target: release?.target || repo.default_branch || '',
           title: release?.name || '', body: release?.body || '', prerelease: release?.prerelease || false }}>
-        <div className="repo-work-overview-grid">
+        <div className="repo-work-form-grid">
           <Form.Item label="版本标签" name="tag" rules={[{ required: true, whitespace: true, message: '请输入版本标签' }]}>
             <Input placeholder="例如 v2.5.0" maxLength={255} />
           </Form.Item>
@@ -129,7 +130,7 @@ function ReleaseDetail({ number, back, edit, invalidate }) {
     },
   });
   return <div className="repo-work-stack">
-    <Button icon={<ArrowLeftOutlined />} className="repo-work-align-start" onClick={back}>返回发布列表</Button>
+    <Button type="text" size="small" icon={<ArrowLeftOutlined />} className="repo-work-align-start" onClick={back}>返回发布列表</Button>
     <WorkspaceState request={release}>{(data) => (
       <div className="repo-work-box">
         <div className="repo-work-box-head"><h3>{data.name}</h3><ReleaseState release={data} /></div>
@@ -162,18 +163,20 @@ export default function RepoReleases() {
   if (active) return <ReleaseDetail key={active} number={active} back={() => setActive(null)}
     edit={setEditing} invalidate={list.reload} />;
   return <div className="repo-work-stack">
-    <div className="repo-work-toolbar">
-      <Button onClick={list.reload}>刷新发布</Button>
-      {writable && <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>新建发布草稿</Button>}
+    <div className="repo-work-view-bar">
+      <span className="repo-work-view-label"><TagOutlined /> 发布记录</span>
+      <Space wrap>
+        <Button size="small" type="text" icon={<ReloadOutlined />} onClick={list.reload}>刷新发布</Button>
+        {writable && <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>新建发布草稿</Button>}
+      </Space>
     </div>
     <WorkspaceState request={list}>{(data) => (
       <>
-        {data.items.length ? <div className="repo-work-box">
-          {data.items.map((release) => <button key={release.id} type="button" className="repo-work-link-row"
-            onClick={() => setActive(release.id)}>
-            <Tag>{release.tag}</Tag><strong>{release.name}</strong><ReleaseState release={release} />
-            {release.published_at && <span className="repo-work-muted">{dayjs(release.published_at).format('YYYY-MM-DD')}</span>}
-          </button>)}
+        {data.items.length ? <div className="repo-work-list">
+          {data.items.map((release) => <WorkspaceRecord key={release.id} title={release.name}
+            reference={release.tag !== release.name ? release.tag : undefined}
+            meta={release.published_at ? dayjs(release.published_at).format('YYYY-MM-DD') : release.target}
+            status={<ReleaseState release={release} />} onClick={() => setActive(release.id)} />)}
         </div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此仓库还没有发布记录" />}
         <WorkspacePages page={page} next={data.has_next} change={setPage} />
       </>

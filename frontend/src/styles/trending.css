@@ -15,15 +15,14 @@
 .trend-my-repos {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding-bottom: 18px;
+  padding-bottom: 4px;
 }
 
-.trend-my-repo-toolbar-actions { margin-left: auto; }
-.trend-my-repo-state { padding: 32px 12px; text-align: center; }
+.trend-my-repos > .ant-alert { flex: none; }
 .trend-my-repo-form-error { margin-bottom: 12px; }
 
 .trend-tabs-skel { display: flex; gap: 6px; }

@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { Alert, App as AntApp, Button, Empty, Form, Input, Modal, Segmented, Select, Space, Tag } from 'antd';
-import { ArrowLeftOutlined, PlusOutlined, RobotOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, PlusOutlined, ReloadOutlined, RobotOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { parsePatchLines } from '../git/gitUtils.js';
-import { RepoMarkdown, WorkspacePages, WorkspaceState } from './RepoWorkspaceParts.jsx';
+import { RepoMarkdown, WorkspacePages, WorkspaceRecord, WorkspaceState } from './RepoWorkspaceParts.jsx';
 import { useRepo, useRepoData } from './repoWorkspace.js';
 import '../../styles/git.css';
 
@@ -308,12 +308,12 @@ function DiscussionDetail({ kind, number, go, back }) {
     });
   };
   return <div className="repo-work-stack">
-    <Button icon={<ArrowLeftOutlined />} className="repo-work-align-start" onClick={back}>返回列表</Button>
+    <Button type="text" size="small" icon={<ArrowLeftOutlined />} className="repo-work-align-start" onClick={back}>返回列表</Button>
     <WorkspaceState request={detail}>{({ item, comments, has_next: hasNext, writable }) => (
       <>
         <div className="repo-work-box">
           <div className="repo-work-box-head"><h3>#{item.number} {item.title}</h3><Status item={item} /></div>
-          <div className="repo-work-muted">{item.author} · 更新于 {dateLabel(item.updated_at)}</div>
+          <div className="repo-work-muted">{[item.author, item.updated_at && `更新于 ${dateLabel(item.updated_at)}`].filter(Boolean).join(' · ')}</div>
           <Space wrap className="repo-work-toolbar">
             {item.labels.map((label) => <Tag key={label}>{label}</Tag>)}
             {kind === 'issue' && <>
@@ -374,21 +374,20 @@ export default function RepoDiscussions({ kind, number, onSelect, go }) {
     go={go} back={() => { onSelect(null); list.reload(); }} />;
   if (issues && !repo.has_issues) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此仓库未开启 Issues" />;
   return <div className="repo-work-stack">
-    <div className="repo-work-toolbar">
+    <div className="repo-work-view-bar">
       <Segmented aria-label="筛选状态" options={FILTERS} value={state}
-        onChange={(value) => { setState(value); setPage(1); }} />
-      <Button size="small" onClick={list.reload}>刷新列表</Button>
-      {issues && writable && <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing(true)}>新建 Issue</Button>}
+        size="small" onChange={(value) => { setState(value); setPage(1); }} />
+      <Space wrap>
+        <Button size="small" type="text" icon={<ReloadOutlined />} onClick={list.reload}>刷新列表</Button>
+        {issues && writable && <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setEditing(true)}>新建 Issue</Button>}
+      </Space>
     </div>
     <WorkspaceState request={list}>{(data) => (
       <>
-        {data.items.length ? <div className="repo-work-box">
-          {data.items.map((item) => <button key={item.number} type="button" className="repo-work-link-row"
-            onClick={() => onSelect(item.number)}>
-            <span>#{item.number}</span><strong>{item.title}</strong><Status item={item} />
-            {item.labels.slice(0, 3).map((label) => <Tag key={label}>{label}</Tag>)}
-            <span className="repo-work-muted">{item.author} · {dateLabel(item.updated_at)}</span>
-          </button>)}
+        {data.items.length ? <div className="repo-work-list">
+          {data.items.map((item) => <WorkspaceRecord key={item.number} reference={`#${item.number}`} title={item.title}
+            meta={[item.author, dateLabel(item.updated_at), ...item.labels.slice(0, 3)].filter(Boolean).join(' · ')}
+            status={<Status item={item} />} onClick={() => onSelect(item.number)} />)}
         </div> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前页没有符合条件的记录" />}
         <WorkspacePages page={page} next={data.has_next} change={setPage} />
       </>

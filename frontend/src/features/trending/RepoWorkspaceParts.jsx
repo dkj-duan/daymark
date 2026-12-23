@@ -1,5 +1,6 @@
 import React from 'react';
 import { Alert, Button, Space, Spin } from 'antd';
+import { RightOutlined } from '@ant-design/icons';
 import GithubReadme from './GithubReadme.jsx';
 import { useRepo } from './repoWorkspace.js';
 
@@ -22,4 +23,19 @@ export function WorkspacePages({ page, next, change }) {
     <span>第 {page} 页</span>
     <Button size="small" disabled={!next} onClick={() => change(page + 1)}>下一页</Button>
   </Space>;
+}
+
+export function WorkspaceRecord({ reference, title, meta, status, onClick }) {
+  return (
+    <button type="button" className="repo-work-link-row" onClick={onClick}>
+      <span className="repo-work-record-main">
+        <span className="repo-work-record-title">
+          {reference && <span className="repo-work-record-ref">{reference}</span>}
+          <strong>{title}</strong>
+        </span>
+        {meta && <span className="repo-work-record-meta">{meta}</span>}
+      </span>
+      <span className="repo-work-record-end">{status}<RightOutlined aria-hidden="true" /></span>
+    </button>
+  );
 }
