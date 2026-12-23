@@ -729,6 +729,71 @@ def _exec_local_fetch(node: dict, storage, inputs: list) -> str:
     source = str(params.get("source") or "git")
     limit = int(params.get("max_chars") or 8000)
 
+    if source == "todos":
+        all_rows = storage.todos(view="all", limit=120) or []
+        rows = [t for t in all_rows if not t.get("done")]
+        if not rows:
+            return "当前没有未完成的待办。"
+        lines = [f"- {t.get('title')}" + (f"（截止 {t.get('due_at')}）" if t.get("due_at") else "")
+                 for t in rows[:80]]
+        return f"未完成待办（共 {len(rows)} 条）：\n" + "\n".join(lines)[:limit]
+
+    if source == "inbox":
+        res = storage.list_inbox_items("pending", "", 50, 0) or {}
+        items = res.get("items") or []
+        if not items:
+            return "收件箱为空（没有待整理条目）。"
+        lines = [f"- [{it.get('source')}] {it.get('title')}：{str(it.get('preview') or '')[:120]}"
+                 for it in items]
+        return f"待整理收件箱（共 {res.get('total', len(items))} 条）：\n" + "\n".join(lines)[:limit]
+
+    if source == "monitors":
+        mons = storage.list_monitors() or []
+        if not mons:
+            return "还没有配置站点监控。"
+        incs = storage.incidents(limit=15) or []
+        lines = [f"- {m.get('name') or m.get('target')} | {m.get('type')} | {m.get('target')} | {'启用' if m.get('active') else '暂停'}"
+                 for m in mons[:50]]
+        if incs:
+            lines.append("\n最近告警事件：")
+            for inc in incs[:10]:
+                lines.append(f"- {inc.get('monitor_name') or inc.get('name') or inc.get('monitor_id')}：{inc.get('detail') or inc.get('message') or inc.get('state')}")
+        return "\n".join(lines)[:limit]
+
+    if source == "memory":
+        import datetime as _dt
+        offset = int(params.get("day_offset") or 0)
+        day_s = (_dt.date.today() + _dt.timedelta(days=offset)).isoformat()
+        rows = storage.activity_day(day_s) or []
+        totals = {}
+        for r in rows:
+            app_name = str(r.get("app") or r.get("process") or "未知应用")
+            sec = int(r.get("duration_sec") or r.get("seconds") or r.get("dur") or 0)
+            totals[app_name] = totals.get(app_name, 0) + sec
+        if not totals:
+            return f"{day_s} 暂无屏幕活动记录。"
+        ranked = sorted(totals.items(), key=lambda x: -x[1])[:20]
+        total_min = round(sum(totals.values()) / 60)
+        lines = [f"- {k}：{round(v / 60)} 分钟" for k, v in ranked if v >= 30]
+        return f"{day_s} 屏幕使用汇总（共 {total_min} 分钟）：\n" + "\n".join(lines)[:limit]
+
+    if source == "trending":
+        import datetime as _dt
+        day_s = _dt.date.today().isoformat()
+        try:
+            items = storage.list_gh_trending(day_s, "daily") if hasattr(storage, "list_gh_trending") else []
+        except Exception as exc:
+            log.warning("自动化读取 GitHub 热榜失败：%s", exc)
+            items = []
+        if not items:
+            from . import trending as _tr
+            items = _tr.search_items(storage, "", limit=15) if hasattr(_tr, "search_items") else []
+        if not items:
+            return f"{day_s} 暂无本地 GitHub 热榜快照。"
+        lines = [f"- {it.get('full_name')} (★{it.get('stars', 0)})：{str(it.get('desc') or it.get('description') or '')[:120]}"
+                 for it in items[:25]]
+        return f"GitHub 热榜快照：\n" + "\n".join(lines)[:limit]
+
     if source == "sqlite":
         sql = str(params.get("sql") or "").strip()
         if not sql:
@@ -1338,7 +1403,55 @@ def _run_node_once(node: dict, storage, inputs: list, cfg: dict, scene,
         return _exec_save_file(node, inputs, storage), ""
     if kind == "notify":
         return _exec_notify(node, inputs, notifier), ""
+    if kind == "create_todo":
+        return _exec_create_todo(node, inputs, storage), ""
+    if kind == "append_note":
+        return _exec_append_note(node, inputs, storage), ""
+    if kind == "write_inbox":
+        return _exec_write_inbox(node, inputs, storage), ""
     return _exec_local_fetch(node, storage, inputs), ""
+
+
+def _exec_create_todo(node: dict, inputs: list, storage) -> str:
+    import datetime as _dt
+    params = node.get("params") or {}
+    text = _join_inputs(inputs).strip()
+    first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    title = str(params.get("title") or first_line or "自动化待办").strip()[:120]
+    due_days = max(0, int(params.get("due_days") or 0))
+    due_at = (_dt.date.today() + _dt.timedelta(days=due_days)).isoformat() if due_days > 0 else _dt.date.today().isoformat()
+    todo_id = storage.add_todo(title, notes=text[:20000], due_at=due_at, source="auto")
+    return f"已创建待办 #{todo_id}：{title}（截止 {due_at}）"
+
+
+def _exec_append_note(node: dict, inputs: list, storage) -> str:
+    import datetime as _dt
+    params = node.get("params") or {}
+    text = _join_inputs(inputs).strip()
+    if not text:
+        raise RuntimeError("没有可写入笔记的上游内容")
+    title = str(params.get("title") or f"自动化 · {_dt.date.today().isoformat()}").strip()[:120]
+    mode = str(params.get("mode") or "create")
+    if mode == "append":
+        hits = storage.search_notes(title, limit=5) or []
+        match_note = next((n for n in hits if str(n.get("title") or "").strip() == title), None)
+        if match_note and hasattr(storage, "update_note"):
+            merged = (match_note.get("body") or "").rstrip() + f"\n\n---\n\n{text}"
+            storage.update_note(match_note["uid"], title=title, body=merged)
+            return f"已追加到笔记：{title}（{match_note['uid']}）"
+    note = storage.add_note(title=title, body=text)
+    return f"已新建笔记：{title}（{note['uid']}）"
+
+
+def _exec_write_inbox(node: dict, inputs: list, storage) -> str:
+    from . import inbox as _inbox
+    params = node.get("params") or {}
+    text = _join_inputs(inputs).strip()
+    title = str(params.get("title") or "").strip()[:100]
+    if not title and not text:
+        raise RuntimeError("没有可存入收件箱的内容")
+    item = _inbox.capture_external(storage, "quick", title, text or title, source_ref="auto")
+    return f"已存入收件箱：{item.get('title')}（{item.get('id')}）"
 
 
 def repair_node_params(storage, node: dict, error: str, inputs_brief: str) -> dict:
@@ -1472,6 +1585,8 @@ def _node_brief(node: dict) -> str:
                 f" 超时={p.get('timeout_sec', 30)}s 脚本={body[:160]!r}")
     if kind == "local_fetch":
         source = p.get("source") or "git"
+        if source in ("todos", "inbox", "monitors", "memory", "trending"):
+            return f" 来源={source}"
         if source == "sqlite":
             return f" 来源=sqlite SQL={str(p.get('sql') or '')[:160]!r}"
         if source == "file":

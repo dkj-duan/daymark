@@ -702,6 +702,16 @@ export default function FilesPage({ go }) {
       setPdfTick((x) => x + 1);
       return undefined;
     }
+    if (key === 'to-lan') {
+      go('#/lan');
+      message.info('已前往局域网传输，请拖入已选文件发送');
+      return undefined;
+    }
+    if (key === 'to-upload') {
+      go('#/upload');
+      message.info('已前往文件上传，请拖入已选文件直传 OSS');
+      return undefined;
+    }
     const spec = {
       'to-images': { kind: 'image', target: '#/images', noun: '图片' },
       'to-qr': { kind: 'image', target: '#/qr', noun: '图片' },
@@ -964,7 +974,11 @@ export default function FilesPage({ go }) {
     if (s.pdfAll) out.push({ key: 'to-pdf', label: withCount('发去 PDF 工具', s.pdfAll, '个') });
     if (s.audio) out.push({ key: 'to-audio', label: withCount('发去音频处理', s.audio, '个') });
     if (s.video) out.push({ key: 'to-video', label: withCount('发去视频处理', s.video, '个') });
-    if (s.files) out.push({ key: 'to-compare', label: withCount('发去内容对比', s.files, '个') });
+    if (s.files) {
+      out.push({ key: 'to-compare', label: withCount('发去内容对比', s.files, '个') });
+      out.push({ key: 'to-lan', label: '发去局域网传输' });
+      out.push({ key: 'to-upload', label: '发去文件上传 (OSS)' });
+    }
     return out;
   }, []);
 

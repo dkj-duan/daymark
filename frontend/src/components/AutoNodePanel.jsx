@@ -14,7 +14,7 @@ import {
   App as AntApp, Button, Input, InputNumber, Popconfirm, Select, Tag,
 } from 'antd';
 import {
-  CloseOutlined, CodeOutlined, DatabaseOutlined, DeleteOutlined,
+  CloseOutlined, CodeOutlined, DatabaseOutlined, CheckSquareOutlined, FileTextOutlined, InboxOutlined, DeleteOutlined,
   FolderOpenOutlined, FunctionOutlined, NodeIndexOutlined,
   PlayCircleOutlined, RobotOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -36,6 +36,9 @@ const TYPE_ICON = {
   terminal: <CodeOutlined />,
   function: <FunctionOutlined />,
   branch: <NodeIndexOutlined />,
+  check: <CheckSquareOutlined />,
+  note: <FileTextOutlined />,
+  inbox: <InboxOutlined />,
 };
 
 const LANG_CHIP = {

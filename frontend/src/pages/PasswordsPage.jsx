@@ -6,10 +6,10 @@
  * - 后端只允许本机访问（app.py 的 /api/passwords 前缀守卫），局域网也读不到。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Alert, Button, Select, Spin, Tooltip } from 'antd';
+import { App as AntApp, Alert, Button, Dropdown, Modal, Select, Spin, Tooltip } from 'antd';
 import {
-  KeyOutlined, LockOutlined, PlusOutlined, SafetyCertificateOutlined,
-  UnlockOutlined,
+  CheckCircleOutlined, DownloadOutlined, KeyOutlined, LockOutlined, PlusOutlined,
+  SafetyCertificateOutlined, SecurityScanOutlined, UnlockOutlined, UploadOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
@@ -64,6 +64,57 @@ export default function PasswordsPage() {
   const [notes, setNotes] = useState(null);         // { id, text }，只存按需查看的备注
   const [notesBusy, setNotesBusy] = useState(false);
   const [changeOpen, setChangeOpen] = useState(false);
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [healthBusy, setHealthBusy] = useState(false);
+  const [health, setHealth] = useState(null);
+
+  const csvInputRef = useRef(null);
+
+  const exportEncryptedBackup = async () => {
+    try {
+      const d = await api('GET', '/api/passwords/export-encrypted');
+      const blob = new Blob([JSON.stringify(d, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `daymark-vault-encrypted-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      message.success(`已导出 ${d.entries?.length || 0} 条加密记录（不含明文密码）`);
+    } catch (e) {
+      message.error(e.message || '导出加密备份失败');
+    }
+  };
+
+  const handleImportCsv = async (ev) => {
+    const file = ev.target?.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = await api('POST', '/api/passwords/import-csv', { csv: text });
+      message.success(`导入完成：新增 ${res.imported} 条，跳过 ${res.skipped} 条`);
+      await loadItems();
+      await refreshStatus();
+    } catch (e) {
+      message.error(e.message || 'CSV 导入失败');
+    }
+  };
+
+  const openHealth = async () => {
+    setHealthOpen(true);
+    setHealthBusy(true);
+    try {
+      const d = await api('GET', '/api/passwords/health');
+      setHealth(d);
+    } catch (e) {
+      message.error(e.message || '安全体检失败');
+    } finally {
+      setHealthBusy(false);
+    }
+  };
   const revealTimers = useRef({});
   const notesReq = useRef(0);
   const unlockedRef = useRef(false);
@@ -549,6 +600,31 @@ export default function PasswordsPage() {
             <Tooltip title={`最近一次操作后 ${Math.max(1, Math.ceil((status.idle_left || 0) / 60))} 分钟无操作将自动锁定`}>
               <span className="pw-state on"><UnlockOutlined /> 已解锁</span>
             </Tooltip>
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  { key: 'import-csv', icon: <UploadOutlined />, label: '导入 CSV（Chrome / Edge / Bitwarden）' },
+                  { key: 'export-enc', icon: <DownloadOutlined />, label: '导出加密备份 JSON' },
+                ],
+                onClick: ({ key }) => {
+                  if (key === 'import-csv') csvInputRef.current?.click();
+                  else if (key === 'export-enc') exportEncryptedBackup();
+                },
+              }}
+            >
+              <Button icon={<UploadOutlined />}>导入 / 导出</Button>
+            </Dropdown>
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              style={{ display: 'none' }}
+              onChange={handleImportCsv}
+            />
+            <Button icon={<SecurityScanOutlined />} onClick={openHealth}>
+              安全体检
+            </Button>
             <Button icon={<SafetyCertificateOutlined />} onClick={() => setChangeOpen(true)}>
               修改主密码
             </Button>
@@ -576,6 +652,91 @@ export default function PasswordsPage() {
         onCancel={() => setChangeOpen(false)}
         onSubmit={handleChangeMaster}
       />
+
+      <Modal
+        open={healthOpen}
+        onCancel={() => setHealthOpen(false)}
+        title="密码库本地安全体检"
+        width={520}
+        footer={<Button type="primary" onClick={() => setHealthOpen(false)}>关闭</Button>}
+      >
+        {healthBusy || !health ? (
+          <div style={{ padding: '32px 0', textAlign: 'center' }}><Spin /></div>
+        ) : (
+          <>
+            <div className="pw-health-score">
+              <div className={`pw-health-num ${health.score >= 85 ? 'ok' : health.score >= 60 ? 'warn' : 'bad'}`}>
+                {health.score}
+              </div>
+              <div className="pw-health-meta">
+                <b>共检查 {health.total} 条加密记录（纯本地计算，不上传）</b>
+                <span>
+                  弱密码 {health.weak.length} · 复用组 {health.reused.length} · 超 180 天未更新 {health.old.length}
+                </span>
+              </div>
+            </div>
+            {!health.weak.length && !health.reused.length && !health.old.length && (
+              <div style={{ padding: '14px 0', color: 'var(--green, #16a34a)', fontSize: 13 }}>
+                <CheckCircleOutlined /> 密码强度良好，未发现弱口令、复用或陈旧密码。
+              </div>
+            )}
+            {!!health.weak.length && (
+              <div className="pw-health-sec">
+                <h4>弱密码（{health.weak.length}）</h4>
+                {health.weak.map((it) => (
+                  <div className="pw-health-row" key={it.id}>
+                    <div>
+                      <b>{it.title}</b>
+                      <div><span>{it.reasons.join(' · ')}</span></div>
+                    </div>
+                    <Button size="small" onClick={() => {
+                      const hit = (items || []).find((x) => x.id === it.id);
+                      setHealthOpen(false);
+                      if (hit) openEdit(hit);
+                    }}>修改</Button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {!!health.reused.length && (
+              <div className="pw-health-sec">
+                <h4>重复使用的密码（{health.reused.length} 组）</h4>
+                {health.reused.map((group, gi) => (
+                  <div className="pw-health-row" key={gi}>
+                    <div>
+                      <b>{group.map((g) => g.title).join('、')}</b>
+                      <div><span>共 {group.length} 条共用相同密码</span></div>
+                    </div>
+                    <Button size="small" onClick={() => {
+                      const hit = (items || []).find((x) => x.id === group[0]?.id);
+                      setHealthOpen(false);
+                      if (hit) openEdit(hit);
+                    }}>查看</Button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {!!health.old.length && (
+              <div className="pw-health-sec">
+                <h4>超过 180 天未更新（{health.old.length}）</h4>
+                {health.old.slice(0, 8).map((it) => (
+                  <div className="pw-health-row" key={it.id}>
+                    <div>
+                      <b>{it.title}</b>
+                      <div><span>已 {it.days} 天未修改</span></div>
+                    </div>
+                    <Button size="small" onClick={() => {
+                      const hit = (items || []).find((x) => x.id === it.id);
+                      setHealthOpen(false);
+                      if (hit) openEdit(hit);
+                    }}>更新</Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </Modal>
     </div>
   );
 }

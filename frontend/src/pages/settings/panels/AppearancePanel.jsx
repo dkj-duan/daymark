@@ -14,6 +14,7 @@ export default function AppearancePanel({ themeMode, onToggleTheme, autostart, s
             onChange={(v) => onToggleTheme?.(v === true ? 'dark' : 'light')}
           />
           <span className="sf-unit">{themeMode === 'dark' ? '深色' : '浅色'}</span>
+          <span className="settings-instant-pill">即改即生效</span>
         </SettingTile>
         <SettingTile label="开机自启动" description={autostart?.supported === false
           ? '此启动方式仅在 Windows 桌面端可用' : '开启后登录 Windows 时自动启动日迹'}>

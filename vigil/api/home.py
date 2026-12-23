@@ -100,12 +100,14 @@ class HomeApiMixin:
             return 200, {"entries": [], "projects": [], "monitors": [], "ports": [],
                          "todos": [], "clips": [], "devlogs": [], "notes": [],
                          "reports": [], "files": [], "frames": [],
-                         "trending": []}
+                         "trending": [], "inbox": [], "ssh": [],
+                         "countdowns": [], "proxy_rules": [], "proxy_sessions": [], "passwords": []}
+        ql = q.lower()
         entries = self.storage.report_entries(q=q, order="desc", limit=6)
         projects = [p for p in self.storage.list_report_projects()
-                    if q.lower() in p["name"].lower() or q.lower() in p["path"].lower()][:5]
+                    if ql in p["name"].lower() or ql in p["path"].lower()][:5]
         monitors = [m for m in self.storage.list_monitors()
-                    if q.lower() in m["name"].lower() or q.lower() in m["target"].lower()][:5]
+                    if ql in m["name"].lower() or ql in m["target"].lower()][:5]
         ports = self._search_ports(q)
         todos = self.storage.search_todos(q, limit=6)
         clips = self.storage.clipboard_items(q=q, limit=5)
@@ -121,13 +123,181 @@ class HomeApiMixin:
              "excerpt": (r["content_md"] or "")[:220]}
             for r in self.storage.list_reports(q=q, limit=5)
         ]
+        inbox_hits = self._search_inbox(q)
+        ssh_hits = self._search_ssh(ql)
+        countdown_hits = self._search_countdowns(ql)
+        proxy_rule_hits = self._search_proxy_rules(ql)
+        proxy_session_hits = self._search_proxy_sessions(ql)
+        password_hits = self._search_passwords(q)
         return 200, {"entries": entries, "projects": projects,
                      "monitors": monitors, "ports": ports,
                      "todos": todos, "clips": clips,
                      "devlogs": devlogs, "notes": notes, "reports": reports,
                      "files": files,
                      "frames": self._search_frames(q),
-                     "trending": self._search_trending(q)}
+                     "trending": self._search_trending(q),
+                     "inbox": inbox_hits,
+                     "ssh": ssh_hits,
+                     "countdowns": countdown_hits,
+                     "proxy_rules": proxy_rule_hits,
+                     "proxy_sessions": proxy_session_hits,
+                     "passwords": password_hits}
+
+    def _search_inbox(self, q: str) -> list:
+        out = []
+        for state in ("pending", "processed"):
+            res = self.storage.list_inbox_items(state, q, 4, 0) or {}
+            for it in (res.get("items") or []):
+                out.append({**it, "state": state})
+                if len(out) >= 5:
+                    return out
+        return out
+
+    def _search_ssh(self, ql: str) -> list:
+        out = []
+        for h in (self.storage.list_ssh_hosts() or []):
+            hay = f"{h.get('name', '')} {h.get('host', '')} {h.get('username', '')} {h.get('group_name', '')}".lower()
+            if ql in hay:
+                out.append({
+                    "kind": "host", "id": h.get("id"),
+                    "name": h.get("name") or h.get("host"),
+                    "host": h.get("host", ""), "port": h.get("port", 22),
+                    "username": h.get("username", ""),
+                })
+                if len(out) >= 4:
+                    break
+        for sn in (self.storage.list_ssh_snips() or []):
+            hay = f"{sn.get('name', '')} {sn.get('command', '')}".lower()
+            if ql in hay:
+                out.append({
+                    "kind": "snip", "id": sn.get("id"),
+                    "name": sn.get("name", ""),
+                    "command": str(sn.get("command") or "")[:120],
+                })
+                if len(out) >= 6:
+                    break
+        return out
+
+    def _search_countdowns(self, ql: str) -> list:
+        out = []
+        for c in (self.storage.list_countdowns() or []):
+            hay = f"{c.get('title', '')} {c.get('note', '')} {c.get('day', '')}".lower()
+            if ql in hay:
+                out.append({
+                    "uid": c.get("uid"), "title": c.get("title", ""),
+                    "day": c.get("day", ""), "days_left": c.get("days_left"),
+                })
+                if len(out) >= 4:
+                    break
+        return out
+
+    def _search_proxy_rules(self, ql: str) -> list:
+        out = []
+        for r in (self.storage.list_proxy_rules() or []):
+            hay = f"{r.get('name', '')} {r.get('pattern', '')} {r.get('kind', '')}".lower()
+            if ql in hay:
+                out.append({
+                    "id": r.get("id"), "name": r.get("name", ""),
+                    "kind": r.get("kind", ""), "pattern": r.get("pattern", ""),
+                    "enabled": bool(r.get("enabled")),
+                })
+                if len(out) >= 4:
+                    break
+        return out
+
+    def _search_proxy_sessions(self, ql: str) -> list:
+        out = []
+        for s in (self.storage.list_proxy_sessions() or []):
+            hay = f"{s.get('name', '')} {s.get('note', '')}".lower()
+            if ql in hay:
+                out.append({
+                    "id": s.get("id"), "name": s.get("name", ""),
+                    "flow_count": s.get("flow_count", 0),
+                    "created_at": s.get("created_at"),
+                })
+                if len(out) >= 4:
+                    break
+        return out
+
+    def _search_passwords(self, q: str) -> list:
+        from .. import passwords as pw
+        return pw.search_meta(self.storage, q, limit=4)
+
+    def timeline(self, match, query, body):
+        """单日跨模块时间线：记录 + 待办 + 笔记 + 开发日志 + 屏幕活动 + 监控故障。"""
+        import datetime as _dt
+        raw_day = str((query.get("day") or [""])[0]).strip()
+        try:
+            d = _dt.date.fromisoformat(raw_day) if raw_day else _dt.date.today()
+        except ValueError:
+            raise ApiError(400, "日期格式需为 YYYY-MM-DD")
+        day_s = d.strftime("%Y-%m-%d")
+        start_ms = int(_dt.datetime(d.year, d.month, d.day).timestamp() * 1000)
+        end_ms = start_ms + 24 * 3600 * 1000
+
+        entries = self.storage.report_entries(day=day_s, order="asc", limit=200)
+        devlogs = self.storage.list_devlogs(start_day=day_s, end_day=day_s, limit=50)
+        # 当天完成或到期的待办
+        todos_all = self.storage.todos(view="all", limit=200) or []
+        todos = [
+            {"id": t.get("id"), "title": t.get("title"), "done": bool(t.get("done")),
+             "due_at": t.get("due_at"), "completed_at": t.get("completed_at")}
+            for t in todos_all
+            if (t.get("completed_at") and start_ms <= int(t["completed_at"]) < end_ms)
+            or (t.get("due_at") and str(t.get("due_at")).startswith(day_s))
+            or (t.get("due_at") and isinstance(t.get("due_at"), (int, float))
+                and start_ms <= int(t["due_at"]) < end_ms)
+        ][:80]
+        # 当天创建或更新的笔记
+        notes_all = self.storage.recent_notes(limit=120) or []
+        notes = [
+            {"uid": n.get("uid"), "title": n.get("title") or "未命名笔记",
+             "word_count": n.get("word_count", 0),
+             "updated_at": n.get("updated_at"), "created_at": n.get("created_at")}
+            for n in notes_all
+            if (n.get("updated_at") and start_ms <= int(n["updated_at"]) < end_ms)
+            or (n.get("created_at") and start_ms <= int(n["created_at"]) < end_ms)
+        ][:40]
+        # 监控故障事件
+        inc_all = self.storage.incidents(limit=120) or []
+        incidents = [
+            {"id": i.get("id"), "monitor_id": i.get("monitor_id"),
+             "monitor_name": i.get("monitor_name") or i.get("name") or "",
+             "state": i.get("state") or i.get("status") or "",
+             "detail": i.get("detail") or i.get("message") or "",
+             "started_at": i.get("started_at") or i.get("ts") or 0}
+            for i in inc_all
+            if start_ms <= int(i.get("started_at") or i.get("ts") or 0) < end_ms
+        ][:40]
+        # 屏幕使用时长 Top Apps
+        act_rows = []
+        try:
+            act_rows = self.storage.activity_day(day_s) or []
+        except Exception as exc:
+            import logging
+            logging.getLogger("vigil.api").warning("读取当日屏幕活动失败：%s", exc)
+        app_totals = {}
+        for r in act_rows:
+            app_name = str(r.get("app") or r.get("process") or "未知应用")
+            sec = int(r.get("duration_sec") or r.get("seconds") or r.get("dur") or 0)
+            app_totals[app_name] = app_totals.get(app_name, 0) + sec
+        top_apps = [
+            {"app": k, "seconds": v}
+            for k, v in sorted(app_totals.items(), key=lambda x: -x[1])[:8]
+            if v > 0
+        ]
+        return 200, {
+            "day": day_s,
+            "entries": entries,
+            "devlogs": devlogs,
+            "todos": todos,
+            "notes": notes,
+            "incidents": incidents,
+            "activity": {
+                "total_seconds": sum(app_totals.values()),
+                "top_apps": top_apps,
+            },
+        }
 
     def _search_trending(self, q: str) -> list:
         """GitHub 热榜命中：近期缓存里的项目（含所在日期，供跳转回放）。"""

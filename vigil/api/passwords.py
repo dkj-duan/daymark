@@ -53,3 +53,13 @@ class PasswordsApiMixin:
         body = body or {}
         status = self._pw(pw.change_master, body.get("current"), body.get("new"))
         return 200, {"ok": True, **status}
+
+    def passwords_health(self, match, query, body):
+        return 200, {"ok": True, **self._pw(pw.health_check)}
+
+    def passwords_import_csv(self, match, query, body):
+        text = (body or {}).get("csv") or ""
+        return 200, {"ok": True, **self._pw(pw.import_csv, text)}
+
+    def passwords_export_encrypted(self, match, query, body):
+        return 200, {"ok": True, **self._pw(pw.export_encrypted)}

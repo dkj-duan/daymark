@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Tooltip } from 'antd';
-import { DeleteOutlined, RobotOutlined, SaveOutlined } from '@ant-design/icons';
+import { ClockCircleOutlined, DeleteOutlined, RobotOutlined, SaveOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
 import TiptapEditor from '../components/TiptapEditor.jsx';
@@ -269,6 +269,30 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
             >
               AI
               <span className="dl-ai-dot" aria-hidden="true" />
+            </Button>
+          </Tooltip>
+          <Tooltip title="把当天屏幕记忆记录的应用使用时长追加到正文">
+            <Button size="small" icon={<ClockCircleOutlined />} onClick={async () => {
+              try {
+                const tl = await api('GET', `/api/timeline?day=${encodeURIComponent(dayKey)}`);
+                const apps = tl?.activity?.top_apps || [];
+                if (!apps.length) {
+                  message.info(`${dayKey} 暂无屏幕活动记录`);
+                  return;
+                }
+                const lines = apps.map((a) => `- ${a.app}：${Math.max(1, Math.round((a.seconds || 0) / 60))} 分钟`);
+                const totalMin = Math.max(1, Math.round((tl?.activity?.total_seconds || 0) / 60));
+                const block = `\n\n### 屏幕活动（共 ${totalMin} 分钟）\n${lines.join('\n')}`;
+                const next = (snapRef.current.content || '').trimEnd() + block;
+                setContent(next);
+                setDirty(true);
+                scheduleSave();
+                message.success('已带入当日屏幕活动分布');
+              } catch (e) {
+                message.error(e.message || '读取屏幕活动失败');
+              }
+            }}>
+              带入屏幕活动
             </Button>
           </Tooltip>
           <Tooltip title="用当天的日报记录、Git 提交、完成待办拼出结构化草稿">

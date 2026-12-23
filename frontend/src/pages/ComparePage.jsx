@@ -641,6 +641,32 @@ export default function ComparePage({ initialIn, initialIns }) {
   /* 槽位随编辑实时回写（清空一侧 → 下次「发去」补那一侧；换 A/B 也跟随） */
   useEffect(() => { saveCmpSlots(srcs); }, [srcs]);
   useEffect(() => { saveCmpMode(mode); }, [mode]);
+  /* 抓包页「在内容对比页打开」交棒（sessionStorage 一次性消费，不写磁盘） */
+  useEffect(() => {
+    let raw = null;
+    try {
+      raw = sessionStorage.getItem('daymark_compare_handoff');
+      if (raw) sessionStorage.removeItem('daymark_compare_handoff');
+    } catch {
+      return;
+    }
+    if (!raw) return;
+    try {
+      const data = JSON.parse(raw);
+      if (data?.left || data?.right) {
+        setMode('text');
+        setSrcs((prev) => ({
+          ...prev,
+          text: {
+            A: { text: String(data.left || ''), path: '', name: 'Request' },
+            B: { text: String(data.right || ''), path: '', name: 'Response' },
+          },
+        }));
+      }
+    } catch {
+      // 忽略损坏的交棒数据
+    }
+  }, []);
   /* 退出对比页 = 这次对比结束：清掉 A/B 槽位（2026-10 用户口径）——否则旧的 A/B
      一直占位，「发去内容对比」新文件会被「两格已满」挡住；文件页的收集通知卡也随之消失。
      收集阶段本来就发生在文件页（单发不跳转），不会打断收集流程 */

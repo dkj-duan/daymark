@@ -5,6 +5,7 @@ import { ArrowDownOutlined, ArrowUpOutlined, CheckOutlined, CloseOutlined, CopyO
   PauseOutlined, PlayCircleOutlined, PlusOutlined, RobotOutlined, ShrinkOutlined, StopOutlined,
 } from '@ant-design/icons';
 import AiModelControl from '../../components/AiModelControl.jsx';
+import AiContextPicker from '../../components/AiContextPicker.jsx';
 import AiText from '../../components/AiText.jsx';
 import { fmtAgo } from '../../lib/util.js';
 import { api } from '../../lib/api.js';
@@ -164,6 +165,7 @@ export default function ChatDock({ taskId, sessionId, messages, input, setInput,
         <strong className="auto-aibar-title">AI 编排</strong>
         <span className="auto-aibar-count">{busy ? (paused ? '已暂停' : '生成中') : messages.length ? messages.length + ' 条消息' : '新对话'}</span>
         <span className="auto-aibar-spacer" />
+        <AiContextPicker onInsert={(ctx) => setInput((prev) => `${prev ? `${prev}\n\n` : ''}${ctx}`)} />
         <AiModelControl scene="auto" size="small" />
         {taskId && <SessionMenu taskId={taskId} sessionId={sessionId} disabled={busy} onOpen={id => { clear(); onOpen(id); }} />}
         <Button type="text" size="small" title="新对话" aria-label="新对话" disabled={busy}

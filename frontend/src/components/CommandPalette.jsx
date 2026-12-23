@@ -17,7 +17,8 @@ import { fmtBytes, rowType, TYPE_GLYPH } from '../pages/upload/constants.jsx';
 const TYPE_LABEL = {
   action: '操作', todo: '待办', entry: '日报', devlog: '开发日志', report: '报告归档',
   project: '项目', monitor: '站点', clip: '剪贴板', note: '笔记', file: '文件',
-  trending: '热榜',
+  trending: '热榜', inbox: '收件箱', ssh: 'SSH', countdown: '倒数日',
+  proxy_rule: '抓包规则', proxy_session: '抓包归档', password: '密码库',
 };
 const CLIP_KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
 
@@ -184,10 +185,72 @@ export default function CommandPalette({ open, onClose, go }) {
           href: `#/trending?date=${g.date || ''}`,
         });
       }
+      for (const ib of (d.inbox || []).slice(0, 3)) {
+        out.push({
+          id: `inbox-${ib.id}`, type: 'inbox',
+          title: ib.title || '收件记录',
+          sub: `统一收件箱 · ${ib.state === 'pending' ? '待整理' : '已转存'}`,
+          icon: <InboxOutlined />,
+          detail: ib.preview ? searchSnippet(ib.preview, key, 90) : '',
+          href: `#/inbox/${ib.id}`,
+        });
+      }
+      for (const sh of (d.ssh || []).slice(0, 3)) {
+        out.push({
+          id: `ssh-${sh.kind}-${sh.id}`, type: 'ssh',
+          title: sh.name || sh.host,
+          sub: sh.kind === 'host'
+            ? `SSH 主机 · ${sh.username ? `${sh.username}@` : ''}${sh.host}:${sh.port}`
+            : 'SSH 快捷命令',
+          icon: <CodeOutlined />,
+          detail: sh.kind === 'snip' ? sh.command : '',
+          href: '#/ssh',
+        });
+      }
+      for (const cd of (d.countdowns || []).slice(0, 3)) {
+        out.push({
+          id: `cd-${cd.uid}`, type: 'countdown',
+          title: cd.title,
+          sub: `倒数日 · ${cd.day || ''}`,
+          icon: <CalendarOutlined />,
+          detail: '',
+          href: '#/countdown',
+        });
+      }
+      for (const pr of (d.proxy_rules || []).slice(0, 3)) {
+        out.push({
+          id: `pr-${pr.id}`, type: 'proxy_rule',
+          title: pr.name || pr.pattern,
+          sub: `抓包规则 · ${pr.kind || ''} · ${pr.enabled ? '已启用' : '已停用'}`,
+          icon: <RadarChartOutlined />,
+          detail: pr.pattern || '',
+          href: '#/proxy',
+        });
+      }
+      for (const ps of (d.proxy_sessions || []).slice(0, 3)) {
+        out.push({
+          id: `ps-${ps.id}`, type: 'proxy_session',
+          title: ps.name || `会话 #${ps.id}`,
+          sub: `抓包归档 · ${ps.flow_count || 0} 条请求`,
+          icon: <RadarChartOutlined />,
+          detail: '',
+          href: '#/proxy',
+        });
+      }
+      for (const pw of (d.passwords || []).slice(0, 3)) {
+        out.push({
+          id: `pw-${pw.id}`, type: 'password',
+          title: pw.title,
+          sub: `密码库 · ${pw.username || pw.url || '已加密条目'}`,
+          icon: <LockOutlined />,
+          detail: '',
+          href: '#/passwords',
+        });
+      }
       for (const a of ACTIONS) {
         if (hit(a.title) || hit(a.sub)) out.push({ ...a, type: 'action', detail: '' });
       }
-      setItems(out.slice(0, 16));
+      setItems(out.slice(0, 22));
       setActive(0);
     } catch {
       setItems(ACTIONS.filter((a) => a.title.includes(key) || a.sub.includes(key))

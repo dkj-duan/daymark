@@ -120,11 +120,31 @@ class AppApiMixin:
 
         return self._backup_result(restore)
 
+    def workspace_export(self, match, query, body):
+        from .. import workspace_bundle
+        return 200, workspace_bundle.export_bundle(self.storage)
+
+    def workspace_import(self, match, query, body):
+        from .. import workspace_bundle
+        try:
+            counts = workspace_bundle.import_bundle(self.storage, (body or {}).get("bundle") or body)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, {"ok": True, "imported": counts}
+
     def restart_app(self, match, query, body):
         if not self.restart_callback:
             raise ApiError(400, "当前运行方式不支持自动重启，请手动重启服务")
         threading.Timer(0.6, self.restart_callback).start()
         return 200, {"ok": True}
+
+    def app_runtime(self, match, query, body):
+        """返回后端版本号与启动时间戳，供前端感知升级或重启状态。"""
+        from .. import __version__
+        return 200, {
+            "version": __version__,
+            "boot_time": getattr(self, "boot_time", 0),
+        }
 
     # ---------- 应用自更新 ----------
 

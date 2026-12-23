@@ -10,7 +10,6 @@ export default function GithubSettingsPanel({
   hasToken, token, onTokenChange, onTokenClear, onAuthorized,
   autoFetch, setAutoFetch, fetchTime, setFetchTime,
 }) {
-  const [editingToken, setEditingToken] = useState(false);
   const [auth, setAuth] = useState(null);
   const [authMessage, setAuthMessage] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
@@ -76,7 +75,7 @@ export default function GithubSettingsPanel({
       <PanelHead icon={<GithubOutlined />} color="ico-blue" title="GitHub 热榜"
         desc="配置公开榜单请求配额与每日快照；AI 模型在热榜页面选择" />
       <SettingsSection title="GitHub 授权" description="官方设备授权只申请公开读取权限，可提高榜单请求配额">
-        <SettingTile label="设备授权" description="浏览器确认后自动保存 Token" wide>
+        <SettingTile label="设备授权" description="浏览器确认后自动保存 Token">
           <div className="llm-inline">
             <Button type={auth ? 'default' : 'primary'} danger={!!auth}
               loading={authBusy && !auth}
@@ -88,23 +87,23 @@ export default function GithubSettingsPanel({
           </div>
           {authMessage && <div className="sf-note">{authMessage}</div>}
         </SettingTile>
-        <SettingTile label="访问 Token" description={hasToken
-          ? '已保存，留空不修改；「清除」删除已存 Token'
-          : '可手动粘贴 Token；一键授权后无需填写'}>
-          {editingToken ? (
-            <div className="llm-inline">
-              <Input.Password className="llm-inline-main"
-                placeholder={hasToken ? '留空则保持已存 Token' : 'ghp_…（可选）'}
-                value={token ?? ''} onChange={(event) => onTokenChange?.(event.target.value)} />
-              {hasToken && <Button size="small" danger onClick={() => onTokenClear?.()}>清除</Button>}
-              <Button size="small" onClick={() => setEditingToken(false)}>完成</Button>
-            </div>
-          ) : (
-            <div className="settings-value-summary">
-              <span>{hasToken ? '已配置 · Token 已脱敏' : '未配置'}</span>
-              <Button size="small" onClick={() => setEditingToken(true)}>编辑 Token</Button>
-            </div>
-          )}
+        <SettingTile
+          label="访问 Token"
+          description={hasToken
+            ? '已保存，留空不修改'
+            : '可选，授权后无需手动填写'}
+        >
+          <div className="llm-inline">
+            <Input.Password
+              className="llm-inline-main"
+              placeholder={hasToken ? '留空则保持已存 Token' : 'ghp_…（可选）'}
+              value={token ?? ''}
+              onChange={(event) => onTokenChange?.(event.target.value)}
+            />
+            {hasToken && (
+              <Button danger onClick={() => onTokenClear?.()}>清除</Button>
+            )}
+          </div>
         </SettingTile>
       </SettingsSection>
       <SettingsSection title="每日快照" description="用于计算榜单变化；错过时刻后会在下次运行补抓">

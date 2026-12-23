@@ -115,7 +115,9 @@ class Api(
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
         from .. import record_tools
         from ..media_tasks import MediaTaskRunner
+        import time as _time
         record_tools.bind_storage(storage)   # 录制结束线程异步落历史
+        self.boot_time = int(_time.time() * 1000)
         self.storage = storage
         self.scheduler = scheduler
         runner = getattr(scheduler, 'media_tasks', None)
@@ -282,6 +284,7 @@ class Api(
             ("GET", re.compile(r"^/api/ip/dns$"), self.ip_dns),
             ("GET", re.compile(r"^/api/ip/latency$"), self.ip_latency),
             ("GET", re.compile(r"^/api/search$"), self.search),
+            ("GET", re.compile(r"^/api/timeline$"), self.timeline),
             ("GET", re.compile(r"^/api/ports$"), self.list_ports),
             ("POST", re.compile(r"^/api/ports/kill$"), self.kill_port),
             ("GET", re.compile(r"^/api/processes$"), self.list_processes),
@@ -293,6 +296,8 @@ class Api(
             ("GET", re.compile(r"^/api/data-dir/backups$"), self.get_backups),
             ("GET", re.compile(r"^/api/data-dir/backups/check$"), self.check_backup),
             ("POST", re.compile(r"^/api/data-dir/backups/restore$"), self.restore_data_backup),
+            ("GET", re.compile(r"^/api/data-dir/workspace-export$"), self.workspace_export),
+            ("POST", re.compile(r"^/api/data-dir/workspace-import$"), self.workspace_import),
             ("GET", re.compile(r"^/api/inbox$"), self.inbox_list),
             ("POST", re.compile(r"^/api/inbox$"), self.inbox_create),
             ("GET", re.compile(r"^/api/inbox/([a-f0-9]{32})$"), self.inbox_detail),
@@ -300,7 +305,9 @@ class Api(
             ("POST", re.compile(r"^/api/inbox/([a-f0-9]{32})/assets/([0-9]{1,7})/save$"), self.inbox_asset_save),
             ("POST", re.compile(r"^/api/inbox/([a-f0-9]{32})/convert$"), self.inbox_convert),
             ("POST", re.compile(r"^/api/inbox/([a-f0-9]{32})/archive$"), self.inbox_archive),
+            ("POST", re.compile(r"^/api/inbox/([a-f0-9]{32})/ai-summary$"), self.inbox_ai_summary),
             ("POST", re.compile(r"^/api/app/restart$"), self.restart_app),
+            ("GET", re.compile(r"^/api/app/runtime$"), self.app_runtime),
             ("POST", re.compile(r"^/api/app/theme$"), self.app_theme),
             ("GET", re.compile(r"^/api/update/check$"), self.update_check),
             ("POST", re.compile(r"^/api/update/download$"), self.update_download),
@@ -397,6 +404,9 @@ class Api(
             ("POST", re.compile(r"^/api/passwords/lock$"), self.passwords_lock),
             ("POST", re.compile(r"^/api/passwords/master$"), self.passwords_change_master),
             ("GET", re.compile(r"^/api/passwords/items$"), self.passwords_items),
+            ("GET", re.compile(r"^/api/passwords/health$"), self.passwords_health),
+            ("POST", re.compile(r"^/api/passwords/import-csv$"), self.passwords_import_csv),
+            ("GET", re.compile(r"^/api/passwords/export-encrypted$"), self.passwords_export_encrypted),
             ("POST", re.compile(r"^/api/passwords/items$"), self.passwords_item_create),
             ("GET", re.compile(r"^/api/passwords/items/([0-9a-f]{32})$"),
              self.passwords_item_get),
@@ -589,6 +599,7 @@ class Api(
             ("GET", re.compile(r"^/api/audio/separate/progress$"), self.audio_separate_progress),
             ("GET", re.compile(r"^/api/ai/status$"), self.ai_status),
             ("POST", re.compile(r"^/api/ai/chat$"), self.ai_chat),
+            ("POST", re.compile(r"^/api/ai/context$"), self.ai_context),
             ("POST", re.compile(r"^/api/ai/chat/stop$"), self.ai_chat_stop),
             ("GET", re.compile(r"^/api/ai/chat/result$"), self.ai_chat_result),
             # 网络抓包工具（mitmproxy）

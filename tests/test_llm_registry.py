@@ -317,6 +317,62 @@ class LlmRegistryTest(unittest.TestCase):
         self.assertIn("deepseek-chat", by_id["deepseek"]["models"])
         self.assertIn("deepseek-reasoner", by_id["deepseek"]["models"])
 
+    def test_fetched_models_persist_and_prune_vanished(self):
+        from vigil import reports
+        self.call("POST", "/api/settings", {"llm": {
+            "default_id": "c1",
+            "connections": [{
+                "id": "c1", "name": "测试厂商", "provider": "deepseek",
+                "base_url": "https://a/v1", "model": "old-model", "api_key": "k",
+                "models": [
+                    {"id": "old-model", "name": "old-model"},
+                    {"id": "keep-model", "name": "keep-model"},
+                ],
+            }],
+        }})
+        orig = reports.llm_models
+        try:
+            reports.llm_models = lambda cfg: (["old-model", "keep-model"], None)
+            _, r1 = self.call("POST", "/api/report/llm/models", {"connection_id": "c1"})
+            self.assertTrue(r1["ok"])
+            self.assertEqual(r1["models"], ["old-model", "keep-model"])
+            self.assertGreater(r1["fetched_at"], 0)
+
+            # 读取 settings 确认已持久化
+            _, s = self.call("GET", "/api/settings")
+            c1 = s["llm"]["connections"][0]
+            self.assertEqual(c1["fetched_models"], ["old-model", "keep-model"])
+            self.assertGreater(c1["fetched_at"], 0)
+
+            # 保存设置不传 fetched_models 时应保留原缓存
+            self.call("POST", "/api/settings", {"llm": {
+                "default_id": "c1",
+                "connections": [{
+                    "id": "c1", "name": "改名", "provider": "deepseek",
+                    "base_url": "https://a/v1", "model": "old-model",
+                }],
+            }})
+            _, s2 = self.call("GET", "/api/settings")
+            self.assertEqual(s2["llm"]["connections"][0]["fetched_models"], ["old-model", "keep-model"])
+
+            # 再次拉取时 old-model 已下线：自动从缓存、目录清理并切换默认模型
+            reports.llm_models = lambda cfg: (["keep-model", "new-model"], None)
+            _, r2 = self.call("POST", "/api/report/llm/models", {"connection_id": "c1"})
+            self.assertTrue(r2["ok"])
+            self.assertEqual(r2["removed"], ["old-model"])
+            self.assertEqual(r2["added"], ["new-model"])
+            self.assertEqual(r2["pruned_catalog"], ["old-model"])
+            self.assertTrue(r2["default_changed"])
+            self.assertEqual(r2["default_model"], "keep-model")
+
+            _, s3 = self.call("GET", "/api/settings")
+            c_after = s3["llm"]["connections"][0]
+            self.assertEqual(c_after["fetched_models"], ["keep-model", "new-model"])
+            self.assertEqual([m["id"] for m in c_after["models"]], ["keep-model"])
+            self.assertEqual(c_after["model"], "keep-model")
+        finally:
+            reports.llm_models = orig
+
 
 if __name__ == "__main__":
     unittest.main()

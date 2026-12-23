@@ -57,6 +57,19 @@ export default function ProxyPage({ go }) {
   const [ruleDraft, setRuleDraft] = useState(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerFlow, setComposerFlow] = useState(null);
+
+  useEffect(() => {
+    const qi = location.hash.indexOf('?');
+    if (qi < 0) return;
+    const sp = new URLSearchParams(location.hash.slice(qi + 1));
+    const curl = (sp.get('compose_url') || '').trim();
+    if (!curl) return;
+    setComposerFlow({ method: 'GET', url: curl, request: { headers: [], body_text: '' } });
+    setComposerOpen(true);
+    sp.delete('compose_url');
+    const rest = sp.toString();
+    history.replaceState(null, '', `#/proxy${rest ? `?${rest}` : ''}`);
+  }, []);
   const [bpOpen, setBpOpen] = useState(false);
   const [certOpen, setCertOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);

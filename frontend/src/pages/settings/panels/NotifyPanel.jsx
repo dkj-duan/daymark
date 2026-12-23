@@ -97,11 +97,13 @@ export default function NotifyPanel({ notify, setNotify, mailPass, passClear }) 
                   onChange={(value) => patchWebhook(idx, { type: value })} />
                 <Input placeholder="请输入 Webhook 地址" value={w.url}
                   onChange={(event) => patchWebhook(idx, { url: event.target.value })} />
-                <Switch checked={w.enabled !== false}
+                <Switch size="small" checked={w.enabled !== false}
                   onChange={(value) => patchWebhook(idx, { enabled: value })} />
-                <Button size="small" onClick={() => setEditingWebhook(null)}>完成</Button>
-                <Button type="text" size="small" danger icon={<DeleteOutlined />}
-                  title="删除" aria-label="删除 Webhook" onClick={() => removeWebhook(idx)} />
+                <div className="webhook-row-acts">
+                  <Button onClick={() => setEditingWebhook(null)}>完成</Button>
+                  <Button type="text" danger icon={<DeleteOutlined />}
+                    title="删除" aria-label="删除 Webhook" onClick={() => removeWebhook(idx)} />
+                </div>
               </div>
             ) : (
               <div key={idx} className="webhook-row-summary">
@@ -111,13 +113,13 @@ export default function NotifyPanel({ notify, setNotify, mailPass, passClear }) 
                 </div>
                 <Switch size="small" checked={w.enabled !== false}
                   onChange={(value) => patchWebhook(idx, { enabled: value })} />
-                <Button size="small" onClick={() => setEditingWebhook(idx)}>编辑</Button>
-                <Button type="text" size="small" danger icon={<DeleteOutlined />}
+                <Button onClick={() => setEditingWebhook(idx)}>编辑</Button>
+                <Button type="text" danger icon={<DeleteOutlined />}
                   title="删除" aria-label="删除 Webhook" onClick={() => removeWebhook(idx)} />
               </div>
             )
           ))}
-          <Button size="small" onClick={() => {
+          <Button className="webhook-add-btn" onClick={() => {
             setNotify({ webhooks: [...webhooks, { type: 'generic', url: '', enabled: true }] });
             setEditingWebhook(webhooks.length);
           }}>

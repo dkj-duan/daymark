@@ -408,3 +408,199 @@ def change_master(storage, current, new) -> dict:
     _session_set(new_key)
     log.info("密码库主密码已更换，已重加密 %d 条", len(reencrypted))
     return status(storage)
+
+
+def search_meta(storage, q: str, limit: int = 5) -> list[dict]:
+    """全局搜索仅在已解锁时匹配标题/账号/网址/标签，绝不返回密码或备注。"""
+    key_bytes = None
+    now = time.monotonic()
+    with _SESSION_LOCK:
+        if _SESSION["key"] is not None and now - _SESSION["last"] <= IDLE_SEC:
+            key_bytes = _SESSION["key"]
+    if key_bytes is None:
+        return []
+    needle = str(q or "").strip().lower()
+    if not needle:
+        return []
+    hits = []
+    for row in storage.password_entries_all():
+        try:
+            payload = _read_entry(key_bytes, row)
+        except PasswordError:
+            continue
+        hay = " ".join([
+            str(payload.get("title") or ""),
+            str(payload.get("username") or ""),
+            str(payload.get("url") or ""),
+            " ".join(payload.get("tags") or []),
+        ]).lower()
+        if needle in hay:
+            hits.append({
+                "id": str(row["id"]),
+                "title": payload.get("title", ""),
+                "username": payload.get("username", ""),
+                "url": payload.get("url", ""),
+                "tags": payload.get("tags", []),
+            })
+            if len(hits) >= max(1, int(limit)):
+                break
+    return hits
+
+
+def _is_weak_password(pw_text: str) -> list[str]:
+    reasons = []
+    s = str(pw_text or "")
+    if len(s) < 10:
+        reasons.append("长度不足 10 位")
+    kinds = sum([
+        any(c.islower() for c in s),
+        any(c.isupper() for c in s),
+        any(c.isdigit() for c in s),
+        any(not c.isalnum() for c in s),
+    ])
+    if kinds <= 2:
+        reasons.append("字符种类单一")
+    low = s.lower()
+    if low in ("123456", "12345678", "password", "qwerty", "admin", "abc123", "111111", "000000"):
+        reasons.append("常见弱口令")
+    return reasons
+
+
+def health_check(storage) -> dict:
+    """本地安全体检：弱密码 / 复用密码（按 SHA-256 指纹归并，不泄露明文）/ 超 180 天未更新。"""
+    key = _session_key()
+    now = _now_ms()
+    stale_ms = 180 * 24 * 3600 * 1000
+    weak = []
+    old = []
+    by_fp = {}
+    total = 0
+    for row in storage.password_entries_all():
+        try:
+            payload = _read_entry(key, row)
+        except PasswordError as e:
+            if e.code != "corrupt":
+                raise
+            continue
+        total += 1
+        eid = str(row["id"])
+        title = payload.get("title", "")
+        username = payload.get("username", "")
+        secret = str(payload.get("password") or "")
+        updated_at = int(row.get("updated_at") or 0)
+        reasons = _is_weak_password(secret)
+        if reasons:
+            weak.append({"id": eid, "title": title, "username": username, "reasons": reasons})
+        if updated_at and now - updated_at > stale_ms:
+            old.append({"id": eid, "title": title, "username": username,
+                        "days": int((now - updated_at) // (24 * 3600 * 1000))})
+        if secret:
+            fp = hashlib.sha256(secret.encode("utf-8")).hexdigest()
+            by_fp.setdefault(fp, []).append({"id": eid, "title": title, "username": username})
+    reused = [group for group in by_fp.values() if len(group) > 1]
+    reused_count = sum(len(g) for g in reused)
+    if total == 0:
+        score = 100
+    else:
+        penalty = (len(weak) * 18 + reused_count * 12 + len(old) * 5) / max(1, total)
+        score = max(0, min(100, round(100 - penalty * 2)))
+    return {
+        "total": total,
+        "score": score,
+        "weak": weak,
+        "reused": reused,
+        "old": old,
+    }
+
+
+def import_csv(storage, csv_text: str) -> dict:
+    """兼容导入 Chrome / Edge / Bitwarden CSV；解析后即刻加密入库，不落盘明文。"""
+    import csv
+    import io
+    key = _session_key()
+    if not isinstance(csv_text, str) or not csv_text.strip():
+        raise PasswordError(400, "请提供非空的 CSV 内容", "invalid")
+    if len(csv_text) > 5 * 1024 * 1024:
+        raise PasswordError(400, "CSV 文件过大（上限 5MB）", "invalid")
+    reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff")))
+    if not reader.fieldnames:
+        raise PasswordError(400, "CSV 缺少表头", "invalid")
+    norm_fields = {f.strip().lower(): f for f in reader.fieldnames if f}
+
+    def pick(row, *names):
+        for n in names:
+            col = norm_fields.get(n)
+            if col and row.get(col) is not None:
+                return str(row.get(col)).strip()
+        return ""
+
+    existing_keys = set()
+    for row in storage.password_entries_all():
+        try:
+            p = _read_entry(key, row)
+            existing_keys.add((
+                str(p.get("title") or "").lower(),
+                str(p.get("username") or "").lower(),
+                str(p.get("url") or "").lower(),
+            ))
+        except PasswordError:
+            continue
+
+    imported = skipped = 0
+    for row in reader:
+        title = pick(row, "name", "title", "site", "login_name")
+        url = pick(row, "url", "login_uri", "website", "uri")
+        username = pick(row, "username", "login_username", "user", "account")
+        password = pick(row, "password", "login_password")
+        notes = pick(row, "note", "notes")
+        if not title and url:
+            title = url.split("//")[-1].split("/")[0][:MAX_TITLE]
+        if not title or not password:
+            skipped += 1
+            continue
+        dedupe = (title.lower(), username.lower(), url.lower())
+        if dedupe in existing_keys:
+            skipped += 1
+            continue
+        try:
+            save_entry(storage, {
+                "title": title[:MAX_TITLE],
+                "username": username[:MAX_USERNAME],
+                "password": password[:MAX_PASSWORD],
+                "url": url[:MAX_URL],
+                "notes": notes[:MAX_NOTES],
+                "tags": ["导入"],
+            })
+            existing_keys.add(dedupe)
+            imported += 1
+        except PasswordError:
+            skipped += 1
+    log.info("密码库 CSV 导入完成：新增 %d 条，跳过 %d 条", imported, skipped)
+    return {"imported": imported, "skipped": skipped}
+
+
+def export_encrypted(storage) -> dict:
+    """导出加密备份（仅密文 blob 与元信息，绝不包含明文密码或主密码）。"""
+    _session_key()
+    vault = storage.password_vault_get()
+    if not vault:
+        raise PasswordError(404, "密码库还没有建立", "no_vault")
+    rows = storage.password_entries_all()
+    return {
+        "format": "daymark-vault-encrypted-v1",
+        "exported_at": _now_ms(),
+        "vault": {
+            "salt": vault.get("salt"),
+            "kdf": vault.get("kdf"),
+            "check_blob": vault.get("check_blob"),
+        },
+        "entries": [
+            {
+                "id": str(r["id"]),
+                "blob": r["blob"],
+                "created_at": int(r.get("created_at") or 0),
+                "updated_at": int(r.get("updated_at") or 0),
+            }
+            for r in rows
+        ],
+    }

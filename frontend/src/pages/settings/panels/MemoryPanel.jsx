@@ -84,7 +84,7 @@ export default function MemoryPanel({ mem, setMem }) {
               .map(([value, label]) => ({ value, label }))}
             onChange={(value) => setMem({ activity_keep_days: value })} />
         </SettingTile>
-        <SettingTile label="排除应用" description="按前台进程名匹配；所有屏幕模式下其他屏幕仍可能显示该应用" wide>
+        <SettingTile label="排除应用" description="按前台进程名匹配，逗号或空格分隔">
           <Select
             mode="tags"
             className="w-full"
@@ -125,12 +125,10 @@ export default function MemoryPanel({ mem, setMem }) {
               [180, '3 分钟'], [300, '5 分钟']].map(([value, label]) => ({ value, label }))}
             onChange={(value) => setMem({ activity_interval_sec: value })} />
         </SettingTile>
-        <SettingTile label="隐私" description="所有画面与时间数据仅保存在本机数据目录，不参与云同步；需要临时停下时可在屏幕记忆页暂停" wide>
-          <div className="sf-note">
-            暂停状态对应上方“屏幕截存”开关。
-          </div>
-        </SettingTile>
       </SettingsSection>
+      <p className="settings-footnote">
+        隐私说明：所有画面与时间数据仅保存在本机数据目录，不参与云同步；临时暂停请切换上方「屏幕截存」开关。
+      </p>
     </div>
   );
 }

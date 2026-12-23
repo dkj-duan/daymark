@@ -3,9 +3,9 @@ import {
   Alert, App as AntApp, Button, Empty, Modal, Segmented, Space, Tag, Timeline,
 } from 'antd';
 import {
-  AlertOutlined, ArrowLeftOutlined, ClockCircleOutlined, EditOutlined,
-  GlobalOutlined, HistoryOutlined, PauseCircleOutlined, PlayCircleOutlined,
-  SafetyCertificateOutlined, SettingOutlined, SyncOutlined, ThunderboltOutlined,
+  AlertOutlined, ArrowLeftOutlined, CheckSquareOutlined, ClockCircleOutlined, EditOutlined,
+  GlobalOutlined, HistoryOutlined, InboxOutlined, PauseCircleOutlined, PlayCircleOutlined,
+  RadarChartOutlined, SafetyCertificateOutlined, SettingOutlined, SyncOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import * as Charts from '../lib/charts.js';
@@ -326,7 +326,44 @@ export default function MonitorDetailPage({ monitorId, go }) {
       {monitor.delayed && <Alert type="warning" showIcon style={{ marginBottom: 12 }}
         message="未按时取得检查结果" description="探测排队或执行时间过长，上一条记录仅供参考。请检查本机网络与调度状态。" />}
       {monitor.state === 'down' && (
-        <Alert type="error" showIcon message="监控异常" description={monitor.message} style={{ marginBottom: 12 }} />
+        <Alert
+          type="error"
+          showIcon
+          message="监控异常"
+          description={monitor.message}
+          style={{ marginBottom: 12 }}
+          action={(
+            <Space wrap size={6}>
+              <Button size="small" icon={<CheckSquareOutlined />} onClick={async () => {
+                try {
+                  await api('POST', '/api/todos', {
+                    title: `排查监控异常：${monitor.name || monitor.target}`,
+                    notes: `${monitor.target}\n\n${monitor.message || ''}`,
+                  });
+                  message.success('已创建排查待办');
+                } catch (e) {
+                  message.error(e.message || '创建待办失败');
+                }
+              }}>建待办</Button>
+              <Button size="small" icon={<InboxOutlined />} onClick={async () => {
+                try {
+                  await api('POST', '/api/inbox', {
+                    source: 'site',
+                    title: `[告警] ${monitor.name || monitor.target}`.slice(0, 100),
+                    text: `目标：${monitor.target}\n状态：异常\n详情：${monitor.message || '无'}`,
+                    source_ref: String(monitor.id),
+                  });
+                  message.success('已存入统一收件箱');
+                } catch (e) {
+                  message.error(e.message || '存入收件箱失败');
+                }
+              }}>收件箱</Button>
+              <Button size="small" icon={<RadarChartOutlined />} onClick={() => go(`#/proxy?compose_url=${encodeURIComponent(monitor.target || '')}`)}>
+                去抓包
+              </Button>
+            </Space>
+          )}
+        />
       )}
       {(state === 'degraded' || state === 'retrying') && (
         <Alert

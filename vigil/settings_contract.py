@@ -362,6 +362,9 @@ def _conn_view(c: dict) -> dict:
         "base_url": str(c.get("base_url") or "")[:300],
         "model": str(c.get("model") or "")[:100],
         "models": model_catalog(c.get("models")),
+        "fetched_models": [str(x).strip()[:120] for x in (c.get("fetched_models") or []) if str(x).strip()][:300]
+            if isinstance(c.get("fetched_models"), list) else [],
+        "fetched_at": _clamp_int(c.get("fetched_at"), 0, 10 ** 15, 0),
         "thinking": _thinking_val(c.get("thinking")),
         "enabled": bool(c.get("enabled", True)),
         "has_key": bool(str(c.get("api_key") or "").strip()),

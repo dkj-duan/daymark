@@ -1,28 +1,38 @@
-import React from 'react';
-import { Button, Image, Input, Modal } from 'antd';
+import React, { useEffect, useState } from 'react';
+import { App, Button, Image, Input, Modal } from 'antd';
 import {
-  ArrowRightOutlined, CheckSquareOutlined, DeleteOutlined, FileTextOutlined, FolderOutlined, InboxOutlined,
-  PaperClipOutlined, PictureOutlined, SnippetsOutlined, ThunderboltOutlined,
+  ArrowRightOutlined, CalendarOutlined, CheckSquareOutlined, CodeOutlined, DeleteOutlined,
+  FileTextOutlined, FireOutlined, FolderOutlined, GlobalOutlined, InboxOutlined,
+  MobileOutlined, PaperClipOutlined, PictureOutlined, RadarChartOutlined, RobotOutlined,
+  ShareAltOutlined, SnippetsOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { WorkspaceDetailHead } from '../../components/RecordWorkspace.jsx';
 import DownloadButton from '../../components/DownloadButton.jsx';
 import { fmtTime } from '../../lib/util.js';
+import { api } from '../../lib/api.js';
 
 const SOURCES = {
   quick: { label: '速记', tone: 'cyan', icon: <ThunderboltOutlined /> },
   ocr: { label: '截图识字', tone: 'purple', icon: <PictureOutlined /> },
   clipboard: { label: '剪贴板', tone: 'blue', icon: <SnippetsOutlined /> },
+  proxy: { label: '网络抓包', tone: 'blue', icon: <RadarChartOutlined /> },
+  ssh: { label: 'SSH 终端', tone: 'indigo', icon: <CodeOutlined /> },
+  trending: { label: 'GitHub 热榜', tone: 'purple', icon: <FireOutlined /> },
+  lan: { label: '局域网接收', tone: 'cyan', icon: <ShareAltOutlined /> },
+  mshare: { label: '手机传文件', tone: 'indigo', icon: <MobileOutlined /> },
+  site: { label: '站点监控', tone: 'orange', icon: <GlobalOutlined /> },
 };
 const FALLBACK_SOURCE = { label: '本机收件', tone: 'blue', icon: <InboxOutlined /> };
 const STATES = { pending: '待整理', processed: '已转存', archived: '已归档' };
-export const TARGETS = { note: '笔记', todo: '待办', report: '日报' };
+export const TARGETS = { note: '笔记', todo: '待办', report: '日报', countdown: '倒数日' };
 export const inboxSource = (item) => SOURCES[item.source] ?? FALLBACK_SOURCE;
 
 function targetRoute(item) {
   const target = encodeURIComponent(item.target_id);
   if (item.target_kind === 'note') return `#/notes/${target}`;
   if (item.target_kind === 'todo') return `#/todo?focus=${target}`;
+  if (item.target_kind === 'countdown') return '#/countdown';
   return `#/daily?day=${dayjs(item.updated_at).format('YYYY-MM-DD')}&focus=entry-${target}`;
 }
 
@@ -46,6 +56,21 @@ function InboxAttachments({ itemId, assets }) {
 }
 
 export default function InboxDetail({ item, working, onOrganize, onDelete, go }) {
+  const { message } = App.useApp();
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiHint, setAiHint] = useState(null);
+  useEffect(() => { setAiHint(null); }, [item?.id]);
+  const runAiClassify = async () => {
+    setAiBusy(true);
+    try {
+      const res = await api('POST', `/api/inbox/${item.id}/ai-summary`, {});
+      setAiHint(res);
+    } catch (e) {
+      message.error(e.message || 'AI 归类失败');
+    } finally {
+      setAiBusy(false);
+    }
+  };
   const source = inboxSource(item);
   const assets = item.assets || [];
   const target = TARGETS[item.target_kind];
@@ -54,17 +79,33 @@ export default function InboxDetail({ item, working, onOrganize, onDelete, go })
       subtitle={`${source.label} · ${fmtTime(item.created_at)}`}
       status={<span className="ib-state" data-state={item.state}>{STATES[item.state]}</span>} />
     <div className="rw-detail-body">
+      {aiHint && (
+        <div className="ib-ai-card">
+          <div className="ib-ai-head">
+            <span><RobotOutlined /> AI 建议：转为<b>{TARGETS[aiHint.target] || aiHint.target}</b></span>
+            <Button size="small" type="primary" disabled={!!working} onClick={() => onOrganize(aiHint.target)}>
+              一键转为{TARGETS[aiHint.target] || '目标'}
+            </Button>
+          </div>
+          {aiHint.summary && <div className="ib-ai-summary">{aiHint.summary}</div>}
+          {aiHint.reason && <div className="ib-ai-reason">{aiHint.reason}</div>}
+        </div>
+      )}
       {item.body && item.body !== item.title && <div className="ib-copy">{item.body}</div>}
       {!!assets.length && <InboxAttachments itemId={item.id} assets={assets} />}
     </div>
     <footer className="rw-action-bar">
       {item.state === 'pending' && <>
+      <Button icon={<RobotOutlined />} disabled={!!working || aiBusy} loading={aiBusy}
+        onClick={runAiClassify}>AI 归类</Button>
       <Button type="primary" icon={<FileTextOutlined />} disabled={!!working} loading={working === 'note'}
         onClick={() => onOrganize('note')}>转为笔记</Button>
       <Button icon={<CheckSquareOutlined />} disabled={!!working} loading={working === 'todo'}
         onClick={() => onOrganize('todo')}>转为待办</Button>
       <Button icon={<SnippetsOutlined />} disabled={!!working} loading={working === 'report'}
         onClick={() => onOrganize('report')}>记入今日日报</Button>
+      <Button icon={<CalendarOutlined />} disabled={!!working} loading={working === 'countdown'}
+        onClick={() => onOrganize('countdown')}>转为倒数日</Button>
       <Button className="ib-archive" type="text" icon={<FolderOutlined />} disabled={!!working}
         loading={working === 'archive'} onClick={() => onOrganize('archive')}>归档</Button>
       </>}

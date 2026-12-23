@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Popconfirm, Space, Tooltip } from 'antd';
 import {
   ClearOutlined, CloseOutlined, CopyOutlined, DeleteOutlined, EyeOutlined,
-  FileAddOutlined, FileImageOutlined, FileOutlined, FolderOpenOutlined,
+  FileAddOutlined, FileImageOutlined, FileOutlined, FolderOpenOutlined, InboxOutlined,
   MobileOutlined, QrcodeOutlined, ReloadOutlined, VideoCameraOutlined,
   WifiOutlined,
 } from '@ant-design/icons';
@@ -317,6 +317,22 @@ export default function MSharePage() {
                       <Tooltip title="打开文件">
                         <Button size="small" type="text" icon={<FolderOpenOutlined />}
                           onClick={() => openPath(f.path)} />
+                      </Tooltip>
+                      <Tooltip title="存入统一收件箱">
+                        <Button size="small" type="text" icon={<InboxOutlined />}
+                          onClick={async () => {
+                            try {
+                              await api('POST', '/api/inbox', {
+                                source: 'mshare',
+                                title: `[手机传输] ${f.name}`.slice(0, 100),
+                                text: `文件名：${f.name}\n大小：${fmtSize(f.size)}\n路径：${f.path}`,
+                                source_ref: String(f.path || ''),
+                              });
+                              message.success('已存入统一收件箱');
+                            } catch (e) {
+                              message.error(e.message || '存入收件箱失败');
+                            }
+                          }} />
                       </Tooltip>
                       <Popconfirm
                         title="删除这个文件？"

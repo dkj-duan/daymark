@@ -3,7 +3,9 @@ import { Button, Modal } from 'antd';
 import { ArrowLeftOutlined, CloseOutlined, StarFilled } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './lib/api.js';
 import CommandPalette from './components/CommandPalette.jsx';
+import GlobalDropOverlay from './components/GlobalDropOverlay.jsx';
 import UploadProgressOverlay from './pages/upload/UploadProgressOverlay.jsx';
+import './styles/global-enhancements.css';
 import Login from './components/Login.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import { PageLoadingDeferred } from './lib/ui.jsx';
@@ -80,6 +82,24 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   const [paletteHotkey, setPaletteHotkey] = useState('ctrl+k');
   const [paletteHotkeyOn, setPaletteHotkeyOn] = useState(true);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('vigil_side_collapsed') === '1');
+  const [backendUpdated, setBackendUpdated] = useState(false);
+  const bootRef = useRef(null);
+  useEffect(() => {
+    const checkRuntime = async () => {
+      try {
+        const rt = await api('GET', '/api/app/runtime');
+        const sig = `${rt?.version || ''}:${rt?.boot_time || 0}`;
+        if (!bootRef.current) bootRef.current = sig;
+        else if (sig !== bootRef.current) setBackendUpdated(true);
+      } catch {
+        // 后端短暂重启中忽略
+      }
+    };
+    checkRuntime();
+    const onVis = () => { if (document.visibilityState === 'visible') checkRuntime(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
   const toggleSide = useCallback(() => {
     setCollapsed((v) => {
       localStorage.setItem('vigil_side_collapsed', v ? '0' : '1');
@@ -230,6 +250,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     <div className="app-shell">
       <div className="app-body">
         <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} go={go} />
+        <GlobalDropOverlay page={route.page} go={go} />
         <SideNav route={route} profile={profile} go={go} collapsed={collapsed} onToggleSide={toggleSide} />
         <div className="app-main">
           <TopBar
@@ -242,6 +263,15 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             paletteHint={paletteHotkeyOn ? paletteHotkey.replace(/\+/g, ' + ').toUpperCase() : '（已关闭）'}
           />
           <div className="app-content">
+            {backendUpdated && (
+              <div className="runtime-banner" role="status">
+                <span>后端服务已重启或更新，建议刷新页面以保持一致</span>
+                <div>
+                  <Button size="small" type="primary" onClick={() => location.reload()}>刷新页面</Button>
+                  <Button size="small" type="text" onClick={() => setBackendUpdated(false)}>忽略</Button>
+                </div>
+              </div>
+            )}
             <div className={`page page-enter${fit ? ' page-fit' : ''}${TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}`} key={page}>
               <ErrorBoundary key={page}>
               {TOOLBOX_TOOLS.includes(page) && (

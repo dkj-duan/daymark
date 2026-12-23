@@ -27,12 +27,15 @@ import {
   ApiOutlined,
   BellOutlined,
   CheckCircleFilled,
+  CheckSquareOutlined,
   CloseCircleFilled,
   CloseOutlined,
   CodeOutlined,
   CompressOutlined,
   DatabaseOutlined,
+  FileTextOutlined,
   FunctionOutlined,
+  InboxOutlined,
   MinusOutlined,
   NodeIndexOutlined,
   PlusOutlined,
@@ -55,6 +58,9 @@ const ICONS = {
   api: <ApiOutlined />,
   save: <SaveOutlined />,
   bell: <BellOutlined />,
+  check: <CheckSquareOutlined />,
+  note: <FileTextOutlined />,
+  inbox: <InboxOutlined />,
 };
 
 const TONE = {
@@ -83,6 +89,16 @@ export function nodeDetail(node) {
   const timeout = p.timeout_sec && p.timeout_sec !== 30 ? `超时 ${p.timeout_sec}s` : '';
   const cwd = p.cwd ? oneLine(p.cwd) : '';
   if (node.type === 'local_fetch') {
+    const presetLabels = {
+      todos: '未完成待办',
+      inbox: '待处理收件箱',
+      monitors: '站点监控与异常',
+      memory: `屏幕活动（偏移 ${p.day_offset ?? 0} 天）`,
+      trending: 'GitHub 热榜今日榜单',
+    };
+    if (presetLabels[p.source]) {
+      return { main: presetLabels[p.source], meta: [clip].filter(Boolean) };
+    }
     if (p.source === 'sqlite') {
       return { main: String(p.sql || '').trim() || '未填写 SQL',
                meta: [clip].filter(Boolean), mono: true };

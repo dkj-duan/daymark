@@ -15,6 +15,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import AiText from './AiText.jsx';
+import AiContextPicker from './AiContextPicker.jsx';
 
 const POLL_MS = 250;   // 与 SSH AI 面板同节奏
 
@@ -412,6 +413,11 @@ const NoteAiBar = forwardRef(function NoteAiBar({
                   if (e.key === 'Enter' && !e.nativeEvent.isComposing) sendCustom();
                 }}
                 aria-label="告诉 AI 写什么"
+              />
+              <AiContextPicker
+                size="small"
+                label="@"
+                onInsert={(ctx) => setPrompt((prev) => `${prev ? `${prev}\n\n` : ''}${ctx}`)}
               />
               <button
                 className="nai-send" onClick={sendCustom}

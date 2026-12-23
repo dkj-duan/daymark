@@ -487,6 +487,19 @@ export default function LanPage() {
                   onOpenDir={openDir}
                   onDelete={deleteReceived}
                   onDeleteRecord={deleteRecord}
+                  onSaveInbox={async (row) => {
+                    try {
+                      await api('POST', '/api/inbox', {
+                        source: 'lan',
+                        title: `[局域网] ${row.name || '接收文件'}`.slice(0, 100),
+                        text: `文件名：${row.name || ''}\n大小：${row.size || 0} B\n路径：${row.save_path || row.path || st?.inbox || ''}\n来源设备：${row.peer_name || row.peer || ''}`,
+                        source_ref: String(row.id || ''),
+                      });
+                      message.success('已存入统一收件箱');
+                    } catch (e) {
+                      message.error(e.message || '存入收件箱失败');
+                    }
+                  }}
                 />
               )) : (
                 <div className="ln-log-empty">

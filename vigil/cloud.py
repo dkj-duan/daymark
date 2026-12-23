@@ -25,6 +25,13 @@ PROVIDERS = {
         "console": "https://ram.console.aliyun.com",
         "help": "建议使用 RAM 子账号 AccessKey，只授予 daymark/<空间ID>/* 前缀的读写权限",
     },
+    "webdav": {
+        "label": "WebDAV（坚果云 / Nextcloud / Alist）",
+        "sdk": "",
+        "region_hint": "",
+        "console": "",
+        "help": "纯标准库直连，无需额外依赖；坚果云请填写应用密码而非登录密码",
+    },
 }
 
 
@@ -202,11 +209,21 @@ class OssClient:
         return n
 
 
-def build_client(cfg: dict) -> OssClient:
+def build_client(cfg: dict):
     """按设置构建云客户端；配置问题以 CloudError 抛出（消息可直接展示）。"""
     provider = cfg.get("provider") or "oss"
     if provider not in PROVIDERS:
         raise CloudError(f"暂不支持的云服务商：{provider}")
+    if provider == "webdav":
+        from .cloud_webdav import WebDavClient
+        missing = [label for key, label in (
+            ("webdav_url", "WebDAV 地址"),
+            ("webdav_user", "用户名"),
+            ("webdav_password", "密码"),
+        ) if not (cfg.get(key) or "").strip()]
+        if missing:
+            raise CloudError("WebDAV 配置不完整：缺少 " + "、".join(missing))
+        return WebDavClient(cfg)
     # 先校验配置再查 SDK：没装 oss2 时也应指出「缺桶名/缺 AK」，
     # 而不是笼统让先 pip install（配置错误不该被依赖缺失盖住）
     missing = [label for key, label in (

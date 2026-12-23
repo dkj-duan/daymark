@@ -4,7 +4,7 @@ import {
 } from 'antd';
 import {
   BranchesOutlined, CheckOutlined, CheckSquareOutlined, CopyOutlined, DiffOutlined,
-  DownOutlined, EyeOutlined, FileTextOutlined, GithubOutlined, IssuesCloseOutlined,
+  DownOutlined, EyeOutlined, FileTextOutlined, GithubOutlined, InboxOutlined, IssuesCloseOutlined,
   LeftOutlined, LineChartOutlined, ReadOutlined, ReloadOutlined, RightOutlined,
   RobotOutlined, SafetyCertificateOutlined, SendOutlined, StarFilled, StarOutlined,
   StopOutlined, TagOutlined, ThunderboltOutlined,
@@ -482,6 +482,31 @@ export default function RepoDetailDrawer({
           >
             <FileTextOutlined />
             <span>笔记</span>
+          </button>
+          <button
+            type="button"
+            className="trd-btn is-ghost"
+            onClick={async () => {
+              try {
+                await api('POST', '/api/inbox', {
+                  source: 'trending',
+                  title: `[热榜] ${repoName}`.slice(0, 100),
+                  text: [
+                    `https://github.com/${repoName}`,
+                    meta?.description || meta?.desc || '',
+                    meta?.stars ? `Stars: ${meta.stars}` : '',
+                    aiText ? `\n### AI 解读\n${aiText.slice(0, 4000)}` : '',
+                  ].filter(Boolean).join('\n'),
+                  source_ref: `https://github.com/${repoName}`,
+                });
+                message.success('已存入统一收件箱');
+              } catch (e) {
+                message.error(e.message || '存入收件箱失败');
+              }
+            }}
+          >
+            <InboxOutlined />
+            <span>收件箱</span>
           </button>
         </div>
 

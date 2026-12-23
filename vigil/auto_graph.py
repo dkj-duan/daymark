@@ -52,6 +52,11 @@ _SOURCE_OPTIONS = [
     {"value": "git", "label": "Git 提交记录（读仓库的提交历史）"},
     {"value": "file", "label": "本地文件（读文本文件内容）"},
     {"value": "sqlite", "label": "本项目数据库（只读 SQL 查询）"},
+    {"value": "todos", "label": "今日与未完成待办（免 SQL）"},
+    {"value": "inbox", "label": "待处理收件箱（免 SQL）"},
+    {"value": "monitors", "label": "站点监控状态与异常（免 SQL）"},
+    {"value": "memory", "label": "屏幕使用时长与热门应用（免 SQL）"},
+    {"value": "trending", "label": "GitHub 热榜今日榜单（免 SQL）"},
 ]
 
 NODE_TYPES: dict = {
@@ -72,6 +77,10 @@ NODE_TYPES: dict = {
              "placeholder": "如 7d / 30d / 2026-10-01", "max_len": 40,
              "show_if": {"source": ["git"]},
              "help": "7d = 最近 7 天，也支持 12h / 2w / 3m 或具体日期；留空不限时间。"},
+            {"key": "day_offset", "label": "日期偏移（天）", "type": "number",
+             "default": 0, "min": -30, "max": 0,
+             "show_if": {"source": ["memory"]},
+             "help": "0 = 今天，-1 = 昨天。"},
             {"key": "author", "label": "只看作者", "type": "text", "default": "",
              "placeholder": "留空表示不限", "max_len": 120,
              "show_if": {"source": ["git"]}},
@@ -329,6 +338,48 @@ NODE_TYPES: dict = {
             {"key": "retry", "label": "失败重试", "type": "number",
              "default": 0, "min": 0, "max": 3,
              "help": "失败后自动重试几次（0 = 不重试）；超时类命令可设 1 次。"},
+        ],
+    },
+    "create_todo": {
+        "label": "创建待办",
+        "desc": "把上游产出（或指定标题）直接写入「待办」列表，形成闭环",
+        "tone": "green",
+        "icon": "check",
+        "fields": [
+            {"key": "title", "label": "待办标题", "type": "text",
+             "default": "", "max_len": 120,
+             "placeholder": "留空则取上游产出首行",
+             "help": "若上游有多行，正文自动放入待办备注中。"},
+            {"key": "due_days", "label": "截止偏移（天）", "type": "number",
+             "default": 0, "min": 0, "max": 365,
+             "help": "0 = 今天，1 = 明天；留空或 0 默认今日。"},
+        ],
+    },
+    "append_note": {
+        "label": "写入笔记",
+        "desc": "把上游产出新建为 Markdown 笔记，或追加到同名笔记末尾",
+        "tone": "blue",
+        "icon": "note",
+        "fields": [
+            {"key": "title", "label": "笔记标题", "type": "text",
+             "default": "", "max_len": 120,
+             "placeholder": "留空则按「自动化 · YYYY-MM-DD」命名"},
+            {"key": "mode", "label": "写入方式", "type": "select",
+             "default": "create", "options": [
+                 {"value": "create", "label": "新建笔记"},
+                 {"value": "append", "label": "追加到最近同名笔记"},
+             ]},
+        ],
+    },
+    "write_inbox": {
+        "label": "存入收件箱",
+        "desc": "把上游产出写入「统一收件箱」，方便后续人工整理转存",
+        "tone": "cyan",
+        "icon": "inbox",
+        "fields": [
+            {"key": "title", "label": "收件标题", "type": "text",
+             "default": "", "max_len": 100,
+             "placeholder": "留空则取上游产出首行"},
         ],
     },
 }

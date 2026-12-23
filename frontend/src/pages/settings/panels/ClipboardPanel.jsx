@@ -17,10 +17,10 @@ export default function ClipboardPanel({ clip, setClip }) {
             }))}
             onChange={(value) => setClip({ keep_days: value })} />
         </SettingTile>
-        <SettingTile label="隐私提示" description="复制内容可能包含密码或隐私信息；需要清空时请到剪贴板页面操作" wide>
-          <span className="settings-inline-note">历史按保留期限自动清理，置顶条目除外。</span>
-        </SettingTile>
       </SettingsSection>
+      <p className="settings-footnote">
+        隐私提示：复制内容可能包含密码或敏感信息；历史按保留期限自动清理（置顶条目除外），手动清空请前往剪贴板页面操作。
+      </p>
     </div>
   );
 }

@@ -25,12 +25,15 @@ class SyncApiMixin:
         cfg = sync_mod.settings(self.storage)
         out = {k: cfg[k] for k in ("enabled", "provider", "region", "bucket",
                                    "prefix", "space_id", "image_pull_max_mb",
-                                   "auto_sync", "auto_sync_sec")}
+                                   "auto_sync", "auto_sync_sec",
+                                   "webdav_url", "webdav_user", "modules")}
         out["has_ak"] = bool(cfg.get("access_key_id"))
         out["has_sk"] = bool(cfg.get("access_key_secret"))
+        out["has_webdav_password"] = bool(cfg.get("webdav_password"))
         out["access_key_id"] = ""
         out["access_key_secret"] = ""
-        out["available"] = cloud_mod.sdk_available()
+        out["webdav_password"] = ""
+        out["available"] = cloud_mod.sdk_available() or cfg.get("provider") == "webdav"
         return out
 
     def _save_sync_settings(self, s_in):
@@ -62,8 +65,15 @@ class SyncApiMixin:
             new["auto_sync"] = bool(s_in["auto_sync"])
         if "auto_sync_sec" in s_in:
             new["auto_sync_sec"] = _clamp_int(s_in["auto_sync_sec"], 60, 3600, 300)
-        # AK/SK：缺键不动、None 清除、非空覆盖（与邮件授权码同一套约定）
-        for k in ("access_key_id", "access_key_secret"):
+        if "webdav_url" in s_in:
+            new["webdav_url"] = str(s_in["webdav_url"] or "").strip()[:300]
+        if "webdav_user" in s_in:
+            new["webdav_user"] = str(s_in["webdav_user"] or "").strip()[:120]
+        if "modules" in s_in and isinstance(s_in["modules"], list):
+            allowed = set(sync_mod.ALL_SYNC_MODULES)
+            new["modules"] = [m for m in s_in["modules"] if m in allowed]
+        # AK/SK/WebDAV 密码：缺键不动、None 清除、非空覆盖（与邮件授权码同一套约定）
+        for k in ("access_key_id", "access_key_secret", "webdav_password"):
             if k in s_in:
                 v = s_in[k]
                 if v is None:

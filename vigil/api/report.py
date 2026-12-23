@@ -418,9 +418,13 @@ class ReportApiMixin:
         return 200, {"providers": presets}
 
     def llm_models(self, match, query, body):
-        """拉取某条连接（或临时配置）在接口上的可用模型列表。"""
+        """拉取某条连接（或临时配置）在接口上的可用模型列表。
+
+        成功后若 connection_id 已存盘，自动持久化 fetched_models 与 fetched_at，
+        并同步移除远端已下线的模型（同时更新已失效的默认模型）。"""
         from .. import reports as reports_mod
         from ..settings_contract import connection_cfg, llm_config
+        from ..storage import now_ms
         body = body or {}
         cid = str(body.get("connection_id") or "").strip()
         saved = connection_cfg(self.storage, cid) if cid else \
@@ -432,11 +436,77 @@ class ReportApiMixin:
             or saved.get("api_key", ""),
         }
         names, err = reports_mod.llm_models(cfg)
-        return 200, {"ok": not err, "models": names, "error": err}
+        if err:
+            if "401" in err or "Invalid Authentication" in err or "invalid_authentication" in err:
+                err = "API Key 无效或已过期（HTTP 401），请检查 Key 是否正确"
+            return 200, {"ok": False, "models": [], "error": err}
+
+        fetched_at = now_ms()
+        added: list[str] = []
+        removed: list[str] = []
+        pruned_catalog: list[str] = []
+        default_changed = False
+        default_model = ""
+        updated_catalog = None
+
+        if cid:
+            raw_llm = self.storage.get_setting("llm", {})
+            if isinstance(raw_llm, dict) and isinstance(raw_llm.get("connections"), list):
+                conns = list(raw_llm["connections"])
+                live_set = set(names)
+                for idx, c in enumerate(conns):
+                    if not isinstance(c, dict) or str(c.get("id") or "") != cid:
+                        continue
+                    old_fetched = [str(x).strip() for x in (c.get("fetched_models") or []) if str(x).strip()]
+                    old_set = set(old_fetched)
+                    added = [m for m in names if m not in old_set]
+                    removed = [m for m in old_fetched if m not in live_set]
+
+                    # 同步清理本地目录里已从远端消失的模型
+                    cur_catalog = c.get("models") if isinstance(c.get("models"), list) else []
+                    kept_catalog = []
+                    for entry in cur_catalog:
+                        mid = str((entry or {}).get("id") or "").strip() if isinstance(entry, dict) else ""
+                        if mid and mid not in live_set:
+                            pruned_catalog.append(mid)
+                            continue
+                        kept_catalog.append(entry)
+                    updated_catalog = kept_catalog
+
+                    cur_default = str(c.get("model") or "").strip()
+                    default_model = cur_default
+                    if cur_default and cur_default not in live_set:
+                        default_model = names[0]
+                        default_changed = True
+
+                    conns[idx] = {
+                        **c,
+                        "fetched_models": names,
+                        "fetched_at": fetched_at,
+                        "models": kept_catalog,
+                        "model": default_model,
+                    }
+                    self.storage.set_setting("llm", {**raw_llm, "connections": conns})
+                    break
+
+        return 200, {
+            "ok": True,
+            "models": names,
+            "fetched_at": fetched_at,
+            "added": added,
+            "removed": removed,
+            "pruned_catalog": pruned_catalog,
+            "models_catalog": updated_catalog,
+            "default_model": default_model,
+            "default_changed": default_changed,
+            "error": None,
+        }
 
     def llm_test(self, match, query, body):
         """测试模型连通性：body 可带 connection_id（测某条已存连接），
-        或 base_url/model/api_key（测未保存的配置；留空回落已存连接）。"""
+        或 base_url/model/api_key（测未保存的配置；留空回落已存连接）。
+        本机地址（Ollama / LM Studio 等）允许不填 API Key。"""
+        import time as _time
         from .. import reports as reports_mod
         from ..settings_contract import connection_cfg, llm_config
         body = body or {}
@@ -451,12 +521,14 @@ class ReportApiMixin:
         }
         if not cfg["base_url"] or not cfg["model"]:
             raise ApiError(400, "请先填写接口地址与模型")
-        if not cfg["api_key"]:
+        if not cfg["api_key"] and not reports_mod.is_local_llm_url(cfg["base_url"]):
             raise ApiError(400, "请先填写 API Key")
+        t0 = _time.monotonic()
         reply, err = reports_mod.llm_test(cfg)
+        elapsed_ms = int((_time.monotonic() - t0) * 1000)
         if err:
-            return 200, {"ok": False, "error": err}
-        return 200, {"ok": True, "reply": (reply or "").strip()[:200]}
+            return 200, {"ok": False, "error": err, "elapsed_ms": elapsed_ms}
+        return 200, {"ok": True, "reply": (reply or "").strip()[:200], "elapsed_ms": elapsed_ms}
 
     # ---------- Git 项目增强接口 ----------
 

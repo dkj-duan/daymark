@@ -250,7 +250,7 @@ export function DropZone({
 }
 
 /** 传输记录的一行（收发共用一条，按方向标图标） */
-export function TransferRow({ row, onCancel, onOpen, onOpenDir, onDelete, onDeleteRecord }) {
+export function TransferRow({ row, onCancel, onOpen, onOpenDir, onDelete, onDeleteRecord, onSaveInbox }) {
   const out = row.direction === 'out';
   const running = row.state === 'running';
   const failed = row.state === 'failed';
@@ -324,6 +324,9 @@ export function TransferRow({ row, onCancel, onOpen, onOpenDir, onDelete, onDele
                 icon={<FolderOpenOutlined />}
                 onClick={() => onOpenDir?.(row.local_path)}
               />
+            </Tooltip>
+            <Tooltip title="存入统一收件箱">
+              <Button size="small" type="text" icon={<InboxOutlined />} onClick={() => onSaveInbox?.(row)} />
             </Tooltip>
             <Popconfirm
               title="删除这个文件？"

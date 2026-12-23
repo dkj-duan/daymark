@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Dropdown, Input, Segmented, Select, Space, Spin, Tag, Tooltip, message } from 'antd';
 import {
   BugOutlined, CodeOutlined, CopyOutlined, DeleteOutlined, DiffOutlined, DownOutlined,
-  EditOutlined, ReloadOutlined, RobotOutlined, SafetyCertificateOutlined,
+  EditOutlined, FileTextOutlined, GlobalOutlined, InboxOutlined, LinkOutlined,
+  ReloadOutlined, RobotOutlined, SafetyCertificateOutlined,
   SettingOutlined, StopOutlined, SwapOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
@@ -500,6 +501,127 @@ export default function FlowInspector({
     }
   };
 
+  const buildRedactedSummary = () => {
+    const REDACT = /^(authorization|cookie|set-cookie|x-api-key|proxy-authorization|token)$/i;
+    const reqHeaders = (req.headers || [])
+      .map(([k, v]) => `- ${k}: ${REDACT.test(k) ? '***' : v}`)
+      .join('\n');
+    const lines = [
+      `## ${flow.method} ${flow.url}`,
+      `- 状态码：${flow.status_code || (flow.state === 'error' ? 'ERR' : '进行中')}`,
+      `- 耗时：${fmtDuration(flow.duration_ms)}`,
+      flow.process_name ? `- 来源进程：${flow.process_name}` : '',
+      flow.error ? `- 错误：${flow.error}` : '',
+      reqHeaders ? `\n### 请求头（已脱敏）\n${reqHeaders}` : '',
+      req.body_text ? `\n### 请求体\n\`\`\`\n${String(req.body_text).slice(0, 3000)}\n\`\`\`` : '',
+      res.body_text ? `\n### 响应体（截取）\n\`\`\`\n${String(res.body_text).slice(0, 4000)}\n\`\`\`` : '',
+      aiState?.text ? `\n### AI 诊断\n${aiState.text}` : '',
+    ];
+    return lines.filter(Boolean).join('\n');
+  };
+
+  const linkMenu = {
+    items: [
+      { key: 'monitor', icon: <GlobalOutlined />, label: '转成站点监控' },
+      { key: 'inbox', icon: <InboxOutlined />, label: '存入统一收件箱（脱敏）' },
+      { key: 'note', icon: <FileTextOutlined />, label: '存为 Markdown 笔记' },
+      { key: 'auto', icon: <ThunderboltOutlined />, label: '创建自动化 HTTP 任务' },
+      { key: 'compare_page', icon: <DiffOutlined />, label: '在内容对比页打开（Req / Res）' },
+    ],
+    onClick: async ({ key }) => {
+      try {
+        if (key === 'monitor') {
+          const url = flow.url || '';
+          if (!/^https?:\/\//i.test(url)) {
+            message.warning('仅支持 HTTP/HTTPS 请求转为站点监控');
+            return;
+          }
+          const created = await api('POST', '/api/monitors', {
+            name: `${flow.host || '接口'}${flow.path ? ` ${flow.path.slice(0, 24)}` : ''}`,
+            type: 'http',
+            target: url,
+            interval_sec: 60,
+            active: true,
+            config: {
+              method: flow.method === 'HEAD' ? 'HEAD' : 'GET',
+              expect_status: flow.status_code && flow.status_code < 400 ? String(flow.status_code) : '200',
+            },
+          });
+          message.success('已创建站点监控');
+          if (created?.id) go?.(`#/m/${created.id}`);
+        } else if (key === 'inbox') {
+          await api('POST', '/api/inbox', {
+            source: 'proxy',
+            title: `[抓包] ${flow.method} ${flow.host || ''}${flow.path || ''}`.slice(0, 100),
+            text: buildRedactedSummary(),
+            source_ref: String(flow.url || '').slice(0, 200),
+          });
+          message.success('已脱敏存入统一收件箱');
+        } else if (key === 'note') {
+          const note = await api('POST', '/api/notes', {
+            title: `抓包 · ${flow.method} ${flow.host || ''}${flow.path || ''}`.slice(0, 80),
+            body: buildRedactedSummary(),
+            tags: '抓包',
+          });
+          message.success('已存为笔记');
+          if (note?.uid) go?.(`#/notes/${encodeURIComponent(note.uid)}`);
+        } else if (key === 'compare_page') {
+          const left = `${flow.method} ${flow.url}\n\n${(req.headers || []).map(([k, v]) => `${k}: ${v}`).join('\n')}${req.body_text ? `\n\n${req.body_text}` : ''}`;
+          const right = `HTTP ${flow.status_code || 'ERR'}\n\n${(res.headers || []).map(([k, v]) => `${k}: ${v}`).join('\n')}${res.body_text ? `\n\n${res.body_text}` : ''}`;
+          try {
+            await navigator.clipboard.writeText(`${left}\n\n===== RESPONSE =====\n\n${right}`);
+          } catch {
+            // 忽略剪贴板权限拒绝
+          }
+          try {
+            sessionStorage.setItem('daymark_compare_handoff', JSON.stringify({ left, right }));
+          } catch {
+            // 忽略存储限制
+          }
+          message.success('已复制请求/响应并前往内容对比页');
+          go?.('#/compare');
+        } else if (key === 'auto') {
+          const url = flow.url || '';
+          if (!/^https?:\/\//i.test(url)) {
+            message.warning('仅支持 HTTP/HTTPS 请求');
+            return;
+          }
+          const SKIP_HDR = /^(host|content-length|connection|accept-encoding|authorization|cookie|proxy-authorization|x-api-key)$/i;
+          const safeHeaders = (req.headers || [])
+            .filter(([k]) => !SKIP_HDR.test(k))
+            .map(([k, v]) => `${k}: ${v}`)
+            .join('\n');
+          await api('POST', '/api/auto/tasks/save', {
+            name: `接口任务 · ${flow.host || 'API'}`.slice(0, 60),
+            goal: `请求 ${flow.method} ${url}`,
+            enabled: false,
+            schedule: { kind: 'daily', time: '09:00' },
+            graph: {
+              nodes: [{
+                id: 'req1',
+                type: 'http_fetch',
+                title: `${flow.method} ${flow.path || '/'}`,
+                params: {
+                  method: ['GET', 'POST', 'PUT', 'DELETE'].includes(flow.method) ? flow.method : 'GET',
+                  url,
+                  headers: safeHeaders.slice(0, 1800),
+                  body: req.body_text ? String(req.body_text).slice(0, 4000) : '',
+                },
+                x: 140,
+                y: 120,
+              }],
+              edges: [],
+            },
+          });
+          message.success('已创建自动化任务草稿（已保留非敏感请求头），前往自动化页面查看');
+          go?.('#/auto');
+        }
+      } catch (e) {
+        message.error(e.message || '联动操作失败');
+      }
+    },
+  };
+
   const timingRows = [
     { key: 'connect', label: 'TCP 连接', val: timings.connect || 0, color: '#f59e0b' },
     { key: 'tls', label: 'TLS 握手', val: timings.tls || 0, color: '#8b5cf6' },
@@ -558,6 +680,11 @@ export default function FlowInspector({
           <Dropdown menu={ruleActionMenu} trigger={['click']}>
             <Button size="small" icon={<ThunderboltOutlined />}>
               规则 <DownOutlined style={{ fontSize: 10 }} />
+            </Button>
+          </Dropdown>
+          <Dropdown menu={linkMenu} trigger={['click']}>
+            <Button size="small" icon={<LinkOutlined />}>
+              联动 <DownOutlined style={{ fontSize: 10 }} />
             </Button>
           </Dropdown>
           <Button

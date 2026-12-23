@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Input, Popconfirm, Popover } from 'antd';
 import {
   BookOutlined, CloseOutlined, DeleteOutlined, ExportOutlined,
-  HistoryOutlined, PlusOutlined, RobotOutlined,
+  HistoryOutlined, InboxOutlined, PlusOutlined, RobotOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
@@ -12,7 +12,7 @@ import SshCommandCards from '../components/SshCommandCards.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
 
 const SshAiMessage = React.memo(function SshAiMessage({
-  item, sendToTerminal, terminalReady, onRunAnalyze, onAskImpact, onRemember,
+  item, sendToTerminal, terminalReady, onRunAnalyze, onAskImpact, onRemember, onSaveInbox,
 }) {
   if (item.role === 'exec') {
     return (
@@ -54,6 +54,9 @@ const SshAiMessage = React.memo(function SshAiMessage({
             <Button size="small" type="text" icon={<BookOutlined />}
               title="把这条结论记入主机画像，之后问答自动带上"
               onClick={() => onRemember(item.content)}>记入画像</Button>
+            <Button size="small" type="text" icon={<InboxOutlined />}
+              title="存入统一收件箱稍后整理"
+              onClick={() => onSaveInbox?.(item.content)}>收件箱</Button>
           </div>
         )}
       </div>
@@ -647,6 +650,19 @@ export default function SshAiPanel({
                 onRunAnalyze={runAnalyzeMessage}
                 onAskImpact={askImpact}
                 onRemember={rememberMessage}
+                onSaveInbox={async (content) => {
+                  try {
+                    await api('POST', '/api/inbox', {
+                      source: 'ssh',
+                      title: `[SSH${sessionLabel ? ` · ${sessionLabel}` : ''}] 运维摘录`.slice(0, 100),
+                      text: String(content || '').slice(0, 20000),
+                      source_ref: String(sessionLabel || ''),
+                    });
+                    message.success('已存入统一收件箱');
+                  } catch (e) {
+                    message.error(e.message || '存入收件箱失败');
+                  }
+                }}
               />
             ))}
             {sessionDown && (

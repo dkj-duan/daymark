@@ -627,6 +627,12 @@ class SettingsApiMixin:
                     "base_url": str(item.get("base_url") or "").strip()[:300],
                     "model": str(item.get("model") or "").strip()[:100],
                     "models": model_catalog(item.get("models", old_conn.get("models"))),
+                    "fetched_models": [str(x).strip()[:120] for x in (
+                        item.get("fetched_models", old_conn.get("fetched_models")) or []
+                    ) if str(x).strip()][:300] if isinstance(
+                        item.get("fetched_models", old_conn.get("fetched_models")), list
+                    ) else [],
+                    "fetched_at": int(item.get("fetched_at", old_conn.get("fetched_at")) or 0),
                     "thinking": _thinking_val(item.get("thinking")),
                     "enabled": bool(item.get("enabled", True)),
                     "api_key": api_key,

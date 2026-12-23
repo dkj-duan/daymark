@@ -5,6 +5,7 @@ import isoWeek from 'dayjs/plugin/isoWeek';
 import { leftNumber, nextDayText } from '../features/countdown/dates.js';
 import { api } from '../lib/api.js';
 import CalendarPanel from '../components/CalendarPanel.jsx';
+import TimelineDrawer from '../components/TimelineDrawer.jsx';
 import { PageError } from '../lib/ui.jsx';
 import HomeHeader from '../features/home/HomeHeader.jsx';
 import CaptureBar from '../features/home/CaptureBar.jsx';
@@ -49,6 +50,7 @@ export default function HomePage({ profile, go }) {
   const [removingTodoId, setRemovingTodoId] = useState(null);
   const [loadError, setLoadError] = useState(false);
   const [calOpen, setCalOpen] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
 
   const captureInputRef = useRef(null);
   const homeRequest = useRef(null);
@@ -290,10 +292,12 @@ export default function HomePage({ profile, go }) {
         yestCount={yestCount}
         week={week}
         onOpenCalendar={() => setCalOpen(true)}
+        onOpenTimeline={() => setTimelineOpen(true)}
         go={go}
       />
 
       <CalendarPanel open={calOpen} onClose={() => setCalOpen(false)} />
+      <TimelineDrawer open={timelineOpen} onClose={() => setTimelineOpen(false)} initialDay={selectedDay} go={go} />
 
       <CaptureBar
         mode={captureMode}

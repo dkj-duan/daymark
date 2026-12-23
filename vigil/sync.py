@@ -31,8 +31,11 @@ from .storage.note_lineage import read_ancestry
 
 log = logging.getLogger("vigil.sync")
 
-SNAPSHOT_FORMAT = 3      # 3 = 多了 gh_favs（收藏）；2 = countdowns；1 = 只有笔记/附件/文件
+SNAPSHOT_FORMAT = 4      # 4 = 可选扩展 todos/proxy_rules/auto_tasks/ssh_snips；3 = gh_favs；2 = countdowns
 PROGRESS_STALE_MS = 5 * 60_000
+
+ALL_SYNC_MODULES = ("notes", "uploads", "countdowns", "gh_favs",
+                    "todos", "proxy_rules", "auto_tasks", "ssh_snips")
 
 DEFAULT_SYNC = {
     "enabled": False,
@@ -41,9 +44,12 @@ DEFAULT_SYNC = {
     "bucket": "",
     "prefix": "daymark",
     "space_id": "default",
+    "webdav_url": "",
+    "webdav_user": "",
     "image_pull_max_mb": 20,          # ≤该大小的图片拉取时自动补；视频/大图手动
     "auto_sync": False,               # 自动同步：脏了自动 push，按间隔自动 pull
     "auto_sync_sec": 300,             # 自动拉取间隔（秒），钳制见 settings()
+    "modules": list(ALL_SYNC_MODULES),
 }
 
 
@@ -69,6 +75,13 @@ def settings(storage) -> dict:
 
 def cfg_ready(cfg: dict) -> tuple:
     """(是否可用, 缺什么的人话)。"""
+    provider = (cfg.get("provider") or "oss").strip()
+    if provider == "webdav":
+        if not (cfg.get("webdav_url") or "").strip():
+            return False, "还没有填写 WebDAV 地址：到 设置 → 云同步 填写"
+        if not (cfg.get("webdav_user") or "").strip() or not (cfg.get("webdav_password") or "").strip():
+            return False, "缺少 WebDAV 账号或密码：到 设置 → 云同步 填写"
+        return True, ""
     if not (cfg.get("bucket") or "").strip():
         return False, "还没有配置云存储：到 设置 → 数据与隐私 → 云同步 填写桶与密钥"
     if not (cfg.get("access_key_id") or "").strip() \
@@ -160,7 +173,41 @@ def get_progress() -> dict:
 def build_snapshot(storage, device: str, space_id: str) -> dict:
     snap = {"format": SNAPSHOT_FORMAT, "app": "daymark",
             "device_id": device, "space_id": space_id, "generated_at": now_ms()}
+    cfg = settings(storage)
+    mods = set(cfg.get("modules") or ALL_SYNC_MODULES)
     snap.update(storage.snapshot_rows())
+    # v4 可选扩展域（不含任何明文密码/私钥/API Key）
+    if "todos" in mods and hasattr(storage, "todos"):
+        snap["todos"] = [
+            {
+                "title": t.get("title", ""),
+                "notes": t.get("notes", ""),
+                "due_at": t.get("due_at"),
+                "done": bool(t.get("done")),
+                "priority": t.get("priority", "normal"),
+            }
+            for t in (storage.todos(view="all", limit=300) or [])
+        ]
+    if "proxy_rules" in mods and hasattr(storage, "list_proxy_rules"):
+        snap["proxy_rules"] = [
+            {k: v for k, v in r.items() if k not in ("id", "created_at", "updated_at")}
+            for r in (storage.list_proxy_rules() or [])
+        ]
+    if "ssh_snips" in mods and hasattr(storage, "list_ssh_snips"):
+        snap["ssh_snips"] = [
+            {"name": s.get("name", ""), "command": s.get("command", "")}
+            for s in (storage.list_ssh_snips() or [])
+        ]
+    if "auto_tasks" in mods and hasattr(storage, "list_auto_tasks"):
+        snap["auto_tasks"] = [
+            {
+                "name": t.get("name", ""),
+                "goal": t.get("goal", ""),
+                "schedule": t.get("schedule") or {"kind": "daily", "time": "09:00"},
+                "graph": t.get("graph") or {"nodes": [], "edges": []},
+            }
+            for t in (storage.list_auto_tasks() or [])
+        ]
     # 本机写（device_id 为空）在快照里盖上设备戳：对端才能判"谁的写"、
     # LWW 平局才有 tie-break。只改快照不动本库（库里 '' 永远表示"我的写"）。
     for r in snap["notes"]:
@@ -384,7 +431,52 @@ def _pull_snapshot(storage, snap, device):
             storage.apply_remote_attachment(attachment)
         storage.merge_remote_blobs(snap.get("blobs") or [])
         files = storage.merge_remote_uploads(snap.get("uploads") or [])
+        # v4 可选扩展域幂等合并（按自然键去重，不覆写本机密钥）
+        _merge_v4_extras(storage, snap)
     return applied, len(conflicts), len(cd_rows), fav_applied, files
+
+
+def _merge_v4_extras(storage, snap: dict):
+    cfg = settings(storage)
+    mods = set(cfg.get("modules") or ALL_SYNC_MODULES)
+    if "todos" in mods and snap.get("todos") and hasattr(storage, "todos"):
+        existing = {(t.get("title"), str(t.get("due_at") or ""))
+                    for t in (storage.todos(view="all", limit=500) or [])}
+        for t in snap["todos"]:
+            title = str(t.get("title") or "").strip()
+            key = (title, str(t.get("due_at") or ""))
+            if title and key not in existing:
+                storage.add_todo(title, notes=t.get("notes") or "",
+                                 due_at=t.get("due_at"), source="sync")
+                existing.add(key)
+    if "proxy_rules" in mods and snap.get("proxy_rules") and hasattr(storage, "list_proxy_rules"):
+        existing = {(r.get("name"), r.get("kind"), r.get("pattern"))
+                    for r in (storage.list_proxy_rules() or [])}
+        for r in snap["proxy_rules"]:
+            key = (r.get("name"), r.get("kind"), r.get("pattern"))
+            if key not in existing:
+                storage.add_proxy_rule(r)
+                existing.add(key)
+    if "ssh_snips" in mods and snap.get("ssh_snips") and hasattr(storage, "list_ssh_snips"):
+        existing = {(s.get("name"), s.get("command"))
+                    for s in (storage.list_ssh_snips() or [])}
+        for s in snap["ssh_snips"]:
+            key = (s.get("name"), s.get("command"))
+            if key[0] and key[1] and key not in existing:
+                storage.add_ssh_snip(key[0], key[1])
+                existing.add(key)
+    if "auto_tasks" in mods and snap.get("auto_tasks") and hasattr(storage, "list_auto_tasks") and hasattr(storage, "add_auto_task"):
+        existing = {t.get("name") for t in (storage.list_auto_tasks() or [])}
+        for t in snap["auto_tasks"]:
+            name = str(t.get("name") or "").strip()
+            if name and name not in existing:
+                storage.add_auto_task(
+                    name=name, goal=t.get("goal") or "",
+                    schedule=t.get("schedule") or {"kind": "daily", "time": "09:00"},
+                    graph=t.get("graph") or {"nodes": [], "edges": []},
+                    enabled=False,
+                )
+                existing.add(name)
 
 
 def run_pull(storage, client, cfg: dict) -> dict:

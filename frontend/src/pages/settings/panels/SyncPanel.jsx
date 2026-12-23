@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Input, Popconfirm, Progress, Switch, message } from 'antd';
+import { Button, Checkbox, Input, Popconfirm, Progress, Segmented, Switch, message } from 'antd';
 import dayjs from 'dayjs';
 import {
   CloudDownloadOutlined, CloudServerOutlined, CloudUploadOutlined,
@@ -52,14 +52,27 @@ function useSyncMaintenance(configured) {
   return { devices, busy, loadDevices, deleteDevice, giveUpBlobs };
 }
 
+const SYNC_MODULE_OPTS = [
+  { value: 'notes', label: '笔记与附件' },
+  { value: 'uploads', label: '文件库' },
+  { value: 'countdowns', label: '倒数日' },
+  { value: 'gh_favs', label: '热榜收藏' },
+  { value: 'todos', label: '待办' },
+  { value: 'proxy_rules', label: '抓包规则' },
+  { value: 'auto_tasks', label: '自动化任务' },
+  { value: 'ssh_snips', label: 'SSH 快捷命令' },
+];
+
 export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty, syncSk, setSyncSk, setSyncSkDirty, syncBusy, syncAction, doDiscover, doCleanCloud, syncStatus }) {
   const [editingOss, setEditingOss] = useState(null);
   const showOssEditor = editingOss ?? !syncStatus?.configured;
+  const provider = sync.provider === 'webdav' ? 'webdav' : 'oss';
+  const activeModules = Array.isArray(sync.modules) ? sync.modules : SYNC_MODULE_OPTS.map((m) => m.value);
   const { devices, busy, loadDevices, deleteDevice, giveUpBlobs } =
     useSyncMaintenance(!!syncStatus?.configured);
   return (
     <div className="set-panel card sync-panel">
-      <PanelHead icon={<CloudServerOutlined />} color="ico-cyan" title="云同步（多设备）" desc="使用自己的阿里云 OSS 空间同步数据" />
+      <PanelHead icon={<CloudServerOutlined />} color="ico-cyan" title="云同步（多设备）" desc="支持阿里云 OSS 或任意 WebDAV（坚果云 / Nextcloud / Alist）" />
 
       <div className="sync-dashboard">
         <section className="sync-card sync-control-card">
@@ -89,13 +102,42 @@ export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty
 
         <section className="sync-card sync-oss-card">
           <header className="sync-card-head">
-            <div><b>阿里云 OSS</b><span>密钥只保存在本机</span></div>
-            <Button size="small" icon={<EditOutlined />}
+            <div>
+              <b>{provider === 'webdav' ? 'WebDAV 存储' : '阿里云 OSS'}</b>
+              <span>凭据 DPAPI 加密存本机，绝不同步密钥</span>
+            </div>
+            <Button icon={<EditOutlined />}
               onClick={() => setEditingOss((value) => !(value ?? !syncStatus?.configured))}>
               {showOssEditor ? '完成' : '编辑配置'}
             </Button>
           </header>
+          <div style={{ marginBottom: 10 }}>
+            <Segmented
+              block
+              value={provider}
+              options={[
+                { label: '阿里云 OSS', value: 'oss' },
+                { label: 'WebDAV（坚果云 / Nextcloud）', value: 'webdav' },
+              ]}
+              onChange={(val) => set({ sync: { ...sync, provider: val } })}
+            />
+          </div>
           {showOssEditor ? (
+            provider === 'webdav' ? (
+              <div className="sync-oss-editor">
+                <label><span>WebDAV 地址</span><Input placeholder="例如 https://dav.jianguoyun.com/dav/daymark" value={sync.webdav_url || ''}
+                  onChange={(event) => set({ sync: { ...sync, webdav_url: event.target.value } })} /></label>
+                <label><span>用户名</span><Input placeholder="邮箱或账号" value={sync.webdav_user || ''}
+                  onChange={(event) => set({ sync: { ...sync, webdav_user: event.target.value } })} /></label>
+                <label><span>密码 / 应用授权码</span><Input.Password autoComplete="new-password"
+                  placeholder={sync.has_webdav_password ? '已保存 · 留空不修改' : '请输入密码或应用密码'}
+                  value={sync.webdav_password || ''}
+                  onChange={(event) => set({ sync: { ...sync, webdav_password: event.target.value } })} /></label>
+                <label><span>空间 ID <small>多台设备填写相同 ID</small></span>
+                  <Input placeholder="留空则 default" value={sync.space_id || ''}
+                    onChange={(event) => set({ sync: { ...sync, space_id: event.target.value } })} /></label>
+              </div>
+            ) : (
             <div className="sync-oss-editor">
               <label><span>区域</span><Input placeholder="例如 oss-cn-hangzhou" value={sync.region || ''}
                 onChange={(event) => set({ sync: { ...sync, region: event.target.value } })} /></label>
@@ -116,7 +158,17 @@ export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty
                 </div>
               </label>
             </div>
+            )
           ) : (
+            provider === 'webdav' ? (
+              <div className="sync-oss-summary">
+                <div><span>地址</span><b title={sync.webdav_url || ''}>{sync.webdav_url || '未设置'}</b></div>
+                <div><span>用户名</span><b>{sync.webdav_user || '未设置'}</b></div>
+                <div><span>空间 ID</span><b>{sync.space_id || 'default'}</b></div>
+                <div><span>密码</span><b className={sync.has_webdav_password ? 'configured' : ''}>
+                  {sync.has_webdav_password ? '已配置 · 已脱敏' : '未配置'}</b></div>
+              </div>
+            ) : (
             <div className="sync-oss-summary">
               <div><span>区域</span><b>{sync.region || '未设置'}</b></div>
               <div><span>存储桶</span><b>{sync.bucket || '未设置'}</b></div>
@@ -124,19 +176,40 @@ export default function SyncPanel({ sync, set, syncAk, setSyncAk, setSyncAkDirty
               <div><span>访问密钥</span><b className={sync.has_ak && sync.has_sk ? 'configured' : ''}>
                 {sync.has_ak && sync.has_sk ? '已配置 · 已脱敏' : '未完整配置'}</b></div>
             </div>
+            )
           )}
         </section>
       </div>
 
       <section className="sync-card sync-actions-card">
+        <header className="sync-section-head"><div><b>同步内容</b><span>按模块勾选参与跨设备同步的数据（不含明文密码与密钥）</span></div></header>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 16px' }}>
+          {SYNC_MODULE_OPTS.map((opt) => (
+            <Checkbox
+              key={opt.value}
+              checked={activeModules.includes(opt.value)}
+              onChange={(e) => {
+                const next = e.target.checked
+                  ? [...new Set([...activeModules, opt.value])]
+                  : activeModules.filter((v) => v !== opt.value);
+                set({ sync: { ...sync, modules: next } });
+              }}
+            >
+              {opt.label}
+            </Checkbox>
+          ))}
+        </div>
+      </section>
+
+      <section className="sync-card sync-actions-card">
         <header className="sync-section-head"><div><b>同步操作</b><span>手动执行同步或管理云端数据</span></div></header>
         <div className="sync-actions-row">
-          <Button size="small" type="primary" icon={<CloudUploadOutlined />} loading={syncBusy === 'push'}
+          <Button type="primary" icon={<CloudUploadOutlined />} loading={syncBusy === 'push'}
             onClick={() => syncAction('push')}>立即上传</Button>
-          <Button size="small" icon={<CloudDownloadOutlined />} loading={syncBusy === 'pull'}
+          <Button icon={<CloudDownloadOutlined />} loading={syncBusy === 'pull'}
             onClick={() => syncAction('pull')}>立即拉取</Button>
-          <Button size="small" icon={<CloudServerOutlined />} loading={syncBusy === 'discover'} onClick={doDiscover}>检测云端空间</Button>
-          <Button size="small" danger disabled={!syncStatus?.configured} onClick={doCleanCloud}>清空云端…</Button>
+          <Button icon={<CloudServerOutlined />} loading={syncBusy === 'discover'} onClick={doDiscover}>检测云端空间</Button>
+          <Button danger disabled={!syncStatus?.configured} onClick={doCleanCloud}>清空云端…</Button>
         </div>
         {syncStatus?.progress?.status === 'running' && (
           <div className="sync-progress">

@@ -79,7 +79,12 @@ export default function SettingsPage({
   const [sectionQuery, setSectionQuery] = useState('');
   const visibleGroups = useMemo(() => {
     const query = sectionQuery.trim().toLocaleLowerCase();
-    if (!query) return SECTION_GROUPS;
+    if (!query) {
+      return SECTION_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => !item.hiddenInNav),
+      })).filter((group) => group.items.length > 0);
+    }
     return SECTION_GROUPS.map((group) => ({
       ...group,
       items: group.items.filter((item) => `${group.label} ${item.label} ${item.desc}`
@@ -171,6 +176,29 @@ export default function SettingsPage({
     }
     return { groupLabel: '通用', item: SECTIONS[0] };
   }, [section]);
+
+  /* 左侧导航实时状态指示点（仅标示已启用/已配置的核心能力，避免满屏噪音） */
+  const navStatus = useMemo(() => {
+    if (!s) return {};
+    const conns = s.llm?.connections ?? [];
+    const llmReady = conns.some((c) => c.has_key
+      || (c.api_key || '').trim()
+      || c.provider === 'ollama'
+      || c.provider === 'lmstudio'
+      || /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(c.base_url || ''));
+    const syncState = s.sync?.enabled
+      ? (syncStatus?.configured ? 'on' : 'warn')
+      : '';
+    return {
+      llm: llmReady ? 'on' : '',
+      github: s.github?.has_token ? 'on' : '',
+      memory: s.memory?.enabled ? 'on' : '',
+      lan: s.lan?.auto_start ? 'on' : '',
+      mail: s.notify?.email?.enabled ? 'on' : '',
+      sync: syncState,
+      security: s.ui_password_set ? 'on' : '',
+    };
+  }, [s, syncStatus?.configured]);
 
   const doDiscard = useCallback(() => {
     if (!baseline) return;
@@ -288,7 +316,7 @@ export default function SettingsPage({
   const devlog = s.devlog ?? {};
   const sync = s.sync ?? {};
 
-  /** 云同步配置 payload：AK/SK 缺键不动、填了覆盖、清空清除 */
+  /** 云同步配置 payload：AK/SK/WebDAV 密码缺键不动、填了覆盖、清空清除 */
   const buildSyncPayload = () => ({
     enabled: !!sync.enabled,
     provider: sync.provider || 'oss',
@@ -296,9 +324,13 @@ export default function SettingsPage({
     bucket: sync.bucket || '',
     prefix: sync.prefix || 'daymark',
     space_id: sync.space_id || 'default',
+    webdav_url: sync.webdav_url || '',
+    webdav_user: sync.webdav_user || '',
+    modules: Array.isArray(sync.modules) ? sync.modules : undefined,
     image_pull_max_mb: sync.image_pull_max_mb ?? 20,
     auto_sync: !!sync.auto_sync,
     auto_sync_sec: sync.auto_sync_sec ?? 300,
+    ...(sync.webdav_password ? { webdav_password: sync.webdav_password } : {}),
     ...(syncAk ? { access_key_id: syncAk } : syncAkDirty ? { access_key_id: null } : {}),
     ...(syncSk ? { access_key_secret: syncSk } : syncSkDirty ? { access_key_secret: null } : {}),
   });
@@ -1005,6 +1037,13 @@ export default function SettingsPage({
                     <span className="sni-text">
                       <span className="sni-label">{sec.label}</span>
                     </span>
+                    {navStatus[sec.key] && (
+                      <span
+                        className={`sni-dot is-${navStatus[sec.key]}`}
+                        title={navStatus[sec.key] === 'warn' ? '已启用但尚未完成配置' : '已配置或已启用'}
+                        aria-hidden="true"
+                      />
+                    )}
                   </button>
                 ))}
               </div>
@@ -1018,8 +1057,12 @@ export default function SettingsPage({
         <section className="settings-stage">
           <header className="settings-stage-head">
             <div className="ssh-crumbs">
-              <span className="ssh-group">{activeMeta.groupLabel}</span>
-              <span className="ssh-sep">/</span>
+              {activeMeta.groupLabel && activeMeta.groupLabel !== activeMeta.item?.label && (
+                <>
+                  <span className="ssh-group">{activeMeta.groupLabel}</span>
+                  <span className="ssh-sep">/</span>
+                </>
+              )}
               <h1 className="ssh-title">{activeMeta.item?.label || '设置'}</h1>
             </div>
             {activeMeta.item?.desc && (

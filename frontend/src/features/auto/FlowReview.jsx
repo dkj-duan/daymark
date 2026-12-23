@@ -5,6 +5,7 @@ import { changes } from './automation.js';
 const effects = {
   shell_run: '执行命令', script_run: '运行脚本', save_file: '写入文件',
   http_fetch: '请求外部接口', notify: '发送通知', ai_generate: '调用模型', condition: '调用模型判断',
+  create_todo: '创建待办', append_note: '写入笔记', write_inbox: '存入收件箱',
 };
 const statuses = { ok: '取数成功', checked: '参数已检查', skipped: '无数据，已跳过', pending: '未试读', failed: '检查失败' };
 const displayValue = (key, value) => {

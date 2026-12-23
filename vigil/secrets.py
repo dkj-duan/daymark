@@ -39,7 +39,7 @@ SECRET_KEYS = frozenset((
     "api_key", "password", "token", "secret", "client_secret",
     "access_token", "refresh_token", "key_passphrase", "passphrase",
     # 云同步（阿里云 OSS）：字段名不带 password/token，单独列出
-    "access_key_id", "access_key_secret",
+    "access_key_id", "access_key_secret", "webdav_password",
 ))
 # 域分隔：别的程序即使在同一用户下也解不开这份密文
 _ENTROPY = b"vigil.daymark.secrets.v1"

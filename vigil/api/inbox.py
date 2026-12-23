@@ -19,14 +19,22 @@ class InboxApiMixin:
         return 200, {'item': item}
 
     def inbox_create(self, match, query, body):
-        source = body.get('source')
-        if source not in ('quick', 'clipboard'):
+        source = str(body.get('source') or '').strip()
+        if source not in inbox.CAPTURE_SOURCES:
             raise ApiError(400, '不支持的收件来源')
         try:
             if source == 'quick':
                 item = inbox.capture_text(self.storage, body.get('text'))
-            else:
+            elif source == 'clipboard':
                 item = inbox.capture_clipboard(self.storage, body.get('ids'))
+            else:
+                item = inbox.capture_external(
+                    self.storage,
+                    source=source,
+                    title=body.get('title') or '',
+                    text=body.get('text') or '',
+                    source_ref=body.get('source_ref') or '',
+                )
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
         return 201, {'item': item}
@@ -61,3 +69,14 @@ class InboxApiMixin:
         if asset is None:
             raise ApiError(404, '收件图片已不存在')
         return self.save_download_output('images', *asset)
+
+    def inbox_ai_summary(self, match, query, body):
+        try:
+            result = inbox.ai_classify(self.storage, match.group(1))
+        except LookupError as exc:
+            raise ApiError(404, str(exc)) from exc
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        except RuntimeError as exc:
+            raise ApiError(502, str(exc)) from exc
+        return 200, result
