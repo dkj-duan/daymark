@@ -23,6 +23,7 @@ import CompareModal from '../features/trending/CompareModal.jsx';
 import PrefsModal from '../features/trending/PrefsModal.jsx';
 import DigestModal from '../features/trending/DigestModal.jsx';
 import GithubAuthDrawer from '../features/trending/GithubAuthDrawer.jsx';
+import MyReposPanel from '../features/trending/MyReposPanel.jsx';
 import {
   cloneCmd, FAV_STATUS_OPTIONS, favStatusMeta, fmtDelta, fmtStars,
   langColor, matchBlockedReason, matchSubKeywords,
@@ -103,11 +104,11 @@ function AiSearchEmpty({ onPick, recent, onClearRecent }) {
   );
 }
 
-export default function TrendingPage() {
+export default function TrendingPage({ go }) {
   const { message } = AntApp.useApp();
   const today = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
 
-  // 顶层视图：board（热榜） | __ai__（AI 找项目） | __favs__（我的收藏）
+  // 我的仓库独立加载，和榜单、收藏的数据分开。
   const [mainTab, setMainTab] = useState('board');
   const [meta, setMeta] = useState(metaCache);
   const [scope, setScope] = useState('hot');
@@ -168,6 +169,7 @@ export default function TrendingPage() {
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [digestOpen, setDigestOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
+  const [authRevision, setAuthRevision] = useState(0);
 
   const bodyRef = useRef(null);
   const isToday = date === today;
@@ -797,7 +799,8 @@ export default function TrendingPage() {
     + (prefs?.blocked_keywords?.length || 0)
     + (prefs?.sub_keywords?.length || 0);
 
-  const subText = mainTab === '__ai__'
+  const managingRepos = mainTab === '__repos__';
+  const subText = managingRepos ? '管理 GitHub 个人仓库' : mainTab === '__ai__'
     ? '自然语言检索 GitHub 项目'
     : mainTab === '__favs__'
       ? `我的收藏 · ${favItems.length} 个项目`
@@ -817,7 +820,9 @@ export default function TrendingPage() {
         icon={<GithubOutlined />}
         title="GitHub 热榜"
         sub={subText}
-        acts={(
+        acts={managingRepos ? (
+          <Button icon={<KeyOutlined />} onClick={() => setAuthOpen(true)}>授权设置</Button>
+        ) : (
           <>
             <AiModelControl scene="github" />
             <Button
@@ -849,12 +854,13 @@ export default function TrendingPage() {
                 { value: 'board', label: '热门榜单' },
                 { value: '__ai__', label: 'AI 找项目' },
                 { value: '__favs__', label: `我的收藏 (${favItems.length})` },
+                { value: '__repos__', label: '我的仓库' },
               ]}
               value={mainTab}
               onChange={setMainTab}
               ariaLabel="主视图"
             />
-            <Space size={8} wrap>
+            {!managingRepos && <Space size={8} wrap>
               {compareRepos.length > 0 && (
                 <Button size="small" type="primary" ghost icon={<DiffOutlined />} onClick={() => setCompareOpen(true)}>
                   趋势对比 ({compareRepos.length})
@@ -881,10 +887,12 @@ export default function TrendingPage() {
                   ]}
                 />
               )}
-            </Space>
+            </Space>}
           </>
         )}
       />
+
+      {managingRepos && <MyReposPanel onAuth={() => setAuthOpen(true)} authRevision={authRevision} go={go} />}
 
       {/* 榜单独立筛选条（告别拥挤折行） */}
       {mainTab === 'board' && (
@@ -1149,7 +1157,10 @@ export default function TrendingPage() {
       <GithubAuthDrawer
         open={authOpen}
         onClose={() => setAuthOpen(false)}
-        onChanged={(patch) => setPrefs((prev) => ({ ...(prev || {}), ...patch }))}
+        onChanged={(patch) => {
+          setPrefs((prev) => ({ ...(prev || {}), ...patch }));
+          setAuthRevision((n) => n + 1);
+        }}
       />
 
       {/* 简报导出与存笔记 */}

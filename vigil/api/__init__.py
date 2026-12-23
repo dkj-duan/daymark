@@ -279,6 +279,15 @@ class Api(
              self.trending_github_device_code),
             ("POST", re.compile(r"^/api/trending/github/device-token$"),
              self.trending_github_device_token),
+            ("GET", re.compile(r"^/api/trending/github/my-repos$"), self.trending_my_repos),
+            ("POST", re.compile(r"^/api/trending/github/my-repos(/update)?$"),
+             self.trending_my_repo_save),
+            ("GET", re.compile(r"^/api/trending/github/my-repos/workspace/"
+                               r"(overview|issues|issue|pulls|pull|files|checks|reviews|releases|release|labels|refs|compare)$"),
+             self.trending_my_repo_read),
+            ("POST", re.compile(r"^/api/trending/github/my-repos/workspace/"
+                                r"(issue-create|issue-update|comment|review|merge|release-save|release-publish|ai|todo)$"),
+             self.trending_my_repo_action),
             ("GET", re.compile(r"^/api/trending/detail$"), self.trending_detail),
             ("POST", re.compile(r"^/api/trending/ai-stream$"), self.trending_ai_stream),
             ("POST", re.compile(r"^/api/trending/translate$"), self.trending_translate),

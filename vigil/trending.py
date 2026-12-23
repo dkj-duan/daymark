@@ -170,6 +170,17 @@ def _headers(token: str = "") -> dict:
     return h
 
 
+def _github_request(url: str, token: str = "", *, accept: str = "") -> urllib.request.Request:
+    headers = _headers(token)
+    authorization = headers.pop("Authorization", "")
+    if accept:
+        headers["Accept"] = accept
+    request = urllib.request.Request(url, headers=headers)
+    if authorization and urllib.parse.urlsplit(url).netloc == "api.github.com" and url.startswith("https://"):
+        request.add_unredirected_header("Authorization", authorization)
+    return request
+
+
 def _gh_token(storage) -> str:
     """设置里的 GitHub Token（没有 storage / 没配就空串，_headers 再回落环境变量）。"""
     try:
@@ -187,18 +198,18 @@ def fetch_items(scope: str, today: str, fetcher=None, token: str = "",
     数据来源（Search 的 item 里没有 subscribers_count，那个只有单仓库接口才给）。
     """
     q = urllib.parse.urlencode({
-        "q": _query(scope, today, lang),
+        "q": f"is:public {_query(scope, today, lang)}",
         "sort": "stars", "order": "desc", "per_page": str(TOP_PER_PAGE),
     })
     if fetcher is not None:
         raw = fetcher(scope, today) or {}
     else:
-        req = urllib.request.Request(f"{API_URL}?{q}", headers=_headers(token))
+        req = _github_request(f"{API_URL}?{q}", token)
         with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
     out = []
     for it in (raw.get("items") or [])[:TOP_PER_PAGE]:
-        if not isinstance(it, dict):
+        if not isinstance(it, dict) or it.get("private"):
             continue
         owner = it.get("owner") or {}
         out.append({
@@ -576,11 +587,9 @@ def fetch_readme(repo: str, token: str = "") -> str:
             return text[:README_MAX_CHARS]
     # 源 2：官方 API（全路径发现；配额可用时最快）
     url = README_URL.format(repo=urllib.parse.quote(repo))
-    h = _headers(token)
-    h["Accept"] = "application/vnd.github.raw"
     api_err: Exception
     try:
-        req = urllib.request.Request(url, headers=h)
+        req = _github_request(url, token, accept="application/vnd.github.raw")
         with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
             text = resp.read().decode("utf-8", "replace").strip()
         if text:
@@ -856,11 +865,12 @@ def get_day(storage, scope: str, date: str | None = None,
 
 
 # ---------- GitHub 设备授权（设置页一键授权 → token 落 github 域） ----------
-# client_id 用 GitHub CLI 的公开客户端（device flow 的 client_id 本就是公开信息，
-# 授权页会显示 "GitHub CLI"）；scope 留空 = 只拿公开读权限，配额 5000~15000/时。
+# GitHub CLI 的 OAuth App 客户端 ID，来自 cli/cli 的 internal/authflow/flow.go。
+# 授权页显示 "GitHub CLI"；日迹直接向 GitHub 换取并保存自己的 Token。
 # 轮询端点必须用 /login/oauth/access_token（2026 文档口径）——老教程里的
 # /login/device/token 现在直接回 422 HTML，2026-10 真踩过。
-GH_OAUTH_CLIENT_ID = "Iv1.b507a08c87ecfe98"
+GH_OAUTH_CLIENT_ID = "178c6fc778ccc68e1d6a"
+GH_REPO_SCOPE = "repo"
 GH_DEVICE_CODE_URL = "https://github.com/login/device/code"
 GH_OAUTH_TOKEN_URL = "https://github.com/login/oauth/access_token"
 _AUTH_SESSIONS: dict[str, dict] = {}   # device_code → {interval, expires_at, last_poll}
@@ -907,7 +917,7 @@ def device_auth_start() -> dict:
     """
     _prune_auth_sessions()
     st, body = _gh_oauth_post(GH_DEVICE_CODE_URL,
-                              {"client_id": GH_OAUTH_CLIENT_ID, "scope": ""})
+                              {"client_id": GH_OAUTH_CLIENT_ID, "scope": GH_REPO_SCOPE})
     if st != 200 or not body.get("device_code"):
         raise RuntimeError(f"HTTP {st} {body.get('error') or body.get('error_description') or ''}".strip())
     device_code = str(body["device_code"])
@@ -931,11 +941,7 @@ def device_auth_start() -> dict:
 
 def _gh_validate_token(token: str) -> dict:
     """确认 token 可用并读配额；网络抖动不挡保存（device flow 成功已是凭证证明）。"""
-    req = urllib.request.Request(
-        "https://api.github.com/rate_limit",
-        headers={"User-Agent": _headers()["User-Agent"],
-                 "Accept": "application/vnd.github+json",
-                 "Authorization": f"Bearer {token}"})
+    req = _github_request("https://api.github.com/rate_limit", token)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             try:
@@ -968,18 +974,15 @@ def device_auth_poll(storage, device_code: str) -> dict:
     服务端按会话 interval 节流——前端轮快了也直接回 pending，不打 GitHub。
     """
     code = str(device_code or "").strip()
+    now = time.time()
     with _AUTH_LOCK:
         sess = _AUTH_SESSIONS.get(code)
-    now = time.time()
-    if not sess or sess.get("expires_at", 0) <= now:
-        if code:
-            with _AUTH_LOCK:
-                _AUTH_SESSIONS.pop(code, None)
-        return {"status": "error", "code": "expired",
-                "detail": "授权码已过期，请重新申请"}
-    if now - float(sess.get("last_poll") or 0) < float(sess.get("interval") or 5) - 0.5:
-        return {"status": "pending"}
-    with _AUTH_LOCK:
+        if not sess or sess.get("expires_at", 0) <= now:
+            _AUTH_SESSIONS.pop(code, None)
+            return {"status": "error", "code": "expired",
+                    "detail": "授权码已过期，请重新申请"}
+        if now - float(sess.get("last_poll") or 0) < float(sess.get("interval") or 5) - 0.5:
+            return {"status": "pending"}
         sess["last_poll"] = now
     st, body = _gh_oauth_post(GH_OAUTH_TOKEN_URL, {
         "client_id": GH_OAUTH_CLIENT_ID,
@@ -988,6 +991,13 @@ def device_auth_poll(storage, device_code: str) -> dict:
     })
     err = str(body.get("error") or "")
     if st == 200 and body.get("access_token"):
+        from .github_repos import oauth_repo_access
+
+        if oauth_repo_access(body.get("scope")) != "full":
+            with _AUTH_LOCK:
+                _AUTH_SESSIONS.pop(code, None)
+            return {"status": "error", "code": "insufficient_scope",
+                    "detail": "GitHub 未授予公开和私有仓库的管理权限。请重新授权并确认权限。"}
         token = str(body["access_token"]).strip()
         try:
             info = _gh_validate_token(token)
@@ -1003,7 +1013,11 @@ def device_auth_poll(storage, device_code: str) -> dict:
     if err == "slow_down":
         with _AUTH_LOCK:
             sess["interval"] = int(sess.get("interval") or 5) + 5
-        return {"status": "pending"}
+            interval = sess["interval"]
+        return {"status": "pending", "interval": interval}
+    if st == -1 or st >= 500:
+        log.warning("GitHub 设备授权轮询暂时失败（HTTP %s），将在会话有效期内继续重试", st)
+        return {"status": "pending", "detail": "暂时无法连接 GitHub，日迹会继续检查授权。"}
     if err in ("authorization_pending", "") and st in (200, 400, 429):
         # 空 err + 4xx：代理/网关偶发怪响应，当未授权继续等，过期自然收束
         return {"status": "pending"}

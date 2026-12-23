@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 
 from .settings_contract import llm_config
-from .trending import API_URL, FETCH_TIMEOUT_S, _gh_token, _headers
+from .trending import API_URL, FETCH_TIMEOUT_S, _gh_token, _github_request
 
 log = logging.getLogger("vigil.trending")
 
@@ -91,10 +91,10 @@ def _plan_with_llm(storage: object, query: str) -> tuple[dict | None, str]:
 def _gh_search(parts: list, sort: str, limit: int, token: str = "") -> dict:
     """调 GitHub Search API，返回原始 JSON。HTTP 错误抛出由上层翻译。"""
     sp = urllib.parse.urlencode({
-        "q": " ".join(p for p in parts if p),
+        "q": " ".join(["is:public", *(p for p in parts if p)]),
         "sort": sort, "order": "desc", "per_page": str(limit),
     })
-    req = urllib.request.Request(f"{API_URL}?{sp}", headers=_headers(token))
+    req = _github_request(f"{API_URL}?{sp}", token)
     with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -103,7 +103,7 @@ def _map_items(raw: dict, limit: int) -> list[dict]:
     """Search 结果映射成与榜单一致的条目形状（前端卡片直接复用）。"""
     out = []
     for it in (raw.get("items") or [])[:limit]:
-        if not isinstance(it, dict):
+        if not isinstance(it, dict) or it.get("private"):
             continue
         owner = it.get("owner") or {}
         out.append({
@@ -211,7 +211,7 @@ def summarize_search_item(storage: object, repo: str, regen: bool = False) -> di
 
     token = _gh_token(storage)
     try:
-        req = urllib.request.Request(REPO_URL.format(repo=repo), headers=_headers(token))
+        req = _github_request(REPO_URL.format(repo=repo), token)
         with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
             meta = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
@@ -224,6 +224,10 @@ def summarize_search_item(storage: object, repo: str, regen: bool = False) -> di
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         return {"ok": False, "repo": repo, "item": item, "llm": "",
                 "cached": bool(item), "error": f"GitHub 不可达：{e}"}
+
+    if meta.get("private"):
+        return {"ok": False, "repo": repo, "item": item, "llm": "",
+                "cached": bool(item), "error": "热榜 AI 解读仅支持公开仓库"}
 
     owner = meta.get("owner") or {}
     item = {

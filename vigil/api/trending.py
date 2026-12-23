@@ -6,6 +6,54 @@ from .common import ApiError
 
 class TrendingApiMixin:
 
+    def trending_my_repos(self, match, query, body):
+        from .. import github_repos
+
+        try:
+            page = int((query.get("page") or ["1"])[0])
+            size = int((query.get("page_size") or [str(github_repos.PAGE_SIZE)])[0])
+        except (ValueError, TypeError):
+            raise ApiError(400, "页码必须是正整数。") from None
+        if not 1 <= page <= 10000 or not 1 <= size <= 100:
+            raise ApiError(400, "仓库页码超出范围。")
+        try:
+            return 200, github_repos.list_repos(self.storage, page, size)
+        except github_repos.GithubRepoError as exc:
+            raise ApiError(exc.status, str(exc)) from None
+
+    def trending_my_repo_save(self, match, query, body):
+        from .. import github_repos
+
+        if not isinstance(body, dict):
+            raise ApiError(400, "请提供仓库信息。")
+        try:
+            if match.group(1):
+                return 200, github_repos.update_repo(self.storage, body)
+            return 201, github_repos.create_repo(self.storage, body)
+        except github_repos.GithubRepoError as exc:
+            raise ApiError(exc.status, str(exc)) from None
+
+    def trending_my_repo_read(self, match, query, body):
+        from .. import github_workspace
+        from ..github_repos import GithubRepoError
+
+        fields = {key: values[0] for key, values in query.items() if values}
+        try:
+            return 200, github_workspace.read(self.storage, match[1], fields)
+        except GithubRepoError as exc:
+            raise ApiError(exc.status, str(exc)) from None
+
+    def trending_my_repo_action(self, match, query, body):
+        from .. import github_workspace
+        from ..github_repos import GithubRepoError
+
+        if not isinstance(body, dict):
+            raise ApiError(400, "请提供有效的操作内容。")
+        try:
+            return 200, github_workspace.act(self.storage, match[1], body)
+        except GithubRepoError as exc:
+            raise ApiError(exc.status, str(exc)) from None
+
     def trending_get(self, match, query, body):
         """GET /api/trending?scope=new|rising|top|ai&lang=Python&date=YYYY-MM-DD&refresh=1
 

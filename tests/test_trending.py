@@ -21,7 +21,7 @@ from vigil.api import Api, ApiError
 from vigil.notify import Notifier
 from vigil.scheduler import Scheduler
 from vigil.settings_contract import (DEFAULTS, ai_view, github_auto_fetch,
-                                     github_view, llm_config)
+                                     github_token, github_view, llm_config)
 from vigil.storage import Storage
 
 FAKE_RAW = {"items": [
@@ -789,13 +789,18 @@ class DeviceAuthTest(unittest.TestCase):
             polls.append(data.get("device_code"))
             if len(polls) == 1:
                 return 200, {"error": "authorization_pending"}
-            return 200, {"access_token": "ghu_test_token", "scope": ""}
+            return 200, {"access_token": "ghu_test_token", "scope": "read:org,repo"}
 
-        fake = self._fake_post({
-            "/login/device/code": (200, {
+        def code_route(data):
+            self.assertEqual(data["scope"], "repo")
+            return 200, {
                 "device_code": "dc1", "user_code": "ABCD-EFGH",
                 "verification_uri": "https://github.com/login/device",
-                "interval": 5, "expires_in": 900}),
+                "interval": 5, "expires_in": 900,
+            }
+
+        fake = self._fake_post({
+            "/login/device/code": code_route,
             "/login/oauth/access_token": token_route,
         })
         with mock.patch.object(trending, "_gh_oauth_post", fake), \
@@ -818,6 +823,32 @@ class DeviceAuthTest(unittest.TestCase):
         self.assertEqual((self.storage.get_setting("github", {}) or {}).get("token"),
                          "ghu_test_token")
         self.assertNotIn("dc1", trending._AUTH_SESSIONS)     # 成功即收摊
+
+    def test_missing_repo_scope_keeps_previous_token(self):
+        self.storage.set_setting("github", {"token": "original"})
+        trending._AUTH_SESSIONS["dc"] = {"interval": 5, "expires_at": time.time() + 60, "last_poll": 0}
+        fake = self._fake_post({
+            "/login/oauth/access_token": (200, {"access_token": "readonly", "scope": "public_repo"}),
+        })
+        with mock.patch.object(trending, "_gh_oauth_post", fake):
+            result = trending.device_auth_poll(self.storage, "dc")
+        self.assertEqual(result["code"], "insufficient_scope")
+        self.assertEqual(github_token(self.storage), "original")
+        self.assertNotIn("dc", trending._AUTH_SESSIONS)
+
+    def test_poll_preserves_session_after_network_error(self):
+        trending._AUTH_SESSIONS["dc"] = {"interval": 5, "expires_at": time.time() + 60, "last_poll": 0}
+        with mock.patch.object(trending, "_gh_oauth_post", side_effect=[
+            (-1, {"error": "URLError"}),
+            (200, {"error": "slow_down"}),
+            (200, {"access_token": "authorized", "scope": "repo"}),
+        ]), mock.patch.object(trending, "_gh_validate_token", return_value={}):
+            self.assertEqual(trending.device_auth_poll(self.storage, "dc")["status"], "pending")
+            trending._AUTH_SESSIONS["dc"]["last_poll"] = 0
+            self.assertEqual(trending.device_auth_poll(self.storage, "dc")["interval"], 10)
+            trending._AUTH_SESSIONS["dc"]["last_poll"] = 0
+            self.assertEqual(trending.device_auth_poll(self.storage, "dc")["status"], "ok")
+        self.assertEqual(github_token(self.storage), "authorized")
 
     def test_poll_expired_and_denied(self):
         trending._AUTH_SESSIONS["dcX"] = {"interval": 5, "expires_at": 0, "last_poll": 0}

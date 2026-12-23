@@ -357,8 +357,12 @@ export function parseHashRoute() {
     const sp = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
     return { page: 'videos', tool: sp.get('tool') || null };
   }
-  const gm = h.match(/^#\/git\?q=([^&]+)/);
-  if (h.startsWith('#/git') || gm) return { page: 'git', q: gm ? decodeURIComponent(gm[1]) : null };
+  const gm = h.match(/^#\/git(?:\?(.*))?$/);
+  if (gm) {
+    const sp = new URLSearchParams(gm[1] || '');
+    const projectId = sp.get('project_id') || '';
+    return { page: 'git', q: sp.get('q'), projectId: /^\d{1,15}$/.test(projectId) ? Number(projectId) : null };
+  }
   /* 报告独立菜单：kind/period 由左侧报告库与周期导航共同决定 */
   const rp = h.match(/^#\/reports(?:\?(.*))?$/);
   if (rp) {

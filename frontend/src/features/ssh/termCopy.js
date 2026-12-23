@@ -6,29 +6,9 @@
  * - 主窗传 onMenu → 右键弹菜单（复制 / 粘贴 / 问 AI / 解释这段），不再直接复制；
  * - 快捷小窗不传 onMenu → 保持「右键即复制选区」的快节奏（小窗第一原则是快）。
  */
-export async function writeClipboard(text) {
-  if (!text) return false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch { /* fall through to execCommand */ }
-  // WebView / 非安全上下文兜底
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(ta);
-    return ok;
-  } catch {
-    return false;
-  }
-}
+import { writeClipboard } from '../../lib/clipboard.js';
+
+export { writeClipboard };
 
 /** 读系统剪贴板文本；被系统拒绝或为空时返回空串（调用方决定提示）。 */
 export async function readClipboardText() {

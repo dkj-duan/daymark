@@ -105,7 +105,7 @@ function CommitRow({ c, selected, onOpen, onCreateTodo, onSaveNote }) {
   );
 }
 
-export default function GitPage({ initialQ, go }) {
+export default function GitPage({ initialQ, initialProjectId, go }) {
   const { message } = AntApp.useApp();
   const [projects, setProjects] = useState(null);
   const [statuses, setStatuses] = useState({});
@@ -119,7 +119,7 @@ export default function GitPage({ initialQ, go }) {
   const [loading, setLoading] = useState(false);
   const [loadErr, setLoadErr] = useState(false);
 
-  const [repo, setRepo] = useState(null);
+  const [repo, setRepo] = useState(initialProjectId || null);
   const [author, setAuthor] = useState(null);
   const [authors, setAuthors] = useState([]);
   const [q, setQ] = useState('');
@@ -141,6 +141,13 @@ export default function GitPage({ initialQ, go }) {
     if (initialQ) setQ(initialQ);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialQ]);
+
+  useEffect(() => {
+    if (initialProjectId) {
+      setRepo(initialProjectId);
+      setSelectedDay(null);
+    }
+  }, [initialProjectId]);
 
   const fetchStatuses = useCallback(async (projectId = null) => {
     setStatusLoading(true);

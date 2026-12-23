@@ -216,6 +216,14 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
             client = self.client_address[0] if self.client_address else ""
             if not self._is_loopback(client):
                 return self._send_json(403, {"error": "密码库只允许本机访问"})
+        if path.startswith(("/api/trending/github/my-repos", "/api/trending/github/device-")):
+            client = self.client_address[0] if self.client_address else ""
+            host = (self.headers.get("Host") or "").lower()
+            if not self._is_loopback(client) or not re.fullmatch(
+                    r"(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?", host):
+                return self._send_json(403, {"error": "GitHub 授权与仓库管理只允许本机访问"})
+            if method == "GET" and self._cross_site():
+                return self._send_json(403, {"error": "跨站请求被拒绝"})
         if method != "GET" and self._cross_site():
             return self._send_json(403, {"error": "跨站请求被拒绝"})
         authed = (not self.app.auth_required()) or self.app.is_authed(self.headers)

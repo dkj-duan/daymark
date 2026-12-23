@@ -12,6 +12,20 @@
 .trend-date { width: 124px; }
 .trend-lang-select { width: 126px; }
 
+.trend-my-repos {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 18px;
+}
+
+.trend-my-repo-toolbar-actions { margin-left: auto; }
+.trend-my-repo-state { padding: 32px 12px; text-align: center; }
+.trend-my-repo-form-error { margin-bottom: 12px; }
+
 .trend-tabs-skel { display: flex; gap: 6px; }
 .trend-tabs-skel i {
   width: 60px; height: 28px; border-radius: 8px; background: var(--surface-3);

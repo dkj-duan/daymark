@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 log = logging.getLogger("vigil.git_ops")
 
@@ -77,6 +78,36 @@ def _run_git(path: str, args: list[str], timeout: int = 15) -> tuple[int, str, s
 
 
 # ---------- 工作区实时状态 ----------
+
+def github_remotes(path: str) -> set[str]:
+    """Return GitHub owner/name pairs for fetch and push remotes of a local project."""
+    if not os.path.isdir(path):
+        return set()
+    rc, out, err = _run_git(path, ["config", "--get-regexp", r"^remote\..*\.(url|pushurl)$"], timeout=6)
+    if rc != 0:
+        if rc != 1:
+            log.debug("读取本地 Git 远端失败：%s", err[:160])
+        return set()
+    slugs = set()
+    for line in out.splitlines():
+        _, _, value = line.partition(" ")
+        value = value.strip()
+        ssh = re.fullmatch(r"(?:[^@\s]+@)?github\.com:(.+)", value, re.I)
+        if ssh:
+            slug = ssh[1]
+        else:
+            try:
+                url = urlsplit(value)
+            except ValueError:
+                continue
+            if url.scheme not in ("http", "https", "ssh", "git") or url.hostname != "github.com":
+                continue
+            slug = url.path.strip("/")
+        slug = re.sub(r"\.git$", "", slug, flags=re.I)
+        if re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", slug):
+            slugs.add(slug.casefold())
+    return slugs
+
 
 def repo_status(path: str) -> dict:
     """读取单个本地仓库实时状态：分支、未提交数、领先/落后远端、HEAD 短哈希。"""

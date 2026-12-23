@@ -144,7 +144,7 @@ def compare_repos(storage, repos: list[str]) -> dict:
 # ---------- 仓库详情 + README 预览 + 最新 Release ----------
 
 def _http_get_json(url: str, token: str = "", timeout: float = 10.0) -> dict:
-    req = urllib.request.Request(url, headers=trending._headers(token))
+    req = trending._github_request(url, token)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -242,6 +242,8 @@ def repo_detail(storage, repo: str, refresh: bool = False) -> dict:
 
         def _fetch_meta():
             raw = _http_get_json(_REPO_API_URL.format(repo=repo), token=token, timeout=10.0)
+            if raw.get("private"):
+                return None
             lic = raw.get("license") or {}
             owner = raw.get("owner") or {}
             return {
@@ -293,6 +295,8 @@ def repo_detail(storage, repo: str, refresh: bool = False) -> dict:
 
             try:
                 meta = f_meta.result()
+                if meta is None:
+                    return {"ok": False, "error": "热榜仅支持预览公开仓库"}
             except urllib.error.HTTPError as e:
                 if e.code == 403:
                     api_warning = "GitHub API 配额已耗尽，已展示本地缓存元数据（可在设置中配置 GitHub Token 提额）"
@@ -553,10 +557,7 @@ def sync_github_stars(storage, import_to_favs: bool = False, max_pages: int = 3)
     imported = 0
     for page in range(1, max(1, min(5, max_pages)) + 1):
         try:
-            req = urllib.request.Request(
-                _USER_STARRED_URL.format(page=page),
-                headers=trending._headers(token),
-            )
+            req = trending._github_request(_USER_STARRED_URL.format(page=page), token)
             with urllib.request.urlopen(req, timeout=12.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
@@ -568,7 +569,7 @@ def sync_github_stars(storage, import_to_favs: bool = False, max_pages: int = 3)
         if not isinstance(data, list) or not data:
             break
         for raw in data:
-            if not isinstance(raw, dict):
+            if not isinstance(raw, dict) or raw.get("private"):
                 continue
             fn = str(raw.get("full_name") or "").strip()
             if not fn or "/" not in fn:

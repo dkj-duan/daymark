@@ -185,6 +185,7 @@
 - 「数据存疑」标注：只标注不排除（疑似刷星、官方增量与本地快照对不上等）。
 - `vigil/trending_search.py`：自然语言 → 检索条件 → Search API；无 AI Key 时降级为原文直搜。
 - 收藏：`gh_favs`（repo 跨设备身份、墓碑删除、LWW 合并），随云同步。
+- 「我的仓库」：`vigil/github_workspace.py` 使用日迹的 GitHub Token 访问个人仓库，按当前账号和仓库 ID 校验读写。概览将已导入的本地项目按 GitHub 远端地址匹配，Issue 可转待办；PR 合并指定当前提交 SHA，发布先保存草稿、再由用户确认。三类 AI 草稿共用已有 GitHub 模型场景，私有仓库的选定内容须确认后才提交给模型。
 
 ## D3. 站点与端口监听
 

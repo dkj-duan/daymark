@@ -753,6 +753,11 @@ html[data-theme="dark"] .hotkey-row {
 }
 .llm-inline-main { flex: 1 1 auto; min-width: 150px; max-width: 340px; }
 .llm-inline > .ant-btn { flex: none; }
+.llm-inline .github-device-code {
+  width: 122px;
+  user-select: text;
+  font-variant-numeric: tabular-nums;
+}
 .reports-settings-switch {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   margin: 2px 0 14px;
