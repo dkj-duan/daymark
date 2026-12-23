@@ -143,6 +143,13 @@ function StatusIcon({ status }) {
   return <MinusCircleFilled className="auto-st-ico is-skip" />;
 }
 
+function fmtTokens(n) {
+  const v = Number(n || 0);
+  if (!v) return '';
+  if (v < 1000) return `${v} tok`;
+  return `${(v / 1000).toFixed(1)}k tok`;
+}
+
 export default function AutoRunView({ run, onCopy }) {
   const steps = run?.steps || [];
   const [filter, setFilter] = useState('all'); // all | failed | skipped | output
@@ -165,14 +172,15 @@ export default function AutoRunView({ run, onCopy }) {
   }
 
   const stats = useMemo(() => {
-    let ok = 0; let failed = 0; let skipped = 0; let maxMs = 1;
+    let ok = 0; let failed = 0; let skipped = 0; let maxMs = 1; let tokens = 0;
     steps.forEach((s) => {
       if (s.status === 'ok') ok += 1;
       else if (s.status === 'failed') failed += 1;
       else if (s.status === 'skipped') skipped += 1;
       if (Number(s.ms || 0) > maxMs) maxMs = Number(s.ms || 0);
+      if (Number(s.tokens || 0) > 0) tokens += Number(s.tokens || 0);
     });
-    return { ok, failed, skipped, maxMs };
+    return { ok, failed, skipped, maxMs, tokens };
   }, [steps]);
 
   const filteredSteps = useMemo(() => {
@@ -217,6 +225,7 @@ export default function AutoRunView({ run, onCopy }) {
           <span className="auto-run-sub">
             {triggerText(run.trigger)}执行 · {fmtAgo(run.started_at)}
             {run.finished_at ? ` · 耗时 ${fmtDuration(run.finished_at - run.started_at)}` : ''}
+            {stats.tokens > 0 ? ` · ${fmtTokens(stats.tokens)}` : ''}
           </span>
         </div>
         {run.output_md && (
@@ -296,6 +305,11 @@ export default function AutoRunView({ run, onCopy }) {
                     <span className={`auto-step-snip is-${summary.tone}`}>{summary.text}</span>
                   )}
                   <span className="auto-step-meta">
+                    {step.tokens > 0 ? (
+                      <span className="auto-step-ms" style={{ color: 'var(--purple)' }}>
+                        {fmtTokens(step.tokens)}
+                      </span>
+                    ) : null}
                     {step.ms ? (
                       <>
                         <span className="auto-step-bar" aria-hidden="true">

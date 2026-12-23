@@ -52,7 +52,7 @@ from shutil import which
 from urllib.parse import urlencode
 from datetime import datetime
 
-from . import auto_graph, auto_sql
+from . import auto_graph, auto_sql, auto_tools
 from .context_budget import estimate_tokens, fit_history, summary_block
 from .paths import repo_root
 
@@ -236,14 +236,17 @@ def _compile_system_prompt(schema_digest: str, project_digest: str,
     return (
         head
         + "1. 节点必须具体、可直接执行——每个参数都要填好，不要留空让用户去猜；\n"
-        "2. 典型形状是「本地取数 → AI 生成」。数据从哪来用 local_fetch；"
-        "需要模型加工、总结、成文就再接 ai_generate；\n"
+        "2. 典型形状是「本地取数 → （可选 transform 数据处理）→ AI 生成 / 规则分支 / 写入」。"
+        "本地待办/收件箱/监控/屏幕活动/热榜优先用 local_fetch 的免 SQL 预设；\n"
         "3. 要读数据库时：local_fetch 的 source 选 sqlite，sql 里写**一条完整的"
         "只读 SELECT**（只能查下面列出的表；设置 / SSH / 分享链接等凭据表不可查）；\n"
         "4. 要读代码提交记录时：source 选 git，path 用下面「已配置的 Git 项目」里的"
         "**真实路径**，绝对不要编造路径；since 用 7d / 30d 这类相对写法；\n"
         "5. ai_generate 的 prompt 要写清楚「产出什么、什么结构、什么口吻」——"
         "这段文字每次执行都会用到，用户之后也只会改这里，所以要写得自足；\n"
+        "支持变量模板：`{{today}}` / `{{yesterday}}` / `{{now}}` / `{{weekday}}` / "
+        "`{{upstream}}` / `{{节点id}}` / `{{节点id.json.字段路径}}`（可用于 "
+        "transform、save_file、notify、http_fetch、ai_generate、create_todo、append_note、write_inbox）；\n"
         # 上限来自设置（graph_limits），别写死数字：模型照着旧数字自我限制，
         # 用户调到 200 也只会交 5 个节点（AGENTS 里的上限说明同样适用）
         f"6. 节点数按需求来：简单流程 2~5 个就够，别为了凑数拆分；"
@@ -259,8 +262,10 @@ def _compile_system_prompt(schema_digest: str, project_digest: str,
         "open(..., encoding='utf-8')，PowerShell 用 Set-Content -Encoding UTF8"
         "（不写就会按系统 GBK 落盘，中文全变乱码）；\n"
         "10. 需要按数据内容走不同后续时用 **condition** 条件分支：它有两个出口，"
-        "连线时用 branch 字段区分——满足=\"yes\"、不满足=\"no\"（普通连线不填）；"
-        "判断标准写在 criteria 字段里，两条分支各自接后续节点。\n\n"
+        "连线时用 branch 字段区分——满足=\"yes\"、不满足=\"no\"（普通连线不填）。"
+        "简单关键字 / 正则 / HTTP 状态码 / JSON 字段判断**优先用 judge_mode=\"rule\"**（零 Token 更快更稳）；"
+        "语义理解才用 judge_mode=\"ai\"；\n"
+        "11. 确定性提取/过滤/统计用 **transform**（零 Token）；逐条处理列表或 JSON 数组用 **foreach**（最多 30 条）。\n\n"
         "示例（需求「把我这周在 F:/code/app 的提交整理成周报」）：\n"
         "nodes=[{id:\"n1\", type:\"local_fetch\", title:\"取本周提交\", "
         "params:{source:\"git\", path:\"F:/code/app\", since:\"7d\"}}, "
@@ -730,69 +735,16 @@ def _exec_local_fetch(node: dict, storage, inputs: list) -> str:
     limit = int(params.get("max_chars") or 8000)
 
     if source == "todos":
-        all_rows = storage.todos(view="all", limit=120) or []
-        rows = [t for t in all_rows if not t.get("done")]
-        if not rows:
-            return "当前没有未完成的待办。"
-        lines = [f"- {t.get('title')}" + (f"（截止 {t.get('due_at')}）" if t.get("due_at") else "")
-                 for t in rows[:80]]
-        return f"未完成待办（共 {len(rows)} 条）：\n" + "\n".join(lines)[:limit]
-
+        return auto_tools.format_todos(storage, view="open", limit=80, max_chars=limit)
     if source == "inbox":
-        res = storage.list_inbox_items("pending", "", 50, 0) or {}
-        items = res.get("items") or []
-        if not items:
-            return "收件箱为空（没有待整理条目）。"
-        lines = [f"- [{it.get('source')}] {it.get('title')}：{str(it.get('preview') or '')[:120]}"
-                 for it in items]
-        return f"待整理收件箱（共 {res.get('total', len(items))} 条）：\n" + "\n".join(lines)[:limit]
-
+        return auto_tools.format_inbox(storage, status="pending", limit=50, max_chars=limit)
     if source == "monitors":
-        mons = storage.list_monitors() or []
-        if not mons:
-            return "还没有配置站点监控。"
-        incs = storage.incidents(limit=15) or []
-        lines = [f"- {m.get('name') or m.get('target')} | {m.get('type')} | {m.get('target')} | {'启用' if m.get('active') else '暂停'}"
-                 for m in mons[:50]]
-        if incs:
-            lines.append("\n最近告警事件：")
-            for inc in incs[:10]:
-                lines.append(f"- {inc.get('monitor_name') or inc.get('name') or inc.get('monitor_id')}：{inc.get('detail') or inc.get('message') or inc.get('state')}")
-        return "\n".join(lines)[:limit]
-
+        return auto_tools.format_monitors(storage, limit=50, inc_limit=12, max_chars=limit)
     if source == "memory":
-        import datetime as _dt
-        offset = int(params.get("day_offset") or 0)
-        day_s = (_dt.date.today() + _dt.timedelta(days=offset)).isoformat()
-        rows = storage.activity_day(day_s) or []
-        totals = {}
-        for r in rows:
-            app_name = str(r.get("app") or r.get("process") or "未知应用")
-            sec = int(r.get("duration_sec") or r.get("seconds") or r.get("dur") or 0)
-            totals[app_name] = totals.get(app_name, 0) + sec
-        if not totals:
-            return f"{day_s} 暂无屏幕活动记录。"
-        ranked = sorted(totals.items(), key=lambda x: -x[1])[:20]
-        total_min = round(sum(totals.values()) / 60)
-        lines = [f"- {k}：{round(v / 60)} 分钟" for k, v in ranked if v >= 30]
-        return f"{day_s} 屏幕使用汇总（共 {total_min} 分钟）：\n" + "\n".join(lines)[:limit]
-
+        return auto_tools.format_screen_memory(storage, day_offset=int(params.get("day_offset") or 0),
+                                               limit=20, max_chars=limit)
     if source == "trending":
-        import datetime as _dt
-        day_s = _dt.date.today().isoformat()
-        try:
-            items = storage.list_gh_trending(day_s, "daily") if hasattr(storage, "list_gh_trending") else []
-        except Exception as exc:
-            log.warning("自动化读取 GitHub 热榜失败：%s", exc)
-            items = []
-        if not items:
-            from . import trending as _tr
-            items = _tr.search_items(storage, "", limit=15) if hasattr(_tr, "search_items") else []
-        if not items:
-            return f"{day_s} 暂无本地 GitHub 热榜快照。"
-        lines = [f"- {it.get('full_name')} (★{it.get('stars', 0)})：{str(it.get('desc') or it.get('description') or '')[:120]}"
-                 for it in items[:25]]
-        return f"GitHub 热榜快照：\n" + "\n".join(lines)[:limit]
+        return auto_tools.format_trending(storage, limit=25, max_chars=limit)
 
     if source == "sqlite":
         sql = str(params.get("sql") or "").strip()
@@ -1005,16 +957,20 @@ def _exec_script(node: dict, inputs: list | None = None, storage=None) -> str:
 # ==================== 本机动作节点（HTTP / 文件 / 通知） ====================
 
 
-def _exec_http(node: dict, inputs: list | None = None) -> str:
+def _exec_http(node: dict, inputs: list | None = None,
+               outputs: dict | None = None) -> str:
     """HTTP 请求节点：响应正文（带状态码前缀）即节点产出。
 
     仅 http(s)；非 2xx 按失败处理（错误里带状态码与响应开头，自愈靠它改参数）。
+    url / params / body 支持变量模板（如 {{today}} / {{n1.json.id}}）；headers 不插值。
     """
     params = node.get("params") or {}
+    upstream_text = _join_inputs(inputs or [])
     method = str(params.get("method") or "GET").upper()
     if method not in ("GET", "POST", "PUT", "DELETE"):
         method = "GET"
-    url = str(params.get("url") or "").strip()
+    url = auto_tools.render_templates(str(params.get("url") or "").strip(),
+                                      outputs=outputs, upstream=upstream_text)
     if not url:
         raise RuntimeError("没有填写请求地址")
     if not url.lower().startswith(("http://", "https://")):
@@ -1029,7 +985,9 @@ def _exec_http(node: dict, inputs: list | None = None) -> str:
             headers[name] = value.strip()
     # URL 参数：每行 key=value → 查询串（自动转义），追加到地址后面
     query = []
-    for line in str(params.get("params") or "").splitlines():
+    params_raw = auto_tools.render_templates(str(params.get("params") or ""),
+                                             outputs=outputs, upstream=upstream_text)
+    for line in params_raw.splitlines():
         line = line.strip()
         if not line or "=" not in line:
             continue
@@ -1041,7 +999,9 @@ def _exec_http(node: dict, inputs: list | None = None) -> str:
     # 请求体编码：json（校验格式 + 自动 Content-Type）/ form（每行 key=value）/
     # text（原样）。请求头里已写 Content-Type 时以用户写的为准。
     body_type = str(params.get("body_type") or "json").strip()
-    body = str(params.get("body") or "") if method != "GET" else None
+    body = (auto_tools.render_templates(str(params.get("body") or ""),
+                                        outputs=outputs, upstream=upstream_text)
+            if method != "GET" else None)
     if body is not None and body.strip():
         if body_type == "json":
             try:
@@ -1090,18 +1050,23 @@ def _exec_http(node: dict, inputs: list | None = None) -> str:
     return f"HTTP {code}\n{text[:limit]}"
 
 
-def _exec_save_file(node: dict, inputs: list, storage=None) -> str:
+def _exec_save_file(node: dict, inputs: list, storage=None,
+                    outputs: dict | None = None) -> str:
     """写文件节点：上游产出（或自定义内容）落成 UTF-8 文本文件。
 
     编码由节点保证（encoding='utf-8'），不用每次让模型在脚本里写对。
     """
     params = node.get("params") or {}
+    upstream_text = _join_inputs(inputs)
     mode = str(params.get("content_mode") or "upstream")
-    content = (str(params.get("content") or "") if mode == "fixed"
-               else _join_inputs(inputs))
+    content = (auto_tools.render_templates(str(params.get("content") or ""),
+                                           outputs=outputs, upstream=upstream_text)
+               if mode == "fixed" else upstream_text)
     if not content.strip():
         raise RuntimeError("没有要写入的内容（上游为空或未填自定义内容）")
-    path = _resolve_path(params.get("path"))
+    raw_path = auto_tools.render_templates(str(params.get("path") or ""),
+                                           outputs=outputs, upstream=upstream_text)
+    path = _resolve_path(raw_path)
     if not path:
         raise RuntimeError("没有填写文件路径")
     reason = auto_graph.path_reject_reason(path, _guard_dirs(storage))
@@ -1116,18 +1081,23 @@ def _exec_save_file(node: dict, inputs: list, storage=None) -> str:
     return f"已{'追加到' if append else '写入'} {path}（{len(content)} 字）"
 
 
-def _exec_notify(node: dict, inputs: list, notifier) -> str:
+def _exec_notify(node: dict, inputs: list, notifier,
+                 outputs: dict | None = None) -> str:
     """通知节点：流程中途发一条通知，走「设置 → 通知渠道」的现有管线。
 
     notifier 由调度器/API 传入；调试（单步执行）不传——只留痕，不真的打扰人。
     """
     params = node.get("params") or {}
-    title = str(params.get("title") or "").strip() or node.get("title") or "自动化任务"
+    upstream_text = _join_inputs(inputs)
+    title = auto_tools.render_templates(
+        str(params.get("title") or "").strip() or node.get("title") or "自动化任务",
+        outputs=outputs, upstream=upstream_text)
     mode = str(params.get("content_mode") or "upstream_digest")
     if mode == "fixed":
-        text = str(params.get("content") or "").strip()
+        text = auto_tools.render_templates(str(params.get("content") or "").strip(),
+                                           outputs=outputs, upstream=upstream_text)
     else:
-        text = " ".join(_join_inputs(inputs).split())[:int(params.get("digest_len") or 120)]
+        text = " ".join(upstream_text.split())[:int(params.get("digest_len") or 120)]
     if not text:
         raise RuntimeError("没有可发送的通知内容")
     if notifier is None:
@@ -1150,11 +1120,15 @@ def _tokens_for(chars: int) -> int:
 
 def _exec_ai_generate(node: dict, inputs: list, cfg: dict,
                       scene: dict | None = None, memories: dict | None = None,
-                      storage=None) -> str:
+                      storage=None, outputs: dict | None = None,
+                      usage_out: dict | None = None) -> str:
     from . import reports
 
     params = node.get("params") or {}
-    prompt = str(params.get("prompt") or "").strip()
+    upstream_text = _join_inputs(inputs)
+    prompt = auto_tools.render_templates(
+        str(params.get("prompt") or "").strip(),
+        outputs=outputs, upstream=upstream_text)
     if not prompt:
         raise RuntimeError("没有填写生成要求")
     limit = int(params.get("max_chars") or 6000)
@@ -1168,7 +1142,9 @@ def _exec_ai_generate(node: dict, inputs: list, cfg: dict,
     if memory_mode == "last":
         memory_text = str(memories.get("last") or "")
     elif memory_mode == "other":
-        memory_text = str(memories.get("external") or "")
+        by_node = memories.get("external_by_node") or {}
+        nid = str(node.get("id") or "")
+        memory_text = str(by_node.get(nid) if nid in by_node else (memories.get("external") or ""))
     prev_block = ""
     if memory_text.strip():
         prev_block = ("\n\n参考产出（供对比或只写新增，"
@@ -1179,8 +1155,10 @@ def _exec_ai_generate(node: dict, inputs: list, cfg: dict,
                  and str(params.get("output_format") or "text") == "json")
 
     if with_tools and storage is not None:
-        text, _used = _exec_ai_generate_with_tools(
-            node, inputs, cfg, scene, storage, memory_text)
+        text, _used, stats = _exec_ai_generate_with_tools(
+            node, inputs, cfg, scene, storage, memory_text, prompt_override=prompt)
+        if usage_out is not None:
+            usage_out.update(stats)
         return str(text or "")[:limit]
 
     now = datetime.now()
@@ -1196,97 +1174,64 @@ def _exec_ai_generate(node: dict, inputs: list, cfg: dict,
     user = (f"生成要求：\n{prompt}\n\n"
             f"上游数据：\n{data if data.strip() else '（上游没有提供数据）'}"
             f"{prev_block}")
+    meta: dict = {}
     text, err = reports.llm_call(
         [{"role": "system", "content": system},
          {"role": "user", "content": user}],
         cfg, temperature=_scene_temp(scene or {}, NODE_TEMPERATURE),
         max_tokens=_scene_tokens(scene or {}, _tokens_for(limit)),
-        json_mode=json_mode)
+        meta=meta, json_mode=json_mode)
     if err:
         raise RuntimeError(f"AI 调用失败：{err}")
+    if usage_out is not None:
+        usage_out.update(auto_tools.extract_usage(meta, system + user, text))
     return str(text or "")[:limit]
 
 
-# ==================== 「AI 查证」工具模式（只读三件套） ====================
+# ==================== 「AI 查证」工具模式（11 个只读业务工具） ====================
 
 
 def _auto_readonly_tools() -> list:
-    """ai_generate 工具模式的白名单：全是只读操作，与取数节点同一套安全边界。"""
-    return [
-        {"type": "function", "function": {
-            "name": "query_db",
-            "description": "只读查询本应用 SQLite 数据库（单条 SELECT，凭据表不可查）",
-            "parameters": {"type": "object", "properties": {
-                "sql": {"type": "string", "description": "一条完整的只读 SELECT"}},
-                "required": ["sql"]}}},
-        {"type": "function", "function": {
-            "name": "read_file",
-            "description": "读取本机一个文本文件（凭据类路径、日迹数据目录会被拒绝）",
-            "parameters": {"type": "object", "properties": {
-                "path": {"type": "string", "description": "文件绝对路径"}},
-                "required": ["path"]}}},
-        {"type": "function", "function": {
-            "name": "git_log",
-            "description": "读取一个 Git 仓库的提交记录",
-            "parameters": {"type": "object", "properties": {
-                "path": {"type": "string", "description": "仓库路径"},
-                "since": {"type": "string",
-                          "description": "如 7d / 30d，留空不限"},
-                "author": {"type": "string", "description": "作者，留空不限"}}}}}
-    ]
+    """ai_generate 工具模式的白名单：全部只读，与取数节点同一套安全边界。"""
+    return auto_tools.runtime_readonly_tools()
 
 
 def _dispatch_readonly_tool(storage, name: str, args: dict) -> str:
     """工具分发：全部只读，异常转成文字交给模型（它据此换姿势重试）。"""
-    try:
-        if name == "query_db":
-            sql = str((args or {}).get("sql") or "").strip()
-            if not sql:
-                return "错误：sql 不能为空"
-            result = auto_sql.query(storage.path, sql)
-            return _format_rows(result)[:TOOL_RESULT_MAX]
-        if name == "read_file":
-            path = _resolve_path((args or {}).get("path"))
-            if not path:
-                return "错误：path 不能为空"
-            reason = auto_graph.path_reject_reason(path, _guard_dirs(storage))
-            if reason:
-                return f"错误：{reason}不可读取：{path}"
-            return _read_text_file(path, TOOL_RESULT_MAX)
-        if name == "git_log":
-            path = _resolve_path((args or {}).get("path"))
-            if not path:
-                return "错误：path 不能为空"
-            reason = auto_graph.path_reject_reason(path, _guard_dirs(storage))
-            if reason:
-                return f"错误：{reason}不可读取：{path}"
-            return _read_git_log(path, (args or {}).get("since"),
-                                 (args or {}).get("author"), TOOL_RESULT_MAX)
-        return f"未知工具：{name}"
-    except Exception as exc:  # noqa: BLE001 - 工具错误要喂回模型而不是炸掉生成
-        return f"工具错误：{exc}"
+    return auto_tools.dispatch_tool(
+        storage, name, args,
+        resolve_path=_resolve_path,
+        guard_dirs=_guard_dirs(storage),
+        read_text_file=_read_text_file,
+        read_git_log=_read_git_log,
+        format_rows=_format_rows,
+        max_chars=TOOL_RESULT_MAX,
+    )
 
 
 def _exec_ai_generate_with_tools(node: dict, inputs: list, cfg: dict,
                                  scene: dict | None, storage,
-                                 memory_text: str) -> tuple:
+                                 memory_text: str,
+                                 prompt_override: str | None = None) -> tuple:
     """带查证的生成：模型可调只读工具自行取数，再产出最终结果。
 
     预算：`tool_calls` 次工具调用 / `tool_turns` 轮往复（设置 → 报告与 AI →
     自动化 AI，0 = 内置 8 / 6）；次数用尽时明确告知模型「直接输出结果」。
-    返回 (产出文本, 工具调用次数)。
+    返回 (产出文本, 工具调用次数, token统计)。
     """
     from . import reports
 
     params = node.get("params") or {}
-    prompt = str(params.get("prompt") or "").strip()
+    prompt = (prompt_override if prompt_override is not None
+              else str(params.get("prompt") or "").strip())
     limit = int(params.get("max_chars") or 6000)
     data = "\n\n".join(t for t in (str(x or "") for x in inputs) if t.strip())
     now = datetime.now()
     system = _append_persona(
         "你是自动化任务里的内容生成节点。按「生成要求」处理「上游数据」，"
         "直接输出结果本身——不要寒暄、不要解释你在做什么。\n"
-        "你可以调用只读工具查证事实（数据库 / 文件 / 提交记录）；"
+        "你可以调用只读工具查证事实（数据库 / 文件 / 提交记录 / Git 项目 / 待办 / 收件箱 / "
+        "站点监控 / 屏幕记忆 / GitHub 热榜 / 笔记 / 脱敏抓包异常）；"
         "只能用真实查到的事实与数字，查不到就如实写「无数据」，绝对不要编造。\n"
         f"当前时间：{now.strftime('%Y-%m-%d %H:%M')}（{now.strftime('%A')}）",
         scene or {})
@@ -1300,19 +1245,30 @@ def _exec_ai_generate_with_tools(node: dict, inputs: list, cfg: dict,
     calls_max = limit_of(scene, "tool_calls", AI_TOOL_CALLS_MAX)
     turns_max = limit_of(scene, "tool_turns", AI_TOOL_TURNS_MAX)
     used = 0
+    t_in = t_out = t_tot = 0
     for _turn in range(turns_max):
+        meta: dict = {}
         msg, err = reports.llm_tool_turn(
             messages, cfg, tools=tools,
             temperature=_scene_temp(scene or {}, NODE_TEMPERATURE),
-            max_tokens=_scene_tokens(scene or {}, _tokens_for(limit)))
+            max_tokens=_scene_tokens(scene or {}, _tokens_for(limit)),
+            meta=meta)
         if err:
             raise RuntimeError(f"AI 调用失败：{err}")
         calls = (msg or {}).get("tool_calls") or []
         content = str((msg or {}).get("content") or "")
+        turn_usage = auto_tools.extract_usage(
+            meta,
+            "\n".join(str(m.get("content") or "") for m in messages),
+            content + (json.dumps(calls, ensure_ascii=False) if calls else ""),
+        )
+        t_in += turn_usage["tokens_in"]
+        t_out += turn_usage["tokens_out"]
+        t_tot += turn_usage["tokens"]
         if not calls:
             if not content.strip():
                 raise RuntimeError("AI 没有返回内容")
-            return content, used
+            return content, used, {"tokens_in": t_in, "tokens_out": t_out, "tokens": t_tot}
         messages.append(msg)
         for call in calls[:4]:
             if used >= calls_max:
@@ -1339,16 +1295,16 @@ def _exec_ai_generate_with_tools(node: dict, inputs: list, cfg: dict,
 # ==================== 条件判断与 AI 自愈 ====================
 
 
-def _exec_condition(node: dict, inputs: list, cfg: dict,
-                    scene: dict | None = None) -> tuple:
-    """条件分支节点：AI 按「判断标准」检查上游数据 → (是否满足, 一句话理由)。
+def _exec_condition(node: dict, inputs: list, cfg: dict | None = None,
+                    scene: dict | None = None,
+                    usage_out: dict | None = None) -> tuple:
+    """条件分支节点：支持 rule（零 Token 确定性判断）与 ai（语义判断）。"""
+    params = node.get("params") or {}
+    if str(params.get("judge_mode") or "ai") == "rule":
+        return auto_tools.eval_rule_condition(params, _join_inputs(inputs))
 
-    只依据上游数据里的事实判断；数据为空或拿不准一律不满足——
-    无人值守场景下，漏跑一个分支比误跑一个分支好补救。
-    """
     from . import reports
 
-    params = node.get("params") or {}
     criteria = str(params.get("criteria") or "").strip()
     if not criteria:
         raise RuntimeError("没有填写判断标准")
@@ -1364,22 +1320,26 @@ def _exec_condition(node: dict, inputs: list, cfg: dict,
         scene or {})
     user = (f"判断标准：\n{criteria}\n\n"
             f"上游数据：\n{data if data.strip() else '（上游没有提供数据）'}")
+    meta: dict = {}
     out, err = reports.llm_call(
         [{"role": "system", "content": system},
          {"role": "user", "content": user}],
         cfg, temperature=_scene_temp(scene or {}, COMPILE_TEMPERATURE),
-        max_tokens=_scene_tokens(scene or {}, 800), json_mode=True)
+        max_tokens=_scene_tokens(scene or {}, 800), meta=meta, json_mode=True)
     if err:
         raise RuntimeError(f"AI 调用失败：{err}")
+    if usage_out is not None:
+        usage_out.update(auto_tools.extract_usage(meta, system + user, out))
     parsed = _parse_json_object(out)
     decided = bool(parsed.get("result"))
     reason = str(parsed.get("reason") or "").strip()[:200]
     return decided, reason
 
 
-def _run_node_once(node: dict, storage, inputs: list, cfg: dict, scene,
+def _run_node_once(node: dict, storage, inputs: list, cfg: dict | None, scene,
                    branch_of: dict, memories: dict | None = None,
-                   notifier=None) -> tuple:
+                   notifier=None, outputs: dict | None = None,
+                   usage_out: dict | None = None) -> tuple:
     """执行单个节点一次，返回 (产出, 结果摘要)。condition 会就地写入 branch_of。
 
     execute_graph 的重试循环与自愈重跑共用这一份——改执行语义只改这里。
@@ -1387,50 +1347,77 @@ def _run_node_once(node: dict, storage, inputs: list, cfg: dict, scene,
     kind = node.get("type")
     if kind == "ai_generate":
         return _exec_ai_generate(node, inputs, cfg, scene,
-                                 memories=memories, storage=storage), ""
+                                 memories=memories, storage=storage,
+                                 outputs=outputs, usage_out=usage_out), ""
     if kind == "condition":
-        decided, reason = _exec_condition(node, inputs, cfg, scene)
+        decided, reason = _exec_condition(node, inputs, cfg, scene,
+                                          usage_out=usage_out)
         branch_of[node["id"]] = "yes" if decided else "no"
-        text = ("满足" if decided else "不满足") + (f"：{reason}" if reason else "")
+        mode_tag = "规则" if str((node.get("params") or {}).get("judge_mode") or "ai") == "rule" else "AI"
+        text = (f"[{mode_tag}] " + ("满足" if decided else "不满足")
+                + (f"：{reason}" if reason else ""))
         return _join_inputs(inputs), text
+    if kind == "transform":
+        return auto_tools.exec_transform(node.get("params") or {},
+                                         _join_inputs(inputs), outputs=outputs)
+    if kind == "foreach":
+        from . import reports
+        def _http_get_one(url: str) -> str:
+            return _exec_http({"params": {"method": "GET", "url": url, "timeout_sec": 12, "max_chars": 2000}})
+        out, summary, stats = auto_tools.exec_foreach(
+            node.get("params") or {}, _join_inputs(inputs),
+            outputs=outputs, storage=storage, cfg=cfg, scene=scene,
+            http_get_fn=_http_get_one, llm_call_fn=reports.llm_call,
+        )
+        if usage_out is not None and stats.get("tokens"):
+            usage_out.update(stats)
+        return out, summary
     if kind == "shell_run":
         return _exec_shell(node, inputs, storage), ""
     if kind == "script_run":
         return _exec_script(node, inputs, storage), ""
     if kind == "http_fetch":
-        return _exec_http(node, inputs), ""
+        return _exec_http(node, inputs, outputs=outputs), ""
     if kind == "save_file":
-        return _exec_save_file(node, inputs, storage), ""
+        return _exec_save_file(node, inputs, storage, outputs=outputs), ""
     if kind == "notify":
-        return _exec_notify(node, inputs, notifier), ""
+        return _exec_notify(node, inputs, notifier, outputs=outputs), ""
     if kind == "create_todo":
-        return _exec_create_todo(node, inputs, storage), ""
+        return _exec_create_todo(node, inputs, storage, outputs=outputs), ""
     if kind == "append_note":
-        return _exec_append_note(node, inputs, storage), ""
+        return _exec_append_note(node, inputs, storage, outputs=outputs), ""
     if kind == "write_inbox":
-        return _exec_write_inbox(node, inputs, storage), ""
+        return _exec_write_inbox(node, inputs, storage, outputs=outputs), ""
     return _exec_local_fetch(node, storage, inputs), ""
 
 
-def _exec_create_todo(node: dict, inputs: list, storage) -> str:
+def _exec_create_todo(node: dict, inputs: list, storage,
+                      outputs: dict | None = None) -> str:
     import datetime as _dt
     params = node.get("params") or {}
     text = _join_inputs(inputs).strip()
     first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
-    title = str(params.get("title") or first_line or "自动化待办").strip()[:120]
+    raw_title = auto_tools.render_templates(
+        str(params.get("title") or first_line or "自动化待办"),
+        outputs=outputs, upstream=text)
+    title = raw_title.strip()[:120]
     due_days = max(0, int(params.get("due_days") or 0))
     due_at = (_dt.date.today() + _dt.timedelta(days=due_days)).isoformat() if due_days > 0 else _dt.date.today().isoformat()
     todo_id = storage.add_todo(title, notes=text[:20000], due_at=due_at, source="auto")
     return f"已创建待办 #{todo_id}：{title}（截止 {due_at}）"
 
 
-def _exec_append_note(node: dict, inputs: list, storage) -> str:
+def _exec_append_note(node: dict, inputs: list, storage,
+                      outputs: dict | None = None) -> str:
     import datetime as _dt
     params = node.get("params") or {}
     text = _join_inputs(inputs).strip()
     if not text:
         raise RuntimeError("没有可写入笔记的上游内容")
-    title = str(params.get("title") or f"自动化 · {_dt.date.today().isoformat()}").strip()[:120]
+    raw_title = auto_tools.render_templates(
+        str(params.get("title") or f"自动化 · {_dt.date.today().isoformat()}"),
+        outputs=outputs, upstream=text)
+    title = raw_title.strip()[:120]
     mode = str(params.get("mode") or "create")
     if mode == "append":
         hits = storage.search_notes(title, limit=5) or []
@@ -1443,11 +1430,13 @@ def _exec_append_note(node: dict, inputs: list, storage) -> str:
     return f"已新建笔记：{title}（{note['uid']}）"
 
 
-def _exec_write_inbox(node: dict, inputs: list, storage) -> str:
+def _exec_write_inbox(node: dict, inputs: list, storage,
+                      outputs: dict | None = None) -> str:
     from . import inbox as _inbox
     params = node.get("params") or {}
     text = _join_inputs(inputs).strip()
-    title = str(params.get("title") or "").strip()[:100]
+    title = auto_tools.render_templates(
+        str(params.get("title") or ""), outputs=outputs, upstream=text).strip()[:100]
     if not title and not text:
         raise RuntimeError("没有可存入收件箱的内容")
     item = _inbox.capture_external(storage, "quick", title, text or title, source_ref="auto")
@@ -1627,8 +1616,25 @@ def check_graph(storage, graph):
         if kind == "local_fetch":
             if params["source"] == "sqlite" and not params["sql"].strip():
                 errors.append("请填写 SQL 查询")
-            if params["source"] != "sqlite" and not params["path"].strip():
+            if params["source"] in ("git", "file") and not params["path"].strip():
                 errors.append("请选择仓库或文件路径")
+        if kind == "condition":
+            if str(params.get("judge_mode") or "ai") == "rule":
+                op = str(params.get("operator") or "not_empty")
+                if op in ("contains", "not_contains", "regex", "json_equals", "json_gt", "json_lt") and not str(params.get("value") or ""):
+                    errors.append("请填写规则比较值")
+                if op in ("json_exists", "json_equals", "json_gt", "json_lt") and not str(params.get("field_path") or "").strip():
+                    errors.append("请填写 JSON 字段路径")
+            else:
+                if not str(params.get("criteria") or "").strip():
+                    errors.append("请填写判断标准")
+                if not _llm_cfg(storage)[0].get("api_key"):
+                    errors.append("请配置自动化使用的 AI 模型")
+        if kind == "transform":
+            if params.get("mode") in ("template", "regex_extract") and not str(params.get("expression") or "").strip():
+                errors.append("请填写表达式或模板")
+        if kind == "foreach" and params.get("action") == "ai_each" and not _llm_cfg(storage)[0].get("api_key"):
+            errors.append("批量 AI 处理需要配置自动化 AI 模型")
         if kind == "http_fetch" and params["url"]:
             if not re.match(r"^https?://[^/\s?#]+", params["url"], re.I):
                 errors.append("请填写完整的 HTTP 或 HTTPS 地址")
@@ -1649,7 +1655,7 @@ def check_graph(storage, graph):
                 errors.append("不可写入" + reason)
         if kind == "condition" and any(e["from"] == nid and not e["branch"] for e in graph["edges"]):
             errors.append("条件连线需要指定满足或不满足")
-        if kind in ("ai_generate", "condition") and not _llm_cfg(storage)[0].get("api_key"):
+        if kind == "ai_generate" and not _llm_cfg(storage)[0].get("api_key"):
             errors.append("请配置自动化使用的 AI 模型")
         if errors:
             issues[nid] = "，".join(errors)
@@ -1800,10 +1806,18 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
               status="running", detail=_brief(_join_inputs(inputs)))
         repair_note = ""
         healed_fixed = None
+        usage_stats: dict = {}
+        needs_ai = (
+            node["type"] == "ai_generate"
+            or (node["type"] == "condition"
+                and str((node.get("params") or {}).get("judge_mode") or "ai") != "rule")
+            or (node["type"] == "foreach"
+                and str((node.get("params") or {}).get("action") or "") == "ai_each")
+        )
         try:
             # 配置类检查放重试之外：没配 Key 是确定性失败，重试没意义还会
             # 把「去哪配」（_NO_KEY_HINT）的提示换成模型的裸报错
-            if node["type"] in ("ai_generate", "condition") and cfg is None:
+            if needs_ai and cfg is None:
                 cfg, scene = _llm_cfg(storage)
                 if not str(cfg.get("api_key") or "").strip():
                     raise RuntimeError(_NO_KEY_HINT)
@@ -1814,9 +1828,11 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
                     if node["type"] == "ai_generate" and attempt == 0:
                         log.info("节点 %s 调用模型生成（temperature=%s）…",
                                  node_id, _scene_temp(scene, NODE_TEMPERATURE))
+                    usage_stats.clear()
                     produced, result_text = _run_node_once(
                         node, storage, inputs, cfg, scene, branch_of,
-                        memories=memories, notifier=notifier)
+                        memories=memories, notifier=notifier,
+                        outputs=outputs, usage_out=usage_stats)
                     break
                 except Exception as exc:
                     if attempt >= retries:
@@ -1841,10 +1857,12 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
                         if fixed and fixed != (node.get("params") or {}):
                             log.info("节点 %s AI 自愈生效，按修正参数重跑一次",
                                      node_id)
+                            usage_stats.clear()
                             produced, result_text = _run_node_once(
                                 {**node, "params": fixed}, storage, inputs,
                                 cfg, scene, branch_of,
-                                memories=memories, notifier=notifier)
+                                memories=memories, notifier=notifier,
+                                outputs=outputs, usage_out=usage_stats)
                             healed = True
                             healed_fixed = fixed
                         else:
@@ -1889,6 +1907,10 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
                           (node.get("params") or {}).get("with_tools")
                           or "off") == "on") else "")
         success_extra = {"fixed_params": healed_fixed} if healed_fixed else {}
+        if usage_stats.get("tokens"):
+            success_extra["tokens_in"] = int(usage_stats.get("tokens_in") or 0)
+            success_extra["tokens_out"] = int(usage_stats.get("tokens_out") or 0)
+            success_extra["tokens"] = int(usage_stats.get("tokens") or 0)
         touch(node_id=node_id, type=node["type"], title=node["title"],
               status="ok",
               detail=(repair_note or _brief(_join_inputs(inputs))) + tools_note,
@@ -1906,17 +1928,18 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
     if not error and not output_md.strip():
         error = "流程跑完了，但没有产出任何内容"
         touch(title="检查产出", status="failed", error=error)
-    log.info("执行结束：status=%s 产出=%d字%s",
-             status, len(output_md), f" error={error}" if error else "")
+    tokens_total = sum(int(s.get("tokens") or 0) for s in steps)
+    log.info("执行结束：status=%s 产出=%d字 tokens=%d%s",
+             status, len(output_md), tokens_total, f" error={error}" if error else "")
     return {"status": status, "error": error, "steps": steps,
-            "outputs": outputs, "output": output_md}
+            "outputs": outputs, "output": output_md, "tokens_total": tokens_total}
 
 
 # ==================== 对话式编排（flow chat） ====================
 
 FLOW_CHAT_MAX_HISTORY = 200     # 每轮最多携带的历史条数（真源是上下文预算，见 context_budget）
 FLOW_CHAT_CONTENT_MAX = 4000    # 单条消息内容上限
-FLOW_CHAT_TURNS_MAX = 5         # 出图→试跑→修正→总结 的往复轮次上限
+FLOW_CHAT_TURNS_MAX = 8         # 探测→出图→试跑→修正→总结 的往复轮次上限
 # 服务端催办话术。**只在用户明确要求动手时才发**：对话框的定位是「先谈方案、
 # 说『开始执行』才动图」的真智能体——讨论轮模型只回文本是正确行为，绝不能催；
 # 2026-10-15 实测过反面：无差别催办前，模型每轮都问、画布永远不动。
@@ -1944,11 +1967,19 @@ def _flow_chat_system_prompt(name: str, base: dict | None,
                              node_limit: int | None = None, mode: str = "auto") -> str:
     """显式讨论或出图，旧调用方按对话意图编排。"""
     role = "你是自动化流程的编排助手，和用户对话式地搭建与修改节点图。"
+    probe_note = (
+        "\n你可以先调用只读探测工具核实真实环境（list_git_projects / list_monitors / "
+        "sample_table / preview_file / probe_git / probe_http_get / query_db），"
+        "避免编造路径、表名或 JSON 字段；复杂判断若能用正则/状态码/JSON 字段表达，"
+        "优先使用 condition 的 judge_mode=\"rule\"（零 Token 更快更稳）；"
+        "数据提取/过滤/统计用 transform；逐条处理列表/数组用 foreach；"
+        "字段值支持变量模板 {{today}} / {{yesterday}} / {{upstream}} / {{节点id.json.字段路径}}。\n"
+    )
     head = (
-        "工作方式是「**先谈方案，用户说开始执行才动图**」：\n"
-        "1. 用户在描述需求、讨论细节、提出疑问时：用文本回复你的方案——打算加/改"
-        "哪些节点、参数怎么填、有什么取舍，这一阶段**不要调用 emit_graph**，"
-        "等用户确认或继续讨论；关键信息（表名/路径/写到哪里）没把握就直接问，"
+        "工作方式是「**先探后编、先谈方案，用户说开始执行才动图**」：\n"
+        "1. 用户在描述需求、讨论细节、提出疑问时：先按需用探测工具查看真实表结构/文件/Git/接口，"
+        "再用文本回复你的方案——打算加/改哪些节点、参数怎么填、有什么取舍，"
+        "这一阶段**不要调用 emit_graph**，等用户确认或继续讨论；关键信息没把握就直接问，"
         "一次最多 2 个问题，尽量给出可选项；\n"
         "2. 用户说「开始执行 / 开始编排 / 动手吧 / 可以了」这类执行指令时："
         "**必须立即调用 emit_graph** 提交**完整**节点图——修改模式下用户没提到的"
@@ -1957,16 +1988,19 @@ def _flow_chat_system_prompt(name: str, base: dict | None,
         "3. 图提交后会自动试跑（取数节点真实执行），失败你会收到原因——"
         "据此修正后重新提交，或如实向用户说明问题；\n"
         "4. 提交成功后，用一两句话向用户总结改了什么。\n"
+        + probe_note
     )
     if mode == "discuss":
-        head = ("本轮仅讨论。给出简短的步骤、所需输入、输出和副作用，缺信息时最多问两个问题。"
-                "不要提交节点图或声称已运行任务。")
+        head = ("本轮仅讨论。可按需调用只读探测工具了解真实数据/文件/仓库/接口，"
+                "给出简短的步骤、所需输入、输出和副作用，缺信息时最多问两个问题。"
+                "不要提交节点图或声称已运行任务。" + probe_note)
     elif mode == "generate":
-        head = ("用户已点击生成流程。立即调用 emit_graph 提交完整的候选图，等待用户审核。"
+        head = ("用户已点击生成流程。若需要确认表结构、文件路径或接口字段，可先调用只读探测工具，"
+                "然后立即调用 emit_graph 提交完整的候选图，等待用户审核。"
                 "修改时保留未要求更改的节点、参数、坐标、ID 和连线。"
                 "不要虚构路径、密钥或收件人，不额外增加外发、写入、命令节点。"
                 "仅本地取数会试跑，其他节点不会执行。根据校验错误修正后重提。"
-                "通过后简述变化、待确认项和实际运行时会写入或外发的内容。")
+                "通过后简述变化、待确认项和实际运行时会写入或外发的内容。" + probe_note)
     graph_ctx = (f"\n当前流程图：\n{json.dumps(_model_graph(base), ensure_ascii=False)}\n"
                  if base is not None
                  else "\n当前还没有流程图，用户通常会从一句需求开始。\n")
@@ -2052,7 +2086,8 @@ def flow_chat_turn(storage, history, *, name: str = "", base_graph=None,
         except Exception:  # noqa: BLE001 - 进度只是展示，绝不让它拖垮编排本身
             log.exception("对话编排进度回调失败")
 
-    tools = [_emit_graph_tool()]
+    probe_list = auto_tools.probe_tools()
+    tools = probe_list if mode == "discuss" else (probe_list + [_emit_graph_tool()])
     graph = None
     reply = ""
     # 「先谈方案，说开始执行才动图」：只有用户最后一条消息带执行指令时，
@@ -2061,7 +2096,7 @@ def flow_chat_turn(storage, history, *, name: str = "", base_graph=None,
                       if m["role"] == "user"), "")
     go = mode == "generate" or (mode == "auto" and _is_go_signal(last_user))
     nudged = not go
-    # 一次问答要几轮：出图 → 试跑 → 修正 → 总结（+ 可能的催办），设置里可放宽
+    # 一次问答要几轮：探测 → 出图 → 试跑 → 修正 → 总结（+ 可能的催办），设置里可放宽
     turns_max = limit_of(scene, "flow_turns", FLOW_CHAT_TURNS_MAX)
     log.info("对话编排开始：%d 条历史，base=%s，本轮%s（预算 %d 轮）",
              len(clean_history), "有" if base is not None else "无",
@@ -2072,7 +2107,7 @@ def flow_chat_turn(storage, history, *, name: str = "", base_graph=None,
         _progress(state="thinking", turn=turn + 1)
         meta: dict = {}
         msg, err = reports.llm_tool_turn(
-            messages, cfg, tools=[] if mode == "discuss" else tools,
+            messages, cfg, tools=tools,
             temperature=_scene_temp(scene, COMPILE_TEMPERATURE),
             max_tokens=_scene_tokens(scene, COMPILE_MAX_TOKENS),
             on_content=lambda text: _progress(state="drafting", turn=turn + 1,
@@ -2089,13 +2124,32 @@ def flow_chat_turn(storage, history, *, name: str = "", base_graph=None,
                     "error": f"AI 调用失败：{err}"}
         if checkpoint and not checkpoint():
             return {"error": "已停止编排"}
+        calls = (msg or {}).get("tool_calls") or []
+        probe_calls = [c for c in calls
+                       if str((c.get("function") or {}).get("name") or "") != "emit_graph"]
+        emit_call = (None if mode == "discuss" else next(
+            (c for c in calls if str((c.get("function") or {}).get("name") or "") == "emit_graph"),
+            None))
+        # 先执行只读探测工具，将真实结果回喂模型，再进入下一轮讨论或出图
+        if probe_calls and emit_call is None:
+            messages.append(msg)
+            for call in probe_calls[:4]:
+                fn = call.get("function") or {}
+                t_name = str(fn.get("name") or "")
+                try:
+                    t_args = _parse_json_object(fn.get("arguments") or "")
+                except ValueError:
+                    t_args = {}
+                _progress(state="probing", turn=turn + 1,
+                          tool=auto_tools.TOOL_LABELS.get(t_name, t_name))
+                t_res = _dispatch_readonly_tool(storage, t_name, t_args)
+                log.info("编排探测 [%d] %s → %d 字", turn + 1, t_name, len(t_res))
+                messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                                 "content": t_res})
+            continue
         if mode == "discuss":
             reply = str((msg or {}).get("content") or "").strip() or "没有收到方案，请重新描述需求。"
             break
-        calls = (msg or {}).get("tool_calls") or []
-        emit_call = next((c for c in calls
-                          if str((c.get("function") or {}).get("name") or "")
-                          == "emit_graph"), None)
         if emit_call is None:
             text = str((msg or {}).get("content") or "").strip()
             if not nudged and graph is None:
@@ -2379,8 +2433,8 @@ def run_task(storage, task: dict, *, trigger: str = "schedule", run_id=None,
         log.info("续跑：复用 run#%s 的 %d 个节点产出", resume_run_id, len(cached))
 
     # 跨次记忆：last=本任务最近一次成功产物（不含本次）；
-    # external=节点显式引用的其他任务产出（按名称解析，惰性——有节点用到才找）。
-    memories = {"last": "", "external": ""}
+    # external_by_node=每个节点独立解析引用的其他任务产出（修复多节点只生效首个）。
+    memories = {"last": "", "external": "", "external_by_node": {}}
     try:
         for row in storage.list_auto_runs(task["id"], 5):
             if (row["id"] != run_id and row["status"] == "ok"
@@ -2394,9 +2448,12 @@ def run_task(storage, task: dict, *, trigger: str = "schedule", run_id=None,
             params = node.get("params") or {}
             if (node.get("type") == "ai_generate"
                     and str(params.get("memory") or "") == "other"):
-                memories["external"] = _resolve_memory_source(
+                resolved = _resolve_memory_source(
                     storage, str(params.get("memory_source") or ""))
-                break
+                nid = str(node.get("id") or "")
+                memories["external_by_node"][nid] = resolved
+                if not memories["external"] and resolved:
+                    memories["external"] = resolved
     except Exception:  # noqa: BLE001 - 记忆拿不到不该挡住执行
         log.exception("解析跨任务记忆失败 task=%s", task.get("id"))
 

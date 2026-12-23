@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Modal, Form, Input, InputNumber, Select, Switch, Segmented, Row, Col, Alert, Space, Button, App as AntApp } from 'antd';
+import { Modal, Form, Input, InputNumber, Select, AutoComplete, Switch, Segmented, Row, Col, Alert, Space, Button, App as AntApp } from 'antd';
 import { DownOutlined, GlobalOutlined, SettingOutlined, ThunderboltOutlined, BellOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { headersText, parseHeadersText } from '../lib/util.js';
@@ -26,15 +26,34 @@ const INTERVAL_OPTIONS = [
 /* WHOIS 注册局会限流，域名默认 6 小时检查一次。 */
 const DEFAULT_INTERVAL = { http: 60, api: 60, tcp: 60, ping: 60, domain: 21600 };
 
-export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
+export default function MonitorFormModal({ open, editing, groups: groupsProp, onClose, onSaved }) {
   const { message } = AntApp.useApp();
   const [form] = Form.useForm();
   const [type, setType] = useState('http');
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [fetchedGroups, setFetchedGroups] = useState([]);
   const isHttp = type === 'http' || type === 'api';
   const tls = Form.useWatch('tls', form);
+  const groupOptions = (Array.isArray(groupsProp) ? groupsProp : fetchedGroups).map((g) => ({ value: g, label: g }));
+
+  useEffect(() => {
+    if (!open || Array.isArray(groupsProp)) return;
+    let alive = true;
+    api('GET', '/api/monitors')
+      .then((d) => {
+        if (!alive) return;
+        const set = new Set();
+        (d.monitors || []).forEach((m) => {
+          const g = String(m?.config?.group || '').trim();
+          if (g) set.add(g);
+        });
+        setFetchedGroups(Array.from(set).sort());
+      })
+      .catch(() => { if (alive) setFetchedGroups([]); });
+    return () => { alive = false; };
+  }, [open, groupsProp]);
   const testVersion = useRef(0);
   const resetTest = () => {
     testVersion.current++;
@@ -70,6 +89,7 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
     const initType = c.json_check ? 'api' : (editing?.type ?? 'http');
     form.setFieldsValue({
       name: editing?.name,
+      group: c.group || '',
       target: editing?.target,
       interval: c.interval ?? DEFAULT_INTERVAL[initType] ?? 60,
       retries: c.retries ?? 2,
@@ -112,6 +132,7 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
     config: {
       interval: v.interval, retries: v.retries, timeout: v.timeout,
       retry_interval: v.retry_interval, degraded_ms: v.degraded_ms, warn_days: v.warn_days,
+      group: v.group?.trim() || '',
       ...(type === 'tcp' ? { tls: v.tls } : {}),
       ...(type === 'api' ? {
         json_check: true, json_path: v.json_path?.trim(), json_expected: v.json_expected?.trim(),
@@ -209,13 +230,33 @@ export default function MonitorFormModal({ open, editing, onClose, onSaved }) {
             </Form.Item>
           </Col>
         </Row>
-        <Form.Item
-          name="target" label={isHttp ? '请求地址' : type === 'tcp' ? '主机与端口' : '监控目标'}
-          extra={TARGET_HINT[type]}
-          rules={[{ required: true, message: '请输入监控目标' }]}
-        >
-          <Input placeholder={TARGET_PLACEHOLDER[type]} />
-        </Form.Item>
+        <Row gutter={12}>
+          <Col span={16}>
+            <Form.Item
+              name="target" label={isHttp ? '请求地址' : type === 'tcp' ? '主机与端口' : '监控目标'}
+              extra={TARGET_HINT[type]}
+              rules={[{ required: true, message: '请输入监控目标' }]}
+            >
+              <Input placeholder={TARGET_PLACEHOLDER[type]} />
+            </Form.Item>
+          </Col>
+          <Col span={8}>
+            <Form.Item name="group" label="分组（可选）" extra="下拉选择或直接新建分组">
+              <AutoComplete
+                allowClear
+                placeholder="选择或输入分组"
+                suffixIcon={<DownOutlined style={{ fontSize: 11, color: 'var(--text3)' }} />}
+                options={groupOptions}
+                filterOption={(input, option) => {
+                  const q = String(input || '').trim().toLowerCase();
+                  if (!q || groupOptions.some((o) => o.value.toLowerCase() === q)) return true;
+                  return String(option?.value || '').toLowerCase().includes(q);
+                }}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+          </Col>
+        </Row>
 
         {section(<SettingOutlined />, '检测设置')}
         <Row gutter={12}>

@@ -73,29 +73,13 @@
 .settings-about-dialog .page-head-sub { color: var(--text3); }
 .settings-about-dialog .page-head-ico { border-radius: 9px; }
 
-/* ══════════════════════════════════════════════════════════════�?   设置弹窗设计系统 · 内容�?   覆盖全部 17 个面板共用的类名（SettingTile / SettingRow /
-   SettingsSection / HotkeyRow / 各类 antd 控件）�?   字体层级 · 控件形�?· 行布局三件套统一，别在面板里各写一套�?   ══════════════════════════════════════════════════════════════�?*/
+/* ══════════════════════════════════════════════════════════════?   设置弹窗设计系统 · 内容?   覆盖全部 17 个面板共用的类名（SettingTile / SettingRow /
+   SettingsSection / HotkeyRow / 各类 antd 控件）?   字体层级 · 控件形?· 行布局三件套统一，别在面板里各写一套?   ══════════════════════════════════════════════════════════════?*/
 
 .settings-about-dialog-settings .settings-page {
   flex: 1 1 auto;
   height: auto;
   min-height: 0;
-}
-
-/* ── 顶栏 ── */
-.settings-about-dialog-settings .settings-top {
-  margin-bottom: 16px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-}
-.settings-about-dialog-settings .settings-top-title {
-  font-size: 20px;
-  font-weight: 650;
-  letter-spacing: -.02em;
-}
-.settings-about-dialog-settings .settings-top-sub {
-  font-size: 13px;
-  color: var(--text3);
 }
 
 .settings-about-dialog-settings .settings-layout {
@@ -104,7 +88,7 @@
 }
 
 /* ── 左导航：浅灰圆角底板 ──
-   html[data-theme] 前缀：dark.css �?(0,3,1) 会盖住纯类名 (0,3,0)�?*/
+   html[data-theme] 前缀：dark.css ?(0,3,1) 会盖住纯类名 (0,3,0)?*/
 html[data-theme] .settings-about-dialog-settings .settings-nav {
   position: static;
   align-self: stretch;
@@ -200,7 +184,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   font-size: 12px;
 }
 
-/* ── 右侧内容�?── */
+/* ── 右侧内容?── */
 .settings-about-dialog-settings .settings-main {
   padding: 4px 6px 10px 22px;
   min-width: 0;
@@ -222,7 +206,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   overflow: visible;
 }
 
-/* ── 面板头：大标�?+ 副标�?── */
+/* ── 面板头：大标?+ 副标?── */
 .settings-about-dialog-settings .settings-main .set-panel-head {
   display: block;
   padding: 0 0 20px;
@@ -237,7 +221,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   color: var(--text);
   line-height: 1.3;
 }
-/* 面板副标题：一行弱化说明（视频口径�?*/
+/* 面板副标题：一行弱化说明（视频口径?*/
 .settings-about-dialog-settings .settings-main .set-panel-desc {
   margin-top: 5px;
   font-size: 13px;
@@ -247,7 +231,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
 }
 
 /* ── 分区：小灰标签，不带备注（视频口径）──
-   分区�?description 与行内说明重复，直接藏掉；标题降�?13px 灰字�?*/
+   分区?description 与行内说明重复，直接藏掉；标题降?13px 灰字?*/
 .settings-about-dialog-settings .settings-main .settings-section {
   margin: 4px 0 0;
 }
@@ -284,7 +268,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   gap: 0;
 }
 
-/* ══�?行布局：左标签+说明，右控件 ══�?*/
+/* ══?行布局：左标签+说明，右控件 ══?*/
 .settings-about-dialog-settings .settings-main .settings-tile,
 .settings-about-dialog-settings .settings-main .set-row {
   display: grid;
@@ -309,7 +293,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   gap: 8px;
 }
 
-/* 左栏：标�?+ 说明 */
+/* 左栏：标?+ 说明 */
 .settings-about-dialog-settings .settings-main .settings-tile-head {
   display: grid;
   gap: 3px;
@@ -372,15 +356,15 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   max-width: 640px;
 }
 
-/* wide 行：控件占整�?*/
+/* wide 行：控件占整?*/
 .settings-about-dialog-settings .settings-main .settings-tile.wide .settings-tile-control,
 .settings-about-dialog-settings .settings-main .set-row.wide .sr-main {
   grid-column: 1;
   grid-row: auto;
 }
 
-/* ══�?控件形态：全部 antd 控件统一 ══�?*/
-/* 输入 / 下拉 / 数字 / 时间 / 文本�?*/
+/* ══?控件形态：全部 antd 控件统一 ══?*/
+/* 输入 / 下拉 / 数字 / 时间 / 文本?*/
 .settings-about-dialog-settings .settings-main :where(
   .ant-input, .ant-input-affix-wrapper, .ant-select,
   .ant-select-selector, .ant-input-number, .ant-picker,
@@ -435,7 +419,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent);
   outline: none;
 }
-/* affix 内层 input 去掉自己的圆�?边框 */
+/* affix 内层 input 去掉自己的圆?边框 */
 .settings-about-dialog-settings .settings-main .ant-input-affix-wrapper .ant-input {
   border: 0 !important;
   border-radius: 0 !important;
@@ -506,7 +490,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   font-size: 12.5px;
   border-radius: 7px;
 }
-/* 禁用�?*/
+/* 禁用?*/
 .settings-about-dialog-settings .settings-main :where(
   .ant-input, .ant-input-affix-wrapper, .ant-select-selector,
   .ant-input-number, .ant-picker
@@ -519,7 +503,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   cursor: not-allowed;
 }
 
-/* ══�?宽度词表（与全局一致，覆盖自适应�?══�?*/
+/* ══?宽度词表（与全局一致，覆盖自适应?══?*/
 .settings-about-dialog-settings .settings-main .sr-control > .w-num,
 .settings-about-dialog-settings .settings-main .settings-tile-control > .w-num { width: 96px; min-width: 96px; max-width: 96px; flex: none; }
 .settings-about-dialog-settings .settings-main .sr-control > .w-time,
@@ -550,7 +534,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   flex: 0 1 auto;
 }
 
-/* ══�?块级字段（Field / set-field / set-block�?══�?*/
+/* ══?块级字段（Field / set-field / set-block?══?*/
 .settings-about-dialog-settings .settings-main .set-grid {
   gap: 8px 22px;
   padding: 10px 0 16px;
@@ -610,7 +594,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   resize: vertical;
 }
 
-/* ══�?特殊组件 ══�?*/
+/* ══?特殊组件 ══?*/
 
 /* 单位 / 说明 */
 .settings-about-dialog-settings .settings-main .sf-unit,
@@ -629,7 +613,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   background: var(--surface-2);
   border: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
 }
-/* 路径�?*/
+/* 路径?*/
 .settings-about-dialog-settings .settings-main .path-row {
   display: flex;
   flex-wrap: wrap;
@@ -649,7 +633,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   color: var(--text2);
   word-break: break-all;
 }
-/* 开关行（FieldSwitch�?*/
+/* 开关行（FieldSwitch?*/
 .settings-about-dialog-settings .settings-main .sf-switch-row {
   display: flex;
   align-items: center;
@@ -738,7 +722,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   color: var(--primary);
   font-weight: 500;
 }
-/* 热键�?*/
+/* 热键?*/
 .settings-about-dialog-settings .settings-main .hotkey-list {
   width: 100%;
   display: flex;
@@ -814,7 +798,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   color: var(--text2);
   line-height: 1.6;
 }
-/* Webhook �?*/
+/* Webhook ?*/
 .settings-about-dialog-settings .settings-main .webhook-list {
   width: 100%;
   display: flex;
@@ -862,7 +846,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 通知测试�?*/
+/* 通知测试?*/
 .settings-about-dialog-settings .settings-main .notify-test {
   display: flex;
   align-items: flex-start;
@@ -1065,7 +1049,7 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
   max-width: none;
 }
 
-/* 底部固定操作�?*/
+/* 底部固定操作?*/
 .settings-about-dialog-settings .settings-foot {
   flex: none;
   display: flex;

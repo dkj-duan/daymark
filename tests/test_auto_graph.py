@@ -34,7 +34,8 @@ class NodeTypesTest(unittest.TestCase):
         self.assertEqual(keys, {"local_fetch", "ai_generate", "condition",
                                 "shell_run", "script_run", "http_fetch",
                                 "save_file", "notify",
-                                "create_todo", "append_note", "write_inbox"})
+                                "create_todo", "append_note", "write_inbox",
+                                "transform", "foreach"})
         for item in types:
             self.assertTrue(item["label"])
             self.assertTrue(item["desc"])

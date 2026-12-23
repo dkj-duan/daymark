@@ -9,8 +9,15 @@ const control = (id, action) => api('POST', '/api/auto/flow-chat/control', { job
 const stop = id => { if (id) control(id, 'stop').catch(() => {}); };
 
 function describe(st) {
-  const stages = { thinking: '分析需求', drafting: st.draft ? '正在回复' : '分析上下文',
-    building: '生成节点', nudge: '组织流程', checking: '校验流程', submitted: '汇总校验结果' };
+  const stages = {
+    thinking: '分析需求',
+    probing: st.tool ? `探测环境（${st.tool}）` : '探测环境',
+    drafting: st.draft ? '正在回复' : '分析上下文',
+    building: '生成节点',
+    nudge: '组织流程',
+    checking: '校验流程',
+    submitted: '汇总校验结果',
+  };
   const size = st.state === 'building' ? ' · ' + st.argument_chars + ' 字' : '';
   return (stages[st.state] || '等待模型') + size + ' · 第 ' + (st.turn || 1) + ' 轮 · ' + Math.floor((st.elapsed_ms || 0) / 1000) + 's';
 }

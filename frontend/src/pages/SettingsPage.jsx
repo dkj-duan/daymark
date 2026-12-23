@@ -7,9 +7,9 @@ import SearchInput from '../components/SearchInput.jsx';
 import { api } from '../lib/api.js';
 import { PageLoadingDeferred } from '../lib/ui.jsx';
 import { SECTION_GROUPS, SECTIONS, SECTION_ALIASES } from './settings/settingsMeta.js';
-import {
-  fmtMb, MAX_AVATAR_MB, readImageAsDataURL, shrinkAvatar,
-} from './settings/avatarUtils.js';
+import { useSettingsAvatar } from './settings/useSettingsAvatar.js';
+import { useSettingsHotkeys } from './settings/useSettingsHotkeys.js';
+import { fmtMb } from './settings/avatarUtils.js';
 import ProfilePanel from './settings/panels/ProfilePanel.jsx';
 import AppearancePanel from './settings/panels/AppearancePanel.jsx';
 import HotkeysPanel from './settings/panels/HotkeysPanel.jsx';
@@ -120,11 +120,14 @@ export default function SettingsPage({
     snip_hotkey: 'ctrl+shift+s',
   });
   const [avatarUrl, setAvatarUrl] = useState('');
-  const [avatarBusy, setAvatarBusy] = useState(false);
-  const avatarInputRef = useRef(null);
   const [providers, setProviders] = useState([]);
   const [saving, setSaving] = useState(false);
-  const [hotkeySaving, setHotkeySaving] = useState(false);
+  const { avatarBusy, avatarInputRef, startAvatarPick, onPickAvatar, removeAvatar } = useSettingsAvatar({
+    setS, setAvatarUrl, onSaved, message,
+  });
+  const { hotkeySaving, applyHotkeyChange } = useSettingsHotkeys({
+    s, setS, setBaseline, appCfg, setAppCfg, mergeHotkeyFields, onSaved, message,
+  });
   const [dataDir, setDataDir] = useState(null);
   const [pickTarget, setPickTarget] = useState(null);
   const [moving, setMoving] = useState(false);
@@ -402,203 +405,6 @@ export default function SettingsPage({
         }
       },
     });
-  };
-
-  /** 热键改动立即写库并热重载（无需再点「保存设置」） */
-  const applyHotkeyChange = async (kind, patch) => {
-    const payload = {};
-    if (kind === 'app') {
-      const next = { ...appCfg, ...patch };
-      setAppCfg(next);
-      payload.app = {
-        hotkey_enabled: next.hotkey_enabled !== false,
-        hotkey: next.hotkey || 'ctrl+alt+h',
-        palette_hotkey_enabled: next.palette_hotkey_enabled !== false,
-        palette_hotkey: next.palette_hotkey || 'ctrl+k',
-        snip_hotkey_enabled: next.snip_hotkey_enabled !== false,
-        snip_hotkey: next.snip_hotkey || 'ctrl+shift+s',
-      };
-    } else if (kind === 'report') {
-      const base = s.report || {};
-      const next = { ...base, ...patch };
-      setS((old) => ({ ...old, report: { ...old.report, ...patch } }));
-      payload.report = {
-        hotkey_enabled: next.hotkey_enabled !== false,
-        hotkey: next.hotkey || 'ctrl+alt+d',
-      };
-    } else if (kind === 'clipboard') {
-      const base = s.clipboard || {};
-      const next = { ...base, ...patch };
-      setS((old) => ({ ...old, clipboard: { ...old.clipboard, ...patch } }));
-      payload.clipboard = {
-        hotkey_enabled: next.hotkey_enabled !== false,
-        hotkey: next.hotkey || 'ctrl+alt+v',
-      };
-    } else if (kind === 'todo') {
-      const base = s.todo || {};
-      const next = { ...base, ...patch };
-      setS((old) => ({ ...old, todo: { ...old.todo, ...patch } }));
-      payload.todo = {
-        hotkey_enabled: next.hotkey_enabled !== false,
-        hotkey: next.hotkey || 'ctrl+alt+t',
-      };
-    } else if (kind === 'record') {
-      const base = s.record || {};
-      const next = { ...base, ...patch };
-      setS((old) => ({ ...old, record: { ...old.record, ...patch } }));
-      payload.record = {
-        record_hotkey_enabled: next.record_hotkey_enabled !== false,
-        record_hotkey: next.record_hotkey || 'ctrl+alt+r',
-      };
-    } else if (kind === 'ssh') {
-      const base = s.ssh || {};
-      const next = { ...base, ...patch };
-      setS((old) => ({ ...old, ssh: { ...old.ssh, ...patch } }));
-      payload.ssh = {
-        quick_hotkey_enabled: next.quick_hotkey_enabled !== false,
-        quick_hotkey: next.quick_hotkey || 'ctrl+alt+s',
-      };
-    } else if (kind === 'ip') {
-      const base = s.ip || {};
-      const next = { ...base, ...patch };
-      setS((old) => ({ ...old, ip: { ...old.ip, ...patch } }));
-      payload.ip = {
-        hotkey_enabled: next.hotkey_enabled !== false,
-        hotkey: next.hotkey || 'ctrl+alt+i',
-      };
-    } else if (kind === 'files') {
-      const base = s.files || {};
-      const next = { ...base, ...patch };
-      setS((old) => ({ ...old, files: { ...old.files, ...patch } }));
-      payload.files = {
-        hotkey_enabled: next.hotkey_enabled !== false,
-        hotkey: next.hotkey || 'ctrl+alt+f',
-      };
-    }
-    try {
-      setHotkeySaving(true);
-      await api('POST', '/api/settings', payload);
-      message.success('热键已保存并生效');
-      onSaved?.();
-      const d = await api('GET', '/api/settings').catch(() => null);
-      if (d) {
-        setAppCfg({
-          hotkey_enabled: d.app?.hotkey_enabled !== false,
-          hotkey: d.app?.hotkey || 'ctrl+alt+h',
-          palette_hotkey_enabled: d.app?.palette_hotkey_enabled !== false,
-          palette_hotkey: d.app?.palette_hotkey || 'ctrl+k',
-          snip_hotkey_enabled: d.app?.snip_hotkey_enabled !== false,
-          snip_hotkey: d.app?.snip_hotkey || 'ctrl+shift+s',
-        });
-        // 只把热键相关字段合并进 s 与 baseline（两边同口径）：保住用户在
-        // 其它面板 pending 的修改与「有未保存修改」标记，别整域替换回填
-        setS((old) => (old ? mergeHotkeyFields(old, d) : old));
-        setBaseline((b) => {
-          if (!b) return b;
-          try {
-            return { ...b, data: JSON.stringify(mergeHotkeyFields(JSON.parse(b.data), d)) };
-          } catch {
-            // baseline 快照解析不了就别动它——错的基线会让脏标记永久失真
-            return b;
-          }
-        });
-      }
-    } catch (e) {
-      message.error(e.message || '热键保存失败');
-    } finally {
-      setHotkeySaving(false);
-    }
-  };
-
-  const rejectTooLarge = (bytes) => {
-    message.warning(
-      `图片 ${fmtMb(bytes)} 超过 ${MAX_AVATAR_MB}MB 限制，无法上传，请压缩到 ${MAX_AVATAR_MB}MB 以内后再试`,
-    );
-  };
-
-  const applyAvatarResult = (r) => {
-    const url = r?.profile?.avatar_url || '';
-    setAvatarUrl(url);
-    setS((old) => ({ ...old, profile: { ...(old.profile || {}), ...(r.profile || {}) } }));
-    const fmt = r?.format ? String(r.format).toUpperCase() : '';
-    const kb = r?.bytes != null ? Math.max(1, Math.round(r.bytes / 1024)) : null;
-    message.success(fmt && kb ? `头像已更新（${fmt} · ${kb}KB）` : '头像已更新');
-    onSaved?.();
-  };
-
-  /** 桌面端走原生选图 + 后端读文件；浏览器走隐藏 input */
-  const startAvatarPick = async () => {
-    const bridge = typeof window !== 'undefined' ? window.pywebview?.api : null;
-    if (bridge?.pick_avatar_file && bridge?.upload_avatar_from_path) {
-      setAvatarBusy(true);
-      try {
-        const path = await bridge.pick_avatar_file();
-        if (!path) {
-          setAvatarBusy(false);
-          return; // 用户取消
-        }
-        const r = await bridge.upload_avatar_from_path(path);
-        if (!r?.ok) {
-          const err = r?.error || '上传失败';
-          if (r?.size != null && r?.limit != null) rejectTooLarge(r.size);
-          else message.error(err);
-          setAvatarBusy(false);
-          return;
-        }
-        applyAvatarResult(r);
-      } catch (err) {
-        message.error(err?.message || '上传失败');
-      }
-      setAvatarBusy(false);
-      return;
-    }
-    avatarInputRef.current?.click();
-  };
-
-  const onPickAvatar = async (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!/^image\//.test(file.type)) {
-      message.warning('请选择图片文件（PNG / JPEG / WebP）');
-      return;
-    }
-    if (file.size > MAX_AVATAR_MB * 1024 * 1024) {
-      rejectTooLarge(file.size);
-      return;
-    }
-    setAvatarBusy(true);
-    try {
-      const raw = await readImageAsDataURL(file);
-      const image = await shrinkAvatar(raw, file.size > 200 * 1024);
-      const r = await api('POST', '/api/profile/avatar', { image });
-      if (!r?.ok && r?.error) {
-        message.error(r.error);
-        setAvatarBusy(false);
-        return;
-      }
-      applyAvatarResult(r);
-    } catch (err) {
-      const text = String(err.message || '头像上传失败');
-      const m = text.match(/(\d+(?:\.\d+)?)\s*MB/);
-      if (/超过|20MB|图片过大/.test(text) && m) rejectTooLarge(parseFloat(m[1]) * 1024 * 1024);
-      else message.error(text);
-    }
-    setAvatarBusy(false);
-  };
-
-  const removeAvatar = async () => {
-    setAvatarBusy(true);
-    try {
-      const r = await api('DELETE', '/api/profile/avatar');
-      setAvatarUrl('');
-      setS((old) => ({ ...old, profile: { ...(old.profile || {}), name: old.profile?.name || '', avatar_url: '' } }));
-      message.success('已移除头像');
-      onSaved?.();
-    } catch (err) {
-      message.error(err.message || '移除失败');
-    }
-    setAvatarBusy(false);
   };
 
   const doSave = async () => {

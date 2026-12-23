@@ -1,1 +1,0 @@
-import{j as s}from"./util-Rsl1dBkl.js";import{M as n}from"./markdown-D12UbRn6.js";function x({text:a,streaming:r=!1,className:i="ai-text"}){const t=String(a||"");return t?s.jsxs("div",{className:i,children:[s.jsx(n,{text:t}),r&&s.jsx("span",{className:"ai-cursor",children:"▍"})]}):r?s.jsx("span",{className:"ai-cursor",children:"▍"}):null}export{x as A};

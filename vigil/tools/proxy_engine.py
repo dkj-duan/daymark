@@ -300,6 +300,10 @@ class ProxyService:
         self._effective_upstream = ""
         self._started_at = 0
 
+        # 注册为共享实例（供 AI @ 上下文与自动化只读查证工具读取脱敏抓包异常）
+        global _SHARED_SERVICE
+        _SHARED_SERVICE = self
+
         # 当前生效运行参数（从 settings.proxy 恢复上次持久化配置）
         saved_cfg = {}
         if self.storage is not None:
@@ -1755,6 +1759,16 @@ class _VigilMitmAddon:
 # ---------- 全局退出清理注册表 ----------
 
 _ACTIVE_SERVICES: set[ProxyService] = set()
+_SHARED_SERVICE: ProxyService | None = None
+
+
+def get_shared() -> ProxyService | None:
+    """返回最近创建的抓包服务实例（无则返回 None）。"""
+    if _SHARED_SERVICE is not None:
+        return _SHARED_SERVICE
+    for svc in list(_ACTIVE_SERVICES):
+        return svc
+    return None
 
 
 def shutdown_all() -> None:

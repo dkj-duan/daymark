@@ -267,18 +267,35 @@ export default function MonitorDetailPage({ monitorId, go }) {
   /* 当前范围成功探测的延迟统计（avg/P95/max）：比只看曲线更容易回答"最近到底慢不慢" */
   const okLats = (hb?.points ?? [])
     .filter((p) => p.s !== 0 && p.l > 0).map((p) => p.l).sort((a, b) => a - b);
-  const latStats = okLats.length ? {
+  const latStats = hb?.stats?.avg != null ? hb.stats : (okLats.length ? {
+    p50: okLats[Math.min(okLats.length - 1, Math.floor(okLats.length * 0.50))],
     avg: okLats.reduce((a, b) => a + b, 0) / okLats.length,
     p95: okLats[Math.min(okLats.length - 1, Math.floor(okLats.length * 0.95))],
+    p99: okLats[Math.min(okLats.length - 1, Math.floor(okLats.length * 0.99))],
     max: okLats[okLats.length - 1],
-  } : null;
+  } : null);
   const latStatsText = latStats
-    ? `平均 ${fmtLatency(latStats.avg)} · P95 ${fmtLatency(latStats.p95)} · 最大 ${fmtLatency(latStats.max)}`
+    ? `平均 ${fmtLatency(latStats.avg)} · P50 ${fmtLatency(latStats.p50)} · P95 ${fmtLatency(latStats.p95)} · P99 ${fmtLatency(latStats.p99)} · 最大 ${fmtLatency(latStats.max)}`
     : '';
+  const isMuted = Number(cfg.mute_until || 0) > Date.now();
+  const toggleMute = async () => {
+    try {
+      await api('POST', `/api/monitors/${monitor.id}/mute`, { minutes: isMuted ? 0 : 60 });
+      message.success(isMuted ? '已恢复告警通知' : '已静默告警 1 小时');
+      load();
+    } catch (e) { message.error(e.message || '操作失败'); }
+  };
+  const runFaultDiag = async () => {
+    try {
+      await api('POST', `/api/monitors/${monitor.id}/fault-diag`, {});
+      message.success('已采集只读故障快照');
+      load();
+    } catch (e) { message.error(e.message || '采集失败'); }
+  };
 
   return (
     <div className="md-detail page-enter">
-      {guideOpen && <RenewalGuide monitor={monitor} onClose={() => setGuideOpen(false)} onCheck={forceCheck} />}
+      {guideOpen && <RenewalGuide monitor={monitor} onClose={() => setGuideOpen(false)} onCheck={forceCheck} go={go} />}
       <div className="md-top">
         <button type="button" className="md-back" onClick={() => go('#/sites')}>
           <ArrowLeftOutlined /> 返回列表
@@ -385,7 +402,25 @@ export default function MonitorDetailPage({ monitorId, go }) {
 
       {tls && !cert && <Alert type="info" showIcon style={{ marginBottom: 12 }}
         message={cfg.ignore_tls ? '证书校验已关闭，无法跟踪有效期' : monitor.tls_error_host ? monitor.tls_error_host + ' 证书校验失败' : '尚未获取已验证的证书'}
-        action={<Button size="small" onClick={() => setGuideOpen(true)}>自动续签</Button>} />}
+        action={<Button size="small" onClick={() => setGuideOpen(true)}>SSH 续签</Button>} />}
+      {(isMuted || cfg.ssl_renew?.ssh_host_id) && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12, alignItems: 'center' }}>
+          <Button size="small" onClick={toggleMute}>{isMuted ? '取消静默' : '静默告警 1h'}</Button>
+          {cfg.ssl_renew?.ssh_host_id && (
+            <Button size="small" onClick={runFaultDiag}>采集只读故障快照</Button>
+          )}
+          {isMuted && <span style={{ fontSize: 12, color: 'var(--orange)' }}>静默至 {fmtTime(cfg.mute_until)}</span>}
+        </div>
+      )}
+      {cfg.last_fault_diag?.text && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`最近只读故障快照 · ${fmtTime(cfg.last_fault_diag.at)}`}
+          description={<pre style={{ margin: '6px 0 0', maxHeight: 160, overflow: 'auto', fontSize: 11, whiteSpace: 'pre-wrap' }}>{cfg.last_fault_diag.text}</pre>}
+        />
+      )}
       {/* 内容区独立滚动：顶部标题/操作固定不动，页面本身不出全局滚动条 */}
       <div className="md-scroll">
         <div className={`md-grid${expiry ? ' has-expiry' : ''}`}>
@@ -418,7 +453,9 @@ export default function MonitorDetailPage({ monitorId, go }) {
               {cfg.renew_cmd && <Button size="small" icon={<SyncOutlined />} loading={renewing} onClick={doRenew}>
                 本机命令
               </Button>}
-              <Button size="small" onClick={() => setGuideOpen(true)}>自动续签</Button>
+              <Button size="small" onClick={() => setGuideOpen(true)}>
+                {cfg.ssl_renew?.ssh_host_id ? 'SSH 续签' : '自动续签'}
+              </Button>
             </Space>}
           >
             <div className="md-cert-hero">

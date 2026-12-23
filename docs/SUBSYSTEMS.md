@@ -18,12 +18,12 @@
 | 统一收件箱 | `#/inbox` | `api/inbox.py`、`inbox.py` | `inbox_items`、`inbox_assets` | 标准库 |
 | 后台任务中心 | `#/media-tasks` | `api/media_tasks.py`、`media_tasks.py` | `media_tasks` | 标准库 |
 | 待办 | `#/todo` | `api/todo.py` | `todos` | 标准库 |
-| 自动化 | `#/auto` | `api/auto.py`、`auto_engine.py`、`auto_graph.py`、`auto_sql.py` | `auto_tasks`、`auto_runs`、`auto_chat_*` | 标准库 / LLM 可选 |
+| 自动化 | `#/auto` | `api/auto.py`、`auto_engine.py`、`auto_graph.py`、`auto_tools.py`、`auto_sql.py` | `auto_tasks`、`auto_runs`、`auto_chat_*` | 标准库 / LLM 可选 |
 | Git 仓库 | `#/git` | `api/report.py` | `report_projects` | git 命令 |
 | 热榜 | `#/trending` | `api/trending.py`、`trending.py` | `gh_trending`、`gh_favs`、`gh_desc_i18n`、`gh_read_repos`、`gh_starred_cache` | 标准库 / LLM 可选 |
-| 站点监听 | `#/sites` | `api/monitor.py`、`checker.py`、`monitor_rules.py` | `monitors`、`monitor_expiry`、`heartbeats`、`incidents` | 标准库 |
+| 站点监听 | `#/sites` | `api/monitor.py`、`checker.py`、`monitor_rules.py`、`ssl_renew.py` | `monitors`、`monitor_expiry`、`heartbeats`、`incidents` | 标准库 / paramiko 可选 |
 | 网络抓包 | `#/proxy` | `api/proxy.py`、`tools/proxy_*.py` | `proxy_rules`、`proxy_sessions` | `mitmproxy` 可选 |
-| SSH | `#/ssh` | `api/ssh.py`、`ssh_tools.py`、`ssh_transfer.py` | `ssh_*` | paramiko 可选 |
+| SSH | `#/ssh` | `api/ssh.py`、`ssh_tools.py`、`ssh_transfer.py`、`ssh_ai_agent.py` | `ssh_*` | paramiko 可选 |
 | 截图 OCR | `#/screenshot` | `api/ocr.py`、`tools/ocr_tools.py`、`desktop/pin_window.py` | — | Pillow / RapidOCR 可选 |
 | 屏幕录制 | `#/record` | `api/record.py`、`record_tools/` | `captures` | ffmpeg 可选 |
 | 屏幕记忆 | `#/memory` | `api/memory.py`、`memory_tools.py` | `screen_frames`、`activity_events` | Pillow / OCR 可选 |
@@ -36,7 +36,7 @@
 | JSON 工作台 | `#/json` | `api/json_tools.py`、`tools/json_tools.py` | — | 标准库 |
 | 局域网传输 | `#/lan` | `api/lan.py`、`lan_transfer.py`、`lan_share.py` | `lan_peers`、`lan_transfers` | 标准库 |
 | 密码库 | `#/passwords` | `api/passwords.py`、`passwords.py` | `password_vault`、`password_entries` | cryptography 必需（缺则整功能不可用） |
-| 云同步 | 顶栏 | `api/sync.py`、`sync.py`、`cloud.py` | `sync_state`、`uploads` | oss2 可选 |
+| 云同步 | 顶栏 | `api/sync.py`、`sync.py`、`cloud.py`、`cloud_webdav.py`、`workspace_bundle.py` | `sync_state`、`uploads` | oss2 可选 / 标准库 WebDAV |
 | 通知 | 设置 | `api/settings.py`、`notify.py` | `settings.notify` | 标准库 |
 | 前端壳与组件库 | 全站 | `App.jsx`、`lib/routes.js`、`components/`、`styles/` | — | React 18 / antd 5 |
 
@@ -167,9 +167,9 @@
 
 ## D1. 自动化任务（AI 编译节点图）
 
-- `vigil/auto_graph.py`：**节点类型注册表**（`NODE_TYPES`）——校验、编译提示词、前端表单三处同时生效。
-- `vigil/auto_engine.py`：`compile_graph()`（一句话 → 节点图）、`run_task()`（按图执行）。
-- `vigil/auto_sql.py`：只读 SQL 工具面（`list_tables` / `describe_table` / `query`），**AI 只能读业务数据，看不到凭据**；另开连接，不复用 `Storage`。
+- `vigil/auto_graph.py`：**节点类型注册表**（13 类 `NODE_TYPES`，含零 Token 规则分支 `rule_branch`、数据处理 `transform`、批量循环 `batch_loop` 以及免 SQL 预设 `local_fetch` 与写入闭环 `create_todo` / `append_note` / `write_inbox`）——校验、编译提示词、前端表单与变量模板（`{{today}}` / `{{n1.json.x}}`）统一生效。
+- `vigil/auto_engine.py`：`compile_graph()`（支持先探后编对话 → 节点图与 Token 统计）、`run_task()`（按图执行与变量插值）。
+- `vigil/auto_tools.py` + `vigil/auto_sql.py`：提供 11 个只读查证工具（含表结构 / 业务表只读查询 / 文件与 Git 状态 / 环境变量 / 本地模块只读预览），**AI 只能读业务数据，看不到凭据**；`auto_sql` 另开只读连接，不复用 `Storage`。
 - 节点类型：取数 / 本地命令 / 脚本 / AI 生成 / 条件分支 / HTTP / 写文件 / 通知等。
 - 安全：`auto_graph.command_reject_reason` 是危险命令判定的**唯一实现**，落图与执行两道门都调它；工作目录拒写凭据区与日迹数据目录。
 - 自愈：失败重试耗尽后把「错误 + 参数 + 上游摘要」喂模型出修正参数，过 `clean_params` + 危险命令闸才重跑一次。
@@ -189,7 +189,8 @@
 ## D3. 站点与端口监听
 
 - `vigil/checker.py`：HTTP / TCP / Ping / WHOIS 纯标准库探测；`CheckResult` 给出 ok/degraded/down 与延迟；WHOIS 失败不判 down。
-- `vigil/api/monitor.py` + `monitors/heartbeats/incidents`：去抖状态机、故障事件、恢复通知。
+- `vigil/api/monitor.py` + `monitors/heartbeats/incidents`：去抖状态机、故障事件、恢复通知、分组与批量操作（检查/暂停/恢复/静默/设分组）、克隆（剥离回调凭证）、维护静默窗口（保留探测记录、Scheduler 抑制告警推送）、`P50 / P95 / P99` 延迟分位及 120 天到期时间轴/共用证书标注。
+- `vigil/ssl_renew.py`：SSH 联动多生态证书探测（Certbot / acme.sh / Caddy / 1Panel / 宝塔及 `nginx -T` 源站路径反查）、只读站点发现批量导入、`acme.sh` `--info` 安全试运行（`rc=2` 视为未到期安全跳过）、一键续期与源站/线上双端到期对比、站内流式 AI 诊断、Hook/Cron 安全下发、DPAPI 加密 Webhook 回传及只读故障快照采集。
 - `vigil/ports.py`：本机 TCP LISTEN 扫描（netstat + tasklist/taskkill）；杀进程前 API 复查 PID 仍在 LISTEN，UI 二次确认。
 
 ## D4. 轻量工具组
@@ -219,6 +220,7 @@
 - `useSftpListing` 按会话保存最近 50 次目录导航，成功读取后才更新历史。目录收藏按主机标识写入 localStorage。放大面板时隐藏终端，后台会话继续运行。
 - SFTP 文件解读通过 `POST /api/ssh/ai/file-preview` 读取文件头。用户确认后，`POST /api/ssh/ai` 的 `file_excerpt` 字段只接收编辑过的片段，禁止同时提交文件路径、终端输出、快照或对话历史。问题和回复沿用现有存档逻辑，模型回复可能引用片段内容。
 - 远端文件编辑：双击 = 内置编辑器（CodeMirror，Ctrl+S 写回）；右键 = 系统编辑器打开 + 保存自动回传。只接 UTF-8 文本 / 2MB 内，写回带 mtime 冲突检测、临时文件 + posix-rename 原子替换并保留权限；系统编辑器由 `sftp-edit-watch` 线程监听本地副本（稳定一拍再传），前端轮询 `edit/watches` 提示。
+- `vigil/ssh_ai_agent.py`：SSH AI 运维助手实现「顾问 / 安全协作操控」双模式——只读命令自动执行，变更与高危操作走审批卡片、SFTP 写前 Diff 与 `.daymark-bak-*` 自动备份，命令输出经 `redact_secrets` 脱敏并回显到绑定终端窗格，随时可停止接管。
 - 数据：`ssh_hosts` `ssh_snips` `ssh_ai_sessions` `ssh_ai_messages` `ssh_ai_memory` `ssh_forwards`。
 
 ## E2. 截图 OCR 与桌面钉图
@@ -338,7 +340,7 @@
 ## F7. 二维码 / 密码库
 
 - `vigil/tools/qr_tools.py`：生成（segno，可选）与识别（OpenCV QRCodeDetector，可选）**各自独立降级**。
-- `vigil/passwords.py`：scrypt 派生 256-bit 密钥（只在进程内存，`IDLE_SEC` 空闲清除）；条目 JSON 整体 AES-256-GCM 加密，AAD 绑定条目 id；**缺 cryptography 则整功能不可用，绝不退化为明文**；`/api/passwords` 只允许回环访问。
+- `vigil/passwords.py`：scrypt 派生 256-bit 密钥（只在进程内存，`IDLE_SEC` 空闲清除）；条目 JSON 整体 AES-256-GCM 加密，AAD 绑定条目 id；支持本地安全体检（弱密码 / 复用 / 超 180 天未更新）及 Chrome/Edge/Bitwarden CSV 导入与加密备份导出；**缺 cryptography 则整功能不可用，绝不退化为明文**；`/api/passwords` 只允许回环访问。
 
 ## F8. 网络抓包（mitmproxy）
 
@@ -349,16 +351,17 @@
 
 # G. 跨域机制
 
-## G1. 云同步（OSS）
+## G1. 云同步（OSS / WebDAV）
 
-- `vigil/sync.py`：快照 push/pull + LWW 合并 + 附件队列。
+- `vigil/sync.py`：快照 v4 push/pull + LWW 合并 + 附件队列；除笔记/附件/上传文件/倒数日/热榜收藏外，支持按域可选同步待办、抓包规则、自动化任务编排（仅同步编排定义，不跨机同步执行历史）与 SSH 命令片段。
   - 目录布局：`<prefix>/<space_id>/v1/meta.json`（格式版本）、`devices/<device_id>.json`（设备全量快照，gzip）、`files/<aa>/<bb>/<sha>`（内容寻址附件）。
   - 合并口径：按 `(rev_at, device_id)` 取新。笔记修改的逻辑时钟也参考父版本，并携带最近 32 层版本关系。覆盖独立编辑时保留本机历史，缺少版本关系的旧客户端仍可互通。
-- `vigil/cloud.py`：只在这里碰 oss2；SDK 异常统一翻成 `CloudError`；**绝不 log 签名内容**。
+- `vigil/cloud.py` / `vigil/cloud_webdav.py`：分别封装 oss2 与纯标准库 WebDAV（坚果云 / Nextcloud / Alist）；SDK 异常统一翻成 `CloudError`；**绝不 log 签名内容**。
+- `vigil/workspace_bundle.py`：完整工作区迁移配置包导出/校验导入（含规则、自动化、热键、外观等，不含明文密钥）。
 
 ## G2. LLM 连接注册表与场景配置
 
-- `llm` 域是多厂商多 key 的连接注册表（每条连接 = 厂商 + 接口 + 密钥 + 默认模型）。
+- `llm` 域是多厂商多 key 的连接注册表（内置 26 家主流模型厂商预设，每条连接 = 厂商 + 接口 + 密钥 + 默认模型 + 本地持久化缓存的已拉取模型列表）。
 - 场景配置：`ai` 域（ssh / notes / github / files / translate / auto）+ 报告与日志各自域。
 - 取配置的**唯一入口**：`settings_contract.llm_config(storage, scene, scene_cfg=None)`；连接选择、思考开关、全局参数（温度 / 输出上限 / 超时 / 上下文预算）都在这里合并。
 - 思考开关三级：`auto/on/off`（连接默认 → 场景覆盖 → `off` 才显式发 `thinking.type=disabled`）。

@@ -398,7 +398,7 @@ class AutoApiMixin:
                "changed": threading.Condition(_COMPILE_LOCK), "revision": 0,
                "paused": False, "pause_until": 0,
                "draft": "", "reasoning_chars": 0, "argument_chars": 0,
-               "state": "", "turn": 0}
+               "state": "", "turn": 0, "tool": ""}
         with _COMPILE_LOCK:
             _prune_compile_jobs()
             _COMPILE_JOBS[job_id] = job
@@ -427,6 +427,10 @@ class AutoApiMixin:
                         job["argument_chars"] = kw["argument_chars"]
                     if kw.get("reasoning_chars") is not None:
                         job["reasoning_chars"] = kw["reasoning_chars"]
+                    if kw.get("tool") is not None:
+                        job["tool"] = str(kw["tool"])
+                    elif state in ("thinking", "drafting", "building", "checking"):
+                        job["tool"] = ""
                     job["state"] = state
                     job["turn"] = int(kw.get("turn") or job.get("turn") or 0)
                     _publish(job)
@@ -559,6 +563,7 @@ class AutoApiMixin:
                 "reasoning_chars": job.get("reasoning_chars", 0),
                 "state": job.get("state", ""),
                 "turn": job.get("turn", 0),
+                "tool": job.get("tool", ""),
                 "error": job["error"],
                 "elapsed_ms": int((time.time() - job["created"]) * 1000),
             }

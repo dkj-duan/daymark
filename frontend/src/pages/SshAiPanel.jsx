@@ -7,12 +7,35 @@ import {
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
 import SshAiComposer from '../features/ssh/SshAiComposer.jsx';
+import { SshAiActionList, SshAiApprovalCard } from '../features/ssh/SshAiCollabCards.jsx';
 import SshFileReview from '../features/ssh/SshFileReview.jsx';
 import SshCommandCards from '../components/SshCommandCards.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
+import {
+  ArrowDownOutlined, CodeOutlined, SafetyCertificateOutlined, StopOutlined,
+} from '@ant-design/icons';
+
+function SshAiStreamBar({ label, startedAt }) {
+  const [sec, setSec] = useState(0);
+  useEffect(() => {
+    if (!startedAt) return undefined;
+    const tick = () => setSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  return (
+    <div className="ssh-stream-bar" role="status">
+      <span className="dot-pulse"><i /><i /><i /></span>
+      <span className="ssh-stream-txt">{label || '正在分析…'}</span>
+      {startedAt ? <span className="ssh-stream-sec">{sec}s</span> : null}
+    </div>
+  );
+}
 
 const SshAiMessage = React.memo(function SshAiMessage({
   item, sendToTerminal, terminalReady, onRunAnalyze, onAskImpact, onRemember, onSaveInbox,
+  linkedMonitor, onReportMonitor,
 }) {
   if (item.role === 'exec') {
     return (
@@ -31,23 +54,29 @@ const SshAiMessage = React.memo(function SshAiMessage({
     <div className={`bubble-row ${item.role}${item.error ? ' err' : ''}`}>
       <div className="bubble">
         {item.reasoning ? (
-          <details className="think" open={!!item.streaming}>
+          <details className="think" open={!!item.streaming && !item.content}>
             <summary>思考过程 ▸</summary>
             <div className="think-body">{item.reasoning}</div>
           </details>
         ) : null}
-        {item.streaming && !item.content && !item.reasoning
-          ? <span className="sf-thinking" role="status"><span className="dot-pulse"><i /><i /><i /></span>正在分析…</span>
-          : item.role === 'assistant'
+        {item.actions?.length > 0 && (
+          <SshAiActionList actions={item.actions} streaming={!!item.streaming} />
+        )}
+        {item.role === 'assistant' && item.content
           ? <SshCommandCards
             text={item.content}
+            streaming={!!item.streaming}
             sendToTerminal={sendToTerminal}
             terminalReady={terminalReady && !item.streaming && !item.error}
             onRunAnalyze={terminalReady && !item.streaming && !item.error ? onRunAnalyze : undefined}
             onAskImpact={onAskImpact}
           />
-          : <span className="txt">{item.content}</span>}
-        {item.streaming && <span className="cursor">▍</span>}
+          : item.role !== 'assistant'
+            ? <span className="txt">{item.content}</span>
+            : null}
+        {item.streaming && (
+          <SshAiStreamBar label={item.statusLabel || (item.content ? '正在输出…' : '正在分析…')} startedAt={item.startedAt} />
+        )}
         {item.role === 'assistant' && !item.streaming && !item.error
           && String(item.content || '').trim() && (
           <div className="bubble-acts">
@@ -57,6 +86,11 @@ const SshAiMessage = React.memo(function SshAiMessage({
             <Button size="small" type="text" icon={<InboxOutlined />}
               title="存入统一收件箱稍后整理"
               onClick={() => onSaveInbox?.(item.content)}>收件箱</Button>
+            {linkedMonitor?.id && (
+              <Button size="small" type="text" icon={<SafetyCertificateOutlined />}
+                title={`将此结论回传到站点监控「${linkedMonitor.name || linkedMonitor.id}」并复核证书`}
+                onClick={() => onReportMonitor?.(item.content)}>回传监控</Button>
+            )}
           </div>
         )}
       </div>
@@ -70,12 +104,18 @@ const SshAiMessage = React.memo(function SshAiMessage({
 export default function SshAiPanel({
   open, onOpenChange, sessionId, sessionLabel,
   hostKey, hostLabel, llmHasKey, sendToTerminal, go, getSelection,
-  askReq, sessionDown, drafts, terminalVisible = true,
+  askReq, linkedMonitor, onClearMonitor, sessionDown, drafts, terminalVisible = true,
 }) {
   const { message } = AntApp.useApp();
   const [chat, setChat] = useState([]);                // [{role, content, reasoning?, error?, streaming?}]
   const [aiInput, setAiInput] = useState(() => drafts?.current.get(sessionId)?.input || '');
   const [aiBusy, setAiBusy] = useState(false);
+  const [aiMode, setAiMode] = useState(() => localStorage.getItem('vigil_ssh_ai_mode') || 'advisor');
+  const [echoTerm, setEchoTerm] = useState(() => localStorage.getItem('vigil_ssh_ai_echo') !== '0');
+  const [showJump, setShowJump] = useState(false);
+  const [pendingApproval, setPendingApproval] = useState(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const activeJobRef = useRef('');
   const [aiCtx, setAiCtx] = useState(() => drafts?.current.get(sessionId)?.screen ?? true);
   useEffect(() => {
     if (sessionId) drafts?.current.set(sessionId, { input: aiInput, screen: aiCtx });
@@ -124,7 +164,15 @@ export default function SshAiPanel({
   const onListScroll = () => {
     const el = listRef.current;
     if (!el) return;
-    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
+    const pinned = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
+    stickRef.current = pinned;
+    setShowJump(!pinned);
+  };
+  const jumpBottom = () => {
+    stickRef.current = true;
+    setShowJump(false);
+    const el = listRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
 
   // 开窗或返回对话时恢复贴底，并把焦点交给原生输入框。
@@ -479,7 +527,7 @@ export default function SshAiPanel({
     const reviewing = opt.excerpt != null;
     const history = reviewing ? [] : chat.filter((m) => !m.error && m.role !== 'exec').slice(-60)
       .map((m) => ({ role: m.role, content: m.content }));
-    const reply = { role: 'assistant', content: '', reasoning: '', streaming: true };
+    const reply = { role: 'assistant', content: '', reasoning: '', streaming: true, startedAt: Date.now() };
     const updateReply = patch => setChat(prev => prev.map(m => m.streaming ? { ...m, ...patch } : m));
     setChat((prev) => [...(reviewing ? [] : prev), { role: 'user', content: prompt }, reply]);
     if (reviewing) { setAiFile(''); setAiSnap(false); setAiCtx(false); }
@@ -491,9 +539,12 @@ export default function SshAiPanel({
     let sid = await saveMsg(reviewing ? null : chatSid, { role: 'user', content: prompt });
     setChatSid(sid);
     try {
+      const useMode = (!reviewing && aiMode === 'collab' && sessionId && !sessionDown) ? 'collab' : 'advisor';
       const d = await api('POST', '/api/ssh/ai', {
         prompt,
         history,
+        mode: useMode,
+        echo_to_terminal: useMode === 'collab' ? echoTerm : false,
         session_id: sessionId,
         chat_session: sid || '',
         host_key: hostKey || '',
@@ -502,8 +553,9 @@ export default function SshAiPanel({
         include_file: !reviewing && fpath && sessionId ? fpath : undefined,
         file_excerpt: opt.excerpt,
       });
-      // 流式轮询 job：增量刷新最后一条 assistant 消息（正文 + 思考过程）
-      let finalText = ''; let finalReason = ''; let finalErr = false;
+      activeJobRef.current = d.job_id;
+      // 流式轮询 job：增量刷新最后一条 assistant 消息（正文 + 思考过程 + 协作动作与审批）
+      let finalText = ''; let finalReason = ''; let finalErr = false; let finalActions = [];
       for (;;) {
         const r = await api('GET',
           `/api/ssh/ai/result?job_id=${encodeURIComponent(d.job_id)}`);
@@ -511,10 +563,19 @@ export default function SshAiPanel({
           finalText = r.error ? `AI 出错：${r.error}` : (r.text || '');
           finalReason = r.reasoning || '';
           finalErr = !!r.error;
-          updateReply({ content: finalText, reasoning: finalReason, error: finalErr, streaming: false });
+          finalActions = r.actions || [];
+          setPendingApproval(null);
+          updateReply({
+            content: finalText, reasoning: finalReason, error: finalErr,
+            actions: finalActions, statusLabel: r.status_label || '', streaming: false,
+          });
           break;
         }
-        updateReply({ content: r.text || '', reasoning: r.reasoning || '' });
+        setPendingApproval(r.pending_approval || null);
+        updateReply({
+          content: r.text || '', reasoning: r.reasoning || '',
+          actions: r.actions || [], statusLabel: r.status_label || '',
+        });
         await new Promise((res) => setTimeout(res, 250));   // 250ms 轮询，流式更跟手
       }
       // 终态落库（含 reasoning/error）；流式中间态不落；空回复且非错误不落（防 400）
@@ -526,17 +587,50 @@ export default function SshAiPanel({
         setChatSid(sid);
       }
     } catch (e) {
+      setPendingApproval(null);
       updateReply({ content: e.message || 'AI 调用失败', error: true, streaming: false });
       sid = await saveMsg(sid, {
         role: 'assistant', content: e.message || 'AI 调用失败', error: true,
       });
       setChatSid(sid);
     } finally {
+      activeJobRef.current = '';
+      setPendingApproval(null);
       sending.current = false;
       setAiBusy(false);
     }
   };
   sendAiRef.current = sendAi;
+
+  const handleApprove = async (decision) => {
+    const jid = activeJobRef.current;
+    if (!jid || !pendingApproval) return;
+    setApprovalBusy(true);
+    try {
+      await api('POST', '/api/ssh/ai/approve', {
+        job_id: jid,
+        approval_id: pendingApproval.id,
+        decision,
+      });
+      setPendingApproval(null);
+    } catch (e) {
+      message.warning(e.message || '审批提交失败');
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
+
+  const handleStopCollab = async () => {
+    const jid = activeJobRef.current;
+    if (!jid) return;
+    try {
+      await api('POST', '/api/ssh/ai/stop', { job_id: jid });
+      setPendingApproval(null);
+      message.info('已停止协作操作，终端已交还');
+    } catch (e) {
+      message.warning(e.message || '停止失败');
+    }
+  };
   const askImpact = useCallback((cmd) => sendAiRef.current?.({
     prompt: '先别执行。分析这条命令：会改动什么、影响面多大、有什么风险、'
       + '如何回退？\n```bash\n' + cmd + '\n```',
@@ -591,8 +685,56 @@ export default function SshAiPanel({
       </div>
       {view === 'chat' && <div className="sf-ai-tools">
         <AiModelControl scene="ssh" size="small" />
+        <div className="ssh-ai-mode" role="group" aria-label="SSH AI 模式">
+          <button
+            type="button"
+            className={aiMode === 'advisor' ? 'on' : ''}
+            onClick={() => { setAiMode('advisor'); localStorage.setItem('vigil_ssh_ai_mode', 'advisor'); }}
+            title="顾问模式：仅分析并给命令卡，不自动操作终端"
+          >顾问</button>
+          <button
+            type="button"
+            className={aiMode === 'collab' ? 'on is-collab' : ''}
+            onClick={() => { setAiMode('collab'); localStorage.setItem('vigil_ssh_ai_mode', 'collab'); }}
+            title="安全协作模式：只读排查自动跑，变更与高危操作必须人工确认"
+          ><SafetyCertificateOutlined /> 协作</button>
+        </div>
+        {aiMode === 'collab' && (
+          <button
+            type="button"
+            className={`ssh-ai-sync-pill${echoTerm ? ' on' : ''}`}
+            onClick={() => {
+              const next = !echoTerm;
+              setEchoTerm(next);
+              localStorage.setItem('vigil_ssh_ai_echo', next ? '1' : '0');
+            }}
+            title="将 AI 执行的命令与实时输出同步回显到 SSH 终端窗口（不干扰交互输入）"
+          ><CodeOutlined /> 同步终端</button>
+        )}
+        {aiBusy && activeJobRef.current && aiMode === 'collab' && (
+          <Button size="small" danger type="text" icon={<StopOutlined />}
+            onClick={handleStopCollab} title="立即停止 AI 协作并接管终端">停止</Button>
+        )}
         <Button size="small" type="text" icon={<PlusOutlined />} disabled={aiBusy} onClick={newChat}>新对话</Button>
       </div>}
+      {view === 'chat' && linkedMonitor?.id && (
+        <div style={{
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+          padding: '5px 12px', fontSize: 12, color: 'var(--primary)',
+          background: 'color-mix(in srgb, var(--primary) 8%, var(--surface))',
+          borderBottom: '1px solid color-mix(in srgb, var(--primary) 22%, var(--border))',
+        }}>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <SafetyCertificateOutlined /> 关联监控：{linkedMonitor.name || `#${linkedMonitor.id}`}
+          </span>
+          <span style={{ display: 'inline-flex', gap: 4, flexShrink: 0 }}>
+            <Button size="small" type="link" style={{ padding: '0 4px', height: 'auto', fontSize: 11 }}
+              onClick={() => go?.(`#/m/${linkedMonitor.id}`)}>返回监控</Button>
+            <Button size="small" type="text" style={{ padding: '0 4px', height: 'auto', fontSize: 11 }}
+              onClick={onClearMonitor}>取消</Button>
+          </span>
+        </div>
+      )}
       {view === 'hist' ? (
         <div className="ssh-ai-hist ssh-scroll">
           <div className="ssh-ai-hist-top">
@@ -624,7 +766,8 @@ export default function SshAiPanel({
         </div>
       ) : (
         <>
-          <div ref={listRef} onScroll={onListScroll} className="ssh-ai-list ssh-scroll">
+          <div className="ssh-ai-list-wrap">
+            <div ref={listRef} onScroll={onListScroll} className="ssh-ai-list ssh-scroll">
             {llmHasKey === false && (
               <div className="ssh-ai-setup">
                 <span>未配置 AI API Key——到「设置 → AI 设置」填写后即可使用</span>
@@ -650,6 +793,20 @@ export default function SshAiPanel({
                 onRunAnalyze={runAnalyzeMessage}
                 onAskImpact={askImpact}
                 onRemember={rememberMessage}
+                linkedMonitor={linkedMonitor}
+                onReportMonitor={async (content) => {
+                  if (!linkedMonitor?.id) return;
+                  try {
+                    await api('POST', `/api/monitors/${linkedMonitor.id}/ssl-report`, {
+                      summary: String(content || '').slice(0, 1200),
+                      ok: true,
+                      recheck: true,
+                    });
+                    message.success(`已回传至「${linkedMonitor.name || `#${linkedMonitor.id}`}」并触发复核`);
+                  } catch (e) {
+                    message.error(e.message || '回传失败');
+                  }
+                }}
                 onSaveInbox={async (content) => {
                   try {
                     await api('POST', '/api/inbox', {
@@ -670,7 +827,19 @@ export default function SshAiPanel({
                 ⚠ 会话已断开——对话与分析继续可用，重连后可接着操作终端
               </div>
             )}
+            </div>
+            {showJump && (
+              <button type="button" className="ssh-ai-jump" onClick={jumpBottom}>
+                <ArrowDownOutlined /> 回到最新
+              </button>
+            )}
           </div>
+          <SshAiApprovalCard
+            pending={pendingApproval}
+            busy={approvalBusy}
+            onApprove={handleApprove}
+            onStop={handleStopCollab}
+          />
           <SshAiComposer inputRef={aiInputRef} value={aiInput} onInput={setAiInput}
             onSend={() => sendAi()} busy={aiBusy} disabled={llmHasKey === false} connected={!!sessionId}
             attached={{ screen: aiCtx, snapshot: aiSnap, file: aiFile }}

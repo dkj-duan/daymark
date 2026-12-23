@@ -25,6 +25,7 @@ import {
 import {
   AimOutlined,
   ApiOutlined,
+  AppstoreOutlined,
   BellOutlined,
   CheckCircleFilled,
   CheckSquareOutlined,
@@ -34,6 +35,7 @@ import {
   CompressOutlined,
   DatabaseOutlined,
   FileTextOutlined,
+  FilterOutlined,
   FunctionOutlined,
   InboxOutlined,
   MinusOutlined,
@@ -61,6 +63,8 @@ const ICONS = {
   check: <CheckSquareOutlined />,
   note: <FileTextOutlined />,
   inbox: <InboxOutlined />,
+  filter: <FilterOutlined />,
+  batch: <AppstoreOutlined />,
 };
 
 const TONE = {
@@ -123,7 +127,37 @@ export function nodeDetail(node) {
     };
   }
   if (node.type === 'condition') {
-    return { main: oneLine(p.criteria) || '未填写判断标准', meta: [] };
+    if (p.judge_mode === 'rule') {
+      const ruleText = [p.operator || 'not_empty', p.field_path, p.value].filter(Boolean).join(' ');
+      return { main: ruleText, meta: ['规则判断', '零 Token'], mono: true };
+    }
+    return { main: oneLine(p.criteria) || '未填写判断标准', meta: ['AI 判断'] };
+  }
+  if (node.type === 'transform') {
+    const modeLabel = {
+      template: '模板拼装', json_extract: 'JSON 提取', regex_extract: '正则提取',
+      filter_lines: '行过滤', count_lines: '行数统计', strip_html: 'HTML 去标签', pretty_json: 'JSON 美化',
+    }[p.mode || 'template'] || p.mode;
+    return { main: oneLine(p.expression) || modeLabel, meta: [modeLabel, '零 Token'], mono: p.mode !== 'template' };
+  }
+  if (node.type === 'foreach') {
+    const actLabel = {
+      template: '模板', create_todo: '建待办', write_inbox: '存收件箱',
+      http_get: 'HTTP GET', ai_each: '逐条 AI',
+    }[p.action || 'template'] || p.action;
+    return {
+      main: oneLine(p.template) || '{{item}}',
+      meta: [p.split_mode === 'json_array' ? 'JSON 数组' : '按行', actLabel, `上限 ${p.max_items || 10}`],
+    };
+  }
+  if (node.type === 'create_todo') {
+    return { main: oneLine(p.title) || '取上游首行作为待办标题', meta: [p.due_days ? `+${p.due_days} 天` : '今天截止'] };
+  }
+  if (node.type === 'append_note') {
+    return { main: oneLine(p.title) || '自动化 · 当天日期', meta: [p.mode === 'append' ? '追加' : '新建'] };
+  }
+  if (node.type === 'write_inbox') {
+    return { main: oneLine(p.title) || '取上游首行作为标题', meta: ['统一收件箱'] };
   }
   if (node.type === 'http_fetch') {
     return {

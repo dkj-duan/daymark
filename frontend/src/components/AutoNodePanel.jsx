@@ -14,7 +14,8 @@ import {
   App as AntApp, Button, Input, InputNumber, Popconfirm, Select, Tag,
 } from 'antd';
 import {
-  CloseOutlined, CodeOutlined, DatabaseOutlined, CheckSquareOutlined, FileTextOutlined, InboxOutlined, DeleteOutlined,
+  AppstoreOutlined, CloseOutlined, CodeOutlined, DatabaseOutlined, CheckSquareOutlined,
+  FileTextOutlined, FilterOutlined, InboxOutlined, DeleteOutlined,
   FolderOpenOutlined, FunctionOutlined, NodeIndexOutlined,
   PlayCircleOutlined, RobotOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -39,6 +40,8 @@ const TYPE_ICON = {
   check: <CheckSquareOutlined />,
   note: <FileTextOutlined />,
   inbox: <InboxOutlined />,
+  filter: <FilterOutlined />,
+  batch: <AppstoreOutlined />,
 };
 
 const LANG_CHIP = {
@@ -261,10 +264,28 @@ export default function AutoNodePanel({
   };
 
   const renderBody = () => {
-    // http/save/notify 三类走**通用渲染**：按字段 schema 逐个出（select/
-    // textarea/number/text），后端加字段前端零改动
-    if (node.type === 'http_fetch' || node.type === 'save_file'
-        || node.type === 'notify') {
+    // 通用 schema 渲染节点：http_fetch / save_file / notify / create_todo / append_note / write_inbox / transform / foreach
+    const genericTypes = new Set([
+      'http_fetch', 'save_file', 'notify', 'create_todo', 'append_note',
+      'write_inbox', 'transform', 'foreach',
+    ]);
+    if (genericTypes.has(node.type)) {
+      const tplTargets = {
+        http_fetch: 'url',
+        save_file: p.content_mode === 'fixed' ? 'content' : 'path',
+        notify: p.content_mode === 'fixed' ? 'content' : 'title',
+        create_todo: 'title',
+        append_note: 'title',
+        write_inbox: 'title',
+        transform: 'expression',
+        foreach: 'template',
+      };
+      const tplChips = ['{{today}}', '{{yesterday}}', '{{weekday}}', '{{upstream}}'];
+      if (node.type === 'foreach') tplChips.unshift('{{item}}', '{{index}}');
+      (graph?.edges || [])
+        .filter((e) => e.to === node.id)
+        .slice(0, 2)
+        .forEach((e) => tplChips.push(`{{${e.from}.json.字段}}`));
       return (
         <>
           <Field label="节点名称">
@@ -319,17 +340,79 @@ export default function AutoNodePanel({
             }
             return gridRow(f);
           })}
+          {tplTargets[node.type] && (
+            <div className="auto-tpl-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+              <span style={{ fontSize: 11, color: 'var(--text3)', width: '100%' }}>点按插入变量（支持模板渲染）：</span>
+              {tplChips.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => {
+                    const targetKey = tplTargets[node.type];
+                    setParam(targetKey, `${p[targetKey] || ''}${chip}`);
+                  }}
+                  style={{
+                    fontSize: 11, padding: '2px 7px', borderRadius: 6,
+                    border: '1px solid var(--border)', background: 'var(--surface-2)',
+                    color: 'var(--text2)', cursor: 'pointer', fontFamily: 'monospace',
+                  }}
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+          )}
         </>
       );
     }
-    if (isCode || isCondition || node.type === 'ai_generate') {
+    if (isCondition) {
+      const judgeMode = p.judge_mode || 'ai';
+      const ruleFields = fields.filter((f) => ['operator', 'field_path', 'value'].includes(f.key));
+      const criteriaField = fields.find((f) => f.key === 'criteria');
+      const retryField = fields.find((f) => f.key === 'retry');
+      return (
+        <>
+          <Field label="节点名称">
+            <Input value={node.title || ''}
+              onChange={(e) => onPatch({ title: e.target.value })} />
+          </Field>
+          <Field label="判断方式" help={fields.find((f) => f.key === 'judge_mode')?.help}>
+            <Select
+              style={{ width: '100%' }}
+              value={judgeMode}
+              options={fields.find((f) => f.key === 'judge_mode')?.options || []}
+              onChange={(v) => setParam('judge_mode', v)}
+            />
+          </Field>
+          {judgeMode === 'rule' ? (
+            <div className="auto-fm-grid">{ruleFields.map(gridRow)}</div>
+          ) : (
+            <>
+              <Field label={criteriaField?.label || '判断标准'} required
+                help={criteriaField?.help}>
+                <Input.TextArea
+                  value={p.criteria || ''}
+                  placeholder={criteriaField?.placeholder}
+                  autoSize={{ minRows: 5, maxRows: 14 }}
+                  onChange={(e) => setParam('criteria', e.target.value)}
+                />
+              </Field>
+              {retryField && <div className="auto-fm-grid">{gridRow(retryField)}</div>}
+            </>
+          )}
+          <div className="auto-branch-legend">
+            <span className="auto-branch-legend-item is-yes">满足 → 走绿色出口</span>
+            <span className="auto-branch-legend-item is-no">不满足 → 走红色出口</span>
+          </div>
+        </>
+      );
+    }
+    if (isCode || node.type === 'ai_generate') {
       const mainField = isShell
         ? fields.find((f) => f.key === 'command')
         : isScript
           ? fields.find((f) => f.key === 'script')
-          : isCondition
-            ? fields.find((f) => f.key === 'criteria')
-            : fields.find((f) => f.key === 'prompt');
+          : fields.find((f) => f.key === 'prompt');
       // language 已在上方单独渲染，别再进网格出第二遍
       const rest = fields.filter((f) => f !== mainField && f.key !== 'language');
       return (
@@ -361,14 +444,6 @@ export default function AutoNodePanel({
               'print / console.log 的输出即节点产出',
               'script', mainField?.placeholder, 8,
             )}
-            {isCondition && (
-              <Input.TextArea
-                value={p.criteria || ''}
-                placeholder={mainField?.placeholder}
-                autoSize={{ minRows: 5, maxRows: 14 }}
-                onChange={(e) => setParam('criteria', e.target.value)}
-              />
-            )}
             {node.type === 'ai_generate' && (
               <Input.TextArea
                 value={p.prompt || ''}
@@ -378,13 +453,6 @@ export default function AutoNodePanel({
               />
             )}
           </Field>
-
-          {isCondition && (
-            <div className="auto-branch-legend">
-              <span className="auto-branch-legend-item is-yes">满足 → 走绿色出口</span>
-              <span className="auto-branch-legend-item is-no">不满足 → 走红色出口</span>
-            </div>
-          )}
 
           {rest.length > 0 && (
             <div className="auto-fm-grid">{rest.map(gridRow)}</div>

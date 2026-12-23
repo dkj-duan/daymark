@@ -1136,6 +1136,9 @@ class Scheduler:
     def _notify(self, mon: dict, event: str, message: str, duration_ms):
         if not mon.get("notify"):
             return
+        mute_until = int((mon.get("config") or {}).get("mute_until") or 0)
+        if mute_until and mute_until > now_ms():
+            return
         if self._notice_pool is None:
             self._deliver_notice(mon, event, message, duration_ms)
         elif not self.stop_event.is_set():

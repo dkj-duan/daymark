@@ -6,6 +6,12 @@ const effects = {
   shell_run: '执行命令', script_run: '运行脚本', save_file: '写入文件',
   http_fetch: '请求外部接口', notify: '发送通知', ai_generate: '调用模型', condition: '调用模型判断',
   create_todo: '创建待办', append_note: '写入笔记', write_inbox: '存入收件箱',
+  transform: '数据处理（零 Token）', foreach: '批量处理',
+};
+const effectOf = (node) => {
+  if (node?.type === 'condition' && node?.params?.judge_mode === 'rule') return '规则判断（零 Token）';
+  if (node?.type === 'foreach' && node?.params?.action === 'ai_each') return '批量 AI 处理';
+  return effects[node?.type];
 };
 const statuses = { ok: '取数成功', checked: '参数已检查', skipped: '无数据，已跳过', pending: '未试读', failed: '检查失败' };
 const displayValue = (key, value) => {
@@ -34,10 +40,10 @@ export function FlowReview({ proposal, types, enabled, onApply, onClose, onRefin
         const spec = types.find(t => t.type === node.type);
         const inputs = graph.edges.filter(e => e.to === node.id)
           .map(e => (graph.nodes.find(n => n.id === e.from)?.title || e.from) + (e.branch ? (e.branch === 'yes' ? '（满足）' : '（不满足）') : ''));
-        return <details key={node.id} open={label !== '保留' && !!effects[node.type]}>
+        return <details key={node.id} open={label !== '保留' && !!effectOf(node)}>
           <summary><em data-action={label}>{label}</em> {node.title}
             <small>{spec?.label || node.type}{rewired && prev ? ' · 连线变更' : ''}
-              {effects[node.type] && label !== '删除' ? ' · ' + effects[node.type] : ''}</small>
+              {effectOf(node) && label !== '删除' ? ' · ' + effectOf(node) : ''}</small>
           </summary>
           {inputs.length > 0 && <p>上游　{inputs.join('、')}</p>}
           {prev && prev.title !== node.title && <p>原名　{prev.title}</p>}

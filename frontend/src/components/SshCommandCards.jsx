@@ -24,7 +24,7 @@ const RUN_ST = {
  * onRunAnalyze(cmd, onStage) 由宿主提供（截取输出并回传 AI）；不传则不显示该键。
  */
 export default function SshCommandCards({
-  text, sendToTerminal, terminalReady, onAskImpact, onRunAnalyze,
+  text, sendToTerminal, terminalReady, onAskImpact, onRunAnalyze, streaming = false,
 }) {
   const { message, modal } = AntApp.useApp();
   const [runState, setRunState] = useState({});   // {块序号: 状态}
@@ -56,10 +56,23 @@ export default function SshCommandCards({
   };
 
   const parts = String(text || '').split(/```(?:bash|sh|shell)?\n?/);
+  const unclosedTail = streaming && parts.length % 2 === 0;
   return parts.map((part, i) => {
     if (i % 2 === 1) {
       const cmd = part.trim();
       const st = runState[i];
+      const isLiveTail = unclosedTail && i === parts.length - 1;
+      if (isLiveTail) {
+        return (
+          <div key={i} className="code-card is-streaming">
+            <div className="code-head">
+              <span className="lang">bash</span>
+              <span className="run-st">生成中…</span>
+            </div>
+            <pre>{part.replace(/^\n/, '')}</pre>
+          </div>
+        );
+      }
       return (
         <div key={i} className="code-card">
           <div className="code-head">

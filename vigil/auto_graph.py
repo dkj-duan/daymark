@@ -203,19 +203,50 @@ NODE_TYPES: dict = {
     },
     "condition": {
         "label": "条件分支",
-        "desc": "AI 按你写的判断标准检查上游数据：满足走「满足」出口，"
+        "desc": "支持「AI 语义判断」和「零 Token 规则判断」两种模式：满足走「满足」出口，"
                 "不满足走「不满足」出口，两个分支各自接后续节点",
         "tone": "gold",
         "icon": "branch",
         "outputs": 2,
         "fields": [
-            {"key": "criteria", "label": "判断标准", "type": "textarea", "required": True,
+            {"key": "judge_mode", "label": "判断方式", "type": "select",
+             "default": "ai", "options": [
+                 {"value": "ai", "label": "AI 语义判断（按文字标准理解上游内容）"},
+                 {"value": "rule", "label": "规则判断（零 Token · 毫秒级 · 完全确定）"},
+             ],
+             "help": "简单关键字、正则、HTTP 状态码、JSON 字段比较优先用「规则判断」。"},
+            {"key": "criteria", "label": "判断标准", "type": "textarea",
              "default": "", "max_len": MAX_PROMPT,
+             "show_if": {"judge_mode": ["ai"]},
              "placeholder": "例如：上游数据里出现了未解决的风险或阻塞项",
              "help": "每次执行都按这段标准判断上游数据；满足走绿色出口，"
                      "不满足走红色出口。数据是唯一依据，拿不准按不满足处理。"},
+            {"key": "operator", "label": "规则条件", "type": "select",
+             "default": "not_empty", "show_if": {"judge_mode": ["rule"]},
+             "options": [
+                 {"value": "not_empty", "label": "非空"},
+                 {"value": "is_empty", "label": "为空"},
+                 {"value": "contains", "label": "包含文本"},
+                 {"value": "not_contains", "label": "不包含文本"},
+                 {"value": "regex", "label": "正则匹配"},
+                 {"value": "http_ok", "label": "HTTP 状态码 2xx"},
+                 {"value": "http_not_2xx", "label": "HTTP 非 2xx / 异常"},
+                 {"value": "json_exists", "label": "JSON 字段存在"},
+                 {"value": "json_equals", "label": "JSON 字段等于"},
+                 {"value": "json_gt", "label": "JSON 数值大于"},
+                 {"value": "json_lt", "label": "JSON 数值小于"},
+             ]},
+            {"key": "field_path", "label": "JSON 字段路径", "type": "text",
+             "default": "", "max_len": 200,
+             "show_if": {"judge_mode": ["rule"]},
+             "placeholder": "仅 JSON 条件必填，如 data.count 或 items.0.status"},
+            {"key": "value", "label": "比较值 / 关键字 / 正则", "type": "text",
+             "default": "", "max_len": 1000,
+             "show_if": {"judge_mode": ["rule"]},
+             "placeholder": "如 error / 200 / \\d{4}-\\d{2}-\\d{2}"},
             {"key": "retry", "label": "失败重试", "type": "number",
              "default": 1, "min": 0, "max": 3,
+             "show_if": {"judge_mode": ["ai"]},
              "help": "AI 调用失败（网络抖动/超时）自动重试几次；默认 1 次。"},
         ],
     },
@@ -251,8 +282,9 @@ NODE_TYPES: dict = {
                  {"value": "on", "label": "允许 AI 自主查证"},
              ],
              "help": "上游已经接了取数节点时优先用上游（结果稳定可复现）；"
-                     "查证适合补充核对——生成过程中 AI 可调用只读工具"
-                     "（查数据库 / 读文件 / 读提交记录）自行取数，"
+                     "查证适合补充核对——生成过程中 AI 可调用 11 个只读工具"
+                     "（查数据库 / 读文件 / 提交记录 / Git 项目 / 待办 / 收件箱 / 监控 / "
+                     "屏幕记忆 / GitHub 热榜 / 笔记 / 脱敏抓包异常）自行取数，"
                      "更准但更慢、更耗额度；次数有上限。"},
             {"key": "output_format", "label": "输出格式", "type": "select",
              "default": "text", "options": [
@@ -379,7 +411,66 @@ NODE_TYPES: dict = {
         "fields": [
             {"key": "title", "label": "收件标题", "type": "text",
              "default": "", "max_len": 100,
-             "placeholder": "留空则取上游产出首行"},
+             "placeholder": "留空则取上游产出首行（支持 {{today}}）"},
+        ],
+    },
+    "transform": {
+        "label": "数据处理",
+        "desc": "零 Token 确定性数据加工：JSON 提取、正则提取、行过滤、HTML 去标签、"
+                "行数统计或变量模板拼装",
+        "tone": "cyan",
+        "icon": "filter",
+        "fields": [
+            {"key": "mode", "label": "处理方式", "type": "select", "required": True,
+             "default": "template", "options": [
+                 {"value": "template", "label": "变量模板拼装（{{today}} / {{upstream}} / {{n1.json.a}}）"},
+                 {"value": "json_extract", "label": "JSON 路径提取（如 data.items.0.title）"},
+                 {"value": "regex_extract", "label": "正则提取匹配项"},
+                 {"value": "filter_lines", "label": "按关键字/正则过滤行"},
+                 {"value": "count_lines", "label": "统计行数与字符数（输出 JSON）"},
+                 {"value": "strip_html", "label": "HTML 去标签转纯文本"},
+                 {"value": "pretty_json", "label": "JSON 格式化美化"},
+             ]},
+            {"key": "expression", "label": "表达式 / 模板", "type": "textarea",
+             "default": "", "max_len": MAX_PROMPT,
+             "placeholder": "如 data.list 或 ERROR|WARN 或 今日({{today}})共 {{n1.json.count}} 条",
+             "help": "template 模式下支持 {{today}} / {{yesterday}} / {{now}} / {{weekday}} / "
+                     "{{upstream}} / {{节点id}} / {{节点id.json.字段路径}}。"},
+            {"key": "max_chars", "label": "最多输出字符", "type": "number",
+             "default": 8000, "min": 200, "max": 200_000},
+        ],
+    },
+    "foreach": {
+        "label": "批量处理",
+        "desc": "把上游列表（按行或 JSON 数组）拆开，逐条执行模板渲染、建待办、"
+                "存收件箱、HTTP GET 或单条 AI 处理（最多 30 条）",
+        "tone": "blue",
+        "icon": "batch",
+        "fields": [
+            {"key": "split_mode", "label": "拆分方式", "type": "select", "required": True,
+             "default": "lines", "options": [
+                 {"value": "lines", "label": "按换行拆分（忽略空行）"},
+                 {"value": "json_array", "label": "按 JSON 数组拆分"},
+             ]},
+            {"key": "json_path", "label": "JSON 数组路径", "type": "text",
+             "default": "", "max_len": 200,
+             "show_if": {"split_mode": ["json_array"]},
+             "placeholder": "如 data.items（留空表示根节点本身是数组）"},
+            {"key": "action", "label": "每条执行", "type": "select", "required": True,
+             "default": "template", "options": [
+                 {"value": "template", "label": "模板拼装（零 Token）"},
+                 {"value": "create_todo", "label": "逐条创建待办"},
+                 {"value": "write_inbox", "label": "逐条存入收件箱"},
+                 {"value": "http_get", "label": "逐条发起 HTTP GET"},
+                 {"value": "ai_each", "label": "逐条交给 AI 处理"},
+             ]},
+            {"key": "template", "label": "条目模板 / URL / 提示词", "type": "textarea",
+             "required": True, "default": "{{item}}", "max_len": MAX_PROMPT,
+             "placeholder": "支持 {{index}}、{{item}}、{{item.title}}、{{today}}",
+             "help": "动作是 HTTP GET 时填 URL 模板；是 AI 处理时填单条处理要求。"},
+            {"key": "max_items", "label": "最多处理条数", "type": "number",
+             "default": 10, "min": 1, "max": 30,
+             "help": "硬上限 30 条，避免误操作刷爆待办或 Token。"},
         ],
     },
 }

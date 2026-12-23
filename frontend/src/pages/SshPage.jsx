@@ -139,8 +139,28 @@ export default function SshPage({ go }) {
   const [dockH, dockDragging, onDockResizeStart] = useDockResize(screenRef);
   const [errAlert, setErrAlert] = useState(null);      // 报错感知提示 {text}
   const [askReq, setAskReq] = useState(null);
+  const [linkedMonitor, setLinkedMonitor] = useState(null);
   // 请求仅交付一次，切换会话后不能再次执行上一个会话的操作。
   useEffect(() => { if (askReq) setAskReq(null); }, [askReq]);
+  // 接收来自站点监控等模块的「SSH AI 排查」上下文交棒
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem('daymark_ssh_ai_prompt');
+      if (!raw) return;
+      sessionStorage.removeItem('daymark_ssh_ai_prompt');
+      const payload = JSON.parse(raw);
+      if (payload?.monitorId) {
+        setLinkedMonitor({ id: Number(payload.monitorId), name: String(payload.monitorName || '') });
+      }
+      if (payload?.text) {
+        setAskReq({ n: Date.now(), sid: activeId, mode: 'fill', text: String(payload.text) });
+        openAiPanel();
+      }
+    } catch {
+      /* ignore invalid handoff */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const expanded = filesExpanded && dockOpen && dockTab === 'sftp' && !termFocused && !browsing;
   useEffect(() => { if (!expanded) setFilesExpanded(false); }, [expanded]);
   const analyzeFile = entry => {
@@ -1274,6 +1294,8 @@ export default function SshPage({ go }) {
         sendToTerminal={sendAiToTerminal}
         getSelection={getTerminalSelection}
         askReq={askReq?.sid === activeId ? askReq : null}
+        linkedMonitor={linkedMonitor}
+        onClearMonitor={() => setLinkedMonitor(null)}
         sessionDown={!!activeSess?.closed}
         go={go}
       />

@@ -222,7 +222,8 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
         if path == "/api/session":
             return self._send_json(200, {"auth_required": self.app.auth_required(),
                                          "authed": authed, "version": __version__})
-        if not authed and path != "/api/login":
+        is_renew_cb = method == "POST" and bool(re.fullmatch(r"/api/monitors/\d+/renew-callback", path))
+        if not authed and path != "/api/login" and not is_renew_cb:
             return self._send_json(401, {"error": "需要登录"})
         m = re.fullmatch(r"/api/media-tasks/([a-f0-9]{32})/files/(\d{1,7})", path)
         if m and method == 'GET':
@@ -300,6 +301,9 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
             body = self._read_json() if method in ("POST", "PUT", "DELETE") else {}
             if body is None:
                 return self._send_json(400, {"error": "请求体不是合法 JSON"})
+            if is_renew_cb and isinstance(body, dict):
+                body["_auth_header"] = str(self.headers.get("Authorization") or "")
+                body["_token_header"] = str(self.headers.get("X-Daymark-Token") or "")
             status, data = self.app.api.handle(method, path, query, body)
         except ApiError as e:
             return self._send_json(e.status, {"error": e.message})

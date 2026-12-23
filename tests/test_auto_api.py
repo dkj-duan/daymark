@@ -134,7 +134,8 @@ class AutoApiTest(unittest.TestCase):
             @contextmanager
             def response(base, config, body, timeout):
                 self.assertTrue(body["stream"])
-                self.assertNotIn("tools", body)
+                tool_names = [t.get("function", {}).get("name") for t in (body.get("tools") or [])]
+                self.assertNotIn("emit_graph", tool_names)
                 try:
                     yield packets()
                 finally:
@@ -247,7 +248,9 @@ class AutoApiTest(unittest.TestCase):
                 "mode": "discuss", "messages": [{"role": "user", "content": "先不要开始执行"}]})
             result = self._poll_compile(start["job_id"])
         self.assertEqual(result["reply"], "方案")
-        self.assertEqual(turn.call_args.kwargs["tools"], [])
+        tool_names = [t["function"]["name"] for t in turn.call_args.kwargs["tools"]]
+        self.assertNotIn("emit_graph", tool_names)
+        self.assertIn("list_git_projects", tool_names)
         execute.assert_not_called()
 
     # ---------- CRUD ----------
@@ -411,7 +414,9 @@ class AutoApiTest(unittest.TestCase):
         keys = {t["type"] for t in data["types"]}
         self.assertEqual(keys, {"local_fetch", "ai_generate", "condition",
                                 "shell_run", "script_run", "http_fetch",
-                                "save_file", "notify"})
+                                "save_file", "notify",
+                                "create_todo", "append_note", "write_inbox",
+                                "transform", "foreach"})
 
     def test_compile_requires_goal(self):
         with self.assertRaises(ApiError):

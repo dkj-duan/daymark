@@ -91,7 +91,7 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 - `__init__.py`：**路由表**（`self.routes`，每项是「方法 + 正则 + handler」），`Api.handle(method, path, query, body) -> (status, dict)`。
 - `common.py`：`ApiError`、HTTP 方法与区间常量、通用钳制函数。
 - `auth.py`：访问密码（PBKDF2 + Cookie 会话），`/api/passwords` 只允许回环访问。
-- 其余按域一个文件一个 Mixin：`report.py` / `devlog.py` / `notes.py` / `ssh.py` / `files.py` / `auto.py` / `trending.py` / `proxy.py` / `life.py` / `countdowns.py` / `passwords.py` / `json_tools.py` / `ai.py` / `settings.py` …
+- 其余按域一个文件一个 Mixin：`report.py` / `devlog.py` / `notes.py` / `ssh.py` / `files.py` / `auto.py` / `trending.py` / `proxy.py` / `life.py` / `countdowns.py` / `passwords.py` / `json_tools.py` / `ai.py` / `settings.py`（配合 `settings_domains.py` / `settings_avatar.py`）…
 
 ### 4.3 报告域（本次改造重点，单独说明）
 
@@ -108,14 +108,15 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 
 ### 4.4 其它领域模块
 
-`notes.py`（笔记）、`note_export.py`、`note_links.py`、`inbox.py`（统一收件箱）、
-`sync.py`（OSS 云同步）、`data_snapshots.py`（迁移与周备份）、`checker.py`（站点/端口探测）、`monitor_rules.py`、`scheduler.py`（定时循环）、
-`notify.py`（通知渠道）、`auto_engine.py` + `auto_graph.py` + `auto_sql.py`（自动化节点图与只读 SQL 工具面）、
-`file_index.py`（本地文件索引）、`peek.py`（Quick Look 预览列表与授权）、`passwords.py`（加密密码库）、
+`notes.py`（笔记）、`note_export.py`、`note_links.py`、`inbox.py`（统一收件箱）、`ai_context.py`（跨模块上下文聚合）、
+`sync.py`（OSS / WebDAV 云同步）+ `cloud.py` + `cloud_webdav.py`、`data_snapshots.py`（迁移与周备份）、`workspace_bundle.py`（工作区迁移包）、
+`checker.py`（站点/端口探测）、`monitor_rules.py`、`ssl_renew.py`（SSH 联动证书探测/续签/Nginx 发现与故障快照）、`scheduler.py`（定时循环）、
+`notify.py`（通知渠道）、`auto_engine.py` + `auto_graph.py` + `auto_tools.py` + `auto_sql.py`（自动化节点图、免 SQL 预设、工作区/项目/只读工具面）、
+`file_index.py`（本地文件索引）、`peek.py`（Quick Look 预览列表与授权）、`passwords.py`（AES-GCM 密码库、安全体检与 CSV/加密备份）、
 `launcher.py` + `launcher_content.py`（全局启动器）、`pinyin_text.py`（拼音工具）、`json_utils.py`、
 `trending.py` / `trending_search.py`（GitHub 热榜）、`life.py`（人生进度）、`countdowns.py`（倒数日）、
 `clipboard.py` + `clipboard_merge.py`、`ocr_format.py` + `ocr_notes.py`、`memory_tools.py`、`record_tools/`、`media_tasks.py`、
-`hotkey.py`、`autostart.py`、`updater.py`、`cloud.py`、`ip_tools.py`、`ports.py`、`ssh_tools.py` + `ssh_transfer.py`、
+`hotkey.py`、`autostart.py`、`updater.py`、`ip_tools.py`、`ports.py`、`ssh_tools.py` + `ssh_transfer.py` + `ssh_ai_agent.py`（SSH AI 安全协作操控）、
 `cal_tools.py`、`translate.py`、`context_budget.py`（长会话上下文压缩）、
 `lan_share.py`（手机传文件）+ `lan_transfer.py`（局域网设备直传）、`process_mgr.py`，以及 `vigil/tools/*`（图片 / 视频 / 音频 / 源分离 / OCR / PDF / 对比 / JSON / 网络抓包 `proxy_*.py` / 像素化 / 拼豆等重依赖工具）。
 

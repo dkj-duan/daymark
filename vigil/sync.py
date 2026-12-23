@@ -205,6 +205,7 @@ def build_snapshot(storage, device: str, space_id: str) -> dict:
                 "goal": t.get("goal", ""),
                 "schedule": t.get("schedule") or {"kind": "daily", "time": "09:00"},
                 "graph": t.get("graph") or {"nodes": [], "edges": []},
+                "updated_at": int(t.get("updated_at") or 0),
             }
             for t in (storage.list_auto_tasks() or [])
         ]
@@ -466,17 +467,34 @@ def _merge_v4_extras(storage, snap: dict):
                 storage.add_ssh_snip(key[0], key[1])
                 existing.add(key)
     if "auto_tasks" in mods and snap.get("auto_tasks") and hasattr(storage, "list_auto_tasks") and hasattr(storage, "add_auto_task"):
-        existing = {t.get("name") for t in (storage.list_auto_tasks() or [])}
+        by_name = {str(t.get("name") or "").strip(): t
+                   for t in (storage.list_auto_tasks() or [])}
         for t in snap["auto_tasks"]:
             name = str(t.get("name") or "").strip()
-            if name and name not in existing:
+            if not name:
+                continue
+            local = by_name.get(name)
+            if local is None:
                 storage.add_auto_task(
                     name=name, goal=t.get("goal") or "",
                     schedule=t.get("schedule") or {"kind": "daily", "time": "09:00"},
                     graph=t.get("graph") or {"nodes": [], "edges": []},
                     enabled=False,
                 )
-                existing.add(name)
+                by_name[name] = {"name": name, "updated_at": int(t.get("updated_at") or 0)}
+            elif hasattr(storage, "update_auto_task"):
+                remote_ts = int(t.get("updated_at") or 0)
+                local_ts = int(local.get("updated_at") or 0)
+                # 仅当远端编排严格更新时增量合并 goal/schedule/graph；
+                # 绝不覆写本机 enabled、last_run、last_status 与执行历史。
+                if remote_ts > local_ts and local.get("id"):
+                    storage.update_auto_task(
+                        int(local["id"]),
+                        goal=t.get("goal") or "",
+                        schedule=t.get("schedule") or local.get("schedule") or {"kind": "daily", "time": "09:00"},
+                        graph=t.get("graph") or local.get("graph") or {"nodes": [], "edges": []},
+                    )
+                    local["updated_at"] = remote_ts
 
 
 def run_pull(storage, client, cfg: dict) -> dict:
