@@ -138,6 +138,24 @@ class NCHitTestPureTest(unittest.TestCase):
         self.assertIn("WM_GETMINMAXINFO", fn)
         self.assertIn("_apply_maximized_workarea(user32, h, lparam)", fn)
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows ctypes")
+    def test_failed_resize_hook_does_not_retain_callback(self):
+        import ctypes
+        from unittest.mock import Mock, patch
+
+        user32 = Mock()
+        user32.GetWindowLongPtrW.side_effect = lambda hwnd, index: (
+            0x00040000 if index == -16 else 12345)
+        user32.SetWindowLongPtrW.return_value = None
+        with patch.object(ctypes, "WinDLL", return_value=user32), \
+                patch.object(desktop_win32, "_resize_procs", {}), \
+                patch.object(desktop_win32, "_resize_cbs", {}), \
+                self.assertLogs("vigil.desktop", "WARNING"):
+            for hwnd in range(1000, 1005):
+                self.assertFalse(desktop_win32.install_frameless_resize(hwnd))
+            self.assertEqual(desktop_win32._resize_procs, {})
+            self.assertEqual(desktop_win32._resize_cbs, {})
+
 
 class MainWindowCaptionContractTest(unittest.TestCase):
     """主窗创建与标题栏接线（无头建不了真窗，锁源码契约）。

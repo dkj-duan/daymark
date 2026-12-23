@@ -56,18 +56,20 @@ class _PanelApi:
         return {"text": self._text, "err": self._err, "has_image": bool(self._image)}
 
     def save_note(self, text):
+        image = self._image
         from ..tools.ocr_tools import save_result_note
         try:
-            note = save_result_note(self._image, str(text or ""))
+            note = save_result_note(image, str(text or ""))
             return {"ok": True, "uid": note["uid"]}
         except Exception as exc:
             log.exception("识字结果保存笔记失败")
             return {"ok": False, "error": str(exc) or "保存失败"}
 
     def save_inbox(self, text):
+        image = self._image
         from ..tools.ocr_tools import save_result_inbox
         try:
-            item = save_result_inbox(self._image, str(text or ""))
+            item = save_result_inbox(image, str(text or ""))
             return {"ok": True, "id": item["id"]}
         except (ValueError, RuntimeError, OSError) as exc:
             log.exception("识字结果保存到收件箱失败")
@@ -99,16 +101,44 @@ class OcrResultPanel:
     def __init__(self, win, api):
         self._win = win
         self._api = api
-        self._closed = bool(getattr(api, "_close_requested", False))
+        self._lock = threading.Lock()
+        self._closed = False
+        api._panel = self
+        win.events.closed += self._release
+        if win.events.closed.is_set():
+            self._release()
+        elif api._close_requested:
+            self.close()
+
+    def _release(self):
+        with self._lock:
+            self._closed = True
+            self._win = None
+            api = self._api
+            self._api = None
+            if api is not None:
+                api._panel = None
+                api._image = None
+                api._text = api._err = ""
 
     def close(self):
-        if self._closed:
-            return
-        self._closed = True
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            win = self._win
         try:
-            self._win.destroy()
+            win.destroy()
         except Exception:
-            log.debug("结果窗已销毁或销毁失败", exc_info=True)
+            from .win32 import post_close
+
+            if win.events.closed.is_set():
+                self._release()
+            elif not post_close(win):
+                with self._lock:
+                    if self._win is win:
+                        self._closed = False
+                log.warning("关闭 OCR 结果窗失败", exc_info=True)
 
 
 def open_ocr_panel(base_url, theme_getter=None):
@@ -147,10 +177,10 @@ def open_ocr_panel(base_url, theme_getter=None):
             background_color=BG_DARK if theme == "dark" else BG_LIGHT,
         )
         panel = OcrResultPanel(win, api)
-        api._panel = panel
-        threading.Thread(target=_place, args=(panel, win, int(geom.get("x") or 0),
-                                              int(geom.get("y") or 0), w, h),
-                         name="vigil-ocr-panel-place", daemon=True).start()
+        if not panel._closed:
+            threading.Thread(target=_place, args=(panel, win, int(geom.get("x") or 0),
+                                                  int(geom.get("y") or 0), w, h),
+                             name="vigil-ocr-panel-place", daemon=True).start()
         return panel
 
     return opener
@@ -182,8 +212,9 @@ def _place(panel, win, x, y, w, h):
                 break
             _time.sleep(0.05)
         if not raw:
-            log.warning("识别结果窗句柄 %.0fs 内未就绪，放弃摆位（窗不会显示）",
+            log.warning("识别结果窗句柄 %.0fs 内未就绪，关闭隐藏窗口",
                         PANEL_HANDLE_WAIT_SEC)
+            panel.close()
             return
         # 物理尺寸 = CSS × dpr（页面按 CSS px 设计，窗口按 dpr 放大）。
         # dpr 必须走 Win32 GetDpiForWindow——pywebview 的 evaluate_js 在隐藏窗上
@@ -218,6 +249,7 @@ def _place(panel, win, x, y, w, h):
         log.info("识别结果窗已显示 %sx%s @%s,%s（dpr %.2f）", w, h, x, y, dpr)
     except Exception:
         log.exception("识别结果窗摆位失败")
+        panel.close()
 
 
 def _round_corners(hwnd):

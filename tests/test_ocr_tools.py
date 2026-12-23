@@ -621,6 +621,49 @@ class OcrPanelDispatchTest(unittest.TestCase):
         self.assertIn("磁盘不可写", result["error"])
 
 
+class OcrPanelLifetimeTest(unittest.TestCase):
+    def setUp(self):
+        from vigil.desktop import ocr_panel
+
+        self.module = ocr_panel
+        self.api = ocr_panel._PanelApi("识别结果", "", b"image")
+        self.win = unittest.mock.Mock()
+        self.closed = unittest.mock.MagicMock()
+        self.closed.__iadd__.return_value = self.closed
+        self.closed.is_set.return_value = False
+        self.win.events.closed = self.closed
+        self.win.destroy.side_effect = self.close_native_window
+
+    def close_native_window(self):
+        self.closed.is_set.return_value = True
+        self.closed.__iadd__.call_args.args[0]()
+
+    def test_placement_timeout_closes_hidden_window_and_releases_image(self):
+        panel = self.module.OcrResultPanel(self.win, self.api)
+        with unittest.mock.patch("ctypes.windll", create=True), \
+                unittest.mock.patch.object(self.module, "PANEL_HANDLE_WAIT_SEC", 0), \
+                self.assertLogs("vigil.desktop.ocr_panel", level="WARNING"):
+            self.module._place(panel, self.win, 0, 0, 480, 440)
+        self.win.destroy.assert_called_once_with()
+        self.assertIsNone(self.api._panel)
+        self.assertFalse(self.api.get_result()["has_image"])
+
+    def test_close_requested_before_attach_still_destroys_window(self):
+        self.api.close()
+        panel = self.module.OcrResultPanel(self.win, self.api)
+        panel.close()
+        self.win.destroy.assert_called_once_with()
+        self.assertIsNone(self.api._panel)
+
+    def test_native_close_releases_payload_and_is_idempotent(self):
+        panel = self.module.OcrResultPanel(self.win, self.api)
+        self.close_native_window()
+        panel.close()
+        self.win.destroy.assert_not_called()
+        self.assertIsNone(self.api._panel)
+        self.assertEqual(self.api.get_result(), {"text": "", "err": "", "has_image": False})
+
+
 class OcrPanelDesignTokenTest(unittest.TestCase):
     """识别结果窗配色必须取自前端设计令牌（frontend/src/styles/base.css 的
     [data-theme="dark"]——面板悬浮在压暗截图上走黑夜令牌）。两边一起改，

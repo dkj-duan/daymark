@@ -124,5 +124,35 @@ class SnipPrefsTest(unittest.TestCase):
             self.assertEqual(closed["closed"], 2)
 
 
+class PinWindowLifetimeTest(unittest.TestCase):
+    def test_handle_timeout_closes_hidden_pin_and_discards_image(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, Mock, patch
+
+        from vigil.desktop import pin_window
+
+        closed = MagicMock()
+        closed.__iadd__.return_value = closed
+        closed.is_set.return_value = False
+        win = Mock()
+        win.events.closed = closed
+        win.destroy.side_effect = lambda: closed.__iadd__.call_args.args[0]()
+        webview = SimpleNamespace(guilib=True, create_window=Mock(return_value=win))
+        with patch.dict(sys.modules, {"webview": webview}), \
+                patch.object(pin_window, "_pins", []), \
+                patch.object(pin_window, "PIN_HANDLE_WAIT_SEC", 0), \
+                patch.object(pin_window.threading, "Thread") as worker, \
+                self.assertLogs("vigil.desktop.pin_window", "WARNING"):
+            opener = pin_window.open_pin_window("http://127.0.0.1")
+            opener(b"image", SimpleNamespace(width=80, height=80))
+            api = webview.create_window.call_args.kwargs["js_api"]
+            worker.call_args.kwargs["target"]()
+            self.assertEqual(pin_window._pins, [])
+        win.destroy.assert_called_once_with()
+        self.assertEqual(api._image_snapshot(), (None, b""))
+        self.assertEqual(api.get_meta()["dataUrl"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -466,10 +466,20 @@ def install_frameless_resize(hwnd, border: int = _RESIZE_BORDER_PX) -> bool:
         # cast 的第二参必须是指针类型：c_ssize_t 会 TypeError（2026-11-26 真机日志），
         # SetWindowLongPtrW 收 LONG_PTR，用 c_void_p 传函数指针。
         # user32 与 _proc 一起钉在 _resize_cbs，防止 WinDLL 被 GC 后消息里用到死库。
-        _resize_cbs[hwnd_i] = (_proc, user32)
         proc_ptr = ctypes.cast(_proc, ctypes.c_void_p)
-        set_ptr(wintypes.HWND(hwnd_i), GWLP_WNDPROC, proc_ptr)
+        _resize_cbs[hwnd_i] = (_proc, user32)
         _resize_procs[hwnd_i] = orig
+        previous = None
+        try:
+            ctypes.set_last_error(0)
+            previous = set_ptr(wintypes.HWND(hwnd_i), GWLP_WNDPROC, proc_ptr)
+        finally:
+            if not previous:
+                _resize_procs.pop(hwnd_i, None)
+                _resize_cbs.pop(hwnd_i, None)
+        if not previous:
+            log.warning("安装无边框缩放回调失败（WinError %d）", ctypes.get_last_error())
+            return False
         return True
     except Exception:  # noqa: BLE001 - 非 Windows / 权限不足：主窗仍可用，只是不能拖边
         log.warning("安装无边框缩放失败（窗口仍可使用）", exc_info=True)

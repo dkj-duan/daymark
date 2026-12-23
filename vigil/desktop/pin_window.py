@@ -117,14 +117,28 @@ class _PinApi:
         self._box = None  # 物理像素 (x, y, w, h)
         self._zoom_anchor = None
         self._closed = False
+        self._close_requested = False
         self._min_scale = max(0.05, PIN_MIN_SIDE / float(max(self._nat_w, self._nat_h)))
         self._max_scale = max(PIN_MAX_SCALE, 1.0)
         self._vrect = _virtual_desktop_rect()
 
-    def attach(self, win, hwnd: int, box: tuple[int, int, int, int]):
-        self._win = win
-        self._hwnd = int(hwnd)
-        self._box = box
+    def bind_window(self, win):
+        with _pins_lock:
+            self._win = win
+            _pins.append(self)
+            win.events.closed += self._release
+        if win.events.closed.is_set():
+            self._release()
+        elif self._close_requested:
+            self.close()
+
+    def set_position(self, hwnd: int, box: tuple[int, int, int, int]) -> bool:
+        with _pins_lock:
+            if self._closed:
+                return False
+            self._hwnd = int(hwnd)
+            self._box = box
+            return True
 
     def get_meta(self):
         bx, by, bw, bh = self._box or (0, 0, self._nat_w, self._nat_h)
@@ -230,41 +244,69 @@ class _PinApi:
         return {"ok": True, "alpha": self._alpha}
 
     def copy_image(self):
+        orig, png = self._image_snapshot()
         from ..tools.ocr_tools import _copy_image_clipboard
-        ok = _copy_image_clipboard(self._orig, png=self._png)
+        ok = orig is not None and _copy_image_clipboard(orig, png=png)
         return {"ok": bool(ok)}
 
     def save_image(self):
+        orig, png = self._image_snapshot()
         from ..tools.ocr_tools import _save_image_file
-        path = _save_image_file(self._orig, png=self._png)
+        path = _save_image_file(orig, png=png) if orig is not None else ""
         return {"ok": bool(path), "path": path or ""}
 
     def run_ocr(self):
+        _, png = self._image_snapshot()
+        if not png:
+            return {"ok": False}
+
         def _worker():
             from ..tools.ocr_tools import _open_result_panel, ocr_image
             try:
-                r = ocr_image(self._png)
+                r = ocr_image(png)
                 txt, err = r.get("text") or "", ""
             except Exception as exc:
                 txt, err = "", str(exc)
             geom = self._box or (100, 100, self._nat_w, self._nat_h)
-            _open_result_panel(txt, err, {"x": geom[0], "y": geom[1], "w": geom[2], "h": geom[3], "image": self._png})
+            _open_result_panel(txt, err, {"x": geom[0], "y": geom[1], "w": geom[2], "h": geom[3], "image": png})
         threading.Thread(target=_worker, name="vigil-pin-ocr", daemon=True).start()
         return {"ok": True}
 
-    def close(self):
-        if self._closed:
-            return
-        self._closed = True
-        win = self._win
+    def _image_snapshot(self):
         with _pins_lock:
+            return self._orig, self._png
+
+    def _release(self):
+        with _pins_lock:
+            self._closed = True
+            self._win = self._orig = None
+            self._hwnd = 0
+            self._png = b""
+            self._data_url = ""
             if self in _pins:
                 _pins.remove(self)
-        if win is not None:
-            try:
-                win.destroy()
-            except Exception:
-                log.debug("销毁 WebView2 钉图窗失败", exc_info=True)
+
+    def close(self):
+        with _pins_lock:
+            if self._closed:
+                return
+            win = self._win
+            if win is None:
+                self._close_requested = True
+                return
+            self._closed = True
+        try:
+            win.destroy()
+        except Exception:
+            from .win32 import post_close
+
+            if win.events.closed.is_set():
+                self._release()
+            elif not post_close(win):
+                with _pins_lock:
+                    if self._win is win:
+                        self._closed = False
+                log.warning("关闭 WebView2 钉图窗失败", exc_info=True)
 
 
 def close_all_pin_windows() -> int:
@@ -317,43 +359,41 @@ def open_pin_window(base_url: str, theme_getter=None):
             hidden=True, js_api=api, easy_drag=False, shadow=True,
             background_color="#1f1f1f" if theme == "dark" else "#ffffff",
         )
-        api._win = win
-
-        def _on_closed():
-            api._closed = True
-            with _pins_lock:
-                if api in _pins:
-                    _pins.remove(api)
-
-        win.events.closed += _on_closed
-        with _pins_lock:
-            _pins.append(api)
+        api.bind_window(win)
 
         def _place():
             from .win32 import window_hwnd
-            raw = None
-            for _ in range(int(PIN_HANDLE_WAIT_SEC / 0.04)):
-                if api._closed:
+            try:
+                raw = None
+                for _ in range(int(PIN_HANDLE_WAIT_SEC / 0.04)):
+                    if api._closed:
+                        return
+                    raw = window_hwnd(win)
+                    if raw:
+                        break
+                    time.sleep(0.04)
+                if not raw:
+                    log.warning("钉图窗句柄 %.0fs 内未就绪，关闭隐藏窗口", PIN_HANDLE_WAIT_SEC)
+                    api.close()
                     return
-                raw = window_hwnd(win)
-                if raw:
-                    break
-                time.sleep(0.04)
-            if not raw or api._closed:
-                return
-            _round_corners(raw)
-            box = (int(x), int(y), max(PIN_MIN_SIDE, nat_w), max(PIN_MIN_SIDE, nat_h))
-            api.attach(win, raw, box)
-            _set_window_rect(raw, *box)
-            win.show()
-            if os.name == "nt":
-                import ctypes
-                ctypes.windll.user32.SetWindowPos(
-                    ctypes.c_void_p(raw), ctypes.c_void_p(-1), 0, 0, 0, 0,
-                    0x0001 | 0x0002 | 0x0010,  # TOPMOST
-                )
+                box = (int(x), int(y), max(PIN_MIN_SIDE, nat_w), max(PIN_MIN_SIDE, nat_h))
+                if not api.set_position(raw, box):
+                    return
+                _round_corners(raw)
+                _set_window_rect(raw, *box)
+                win.show()
+                if os.name == "nt":
+                    import ctypes
+                    ctypes.windll.user32.SetWindowPos(
+                        ctypes.c_void_p(raw), ctypes.c_void_p(-1), 0, 0, 0, 0,
+                        0x0001 | 0x0002 | 0x0010,  # TOPMOST
+                    )
+            except Exception:
+                log.exception("钉图窗摆位失败")
+                api.close()
 
-        threading.Thread(target=_place, name="vigil-pin-place", daemon=True).start()
+        if not api._closed:
+            threading.Thread(target=_place, name="vigil-pin-place", daemon=True).start()
         return {"ok": True, "w": nat_w, "h": nat_h, "clipboard": copied, "engine": "webview2"}
 
     return opener
