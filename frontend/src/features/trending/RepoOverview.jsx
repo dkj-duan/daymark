@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
-import { Alert, Button } from 'antd';
+import React, { useEffect, useState } from 'react';
+import { Alert, Button, Input, Space, Tooltip } from 'antd';
 import {
   ArrowRightOutlined, BookOutlined, BranchesOutlined, ClockCircleOutlined, CodeOutlined,
-  DownOutlined, FieldTimeOutlined, IssuesCloseOutlined, PullRequestOutlined, ReloadOutlined, TagOutlined, UpOutlined,
+  DownOutlined, FieldTimeOutlined, IssuesCloseOutlined, PullRequestOutlined, ReloadOutlined,
+  RobotOutlined, SendOutlined, TagOutlined, UpOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { RepoMarkdown, WorkspaceState } from './RepoWorkspaceParts.jsx';
-import { useRepoData } from './repoWorkspace.js';
+import { AI_PRESETS, RepoAiSurface } from './RepoAiPanel.jsx';
+import { RepoMarkdown, RepoOverviewSkeleton, WorkspaceState } from './RepoWorkspaceParts.jsx';
+import { useRepo, useRepoData } from './repoWorkspace.js';
 
 function SummaryTile({ label, icon, tone, value, detail, onClick }) {
   return (
@@ -34,16 +36,26 @@ function OverviewSection({ title, icon, action, children }) {
   );
 }
 
-function CommitList({ items }) {
+function CommitList({ items, onSummarize }) {
   const [expanded, setExpanded] = useState(false);
   const shown = expanded ? items : items.slice(0, 5);
   return (
     <OverviewSection title="最近提交" icon={<FieldTimeOutlined />}
-      action={items.length > 5 && (
-        <Button size="small" type="text" icon={expanded ? <UpOutlined /> : <DownOutlined />}
-          aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
-          {expanded ? '收起' : `查看全部 ${items.length} 条`}
-        </Button>
+      action={(
+        <Space size={4}>
+          {items.length > 0 && (
+            <Button size="small" type="text" className="repo-work-head-ai-btn"
+              icon={<RobotOutlined />} onClick={onSummarize}>
+              AI 总结
+            </Button>
+          )}
+          {items.length > 5 && (
+            <Button size="small" type="text" icon={expanded ? <UpOutlined /> : <DownOutlined />}
+              aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
+              {expanded ? '收起' : `查看全部 ${items.length} 条`}
+            </Button>
+          )}
+        </Space>
       )}>
       {shown.length ? (
         <ul className="repo-work-commits">
@@ -107,49 +119,139 @@ function LocalProjects({ projects, go }) {
 }
 
 export default function RepoOverview({ navigate, go }) {
+  const {
+    ai, triggerAi, onOverviewLoaded, repo, slug, writable, saveDescription, openReleaseFromAi,
+  } = useRepo();
   const overview = useRepoData('overview');
   const [showLocal, setShowLocal] = useState(false);
-  return <WorkspaceState request={overview}>{(data) => {
-    const { local = [], issues = [], pulls = [], commits = [], errors = {}, release, readme } = data;
+  const [askText, setAskText] = useState('');
+
+  useEffect(() => {
+    if (overview.data) onOverviewLoaded?.(overview.data);
+  }, [overview.data, onOverviewLoaded]);
+
+  const isStreaming = ai.state.status === 'streaming';
+
+  const submitAsk = () => {
+    const q = askText.trim();
+    if (!q || isStreaming) return;
+    setAskText('');
+    triggerAi('ask', q);
+  };
+
+  return <WorkspaceState request={overview} skeleton={<RepoOverviewSkeleton />}>{(data) => {
+    const {
+      local = [], issues = [], pulls = [], commits = [], errors = {}, release, readme,
+      issues_count: issuesCount = issues.length, issues_has_next: issuesMore = false,
+      pulls_count: pullsCount = pulls.length, pulls_has_next: pullsMore = false,
+    } = data;
     const status = local[0]?.status;
     const localValue = errors.local ? '暂不可用' : local.length > 1 ? `${local.length} 个本地项目`
       : !status ? '未关联' : !status.ok ? '读取失败' : status.dirty ? `${status.dirty} 项改动` : '工作区干净';
     const localDetail = local.length > 1 ? '选择要打开的项目' : status?.ok
-      ? `${status.branch} · 领先 ${status.ahead} / 落后 ${status.behind}` : status?.error || '打开本地 Git 项目';
+      ? `${status.branch} · 领先 ${status.ahead} / 落后 ${status.behind}` : status?.error || '去 Git 工作台关联';
     const openLocal = () => {
       if (local.length > 1) setShowLocal((value) => !value);
       else go(local.length ? `#/git?project_id=${local[0].id}` : '#/git');
     };
     const releaseDate = release?.published_at && dayjs(release.published_at);
+
+    const issuesValue = errors.issues ? '暂不可用'
+      : issuesCount > 0 ? `${issuesCount}${issuesMore ? '+' : ''} 个待处理` : '暂无待处理';
+    const pullsValue = errors.pulls ? '暂不可用'
+      : pullsCount > 0 ? `${pullsCount}${pullsMore ? '+' : ''} 个开放 PR` : '暂无开放 PR';
+
     return (
       <div className="repo-work-overview">
-        <div className="repo-work-overview-head">
-          <h2>仓库概况</h2>
-          <Button size="small" type="text" icon={<ReloadOutlined />} onClick={overview.reload}>刷新概览</Button>
+        <div className="repo-work-ai-bar">
+          <div className="repo-work-ai-presets">
+            <span className="repo-work-ai-tag"><RobotOutlined /> AI</span>
+            {AI_PRESETS.map((p) => {
+              const active = ai.state.active && ai.state.mode === p.key;
+              return (
+                <button
+                  type="button"
+                  key={p.key}
+                  className={`repo-work-ai-chip${active ? ' is-active' : ''}`}
+                  disabled={isStreaming}
+                  title={p.note}
+                  onClick={() => triggerAi(p.key)}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="repo-work-ai-ask">
+            <div className={`repo-work-ai-askbox${isStreaming ? ' is-disabled' : ''}`}>
+              <Input
+                bordered={false}
+                size="small"
+                placeholder="问 AI 关于此仓库的问题（回车）…"
+                value={askText}
+                disabled={isStreaming}
+                maxLength={500}
+                onChange={(e) => setAskText(e.target.value)}
+                onPressEnter={submitAsk}
+              />
+              <button type="button" className="repo-work-ai-send" onClick={submitAsk}
+                disabled={isStreaming || !askText.trim()} aria-label="发送提问">
+                <SendOutlined />
+              </button>
+            </div>
+            <Tooltip title="刷新概览">
+              <Button size="small" type="text" icon={<ReloadOutlined />} onClick={overview.reload} aria-label="刷新概览" />
+            </Tooltip>
+          </div>
         </div>
+
+        <RepoAiSurface
+          ai={ai}
+          repo={repo}
+          slug={slug}
+          writable={writable}
+          onSaveDescription={saveDescription}
+          onCreateRelease={openReleaseFromAi}
+        />
+
         {Object.keys(errors).length > 0 && (
           <Alert showIcon type="warning" message="部分仓库信息暂时无法读取" description={Object.values(errors).join(' ')} />
         )}
+
         <div className="repo-work-summary-grid">
           <SummaryTile label="本地 Git" icon={<BranchesOutlined />} tone="blue" value={localValue}
             detail={localDetail} onClick={openLocal} />
           <SummaryTile label="待处理 Issues" icon={<IssuesCloseOutlined />} tone="orange"
-            value={errors.issues ? '暂不可用' : issues.length ? '有待处理' : '暂无待处理'}
-            detail={issues[0]?.title} onClick={() => navigate('issues')} />
+            value={issuesValue}
+            detail={issues[0]?.title || '点击查看或新建 Issue'} onClick={() => navigate('issues')} />
           <SummaryTile label="开放 PR" icon={<PullRequestOutlined />} tone="purple"
-            value={errors.pulls ? '暂不可用' : pulls.length ? '有开放 PR' : '暂无开放 PR'}
-            detail={pulls[0]?.title} onClick={() => navigate('pulls')} />
+            value={pullsValue}
+            detail={pulls[0]?.title || '点击查看 PR 列表'} onClick={() => navigate('pulls')} />
           <SummaryTile label="最新发布" icon={<TagOutlined />} tone="green"
             value={errors.release ? '暂不可用' : release?.tag || '暂无正式发布'}
-            detail={releaseDate && releaseDate.isValid() ? releaseDate.format('YYYY-MM-DD') : undefined}
+            detail={releaseDate && releaseDate.isValid() ? releaseDate.format('YYYY-MM-DD') : '点击起草发布说明'}
             onClick={() => navigate('releases')} />
         </div>
+
         {showLocal && local.length > 1 && <LocalProjects projects={local} go={go} />}
         <DiscussionsPreview issues={issues} pulls={pulls} navigate={navigate} />
-        <CommitList items={commits} />
-        <OverviewSection title="README" icon={<BookOutlined />}>
+        <CommitList items={commits} onSummarize={() => triggerAi('commits')} />
+        <OverviewSection title="README" icon={<BookOutlined />}
+          action={readme?.text && (
+            <Button size="small" type="text" className="repo-work-head-ai-btn"
+              icon={<RobotOutlined />} onClick={() => triggerAi('readme')}>
+              AI 体检
+            </Button>
+          )}>
           <div className="repo-work-readme">
-            {readme?.text ? <RepoMarkdown text={readme.text} /> : <span className="repo-work-muted">暂无 README</span>}
+            {readme?.text ? <RepoMarkdown text={readme.text} /> : (
+              <div className="repo-work-readme-empty">
+                <span className="repo-work-muted">暂无 README</span>
+                <Button size="small" icon={<RobotOutlined />} onClick={() => triggerAi('readme')}>
+                  AI 起草 README 模板
+                </Button>
+              </div>
+            )}
             {readme?.truncated && <div className="repo-work-muted">只显示 README 的前 64,000 个字符。</div>}
           </div>
         </OverviewSection>

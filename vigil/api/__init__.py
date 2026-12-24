@@ -286,7 +286,7 @@ class Api(
                                r"(overview|issues|issue|pulls|pull|files|checks|reviews|releases|release|labels|refs|compare)$"),
              self.trending_my_repo_read),
             ("POST", re.compile(r"^/api/trending/github/my-repos/workspace/"
-                                r"(issue-create|issue-update|comment|review|merge|release-save|release-publish|ai|todo)$"),
+                                r"(issue-create|issue-update|comment|review|merge|release-save|release-publish|ai|ai-stream|todo)$"),
              self.trending_my_repo_action),
             ("GET", re.compile(r"^/api/trending/detail$"), self.trending_detail),
             ("POST", re.compile(r"^/api/trending/ai-stream$"), self.trending_ai_stream),

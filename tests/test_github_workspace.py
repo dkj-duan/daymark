@@ -2,6 +2,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,8 @@ ROOT = "/api/trending/github/my-repos/workspace/"
 IDENTITY = {"login": "tester", "name": "project", "id": 7}
 SHA = "1" * 40
 REPO = {"id": 7, "name": "project", "owner": {"login": "tester"}, "private": True,
+        "stargazers_count": 12, "forks_count": 3, "open_issues_count": 2,
+        "pushed_at": "2026-12-23T10:00:00Z",
         "permissions": {"push": True}, "has_issues": True}
 ISSUE = {"number": 5, "title": "Issue example", "body": "Repro", "state": "open"}
 PULL = {"number": 6, "title": "PR example", "state": "open", "head": {"sha": SHA}}
@@ -39,10 +42,20 @@ class GithubWorkspaceTest(unittest.TestCase):
         self.calls.append((method, endpoint, payload))
         if endpoint == "/user":
             return {"login": "tester"}, {"X-OAuth-Scopes": self.scope}
+        if endpoint.startswith("/user/repos?"):
+            return [self.remote], {}
         repo_path = "/repos/tester/project"
         if endpoint == repo_path:
             return self.remote, {}
         suffix = endpoint.removeprefix(repo_path)
+        if suffix == "/readme":
+            return {}, {}
+        if suffix == "/releases/latest":
+            return dict(self.release), {}
+        if suffix.startswith("/commits?"):
+            return [{"sha": SHA, "commit": {"message": "Add feature"}}], {}
+        if suffix.startswith("/pulls?"):
+            return [PULL], {}
         if suffix == "/issues/5":
             return {**ISSUE, **(payload or {})}, {}
         if suffix == "/issues/6":
@@ -141,3 +154,47 @@ class GithubWorkspaceTest(unittest.TestCase):
         )):
             self.assertTrue(os.path.isdir(directory))
             self.assertEqual(git_ops.github_remotes(directory), {"tester/project", "tester/other"})
+
+    def test_overview_counts_and_repo_stats(self):
+        listed = self.api.handle("GET", "/api/trending/github/my-repos", {"page": ["1"]}, {})[1]
+        self.assertEqual(listed["items"][0]["stars"], 12)
+        self.assertEqual(listed["items"][0]["forks"], 3)
+        self.assertEqual(listed["items"][0]["pushed_at"], "2026-12-23T10:00:00Z")
+        ov = self.read("overview")
+        self.assertEqual(ov["issues_count"], 1)
+        self.assertTrue(ov["issues_has_next"])
+        self.assertEqual(ov["pulls_count"], 1)
+        self.assertFalse(ov["pulls_has_next"])
+        self.assertEqual(len(ov["commits"]), 1)
+
+    def test_workspace_ai_stream_and_new_modes(self):
+        def fake_stream(messages, cfg, *, temperature=None, max_tokens=None, on_delta=None):
+            if on_delta:
+                on_delta("流式项目洞察", "思考中")
+            return "流式项目洞察", "思考中", None
+
+        with (
+            patch.object(reports, "llm_call_stream", side_effect=fake_stream),
+            patch("vigil.settings_contract.llm_config", return_value={
+                "base_url": "https://model.invalid", "api_key": "model-fixture", "model": "sample",
+            }),
+        ):
+            with self.assertRaises(ApiError) as err:
+                self.act("ai-stream", mode="overview", context="ctx")
+            self.assertEqual(err.exception.status, 400)
+            with self.assertRaises(ApiError) as err_q:
+                self.act("ai-stream", mode="ask", context="ctx", confirm_private=True)
+            self.assertEqual(err_q.exception.status, 400)
+
+            started = self.act("ai-stream", mode="ask", context="ctx",
+                               question="最近改动了什么？", confirm_private=True)
+            job_id = started["job_id"]
+            res = {}
+            for _ in range(40):
+                res = self.api.handle("GET", "/api/ai/chat/result", {"job_id": [job_id]}, {})[1]
+                if res["done"]:
+                    break
+                time.sleep(0.02)
+            self.assertTrue(res.get("done"))
+            self.assertEqual(res.get("text"), "流式项目洞察")
+            self.assertEqual(res.get("reasoning"), "思考中")

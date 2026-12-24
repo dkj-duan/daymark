@@ -111,6 +111,10 @@ def _view(repo: dict, login: str) -> dict:
         "language": repo.get("language") or "",
         "updated_at": repo.get("updated_at"),
         "has_issues": bool(repo.get("has_issues")),
+        "stars": int(repo.get("stargazers_count") or 0),
+        "forks": int(repo.get("forks_count") or 0),
+        "open_issues": int(repo.get("open_issues_count") or 0),
+        "pushed_at": repo.get("pushed_at"),
         "can_edit": (repo.get("permissions") or {}).get("admin") is not False,
     }
 

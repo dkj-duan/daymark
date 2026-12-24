@@ -50,6 +50,9 @@ class TrendingApiMixin:
         if not isinstance(body, dict):
             raise ApiError(400, "请提供有效的操作内容。")
         try:
+            if match[1] == "ai-stream":
+                return 200, github_workspace.start_ai_stream(
+                    self.storage, body, self._ai_jobs())
             return 200, github_workspace.act(self.storage, match[1], body)
         except GithubRepoError as exc:
             raise ApiError(exc.status, str(exc)) from None

@@ -8,9 +8,9 @@ import {
   AppstoreOutlined, BarsOutlined, BellOutlined, CheckSquareOutlined,
   CloudServerOutlined, CopyOutlined, DiffOutlined, DownloadOutlined,
   EyeInvisibleOutlined, FileTextOutlined, GithubOutlined, HistoryOutlined, KeyOutlined,
-  LinkOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, SearchOutlined,
+  LinkOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, SearchOutlined,
   StarFilled, StarOutlined, StopOutlined, SyncOutlined, TagOutlined,
-  ToolOutlined, TranslationOutlined, UnorderedListOutlined,
+  ToolOutlined, UnorderedListOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
@@ -42,26 +42,55 @@ const AI_RECENT_KEY = 'vigil_trend_ai_q';
 const AI_RECENT_MAX = 6;
 
 function TrendSkeleton({ compact = false }) {
+  if (compact) {
+    return (
+      <div className="trend-body" aria-hidden="true">
+        <div className="trend-list is-compact card trend-skel is-compact">
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+            <div key={i} className="trend-crow trend-skel-crow">
+              <span className="trend-crow-rank"><span className="skl trend-skel-rank-sm" /></span>
+              <div className="trend-crow-main">
+                <span className="skl trend-skel-name" />
+                <span className="skl trend-skel-desc-sm" />
+              </div>
+              <span className="skl trend-skel-lang" />
+              <span className="trend-crow-spark"><span className="skl trend-skel-spark" /></span>
+              <span className="skl trend-skel-stars" />
+              <span className="skl trend-skel-gain" />
+              <span className="trend-crow-acts"><span className="skl trend-skel-btn" /></span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
   return (
-    <div className={`trend-skel${compact ? ' is-compact' : ''}`} aria-hidden="true">
-      {[0, 1, 2, 3, 4, 5].map((i) => (
-        <div key={i} className="trend-skel-card card">
-          <span className="trend-skel-rank skl" />
-          <span className="trend-skel-main">
-            <span className="trend-skel-name skl" />
-            {!compact && <span className="trend-skel-desc skl" />}
-            {!compact && (
+    <div className="trend-body" aria-hidden="true">
+      <div className="trend-skel">
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <div key={i} className="trend-skel-card card">
+            <div className="trend-skel-rank-col">
+              <span className="trend-skel-rank skl" />
+              <span className="trend-skel-delta-tag skl" />
+            </div>
+            <span className="trend-skel-main">
+              <span className="trend-skel-name skl" />
+              <span className="trend-skel-desc skl" />
+              <span className="trend-skel-desc is-short skl" />
               <span className="trend-skel-chips">
                 <span className="skl" /><span className="skl" /><span className="skl" />
               </span>
-            )}
-          </span>
-          <span className="trend-skel-side">
-            <span className="trend-skel-stars skl" />
-            {!compact && <span className="trend-skel-btn skl" />}
-          </span>
-        </div>
-      ))}
+            </span>
+            <span className="trend-skel-side">
+              <span className="trend-skel-stats">
+                <span className="trend-skel-spark skl" />
+                <span className="trend-skel-stars skl" />
+              </span>
+              <span className="trend-skel-btn skl" />
+            </span>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -115,8 +144,10 @@ export default function TrendingPage({ go }) {
   const [lang, setLang] = useState('');
   const [date, setDate] = useState(today);
   const [data, setData] = useState(null);
+  const [boardKey, setBoardKey] = useState('');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const boardReqIdRef = useRef(0);
 
   // 视图与二次筛选状态
   const [viewMode, setViewMode] = useState(() => localStorage.getItem('vigil_trend_view') || 'card');
@@ -173,6 +204,8 @@ export default function TrendingPage({ go }) {
 
   const bodyRef = useRef(null);
   const isToday = date === today;
+  const activeBoardKey = `${scope}|${lang}|${date}`;
+  const isBoardLoading = loading || boardKey !== activeBoardKey;
   const scopeMeta = useMemo(
     () => (meta?.scopes || []).find((s) => s.value === scope),
     [meta, scope],
@@ -183,14 +216,18 @@ export default function TrendingPage({ go }) {
     const lg = opts.lang ?? lang;
     const dt = opts.date ?? date;
     const force = Boolean(opts.refresh);
+    const silent = Boolean(opts.silent);
+    const reqId = ++boardReqIdRef.current;
     if (force) setBusy(true);
-    else setLoading(true);
+    else if (!silent) setLoading(true);
     try {
       const qs = new URLSearchParams({ scope: sc, date: dt });
       if (lg) qs.set('lang', lg);
       if (force) qs.set('refresh', '1');
       const res = await api('GET', `/api/trending?${qs.toString()}`);
+      if (reqId !== boardReqIdRef.current) return;
       setData(res);
+      setBoardKey(`${sc}|${lg}|${dt}`);
       if (res.scopes && res.langs) {
         metaCache = { scopes: res.scopes, langs: res.langs };
         setMeta(metaCache);
@@ -200,10 +237,17 @@ export default function TrendingPage({ go }) {
       if (res.prefs) setPrefs(res.prefs);
       if (force) message.success('榜单已刷新');
     } catch (e) {
+      if (reqId !== boardReqIdRef.current) return;
+      if (!force && !silent) {
+        setData({ items: [], error: e.message || '加载热榜失败' });
+        setBoardKey(`${sc}|${lg}|${dt}`);
+      }
       message.error(e.message || '加载热榜失败');
     } finally {
-      setLoading(false);
-      setBusy(false);
+      if (reqId === boardReqIdRef.current) {
+        setLoading(false);
+        setBusy(false);
+      }
     }
   }, [scope, lang, date, message]);
 
@@ -218,11 +262,14 @@ export default function TrendingPage({ go }) {
   }, []);
 
   useEffect(() => { loadFavs(); }, [loadFavs]);
-  useEffect(() => { loadBoard({ scope, lang, date }); }, [scope, lang, date]);
+  useEffect(() => {
+    bodyRef.current?.scrollTo?.({ top: 0 });
+    loadBoard({ scope, lang, date });
+  }, [scope, lang, date]);
   useEffect(() => {
     const onSyncDone = () => {
       loadFavs();
-      loadBoard({ scope, lang, date });
+      loadBoard({ scope, lang, date, silent: true });
     };
     window.addEventListener('vigil-sync-done', onSyncDone);
     return () => window.removeEventListener('vigil-sync-done', onSyncDone);
@@ -840,7 +887,7 @@ export default function TrendingPage({ go }) {
             </Dropdown>
             <FreshAt time={mainTab === 'board' ? (data?.fetched_at || 0) : 0} />
             {mainTab === 'board' && (
-              <Button type="primary" icon={<ReloadOutlined />} disabled={!isToday}
+              <Button type="primary" icon={<ReloadOutlined />} disabled={!isToday || isBoardLoading}
                 loading={busy} onClick={() => loadBoard({ refresh: true })}>
                 刷新
               </Button>
@@ -896,7 +943,7 @@ export default function TrendingPage({ go }) {
 
       {/* 榜单独立筛选条（告别拥挤折行） */}
       {mainTab === 'board' && (
-        <div className="trend-toolbar card">
+        <div className={`trend-toolbar card${(isBoardLoading || busy) ? ' is-loading' : ''}`}>
           <div className="trend-toolbar-row">
             {meta ? (
               <SegTabs
@@ -907,6 +954,12 @@ export default function TrendingPage({ go }) {
               />
             ) : (
               <div className="trend-tabs-skel" aria-hidden="true"><i /><i /><i /></div>
+            )}
+            {(isBoardLoading || busy) && (
+              <span className="trend-loading-pill" role="status" aria-live="polite">
+                <LoadingOutlined />
+                <span>{busy ? '正在刷新榜单…' : `正在加载${scopeMeta?.label || '榜单'}…`}</span>
+              </span>
             )}
             <Space size={8} wrap style={{ marginLeft: 'auto' }}>
               <Select
@@ -1072,16 +1125,20 @@ export default function TrendingPage({ go }) {
 
       {/* 热门榜单 */}
       {mainTab === 'board' && (
-        loading && !rawBoardItems.length ? (
+        isBoardLoading ? (
           <TrendSkeleton compact={viewMode === 'compact'} />
         ) : (
-          <div className="trend-body switch-enter" ref={bodyRef}>
+          <div
+            key={boardKey}
+            className={`trend-body switch-enter${busy ? ' is-refreshing' : ''}`}
+            ref={bodyRef}
+          >
             {!!rawBoardItems.length && data?.note && (
               <div className="trend-note">{data.note}</div>
             )}
             <section className={`trend-list${viewMode === 'compact' ? ' is-compact card' : ''}`}>
               {visibleItems.map((it) => renderCard(it, { showRank: true }))}
-              {!visibleItems.length && !loading && (
+              {!visibleItems.length && (
                 <div className="trend-empty-wrap">
                   <PageEmpty
                     description={rawBoardItems.length ? '当前筛选条件下没有匹配项目' : (data?.error || '榜单还没有数据')}

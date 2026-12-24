@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, App as AntApp, AutoComplete, Button, Checkbox, Empty, Form, Input, Space, Tag } from 'antd';
 import { ArrowLeftOutlined, DiffOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, TagOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { RepoMarkdown, WorkspacePages, WorkspaceRecord, WorkspaceState } from './RepoWorkspaceParts.jsx';
+import { RepoDetailSkeleton, RepoListSkeleton, RepoMarkdown, WorkspacePages, WorkspaceRecord, WorkspaceState } from './RepoWorkspaceParts.jsx';
 import { useRepo, useRepoData } from './repoWorkspace.js';
 
 function ReleaseState({ release }) {
@@ -11,7 +11,7 @@ function ReleaseState({ release }) {
 }
 
 function CompareCommits({ initialBase, initialHead, apply }) {
-  const { ask } = useRepo();
+  const { ask, repo } = useRepo();
   const [base, setBase] = useState(initialBase);
   const [head, setHead] = useState(initialHead);
   const [comparison, setComparison] = useState(null);
@@ -31,6 +31,7 @@ function CompareCommits({ initialBase, initialHead, apply }) {
       data.commits.map((c) => `${c.sha} ${c.message}`).join('\n\n'),
     ],
     note: data.total > data.commits.length ? '此次比较只显示前 100 条提交。可缩小范围再生成。' : undefined,
+    autoStart: !repo.private,
   });
   return <section className="repo-work-box repo-work-stack">
     <div className="repo-work-box-head"><h3>比较提交</h3></div>
@@ -62,7 +63,7 @@ function CompareCommits({ initialBase, initialHead, apply }) {
   </section>;
 }
 
-function ReleaseEditor({ release, baseTag, cancel, saved }) {
+function ReleaseEditor({ release, baseTag, initialBody, cancel, saved }) {
   const { repo, action } = useRepo();
   const [form] = Form.useForm();
   const [busy, setBusy] = useState(false);
@@ -89,7 +90,7 @@ function ReleaseEditor({ release, baseTag, cancel, saved }) {
       {error && <Alert showIcon type="error" message={error} />}
       <Form form={form} layout="vertical" onFinish={save} disabled={busy}
         initialValues={{ tag: release?.tag || '', target: release?.target || repo.default_branch || '',
-          title: release?.name || '', body: release?.body || '', prerelease: release?.prerelease || false }}>
+          title: release?.name || '', body: release?.body || initialBody || '', prerelease: release?.prerelease || false }}>
         <div className="repo-work-form-grid">
           <Form.Item label="版本标签" name="tag" rules={[{ required: true, whitespace: true, message: '请输入版本标签' }]}>
             <Input placeholder="例如 v2.5.0" maxLength={255} />
@@ -131,7 +132,7 @@ function ReleaseDetail({ number, back, edit, invalidate }) {
   });
   return <div className="repo-work-stack">
     <Button type="text" size="small" icon={<ArrowLeftOutlined />} className="repo-work-align-start" onClick={back}>返回发布列表</Button>
-    <WorkspaceState request={release}>{(data) => (
+    <WorkspaceState request={release} skeleton={<RepoDetailSkeleton />}>{(data) => (
       <div className="repo-work-box">
         <div className="repo-work-box-head"><h3>{data.name}</h3><ReleaseState release={data} /></div>
         <Space wrap><Tag>{data.tag}</Tag><span className="repo-work-muted">{data.target}</span>
@@ -147,7 +148,7 @@ function ReleaseDetail({ number, back, edit, invalidate }) {
   </div>;
 }
 
-export default function RepoReleases() {
+export default function RepoReleases({ initialDraftBody = '', onConsumedDraft }) {
   const { writable } = useRepo();
   const { message } = AntApp.useApp();
   const [page, setPage] = useState(1);
@@ -155,7 +156,16 @@ export default function RepoReleases() {
   const [editing, setEditing] = useState(null);
   const list = useRepoData('releases', { page });
   const baseTag = list.data?.items.find((item) => !item.draft && !item.prerelease)?.tag;
-  if (editing) return <ReleaseEditor key={editing.id || 'new'} release={editing.id ? editing : null} baseTag={baseTag}
+
+  useEffect(() => {
+    if (initialDraftBody && writable) {
+      setEditing({ body: initialDraftBody });
+      onConsumedDraft?.();
+    }
+  }, [initialDraftBody, writable, onConsumedDraft]);
+
+  if (editing) return <ReleaseEditor key={editing.id || 'new'} release={editing.id ? editing : null}
+    baseTag={baseTag} initialBody={editing.body || ''}
     cancel={() => { setEditing(null); setActive(null); }}
     saved={(item) => {
       setEditing(null); setActive(item.id); list.reload(); message.success('已保存为 GitHub 发布草稿');
@@ -170,7 +180,7 @@ export default function RepoReleases() {
         {writable && <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setEditing({})}>新建发布草稿</Button>}
       </Space>
     </div>
-    <WorkspaceState request={list}>{(data) => (
+    <WorkspaceState request={list} skeleton={<RepoListSkeleton />}>{(data) => (
       <>
         {data.items.length ? <div className="repo-work-list">
           {data.items.map((release) => <WorkspaceRecord key={release.id} title={release.name}

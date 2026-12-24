@@ -2,9 +2,10 @@ import React, { useState } from 'react';
 import { Alert, App as AntApp, Button, Empty, Form, Input, Modal, Segmented, Select, Space, Tag } from 'antd';
 import { ArrowLeftOutlined, PlusOutlined, ReloadOutlined, RobotOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
+import { api } from '../../lib/api.js';
 import { parsePatchLines } from '../git/gitUtils.js';
-import { RepoMarkdown, WorkspacePages, WorkspaceRecord, WorkspaceState } from './RepoWorkspaceParts.jsx';
-import { useRepo, useRepoData } from './repoWorkspace.js';
+import { RepoDetailSkeleton, RepoListSkeleton, RepoMarkdown, WorkspacePages, WorkspaceRecord, WorkspaceState } from './RepoWorkspaceParts.jsx';
+import { WORKSPACE_API, useRepo, useRepoData } from './repoWorkspace.js';
 import '../../styles/git.css';
 
 const FILTERS = [{ value: 'open', label: '打开' }, { value: 'closed', label: '已关闭' }, { value: 'all', label: '全部' }];
@@ -132,14 +133,31 @@ function DiffFile({ file, first }) {
 }
 
 function DraftButton({ item, comments, mode, apply, files }) {
-  const { ask } = useRepo();
+  const { ask, identity, repo } = useRepo();
+  const { message } = AntApp.useApp();
   const [includeComments, setIncludeComments] = useState(false);
   const [includePatch, setIncludePatch] = useState(true);
-  const start = () => {
+  const [loadingFiles, setLoadingFiles] = useState(false);
+
+  const start = async () => {
+    let loadedFiles = files;
+    if (mode === 'pull' && !loadedFiles) {
+      setLoadingFiles(true);
+      try {
+        const q = new URLSearchParams({ ...identity, number: item.number, page: 1 });
+        loadedFiles = await api('GET', `${WORKSPACE_API}/files?${q}`);
+      } catch (err) {
+        message.error(err.message || '加载 PR 改动文件失败');
+        setLoadingFiles(false);
+        return;
+      } finally {
+        setLoadingFiles(false);
+      }
+    }
     const material = [`#${item.number} ${item.title}\n${item.body}`];
     if (mode === 'pull') {
       material.push(`分支 ${item.head} → ${item.base}，提交 ${item.sha || '未知'}`);
-      if (files?.items.length) material.push(files.items.map((f) =>
+      if (loadedFiles?.items?.length) material.push(loadedFiles.items.map((f) =>
         `${f.path} (+${f.added}/-${f.deleted})${includePatch && f.patch ? `\n${f.patch}` : ''}`).join('\n\n'));
     }
     if (includeComments && comments?.length) {
@@ -148,15 +166,20 @@ function DraftButton({ item, comments, mode, apply, files }) {
     ask({
       mode, sections: material, apply, applyLabel: '放入评论草稿',
       title: mode === 'pull' ? 'AI 审阅 PR' : 'AI 整理 Issue',
-      note: files ? '只分析当前页的文件。发送前可检查下面的完整文本。' : undefined,
+      note: loadedFiles ? '只分析当前页的文件。发送前可检查下面的完整文本。' : undefined,
+      autoStart: !repo.private,
     });
   };
   return <div className="repo-work-toolbar">
-    <Button icon={<RobotOutlined />} onClick={start}>{mode === 'pull' ? 'AI 审阅 PR' : 'AI 整理 Issue'}</Button>
+    <Button icon={<RobotOutlined />} loading={loadingFiles} onClick={start}>
+      {mode === 'pull' ? 'AI 审阅 PR' : 'AI 整理 Issue'}
+    </Button>
     {!!comments?.length && <label className="repo-work-check"><input type="checkbox" checked={includeComments}
       onChange={(event) => setIncludeComments(event.target.checked)} /> 包含当前页评论</label>}
-    {!!files?.items.length && <label className="repo-work-check"><input type="checkbox" checked={includePatch}
-      onChange={(event) => setIncludePatch(event.target.checked)} /> 包含当前页 Diff</label>}
+    {(!files || !!files?.items?.length) && mode === 'pull' && (
+      <label className="repo-work-check"><input type="checkbox" checked={includePatch}
+        onChange={(event) => setIncludePatch(event.target.checked)} /> 包含当前页 Diff</label>
+    )}
   </div>;
 }
 
@@ -309,7 +332,7 @@ function DiscussionDetail({ kind, number, go, back }) {
   };
   return <div className="repo-work-stack">
     <Button type="text" size="small" icon={<ArrowLeftOutlined />} className="repo-work-align-start" onClick={back}>返回列表</Button>
-    <WorkspaceState request={detail}>{({ item, comments, has_next: hasNext, writable }) => (
+    <WorkspaceState request={detail} skeleton={<RepoDetailSkeleton />}>{({ item, comments, has_next: hasNext, writable }) => (
       <>
         <div className="repo-work-box">
           <div className="repo-work-box-head"><h3>#{item.number} {item.title}</h3><Status item={item} /></div>
@@ -337,8 +360,7 @@ function DiscussionDetail({ kind, number, go, back }) {
         </div>
         {kind === 'pull' && <Segmented aria-label="PR 内容" options={SUBTABS} value={tab} onChange={setTab} />}
         {tab === 'discussion' && <>
-          {kind === 'issue' ? <DraftButton item={item} comments={comments} mode="issue" apply={useDraft} />
-            : <div className="repo-work-muted">在「改动文件」中选择可以发送给 AI 的 Diff。</div>}
+          <DraftButton item={item} comments={comments} mode={kind === 'issue' ? 'issue' : 'pull'} apply={useDraft} />
           <CommentList comments={comments} />
           <WorkspacePages page={page} next={hasNext} change={setPage} />
           {writable && <CommentComposer kind={kind} number={number} value={comment} change={setComment}
@@ -382,7 +404,7 @@ export default function RepoDiscussions({ kind, number, onSelect, go }) {
         {issues && writable && <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setEditing(true)}>新建 Issue</Button>}
       </Space>
     </div>
-    <WorkspaceState request={list}>{(data) => (
+    <WorkspaceState request={list} skeleton={<RepoListSkeleton />}>{(data) => (
       <>
         {data.items.length ? <div className="repo-work-list">
           {data.items.map((item) => <WorkspaceRecord key={item.number} reference={`#${item.number}`} title={item.title}

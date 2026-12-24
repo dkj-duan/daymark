@@ -32,11 +32,41 @@
 
 /* 独立工具栏（口径 / 语言 / 日期 / 筛选 / 排序） */
 .trend-toolbar {
+  position: relative;
+  overflow: hidden;
   padding: 8px 12px;
   display: flex;
   flex-direction: column;
   gap: 7px;
   flex-shrink: 0;
+}
+.trend-toolbar.is-loading::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--primary), #60a5fa, transparent);
+  background-size: 42% 100%;
+  background-repeat: no-repeat;
+  animation: trd-sweep 1.25s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.trend-loading-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--primary-weak);
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  animation: fadeIn .16s var(--ease) both;
 }
 
 .trend-toolbar-row {
@@ -151,7 +181,9 @@
   flex: 1; min-height: 0; overflow-y: auto;
   display: flex; flex-direction: column; gap: 10px;
   padding-bottom: 18px;
+  transition: opacity var(--dur-fast, .15s) var(--ease);
 }
+.trend-body.is-refreshing { opacity: 0.62; }
 
 /* ---- 卡片列表视图 ---- */
 .trend-list { flex: none; display: flex; flex-direction: column; gap: 8px; }
@@ -943,24 +975,35 @@
 }
 
 /* ---- 骨架 ---- */
-.trend-skel { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; pointer-events: none; }
+.trend-skel { display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+.trend-skel.is-compact { gap: 0; }
 .trend-skel-card { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; }
-.trend-skel.is-compact .trend-skel-card { padding: 8px 12px; align-items: center; }
+.trend-skel-rank-col { display: flex; flex-direction: column; align-items: center; gap: 5px; width: 28px; flex: none; }
+.trend-skel-delta-tag { width: 16px; height: 9px; }
 .trend-skel-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
-.trend-skel-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.trend-skel-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 10px; }
+.trend-skel-stats { display: flex; align-items: center; gap: 8px; }
+.trend-skel-spark { width: 58px; height: 14px; border-radius: 5px; }
 .trend-skel .skl {
   display: block; border-radius: 6px;
   background: linear-gradient(90deg, var(--surface-3) 25%, var(--surface-2) 37%, var(--surface-3) 63%);
   background-size: 400% 100%;
-  animation: trend-shim 1.5s var(--ease) infinite;
+  animation: trend-shim 1.45s var(--ease) infinite;
 }
 .trend-skel-rank { width: 24px; height: 24px; border-radius: 7px; flex: none; }
-.trend-skel-name { width: 34%; height: 13px; }
-.trend-skel-desc { width: 68%; height: 11px; }
-.trend-skel-chips { display: flex; gap: 6px; }
-.trend-skel-chips .skl { width: 46px; height: 16px; border-radius: 7px; }
-.trend-skel-stars { width: 52px; height: 12px; }
-.trend-skel-btn { width: 82px; height: 24px; border-radius: 8px; }
+.trend-skel-rank-sm { width: 20px; height: 14px; border-radius: 5px; }
+.trend-skel-name { width: 32%; height: 14px; }
+.trend-skel-desc { width: 72%; height: 11px; }
+.trend-skel-desc.is-short { width: 48%; }
+.trend-skel-desc-sm { width: 64%; height: 10px; margin-top: 3px; }
+.trend-skel-lang { width: 58px; height: 12px; }
+.trend-skel-gain { width: 38px; height: 12px; justify-self: end; }
+.trend-skel-chips { display: flex; gap: 6px; margin-top: 2px; }
+.trend-skel-chips .skl { width: 48px; height: 16px; border-radius: 7px; }
+.trend-skel-stars { width: 52px; height: 12px; justify-self: end; }
+.trend-skel-btn { width: 84px; height: 24px; border-radius: 8px; }
+.trend-skel-crow { cursor: default; }
+.trend-skel-crow:hover { background: transparent; }
 @keyframes trend-shim {
   from { background-position: 100% 50%; }
   to { background-position: 0 50%; }

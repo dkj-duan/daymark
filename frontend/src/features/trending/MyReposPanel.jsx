@@ -1,10 +1,17 @@
-import React, { useEffect, useState } from 'react';
-import { Alert, App as AntApp, Button, Empty, Form, Input, Modal, Radio, Skeleton, Spin, Tooltip } from 'antd';
-import { BranchesOutlined, FolderOutlined, GithubOutlined, LockOutlined, PlusOutlined, ReloadOutlined, StarFilled } from '@ant-design/icons';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Alert, App as AntApp, Button, Empty, Form, Input, Modal, Radio, Segmented, Select, Spin, Tooltip,
+} from 'antd';
+import {
+  BranchesOutlined, FolderOutlined, GithubOutlined, LockOutlined,
+  PlusOutlined, ReloadOutlined, RobotOutlined, StarFilled, StarOutlined,
+} from '@ant-design/icons';
+import dayjs from 'dayjs';
 import { api } from '../../lib/api.js';
 import SearchInput from '../../components/SearchInput.jsx';
 import RepoWorkspace from './RepoWorkspace.jsx';
-import { REPOS_API } from './repoWorkspace.js';
+import { RepoRailSkeleton, RepoWorkspaceShellSkeleton } from './RepoWorkspaceParts.jsx';
+import { REPOS_API, WORKSPACE_API, buildRepoContext, formatContext } from './repoWorkspace.js';
 import '../../styles/repo-workspace.css';
 
 function preferenceKey(login, key) {
@@ -20,7 +27,17 @@ function storedPins(login) {
   }
 }
 
-function RepositoryRail({ login, count, items, pinned, active, filter, setFilter, select, create, refresh, canWrite, loading }) {
+function formatCompactCount(n) {
+  if (!n) return '0';
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return String(n);
+}
+
+function RepositoryRail({
+  login, count, items, pinned, active, filter, setFilter,
+  visFilter, setVisFilter, sortBy, setSortBy,
+  select, create, refresh, canWrite, loading,
+}) {
   const groups = [
     { label: '已置顶', repos: items.filter((repo) => pinned.includes(String(repo.id))), pinned: true },
     { label: '仓库', repos: items.filter((repo) => !pinned.includes(String(repo.id))), pinned: false },
@@ -47,6 +64,30 @@ function RepositoryRail({ login, count, items, pinned, active, filter, setFilter
               aria-label="新建仓库" disabled={!canWrite} onClick={create} />
           </Tooltip>
         </div>
+        <div className="repo-work-rail-filters">
+          <Segmented
+            size="small"
+            value={visFilter}
+            onChange={setVisFilter}
+            options={[
+              { value: 'all', label: '全部' },
+              { value: 'public', label: '公开' },
+              { value: 'private', label: '私有' },
+            ]}
+          />
+          <Select
+            size="small"
+            aria-label="仓库排序"
+            value={sortBy}
+            onChange={setSortBy}
+            popupMatchSelectWidth={false}
+            options={[
+              { value: 'updated', label: '最近更新' },
+              { value: 'stars', label: '星标' },
+              { value: 'name', label: '名称' },
+            ]}
+          />
+        </div>
       </div>
       <div className="repo-work-rail-list">
         {groups.filter((group) => group.repos.length).map((group) => (
@@ -55,24 +96,36 @@ function RepositoryRail({ login, count, items, pinned, active, filter, setFilter
             {group.repos.map((repo) => {
               const selected = repo.id === active?.id;
               const meta = [repo.default_branch, repo.language].filter(Boolean);
+              const pushed = repo.pushed_at || repo.updated_at;
+              const dateText = pushed && dayjs(pushed).isValid() ? dayjs(pushed).format('MM-DD') : '';
               return (
                 <button type="button" key={repo.id}
                   className={`repo-work-rail-item${selected ? ' is-active' : ''}`}
                   aria-current={selected ? 'true' : undefined} onClick={() => select(repo, login)}>
                   <span className="repo-work-rail-icon">{group.pinned ? <StarFilled /> : <FolderOutlined />}</span>
                   <span className="repo-work-rail-copy">
-                    <strong title={repo.name}>{repo.name}</strong>
-                    {!!meta.length && <small><BranchesOutlined /> {meta.join(' · ')}</small>}
+                    <span className="repo-work-rail-title-row">
+                      <strong title={repo.name}>{repo.name}</strong>
+                      {repo.archived ? <span className="repo-work-rail-flag">归档</span>
+                        : repo.private ? <LockOutlined className="repo-work-rail-lock" aria-label="私有" /> : null}
+                    </span>
+                    <small>
+                      <span className="repo-work-rail-meta-left">
+                        {meta.length ? <><BranchesOutlined /> {meta.join(' · ')}</> : '默认分支'}
+                      </span>
+                      <span className="repo-work-rail-meta-right">
+                        {repo.stars > 0 && <span className="repo-work-rail-stars"><StarOutlined /> {formatCompactCount(repo.stars)}</span>}
+                        {dateText && <span>{dateText}</span>}
+                      </span>
+                    </small>
                   </span>
-                  {repo.archived ? <span className="repo-work-rail-flag">归档</span>
-                    : repo.private ? <LockOutlined className="repo-work-rail-lock" aria-label="私有" /> : null}
                 </button>
               );
             })}
           </div>
         ))}
         {!items.length && !loading && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={filter ? '没有匹配的仓库' : '暂无可见个人仓库'} />}
+          description={filter || visFilter !== 'all' ? '没有匹配的仓库' : '暂无可见个人仓库'} />}
         {loading && <div className="repo-work-state"><Spin size="small" /></div>}
       </div>
     </aside>
@@ -80,15 +133,18 @@ function RepositoryRail({ login, count, items, pinned, active, filter, setFilter
 }
 
 export default function MyReposPanel({ onAuth, authRevision, go }) {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState(null);
   const [selected, setSelected] = useState(null);
   const [pins, setPins] = useState(null);
   const [filter, setFilter] = useState('');
+  const [visFilter, setVisFilter] = useState('all');
+  const [sortBy, setSortBy] = useState('updated');
   const [dialog, setDialog] = useState(null);
   const [editError, setEditError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [aiDescBusy, setAiDescBusy] = useState(false);
   const [form] = Form.useForm();
 
   const requestKey = `${revision}:${authRevision}`;
@@ -101,10 +157,25 @@ export default function MyReposPanel({ onAuth, authRevision, go }) {
     ? selected.id : localStorage.getItem(preferenceKey(data.login, 'last')));
   const matching = data?.items.find((item) => String(item.id) === selectedId);
   const active = matching || ((!selectedId || !current?.loading) && data?.items[0]);
-  const needle = filter.trim().toLocaleLowerCase();
-  const listed = (data?.items || []).filter((item) => (
-    `${item.name} ${item.description} ${item.language}`.toLocaleLowerCase().includes(needle)
-  ));
+
+  const listed = useMemo(() => {
+    const needle = filter.trim().toLocaleLowerCase();
+    const filtered = (data?.items || []).filter((item) => {
+      if (visFilter === 'public' && item.private) return false;
+      if (visFilter === 'private' && !item.private) return false;
+      if (!needle) return true;
+      return `${item.name} ${item.description} ${item.language}`.toLocaleLowerCase().includes(needle);
+    });
+    if (sortBy === 'stars') {
+      return [...filtered].sort((a, b) => (b.stars || 0) - (a.stars || 0)
+        || String(b.pushed_at || b.updated_at || '').localeCompare(String(a.pushed_at || a.updated_at || '')));
+    }
+    if (sortBy === 'name') {
+      return [...filtered].sort((a, b) => a.name.localeCompare(b.name));
+    }
+    return [...filtered].sort((a, b) =>
+      String(b.pushed_at || b.updated_at || '').localeCompare(String(a.pushed_at || a.updated_at || '')));
+  }, [data?.items, filter, sortBy, visFilter]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -149,13 +220,61 @@ export default function MyReposPanel({ onAuth, authRevision, go }) {
     setPins({ login: data.login, ids });
   };
 
-  const openDialog = (kind, repo) => {
+  const applySavedRepo = (saved) => {
+    setResult((prev) => prev?.key === requestKey ? {
+      ...prev,
+      data: { ...prev.data, items: prev.data.items.map((item) => item.id === saved.id ? saved : item) },
+    } : prev);
+  };
+
+  const openDialog = (kind, repo, initialValues = {}) => {
     form.resetFields();
     form.setFieldsValue(kind === 'create'
-      ? { private: !publicOnly, name: '', description: '' }
-      : { description: repo.description, homepage: repo.homepage });
+      ? { private: !publicOnly, name: '', description: '', ...initialValues }
+      : { description: repo.description, homepage: repo.homepage, ...initialValues });
     setEditError('');
     setDialog({ kind, repo, login: data.login });
+  };
+
+  const generateEditDescription = async () => {
+    if (!dialog?.repo || aiDescBusy) return;
+    const { repo, login } = dialog;
+    const run = async (confirmPrivate) => {
+      setAiDescBusy(true);
+      setEditError('');
+      try {
+        const identity = { login, name: repo.name, id: repo.id };
+        const query = new URLSearchParams(identity).toString();
+        const ov = await api('GET', `${WORKSPACE_API}/overview?${query}`);
+        const ctx = formatContext(buildRepoContext(ov, { includeDiscussions: false, maxReadme: 8000 }));
+        const res = await api('POST', `${WORKSPACE_API}/ai`, {
+          ...identity,
+          mode: 'description',
+          context: ctx,
+          confirm_private: confirmPrivate,
+        });
+        const text = (res.markdown || '').replace(/^["'“”]+|["'“”]+$/g, '').replace(/\s+/g, ' ').trim().slice(0, 350);
+        if (text) {
+          form.setFieldValue('description', text);
+          message.success('已生成仓库描述，可微调后保存');
+        }
+      } catch (err) {
+        setEditError(err.message || 'AI 生成描述失败');
+      } finally {
+        setAiDescBusy(false);
+      }
+    };
+    if (repo.private) {
+      modal.confirm({
+        title: '私有仓库确认',
+        content: `将读取 ${login}/${repo.name} 的近期提交与 README 发送给 GitHub 场景 AI 模型以生成描述，确认继续？`,
+        okText: '确认生成',
+        cancelText: '取消',
+        onOk: () => run(true),
+      });
+    } else {
+      await run(false);
+    }
   };
 
   const save = async (values) => {
@@ -175,10 +294,7 @@ export default function MyReposPanel({ onAuth, authRevision, go }) {
         setRevision((n) => n + 1);
         message.success(`已新建 ${login}/${saved.name}`);
       } else {
-        setResult((prev) => prev?.key === requestKey ? {
-          ...prev,
-          data: { ...prev.data, items: prev.data.items.map((item) => item.id === saved.id ? saved : item) },
-        } : prev);
+        applySavedRepo(saved);
         message.success(kind === 'archive' ? (saved.archived ? '仓库已归档' : '仓库已恢复') : '仓库信息已保存');
       }
     } catch (error) {
@@ -208,21 +324,25 @@ export default function MyReposPanel({ onAuth, authRevision, go }) {
           message={publicOnly ? '当前 Token 只能管理公开仓库。' : '当前 Token 仅有读取权限。'}
           action={<Button size="small" onClick={onAuth}>重新授权</Button>} />
       )}
-      {!current && <div className="repo-work-layout" aria-label="正在读取仓库">
-        <div className="repo-work-rail card"><Skeleton active paragraph={{ rows: 5 }} /></div>
-        <div className="repo-work-placeholder card"><Skeleton active paragraph={{ rows: 5 }} /></div>
-      </div>}
+      {!current && (
+        <div className="repo-work-layout" aria-label="正在读取仓库">
+          <RepoRailSkeleton />
+          <RepoWorkspaceShellSkeleton />
+        </div>
+      )}
       {data && (
         <div className="repo-work-layout">
           <RepositoryRail login={data.login} count={data.items.length} items={listed} active={active} pinned={pinned}
-            filter={filter} setFilter={setFilter} select={select} create={() => openDialog('create')}
+            filter={filter} setFilter={setFilter} visFilter={visFilter} setVisFilter={setVisFilter}
+            sortBy={sortBy} setSortBy={setSortBy} select={select} create={() => openDialog('create')}
             refresh={refresh} canWrite={canWrite} loading={current.loading} />
           {active ? <RepoWorkspace key={`${data.login}:${active.id}`} repo={active} login={data.login}
             canWrite={canWrite && !(publicOnly && active.private)}
             pinned={pinned.includes(String(active.id))} togglePin={() => togglePin(active)}
-            onEdit={(repo) => openDialog('edit', repo)} onArchive={(repo) => openDialog('archive', repo)} go={go} />
+            onEdit={(repo, init) => openDialog('edit', repo, init)} onArchive={(repo) => openDialog('archive', repo)}
+            onRepoUpdated={applySavedRepo} go={go} />
             : <div className="repo-work-placeholder card">
-              {current.loading ? <Spin /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请选择仓库" />}
+              {current.loading ? <RepoWorkspaceShellSkeleton /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请选择仓库" />}
             </div>}
         </div>
       )}
@@ -230,8 +350,8 @@ export default function MyReposPanel({ onAuth, authRevision, go }) {
         title={archiving ? `${action} ${subject}` : creating ? `为 ${dialog.login} 新建仓库` : `编辑 ${subject || ''}`}
         okText={archiving ? action : creating ? '创建' : '保存'} cancelText="取消"
         okButtonProps={{ danger: archiving && !dialog?.repo?.archived }}
-        confirmLoading={saving} closable={!saving} maskClosable={!saving} keyboard={!saving}
-        onCancel={() => { if (!saving) setDialog(null); }}
+        confirmLoading={saving} closable={!saving && !aiDescBusy} maskClosable={!saving && !aiDescBusy} keyboard={!saving}
+        onCancel={() => { if (!saving && !aiDescBusy) setDialog(null); }}
         onOk={() => { if (archiving) save({}); else form.submit(); }}
       >
         {editError && <Alert className="trend-my-repo-form-error" type="error" showIcon message={editError} />}
@@ -253,7 +373,20 @@ export default function MyReposPanel({ onAuth, authRevision, go }) {
               </Form.Item>
             </>
           )}
-          <Form.Item name="description" label="描述">
+          <Form.Item
+            name="description"
+            label={(
+              <span className="repo-work-form-label-row">
+                <span>描述</span>
+                {!creating && !archiving && (
+                  <Button size="small" type="link" icon={<RobotOutlined />} loading={aiDescBusy}
+                    style={{ height: 'auto', padding: 0 }} onClick={generateEditDescription}>
+                    AI 生成描述
+                  </Button>
+                )}
+              </span>
+            )}
+          >
             <Input.TextArea rows={3} maxLength={350} showCount />
           </Form.Item>
           {!creating && (
