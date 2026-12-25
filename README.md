@@ -30,16 +30,43 @@
 
 全盘文件索引按批增量扫描，扫描收尾会清理临时表。截图识字的本地模型空闲两分钟后自动释放。
 
-<details>
-<summary>界面预览（点击展开部分核心页面截图）</summary>
+<details open>
+<summary>界面预览（v2.4.4 最新核心页面截图，点击可折叠）</summary>
 
-| 笔记编辑 | Git 工作台 |
-| :---: | :---: |
-| ![笔记编辑](docs/screenshots/notes-editor.png) | ![Git 项目](docs/screenshots/git.png) |
-| **周期报告** | **工具箱** |
-| ![报告](docs/screenshots/reports.png) | ![工具箱](docs/screenshots/toolbox.png) |
-| **截图 OCR** | **站点监控** |
-| ![截图 OCR](docs/screenshots/screenshot.png) | ![网站监听](docs/screenshots/sites.png) |
+<table>
+  <tr>
+    <th width="50%" align="center">笔记编辑（双视图分组目录 + TipTap）</th>
+    <th width="50%" align="center">Git 项目工作台</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/screenshots/notes-editor.png" alt="笔记编辑" width="100%" /></td>
+    <td align="center"><img src="./docs/screenshots/git.png" alt="Git 项目" width="100%" /></td>
+  </tr>
+  <tr>
+    <th width="50%" align="center">周期报告（进度条 + 原位编辑 + AI 精修）</th>
+    <th width="50%" align="center">双栏待办工作台</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/screenshots/reports.png" alt="周期报告" width="100%" /></td>
+    <td align="center"><img src="./docs/screenshots/todo.png" alt="待办工作台" width="100%" /></td>
+  </tr>
+  <tr>
+    <th width="50%" align="center">工具箱（依赖就绪状态点）</th>
+    <th width="50%" align="center">站点与证书监控（SSH 导入与自动续签）</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/screenshots/toolbox.png" alt="工具箱" width="100%" /></td>
+    <td align="center"><img src="./docs/screenshots/sites.png" alt="站点监控" width="100%" /></td>
+  </tr>
+  <tr>
+    <th width="50%" align="center">内容对比（并排 / 统一双视图重构）</th>
+    <th width="50%" align="center">截图 OCR 与桌面钉图</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/screenshots/compare.png" alt="内容对比" width="100%" /></td>
+    <td align="center"><img src="./docs/screenshots/screenshot.png" alt="截图 OCR" width="100%" /></td>
+  </tr>
+</table>
 
 </details>
 
