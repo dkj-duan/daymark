@@ -12,6 +12,52 @@ from .common import (
 
 class HomeApiMixin:
 
+    def nav_badges(self, match, query, body):
+        """侧栏与顶栏轻量聚合状态：单次请求替代多路轮询。"""
+        import datetime as _dt
+        import logging as _logging
+        from .. import notify
+
+        _log = _logging.getLogger("vigil.api")
+        today = _dt.date.today()
+        day_start = int(_dt.datetime.combine(today, _dt.time.min).timestamp() * 1000)
+        day_end = int(_dt.datetime.combine(today + _dt.timedelta(days=1), _dt.time.min).timestamp() * 1000)
+        try:
+            inbox_pending = int((self.storage.list_inbox_items("pending", "", 1, 0) or {}).get("total") or 0)
+        except Exception as exc:
+            _log.warning("nav_badges 读取收件箱计数失败：%s", exc)
+            inbox_pending = 0
+        try:
+            tc = self.storage.todo_counts(day_start, day_end) or {}
+            todo_today = int(tc.get("today") or 0)
+            todo_overdue = int(tc.get("overdue") or 0)
+        except Exception as exc:
+            _log.warning("nav_badges 读取待办计数失败：%s", exc)
+            todo_today = todo_overdue = 0
+        try:
+            incs = self.storage.incidents(limit=30) or []
+            incidents = sum(1 for i in incs if not i.get("end_time"))
+        except Exception as exc:
+            _log.warning("nav_badges 读取监控告警计数失败：%s", exc)
+            incidents = 0
+        try:
+            mt = self.storage.list_media_tasks("active", 10, 0) or {}
+            active_items = mt.get("items") or []
+            media_active = int(mt.get("total") or len(active_items))
+            media_percent = int(active_items[0].get("percent") or 0) if active_items else 0
+        except Exception as exc:
+            _log.warning("nav_badges 读取后台任务计数失败：%s", exc)
+            media_active = media_percent = 0
+        return 200, {
+            "inbox_pending": inbox_pending,
+            "todo_today": todo_today,
+            "todo_overdue": todo_overdue,
+            "incidents": incidents,
+            "media_active": media_active,
+            "media_percent": media_percent,
+            "dnd": notify.dnd_status(),
+        }
+
     def home(self, match, query, body):
         import datetime as _dt
         today = _dt.date.today()

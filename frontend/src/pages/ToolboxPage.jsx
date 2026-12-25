@@ -89,6 +89,7 @@ export default function ToolboxPage({ go }) {
   const [pins, setPins] = useState(() => readStorageList(PINS_KEY));
   const [recent, setRecent] = useState(() => readStorageList(RECENT_KEY));
   const [hotkeys, setHotkeys] = useState({});
+  const [toolDeps, setToolDeps] = useState({});
   const searchRef = useRef(null);
 
   const loadHotkeys = useCallback(async () => {
@@ -98,12 +99,20 @@ export default function ToolboxPage({ go }) {
     } catch { /* ignore */ }
   }, []);
 
+  const loadDeps = useCallback(async () => {
+    try {
+      const res = await api('GET', '/api/toolbox/deps');
+      if (res?.tools) setToolDeps(res.tools);
+    } catch { /* ignore */ }
+  }, []);
+
   useEffect(() => {
     loadHotkeys();
-    const onFocus = () => loadHotkeys();
+    loadDeps();
+    const onFocus = () => { loadHotkeys(); loadDeps(); };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [loadHotkeys]);
+  }, [loadHotkeys, loadDeps]);
 
   const allTools = useMemo(() => {
     const out = [];
@@ -231,6 +240,15 @@ export default function ToolboxPage({ go }) {
             <div className="tb-title-row">
               <span className="tb-title">{t.title}</span>
               {t.meta.badge && <span className={`tb-badge tone-${t.tone}`}>{t.meta.badge}</span>}
+              {toolDeps[t.key] && (
+                <Tooltip title={`${toolDeps[t.key].label} · ${toolDeps[t.key].detail}`}>
+                  <span
+                    className={`tb-dep-dot is-${toolDeps[t.key].level}`}
+                    aria-label={toolDeps[t.key].label}
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                </Tooltip>
+              )}
             </div>
             {!isCompact && (
               <div className="tb-desc" title={t.desc}>{t.desc}</div>

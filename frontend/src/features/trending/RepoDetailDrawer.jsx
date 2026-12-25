@@ -56,6 +56,7 @@ export default function RepoDetailDrawer({
   hasPrev,
   hasNext,
   onToggleFav,
+  onStarSynced,
   onToggleCompare,
   onBlockRepo,
   onMarkedRead,
@@ -67,6 +68,8 @@ export default function RepoDetailDrawer({
   const [loading, setLoading] = useState(false);
   const [detail, setDetail] = useState(null);
   const [err, setErr] = useState('');
+  const [ghBusy, setGhBusy] = useState(''); // '' | 'star' | 'fork' | 'watch'
+  const [watched, setWatched] = useState(false);
 
   // 流式 AI 解读与追问状态
   const [aiText, setAiText] = useState('');
@@ -146,6 +149,7 @@ export default function RepoDetailDrawer({
     setAiElapsed(0);
     setQuestion('');
     setFollowups([]);
+    setWatched(false);
     setTab('readme');
     loadDetail(repo, false);
   }, [open, repo, loadDetail]);
@@ -450,6 +454,71 @@ export default function RepoDetailDrawer({
             {isFav ? <StarFilled /> : <StarOutlined />}
             <span>{isFav ? '已收藏' : '收藏'}</span>
           </button>
+          <Tooltip title={isStarred ? '从你的 GitHub 账号取消 Star' : '真实 Star 到你的 GitHub 账号'}>
+            <button
+              type="button"
+              className={`trd-btn${isStarred ? ' is-primary-soft' : ''}`}
+              disabled={ghBusy === 'star'}
+              onClick={async () => {
+                setGhBusy('star');
+                try {
+                  const res = await api('POST', '/api/trending/github/star', { repo: repoName, starred: !isStarred });
+                  onStarSynced?.(res.starred_repos);
+                  message.success(res.starred ? `已在 GitHub Star ${repoName}` : `已取消 Star ${repoName}`);
+                } catch (e) {
+                  message.error(e.message || 'GitHub Star 操作失败');
+                } finally {
+                  setGhBusy('');
+                }
+              }}
+            >
+              <GithubOutlined />
+              <span>{isStarred ? '已 Star' : 'Star'}</span>
+            </button>
+          </Tooltip>
+          <Tooltip title="Fork 到你的 GitHub 账号">
+            <button
+              type="button"
+              className="trd-btn"
+              disabled={ghBusy === 'fork'}
+              onClick={async () => {
+                setGhBusy('fork');
+                try {
+                  const res = await api('POST', '/api/trending/github/fork', { repo: repoName });
+                  message.success(`已 Fork 到 ${res.full_name || '你的账号'}`);
+                } catch (e) {
+                  message.error(e.message || 'Fork 失败');
+                } finally {
+                  setGhBusy('');
+                }
+              }}
+            >
+              <BranchesOutlined />
+              <span>Fork</span>
+            </button>
+          </Tooltip>
+          <Tooltip title={watched ? '取消 Watch 通知' : '订阅 Watch 通知'}>
+            <button
+              type="button"
+              className={`trd-btn is-ghost${watched ? ' is-primary-soft' : ''}`}
+              disabled={ghBusy === 'watch'}
+              onClick={async () => {
+                setGhBusy('watch');
+                try {
+                  const res = await api('POST', '/api/trending/github/watch', { repo: repoName, subscribed: !watched });
+                  setWatched(Boolean(res.subscribed));
+                  message.success(res.subscribed ? '已订阅 GitHub Watch' : '已取消 Watch');
+                } catch (e) {
+                  message.error(e.message || 'Watch 操作失败');
+                } finally {
+                  setGhBusy('');
+                }
+              }}
+            >
+              <EyeOutlined />
+              <span>{watched ? '已关注' : 'Watch'}</span>
+            </button>
+          </Tooltip>
           <button
             type="button"
             className={`trd-btn${copiedClone ? ' is-ok' : ''}`}

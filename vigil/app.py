@@ -216,7 +216,13 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
             client = self.client_address[0] if self.client_address else ""
             if not self._is_loopback(client):
                 return self._send_json(403, {"error": "密码库只允许本机访问"})
-        if path.startswith(("/api/trending/github/my-repos", "/api/trending/github/device-")):
+        if path.startswith((
+            "/api/trending/github/my-repos",
+            "/api/trending/github/device-",
+            "/api/trending/github/star",
+            "/api/trending/github/fork",
+            "/api/trending/github/watch",
+        )):
             client = self.client_address[0] if self.client_address else ""
             host = (self.headers.get("Host") or "").lower()
             if not self._is_loopback(client) or not re.fullmatch(

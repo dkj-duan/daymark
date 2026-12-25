@@ -77,14 +77,32 @@ export default function CaptureBar({
         ref={inputRef}
         className="hm-cap-input"
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          const next = e.target.value;
+          if (/^\/(todo|待办)\s+/i.test(next)) {
+            onModeChange('todo');
+            onChange(next.replace(/^\/(todo|待办)\s+/i, ''));
+            return;
+          }
+          if (/^\/(inbox|收件)\s+/i.test(next)) {
+            onModeChange('inbox');
+            onChange(next.replace(/^\/(inbox|收件)\s+/i, ''));
+            return;
+          }
+          if (/^\/(daily|日报)\s+/i.test(next)) {
+            onModeChange('manual');
+            onChange(next.replace(/^\/(daily|日报)\s+/i, ''));
+            return;
+          }
+          onChange(next);
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             onSubmit();
           }
         }}
-        placeholder={cur.placeholder}
+        placeholder={`${cur.placeholder}（支持 /todo /inbox 切换）`}
         maxLength={mode === 'todo' ? 200 : 2000}
       />
 

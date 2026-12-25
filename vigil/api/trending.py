@@ -16,10 +16,66 @@ class TrendingApiMixin:
             raise ApiError(400, "页码必须是正整数。") from None
         if not 1 <= page <= 10000 or not 1 <= size <= 100:
             raise ApiError(400, "仓库页码超出范围。")
+        affiliation = str((query.get("affiliation") or ["owner"])[0] or "owner").strip()
+        if affiliation not in ("owner", "all"):
+            raise ApiError(400, "仓库范围参数无效。")
         try:
-            return 200, github_repos.list_repos(self.storage, page, size)
+            return 200, github_repos.list_repos(self.storage, page, size, affiliation=affiliation)
         except github_repos.GithubRepoError as exc:
             raise ApiError(exc.status, str(exc)) from None
+
+    def trending_my_repos_dashboard(self, match, query, body):
+        from .. import github_workspace_ext
+        from ..github_repos import GithubRepoError
+
+        scope = str((query.get("scope") or ["owned"])[0] or "owned").strip()
+        if scope not in ("owned", "all"):
+            scope = "owned"
+        try:
+            return 200, github_workspace_ext.dashboard(self.storage, scope=scope)
+        except GithubRepoError as exc:
+            raise ApiError(exc.status, str(exc)) from None
+
+    def trending_my_repos_rate_limit(self, match, query, body):
+        from .. import github_repos
+
+        refresh = str((query.get("refresh") or [""])[0] or "") in ("1", "true", "yes")
+        try:
+            return 200, github_repos.get_rate_limit(self.storage, refresh=refresh)
+        except github_repos.GithubRepoError as exc:
+            raise ApiError(exc.status, str(exc)) from None
+
+    def trending_github_star_toggle(self, match, query, body):
+        from .. import trending_extra
+
+        b = body or {}
+        repo = str(b.get("repo") or "").strip()
+        starred = bool(b.get("starred", True))
+        res = trending_extra.github_set_star(self.storage, repo, starred)
+        if not res.get("ok"):
+            raise ApiError(400, res.get("error") or "操作失败")
+        return 200, res
+
+    def trending_github_fork(self, match, query, body):
+        from .. import trending_extra
+
+        b = body or {}
+        repo = str(b.get("repo") or "").strip()
+        res = trending_extra.github_fork_repo(self.storage, repo)
+        if not res.get("ok"):
+            raise ApiError(400, res.get("error") or "Fork 失败")
+        return 200, res
+
+    def trending_github_watch(self, match, query, body):
+        from .. import trending_extra
+
+        b = body or {}
+        repo = str(b.get("repo") or "").strip()
+        subscribed = bool(b.get("subscribed", True))
+        res = trending_extra.github_watch_repo(self.storage, repo, subscribed)
+        if not res.get("ok"):
+            raise ApiError(400, res.get("error") or "订阅操作失败")
+        return 200, res
 
     def trending_my_repo_save(self, match, query, body):
         from .. import github_repos

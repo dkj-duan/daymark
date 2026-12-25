@@ -6,6 +6,8 @@ import {
 } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
 import { writeClipboard } from '../../lib/clipboard.js';
+import AiContextPicker from '../../components/AiContextPicker.jsx';
+import PromptSnippetPicker from '../../components/PromptSnippetPicker.jsx';
 import { RepoMarkdown } from './RepoWorkspaceParts.jsx';
 import { buildRepoContext, formatContext, useRepo } from './repoWorkspace.js';
 
@@ -546,6 +548,16 @@ export function RepoAiDrawer({
               {p.label}
             </Button>
           ))}
+          <AiContextPicker
+            size="small"
+            label="@ 本机上下文"
+            onInsert={(ctx) => setAskText((prev) => `${prev ? `${prev}\n` : ''}${ctx}`.slice(0, 1800))}
+          />
+          <PromptSnippetPicker
+            size="small"
+            label="模板"
+            onInsert={(txt) => setAskText((prev) => `${prev ? `${prev}\n` : ''}${txt}`.slice(0, 1800))}
+          />
         </div>
         <div className="trd-ask-box">
           <Input
@@ -554,7 +566,7 @@ export function RepoAiDrawer({
             placeholder="针对此仓库直接提问（回车发送）…"
             value={askText}
             disabled={isStreaming || loadingOverview}
-            maxLength={1000}
+            maxLength={2000}
             onChange={(e) => setAskText(e.target.value)}
             onPressEnter={submitAsk}
           />

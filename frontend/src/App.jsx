@@ -1,8 +1,9 @@
 import React, { useEffect, useState, useCallback, useRef, Suspense, lazy } from 'react';
-import { Button, Modal } from 'antd';
+import { App as AntApp, Button, Modal } from 'antd';
 import { ArrowLeftOutlined, CloseOutlined, StarFilled } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './lib/api.js';
 import CommandPalette from './components/CommandPalette.jsx';
+import ShortcutsModal from './components/ShortcutsModal.jsx';
 import GlobalDropOverlay from './components/GlobalDropOverlay.jsx';
 import UploadProgressOverlay from './pages/upload/UploadProgressOverlay.jsx';
 import './styles/global-enhancements.css';
@@ -61,6 +62,7 @@ const AudioPage = lazy(() => import('./pages/AudioPage.jsx'));
 const ChangelogPage = lazy(() => import('./pages/ChangelogPage.jsx'));
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
+  const { message } = AntApp.useApp();
   const initialRouteRef = useRef(null);
   if (!initialRouteRef.current) initialRouteRef.current = parseHash();
   const initialRoute = initialRouteRef.current;
@@ -76,9 +78,10 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
       ? '#/' : (location.hash || '#/');
   }
   const [profile, setProfile] = useState(null);
-  const [incidentCount, setIncidentCount] = useState(0);
+  const [badges, setBadges] = useState({});
   const [appVersion, setAppVersion] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [paletteHotkey, setPaletteHotkey] = useState('ctrl+k');
   const [paletteHotkeyOn, setPaletteHotkeyOn] = useState(true);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('vigil_side_collapsed') === '1');
@@ -129,10 +132,16 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (!paletteHotkeyOn) return;
-      if (matchCombo(e, paletteHotkey)) {
+      if (paletteHotkeyOn && matchCombo(e, paletteHotkey)) {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+      if (e.key === '?' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -189,17 +198,50 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
 
   useEffect(() => { if (authed) refreshProfile(); }, [authed, refreshProfile]);
 
+  const loadBadges = useCallback(async () => {
+    try {
+      const d = await api('GET', '/api/nav-badges');
+      if (d && typeof d === 'object') setBadges(d);
+    } catch { /* ignore */ }
+  }, []);
+
+  const setDnd = useCallback(async (minutes) => {
+    try {
+      const dnd = await api('POST', '/api/notices/dnd', { minutes });
+      setBadges((prev) => ({ ...prev, dnd }));
+      message.success(minutes > 0 ? `已开启专注免打扰 ${minutes} 分钟` : '已关闭专注免打扰');
+    } catch (e) {
+      message.error(e.message || '切换免打扰失败');
+    }
+  }, [message]);
+
   useEffect(() => {
-    if (!authed) return;
-    const t = setInterval(async () => {
+    if (!authed) return undefined;
+    let lastAt = 0;
+    const trigger = (force = false) => {
       if (document.hidden) return;
-      try {
-        const d = await api('GET', '/api/incidents?limit=20');
-        setIncidentCount(d.incidents.filter((i) => !i.end_time).length);
-      } catch { /* ignore */ }
-    }, 8000);
-    return () => clearInterval(t);
-  }, [authed]);
+      const nowMs = Date.now();
+      if (!force && nowMs - lastAt < 1500) return;
+      lastAt = nowMs;
+      loadBadges();
+    };
+    trigger(true);
+    const t = setInterval(() => trigger(true), 10000);
+    const onRefresh = () => trigger(true);
+    const onFocus = () => trigger(false);
+    const onVis = () => { if (document.visibilityState === 'visible') trigger(false); };
+    window.addEventListener('vigil-badges-refresh', onRefresh);
+    window.addEventListener('vigil-sync-done', onRefresh);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('vigil-badges-refresh', onRefresh);
+      window.removeEventListener('vigil-sync-done', onRefresh);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [authed, loadBadges]);
 
   /* 页面级导航守卫：笔记等页面有未保存改动时，go() 先问页面再跳 */
   const navGuardRef = useRef(null);
@@ -249,18 +291,30 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   return (
     <div className="app-shell">
       <div className="app-body">
-        <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} go={go} />
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          go={go}
+          themeMode={themeMode}
+          onToggleTheme={onToggleTheme}
+          dnd={badges.dnd}
+          onSetDnd={setDnd}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+        />
+        <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} go={go} />
         <GlobalDropOverlay page={route.page} go={go} />
-        <SideNav route={route} profile={profile} go={go} collapsed={collapsed} onToggleSide={toggleSide} />
+        <SideNav route={route} profile={profile} badges={badges} go={go} collapsed={collapsed} onToggleSide={toggleSide} />
         <div className="app-main">
           <TopBar
             go={go}
             appVersion={appVersion}
-            incidentCount={incidentCount}
+            badges={badges}
             themeMode={themeMode}
             onToggleTheme={onToggleTheme}
             onOpenPalette={() => setPaletteOpen(true)}
-            paletteHint={paletteHotkeyOn ? paletteHotkey.replace(/\+/g, ' + ').toUpperCase() : '（已关闭）'}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            onSetDnd={setDnd}
+            paletteHint={paletteHotkeyOn ? paletteHotkey.replace(/\+/g, ' + ').toUpperCase() : ''}
           />
           <div className="app-content">
             {backendUpdated && (
@@ -309,11 +363,14 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'clipboard' && <ClipboardPage initialQ={route.q} />}
             {page === 'images' && <ImagesPage initialIn={route.in} initialIns={route.ins} />}
             {page === 'videos' && <VideosPage initialTool={route.tool} initialIns={route.ins} />}
-            {page === 'compare' && <ComparePage initialIn={route.in} initialIns={route.ins} />}
+            {page === 'compare' && (
+              <ComparePage initialIn={route.in} initialIns={route.ins}
+                clipA={route.clipA} clipB={route.clipB} />
+            )}
             {page === 'toolbox' && <ToolboxPage go={go} />}
             {page === 'upload' && <UploadPage go={go} focus={route.focus} />}
             {page === 'screenshot' && <ScreenshotPage go={go} />}
-            {page === 'record' && <RecordPage />}
+            {page === 'record' && <RecordPage go={go} />}
             {page === 'memory' && <MemoryPage />}
             {page === 'pdf2cad' && <Pdf2CadPage />}
             {page === 'pdftools' && <PdfToolsPage initialIn={route.in} initialIns={route.ins} />}
@@ -330,7 +387,13 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'ip' && <IpPage />}
             {page === 'ssh' && <SshPage />}
             {page === 'trending' && (
-              <TrendingPage initialDate={route.date} initialLang={route.lang} go={go} />
+              <TrendingPage
+                initialDate={route.date}
+                initialLang={route.lang}
+                initialTab={route.tab}
+                initialRepo={route.repo}
+                go={go}
+              />
             )}
             {page === 'auto' && <AutoPage route={route} />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}

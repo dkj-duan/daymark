@@ -10,6 +10,7 @@ import os
 import sqlite3
 import threading
 
+from .ai_usage import AiUsageStorageMixin
 from .auto import AutoStorageMixin
 from .blobs import BlobStorageMixin
 from .cal import CalStorageMixin
@@ -44,6 +45,7 @@ _SETTING_UNSET = object()
 
 
 class Storage(
+    AiUsageStorageMixin,
     CountdownStorageMixin,
     AutoStorageMixin,
     MonitorStorageMixin,

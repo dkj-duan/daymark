@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, InputNumber, Modal, Slider } from 'antd';
-import { FolderOpenOutlined, ScissorOutlined } from '@ant-design/icons';
+import { App as AntApp, Button, Dropdown, InputNumber, Modal, Slider } from 'antd';
+import { FolderOpenOutlined, ScissorOutlined, SendOutlined } from '@ant-design/icons';
 import { useDialogEscape } from './useDialogEscape.js';
 import { api } from '../../lib/api.js';
 
 const seconds = (ms) => `${(ms / 1000).toFixed(2)} 秒`;
 const MIN_CLIP = 100;
 
-export default function RecordingReview({ file, onClose, onOpen, onReveal, onSaved }) {
+export default function RecordingReview({ file, onClose, onOpen, onReveal, onSaved, onSend }) {
   const { message } = AntApp.useApp();
   const player = useRef(null);
   const previewFrame = useRef(0);
@@ -101,6 +101,24 @@ export default function RecordingReview({ file, onClose, onOpen, onReveal, onSav
         <div className="rec-tool-actions">
           <Button onClick={onOpen}>系统播放</Button>
           <Button icon={<FolderOpenOutlined />} onClick={onReveal}>定位文件</Button>
+          {onSend && file?.path && (
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  { key: '#/videos', label: '发往视频工具（压缩 / 剪辑）' },
+                  { key: '#/audio', label: '发往音频工具（提音轨）' },
+                  { type: 'divider' },
+                  { key: '#/upload', label: '上传对象存储' },
+                  { key: '#/mshare', label: '手机快传' },
+                  { key: '#/lan', label: '局域网互传' },
+                ],
+                onClick: ({ key }) => onSend(key),
+              }}
+            >
+              <Button icon={<SendOutlined />}>下一步</Button>
+            </Dropdown>
+          )}
           <Button disabled={failed || saving || !duration} onClick={preview}>预览选段</Button>
           <Button type="primary" loading={saving} disabled={!valid} icon={<ScissorOutlined />}
             onClick={trim}>{saving ? '正在裁剪…' : '另存片段'}</Button>

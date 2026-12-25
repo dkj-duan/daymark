@@ -298,7 +298,14 @@ export function parseHashRoute() {
   if (h.startsWith('#/clipboard')) {
     return { page: 'clipboard', q: cm2 ? decodeURIComponent(cm2[1]) : '' };
   }
-  if (h.startsWith('#/compare')) return { page: 'compare' };
+  if (h.startsWith('#/compare')) {
+    const q = new URLSearchParams(h.split('?')[1] || '');
+    return {
+      page: 'compare',
+      clipA: q.get('clip_a') || '',
+      clipB: q.get('clip_b') || '',
+    };
+  }
   if (h.startsWith('#/files')) return { page: 'files' };
   if (h.startsWith('#/json')) return { page: 'json' };
   if (h.startsWith('#/passwords')) return { page: 'passwords' };
@@ -339,6 +346,8 @@ export function parseHashRoute() {
       page: 'trending',
       date: sp ? sp.get('date') : null,
       lang: sp ? sp.get('lang') : null,
+      tab: sp ? sp.get('tab') : null,
+      repo: sp ? sp.get('repo') : null,
     };
   }
   if (h.startsWith('#/auto')) {

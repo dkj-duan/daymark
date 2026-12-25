@@ -61,6 +61,7 @@ export default function PrefsModal({ open, prefs, onClose, onSaved }) {
   const [blockedKeywords, setBlockedKeywords] = useState([]);
   const [subKeywords, setSubKeywords] = useState([]);
   const [subNotify, setSubNotify] = useState(true);
+  const [watchOwnRepos, setWatchOwnRepos] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -70,6 +71,7 @@ export default function PrefsModal({ open, prefs, onClose, onSaved }) {
     setBlockedKeywords(prefs.blocked_keywords || []);
     setSubKeywords(prefs.sub_keywords || []);
     setSubNotify(prefs.sub_notify !== false);
+    setWatchOwnRepos(Boolean(prefs.watch_own_repos));
   }, [open, prefs]);
 
   const handleSave = async () => {
@@ -81,6 +83,7 @@ export default function PrefsModal({ open, prefs, onClose, onSaved }) {
         blocked_keywords: blockedKeywords,
         sub_keywords: subKeywords,
         sub_notify: subNotify,
+        watch_own_repos: watchOwnRepos,
       });
       onSaved?.(res.prefs);
       message.success('屏蔽与订阅规则已保存');
@@ -103,6 +106,15 @@ export default function PrefsModal({ open, prefs, onClose, onSaved }) {
       okText="保存规则"
     >
       <div className="tr-pref-stack">
+        <div className="tr-pref-card">
+          <div className="tr-pref-row">
+            <div>
+              <div className="tr-pref-title">巡检个人仓库新 Issue / PR</div>
+              <div className="tr-pref-desc">每 30 分钟低频检查一次，发现新动态时写入收件箱并弹出桌面提醒（需已授权 Token）</div>
+            </div>
+            <Switch checked={watchOwnRepos} onChange={setWatchOwnRepos} />
+          </div>
+        </div>
         <div className="tr-pref-card">
           <div className="tr-pref-row">
             <div>

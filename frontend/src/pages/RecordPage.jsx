@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Checkbox, Input, InputNumber, Select, Tag, Tooltip } from 'antd';
+import { App as AntApp, Button, Checkbox, Dropdown, Input, InputNumber, Select, Tag, Tooltip } from 'antd';
 import {
   CameraOutlined, CloseCircleOutlined, DeleteOutlined, FolderOpenOutlined, HistoryOutlined,
-  PauseCircleOutlined, PlayCircleOutlined, ReloadOutlined, SoundOutlined, VideoCameraAddOutlined,
-  WindowsOutlined, ZoomInOutlined, ScissorOutlined,
+  PauseCircleOutlined, PlayCircleOutlined, ReloadOutlined, SendOutlined, SoundOutlined,
+  VideoCameraAddOutlined, WindowsOutlined, ZoomInOutlined, ScissorOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
+import { allowUserPath } from '../lib/util.js';
 import { useSkeleton } from '../lib/ui.jsx';
 import { prettyHotkey } from '../components/HotkeyInput.jsx';
 import PageHead from '../components/PageHead.jsx';
@@ -169,7 +170,7 @@ function RecSkeleton() {
 }
 
 /** 工具箱 · 屏幕录制工作台：模式 + 预览/参数 双栏（与截图 OCR 同构） */
-export default function RecordPage() {
+export default function RecordPage({ go }) {
   const { message, modal } = AntApp.useApp();
   const [cfg, setCfg] = useState(null);
   const [state, setState] = useState({ state: 'idle' });
@@ -432,6 +433,24 @@ export default function RecordPage() {
       message.error(e.message || '无法打开录像');
     }
   };
+
+  const sendRecordTo = (path, route) => {
+    if (!go || !path) return;
+    allowUserPath(path);
+    go(`${route}?in=${encodeURIComponent(path)}`);
+  };
+
+  const recordNextMenu = (f) => ({
+    items: [
+      { key: '#/videos', label: '视频工具（压缩 / 剪辑 / 转 GIF）' },
+      { key: '#/audio', label: '音频工具（提取音轨 / 降噪）' },
+      { type: 'divider' },
+      { key: '#/upload', label: '上传对象存储（生成分享链接）' },
+      { key: '#/mshare', label: '手机快传（扫码下载）' },
+      { key: '#/lan', label: '局域网互传' },
+    ],
+    onClick: ({ key }) => sendRecordTo(f.path, key),
+  });
 
   const revealCapture = async (row) => {
     try {
@@ -953,6 +972,14 @@ export default function RecordPage() {
                     <Button size="small" type="text" icon={<FolderOpenOutlined />}
                       disabled={!f.exists} onClick={() => revealCapture(f)} />
                   </Tooltip>
+                  {go && (
+                    <Dropdown menu={recordNextMenu(f)} trigger={['click']} disabled={!f.exists || !f.path}>
+                      <Tooltip title="发往其他工具继续处理">
+                        <Button size="small" type="text" icon={<SendOutlined />} aria-label="发往其他工具"
+                          disabled={!f.exists || !f.path} />
+                      </Tooltip>
+                    </Dropdown>
+                  )}
                   <Tooltip title="删除记录（录像移入回收站）">
                     <Button size="small" type="text" danger icon={<DeleteOutlined />}
                       onClick={() => removeCapture(f)} />
@@ -967,6 +994,7 @@ export default function RecordPage() {
       )}
       {review && <RecordingReview key={review.id} file={review} onClose={() => setReview(null)}
         onOpen={() => openCapture(review)} onReveal={() => revealCapture(review)}
+        onSend={go ? (route) => { setReview(null); sendRecordTo(review.path, route); } : null}
         onSaved={(file) => { setReview(file); loadLibrary(); }} />}
     </div>
   );

@@ -113,10 +113,11 @@ class Api(
     IpApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
-        from .. import record_tools
+        from .. import record_tools, reports
         from ..media_tasks import MediaTaskRunner
         import time as _time
         record_tools.bind_storage(storage)   # 录制结束线程异步落历史
+        reports.bind_usage_storage(storage)  # 全站 LLM 调用统计入库
         self.boot_time = int(_time.time() * 1000)
         self.storage = storage
         self.scheduler = scheduler
@@ -170,6 +171,8 @@ class Api(
             ("GET", re.compile(r"^/api/incidents$"), self.incidents),
             ("GET", re.compile(r"^/api/notices$"), self.notices),
             ("GET", re.compile(r"^/api/notices/timeline$"), self.notices_timeline),
+            ("GET", re.compile(r"^/api/notices/dnd$"), self.notices_dnd_get),
+            ("POST", re.compile(r"^/api/notices/dnd$"), self.notices_dnd_set),
             ("GET", re.compile(r"^/api/stats$"), self.stats),
             ("GET", re.compile(r"^/api/media-tasks$"), self.media_tasks_list),
             ("GET", re.compile(r"^/api/media-tasks/([a-f0-9]{32})$"), self.media_task_detail),
@@ -264,6 +267,7 @@ class Api(
             ("POST", re.compile(r"^/api/devlog/auto$"), self.devlog_auto),
             ("DELETE", re.compile(r"^/api/devlog/(\d+)$"), self.devlog_delete),
             ("GET", re.compile(r"^/api/home$"), self.home),
+            ("GET", re.compile(r"^/api/nav-badges$"), self.nav_badges),
             ("GET", re.compile(r"^/api/calendar/month$"), self.calendar_month),
             ("GET", re.compile(r"^/api/calendar/day$"), self.calendar_day),
             ("GET", re.compile(r"^/api/trending$"), self.trending_get),
@@ -280,14 +284,27 @@ class Api(
             ("POST", re.compile(r"^/api/trending/github/device-token$"),
              self.trending_github_device_token),
             ("GET", re.compile(r"^/api/trending/github/my-repos$"), self.trending_my_repos),
+            ("GET", re.compile(r"^/api/trending/github/my-repos/dashboard$"), self.trending_my_repos_dashboard),
+            ("GET", re.compile(r"^/api/trending/github/my-repos/rate-limit$"), self.trending_my_repos_rate_limit),
             ("POST", re.compile(r"^/api/trending/github/my-repos(/update)?$"),
              self.trending_my_repo_save),
             ("GET", re.compile(r"^/api/trending/github/my-repos/workspace/"
-                               r"(overview|issues|issue|pulls|pull|files|checks|reviews|releases|release|labels|refs|compare)$"),
+                               r"(overview|issues|issue|pulls|pull|files|checks|reviews|releases|release|labels|refs|compare|"
+                               r"contents|tree|commits|commit|milestones|workflows|workflow-jobs|workflow-job-logs|insights)$"),
              self.trending_my_repo_read),
             ("POST", re.compile(r"^/api/trending/github/my-repos/workspace/"
-                                r"(issue-create|issue-update|comment|review|merge|release-save|release-publish|ai|ai-stream|todo)$"),
+                                r"(issue-create|issue-update|comment|review|merge|release-save|release-publish|ai|ai-stream|todo|"
+                                r"file-save|file-delete|branch-create|branch-delete|"
+                                r"pull-create|pull-update|pull-update-branch|pull-inline-comment|"
+                                r"comment-update|comment-delete|reaction|"
+                                r"label-create|label-update|label-delete|"
+                                r"milestone-create|milestone-update|milestone-delete|"
+                                r"release-update|release-delete|release-notes-auto|release-asset-upload|release-asset-delete|"
+                                r"workflow-rerun|workflow-dispatch|fork-sync|note-to-file|todo-to-issue)$"),
              self.trending_my_repo_action),
+            ("POST", re.compile(r"^/api/trending/github/star$"), self.trending_github_star_toggle),
+            ("POST", re.compile(r"^/api/trending/github/fork$"), self.trending_github_fork),
+            ("POST", re.compile(r"^/api/trending/github/watch$"), self.trending_github_watch),
             ("GET", re.compile(r"^/api/trending/detail$"), self.trending_detail),
             ("POST", re.compile(r"^/api/trending/ai-stream$"), self.trending_ai_stream),
             ("POST", re.compile(r"^/api/trending/translate$"), self.trending_translate),
@@ -327,8 +344,15 @@ class Api(
             ("POST", re.compile(r"^/api/data-dir/backups/restore$"), self.restore_data_backup),
             ("GET", re.compile(r"^/api/data-dir/workspace-export$"), self.workspace_export),
             ("POST", re.compile(r"^/api/data-dir/workspace-import$"), self.workspace_import),
+            ("GET", re.compile(r"^/api/data-dir/audit$"), self.data_dir_audit),
+            ("POST", re.compile(r"^/api/data-dir/cleanup$"), self.data_dir_cleanup),
+            ("GET", re.compile(r"^/api/models/overview$"), self.models_overview),
+            ("POST", re.compile(r"^/api/models/download$"), self.models_download),
+            ("POST", re.compile(r"^/api/models/delete$"), self.models_delete),
+            ("GET", re.compile(r"^/api/toolbox/deps$"), self.toolbox_deps),
             ("GET", re.compile(r"^/api/inbox$"), self.inbox_list),
             ("POST", re.compile(r"^/api/inbox$"), self.inbox_create),
+            ("POST", re.compile(r"^/api/inbox/batch$"), self.inbox_batch),
             ("GET", re.compile(r"^/api/inbox/([a-f0-9]{32})$"), self.inbox_detail),
             ("DELETE", re.compile(r"^/api/inbox/([a-f0-9]{32})$"), self.inbox_delete),
             ("POST", re.compile(r"^/api/inbox/([a-f0-9]{32})/assets/([0-9]{1,7})/save$"), self.inbox_asset_save),
@@ -375,6 +399,7 @@ class Api(
             ("POST", re.compile(r"^/api/clipboard/clear$"), self.clipboard_clear),
             ("POST", re.compile(r"^/api/clipboard/merge$"), self.clipboard_merge),
             ("POST", re.compile(r"^/api/clipboard/merge-note$"), self.clipboard_merge_note),
+            ("GET", re.compile(r"^/api/clipboard/compare-pair$"), self.clipboard_compare_pair),
             ("POST", re.compile(r"^/api/clipboard/(\d+)/copy$"), self.clipboard_copy),
             ("POST", re.compile(r"^/api/clipboard/(\d+)/pin$"), self.clipboard_pin),
             ("DELETE", re.compile(r"^/api/clipboard/(\d+)$"), self.clipboard_delete),
@@ -631,6 +656,11 @@ class Api(
             ("GET", re.compile(r"^/api/ai/status$"), self.ai_status),
             ("POST", re.compile(r"^/api/ai/chat$"), self.ai_chat),
             ("POST", re.compile(r"^/api/ai/context$"), self.ai_context),
+            ("GET", re.compile(r"^/api/ai/usage$"), self.ai_usage_get),
+            ("POST", re.compile(r"^/api/ai/usage/clear$"), self.ai_usage_clear),
+            ("GET", re.compile(r"^/api/ai/prompts$"), self.ai_prompts_list),
+            ("POST", re.compile(r"^/api/ai/prompts$"), self.ai_prompts_save),
+            ("DELETE", re.compile(r"^/api/ai/prompts/([a-zA-Z0-9_-]+)$"), self.ai_prompts_delete),
             ("POST", re.compile(r"^/api/ai/chat/stop$"), self.ai_chat_stop),
             ("GET", re.compile(r"^/api/ai/chat/result$"), self.ai_chat_result),
             # 网络抓包工具（mitmproxy）

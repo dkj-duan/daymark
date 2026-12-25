@@ -1,14 +1,45 @@
 import React from 'react';
-import { Alert, Button, Input, Modal, Progress, Space } from 'antd';
+import { Alert, App as AntApp, Button, Dropdown, Input, Modal, Progress, Space } from 'antd';
 import {
-  AudioOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, DeleteOutlined,
-  ExclamationCircleOutlined, FileOutlined, FilePdfOutlined, FolderOpenOutlined, FolderOutlined,
-  SyncOutlined, VideoCameraOutlined,
+  AudioOutlined, CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined,
+  CloudUploadOutlined, DeleteOutlined, DiffOutlined, DownOutlined, ExclamationCircleOutlined,
+  FileOutlined, FilePdfOutlined, FolderOpenOutlined, FolderOutlined, InboxOutlined,
+  PictureOutlined, QrcodeOutlined, ShareAltOutlined, SyncOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { WorkspaceDetailHead, WorkspaceIcon } from '../../components/RecordWorkspace.jsx';
 import DownloadButton from '../../components/DownloadButton.jsx';
+import { api } from '../../lib/api.js';
 import { fmtDuration, fmtTime } from '../../lib/util.js';
 import { MEDIA_TOOL_LABELS } from './toolLabels.js';
+
+const IMG_EXT = /\.(png|jpe?g|webp|gif|bmp|svg)$/i;
+const AUD_EXT = /\.(mp3|wav|flac|m4a|ogg|aac|opus)$/i;
+const VID_EXT = /\.(mp4|mov|mkv|avi|webm|flv)$/i;
+const PDF_EXT = /\.pdf$/i;
+
+function nextStepsForFile(file) {
+  const name = String(file?.name || '');
+  const p = String(file?.path || '');
+  if (!p || file.directory) return [];
+  const enc = encodeURIComponent(p);
+  const items = [];
+  if (IMG_EXT.test(name)) {
+    items.push({ key: 'images', label: '发去图片处理', icon: <PictureOutlined />, href: `#/images?in=${enc}` });
+    items.push({ key: 'qr', label: '识别二维码', icon: <QrcodeOutlined />, href: `#/qr?in=${enc}` });
+    items.push({ key: 'compare', label: '送入内容对比', icon: <DiffOutlined />, href: `#/compare?in=${enc}` });
+  } else if (AUD_EXT.test(name)) {
+    items.push({ key: 'audio', label: '发去音频处理', icon: <AudioOutlined />, href: `#/audio?in=${enc}` });
+  } else if (VID_EXT.test(name)) {
+    items.push({ key: 'videos', label: '发去视频处理', icon: <VideoCameraOutlined />, href: `#/videos?in=${enc}` });
+  } else if (PDF_EXT.test(name)) {
+    items.push({ key: 'pdftools', label: '发去 PDF 工具集', icon: <FilePdfOutlined />, href: `#/pdftools?in=${enc}` });
+    items.push({ key: 'compare', label: '送入内容对比', icon: <DiffOutlined />, href: `#/compare?in=${enc}` });
+  }
+  items.push({ key: 'inbox', label: '记录到统一收件箱', icon: <InboxOutlined />, direct: 'inbox' });
+  items.push({ key: 'upload', label: '打开文件库上传 (OSS)', icon: <CloudUploadOutlined />, href: '#/upload' });
+  items.push({ key: 'lan', label: '打开局域网直传', icon: <ShareAltOutlined />, href: '#/lan' });
+  return items;
+}
 
 export const MEDIA_TASKS_ENDPOINT = '/api/media-tasks';
 const KINDS = {
@@ -36,10 +67,30 @@ export function TaskStatus({ status }) {
   return <span className="mt-status" data-status={status}>{state.icon}{state.label}</span>;
 }
 
-function TaskFileRow({ task, file, onOpen }) {
+function TaskFileRow({ task, file, onOpen, go }) {
+  const { message } = AntApp.useApp();
   const desktop = window.pywebview?.api;
   const canOpen = Boolean(file.directory ? desktop?.open_path : desktop?.open_file);
   const href = `${MEDIA_TASKS_ENDPOINT}/${task.id}/files/${file.index}`;
+  const nextSteps = nextStepsForFile(file);
+  const onNext = async ({ key }) => {
+    const hit = nextSteps.find((s) => s.key === key);
+    if (!hit) return;
+    if (hit.direct === 'inbox') {
+      try {
+        await api('POST', '/api/inbox', {
+          source: 'quick',
+          text: `后台任务产物：${file.name}\n\n${file.path}`,
+        });
+        window.dispatchEvent(new Event('vigil-badges-refresh'));
+        message.success('已记录到统一收件箱');
+      } catch (e) {
+        message.error(e.message || '写入收件箱失败');
+      }
+      return;
+    }
+    if (hit.href) go?.(hit.href);
+  };
   return <div className="mt-file">
     <WorkspaceIcon icon={file.directory ? <FolderOutlined /> : <FileOutlined />} />
     <div className="mt-file-name">
@@ -49,11 +100,22 @@ function TaskFileRow({ task, file, onOpen }) {
     {file.available && <Space wrap size={6}>
       {canOpen && <Button size="small" onClick={() => onOpen(file)}>{file.directory ? '打开文件夹' : '打开文件'}</Button>}
       {!file.directory && <DownloadButton href={href} saveUrl={`${href}/save`} name={file.name} />}
+      {nextSteps.length > 0 && go && (
+        <Dropdown
+          trigger={['click']}
+          menu={{
+            items: nextSteps.map((s) => ({ key: s.key, label: s.label, icon: s.icon })),
+            onClick: onNext,
+          }}
+        >
+          <Button size="small">下一步 <DownOutlined style={{ fontSize: 10 }} /></Button>
+        </Dropdown>
+      )}
     </Space>}
   </div>;
 }
 
-function TaskResults({ detail, onOpen, onSave }) {
+function TaskResults({ detail, onOpen, onSave, go }) {
   const { files, task, text, failed } = detail;
   const canSave = files.length > 0 && files.every((file) => file.available && !file.directory)
     && Boolean(window.pywebview?.api?.pick_folder) && ['audio', 'pdf'].includes(task.kind);
@@ -66,7 +128,7 @@ function TaskResults({ detail, onOpen, onSave }) {
         {canSave && <Button size="small" icon={<FolderOpenOutlined />} onClick={onSave}>另存全部文件</Button>}
       </div>
       <div className="mt-files">
-        {files.map((file) => <TaskFileRow key={file.index} task={task} file={file} onOpen={onOpen} />)}
+        {files.map((file) => <TaskFileRow key={file.index} task={task} file={file} onOpen={onOpen} go={go} />)}
       </div>
     </section>}
     {typeof text === 'string' && <section className="mt-results">
@@ -89,7 +151,7 @@ function TaskTimes({ task }) {
   </dl>;
 }
 
-export default function TaskDetail({ detail, busy, onAction, onOpen, onSave }) {
+export default function TaskDetail({ detail, busy, onAction, onOpen, onSave, go }) {
   const { task } = detail;
   const kind = taskKind(task);
   const canDelete = task.status === 'done' || isRetryable(task);
@@ -104,7 +166,7 @@ export default function TaskDetail({ detail, busy, onAction, onOpen, onSave }) {
       </div>}
       <TaskTimes task={task} />
       {task.error && <Alert type="warning" message={task.error} showIcon />}
-      {task.status === 'done' && <TaskResults detail={detail} onOpen={onOpen} onSave={onSave} />}
+      {task.status === 'done' && <TaskResults detail={detail} onOpen={onOpen} onSave={onSave} go={go} />}
     </div>
     {canAct && <footer className="rw-action-bar">
       {task.status === 'queued' && <Button disabled={busy} onClick={() => onAction('cancel', task)}>取消排队</Button>}

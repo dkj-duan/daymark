@@ -1,121 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { App as AntApp, AutoComplete, Button, Input, Modal, Popover, Select, Space, Switch } from 'antd';
-import { ExportOutlined, RobotOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { RobotOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { formatTokenCount } from '../lib/aiModelTokens.js';
-
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const TOKEN_CHOICES = [2000, 4000, 8000, 16000, 32000, 64000, 128000];
-const TOKEN_LABEL = (value) => value >= 1000000 ? `${value / 1000000}M`
-  : value >= 1000 ? `${value / 1000}K` : String(value);
-const TEMPERATURE_OPTIONS = [-1, 0, 0.2, 0.3, 0.5, 0.7, 1, 1.5].map((value) => ({
-  value, label: value < 0 ? '功能默认' : value.toFixed(1),
-}));
-const AUTO_LIMIT_OPTIONS = {
-  timeout_sec: [0, 30, 60, 120, 300, 600],
-  flow_turns: [0, 3, 5, 8, 10, 20],
-  tool_calls: [0, 4, 8, 12, 20, 50, 100],
-  tool_turns: [0, 3, 6, 10, 20, 30],
-  max_repairs: [0, 1, 2, 3, 5, 10],
-  max_nodes: [0, 10, 30, 50, 100, 200],
-  max_edges: [0, 20, 60, 100, 200, 400],
-};
-const PROFILE_PRESETS = {
-  persona_role: ['软件工程师', '全栈工程师', '产品经理', '项目负责人', '测试工程师', '运维工程师'],
-  persona_audience: ['项目经理 / 团队', '管理层', '开发团队', '客户', '自己留档'],
-  persona_style: ['结论先行、简洁清晰', '正式书面、客观准确', '技术细节充分', '轻松口语、易读易懂'],
-};
-
-const TRANSLATE_PROVIDERS = {
-  youdao: {
-    label: '有道智云',
-    short: '有道翻译',
-    speed: '~0.2s',
-    signup: 'https://ai.youdao.com/',
-    signupTip: '打开有道智云控制台申请应用 Key（新用户赠体验包）',
-    fields: [
-      { key: 'app_key', label: 'AppKey', placeholder: '输入有道应用 ID / AppKey' },
-      { key: 'app_secret', label: 'AppSecret', placeholder: '输入有道应用密钥', secret: true },
-    ],
-  },
-  baidu: {
-    label: '百度翻译',
-    short: '百度翻译',
-    speed: '~0.25s',
-    signup: 'https://fanyi-api.baidu.com/',
-    signupTip: '打开百度翻译开放平台申请免费 Key（个人版每月 100 万字符免费）',
-    fields: [
-      { key: 'app_id', label: 'AppID', placeholder: '输入百度翻译 AppID' },
-      { key: 'secret_key', label: '密钥', placeholder: '输入百度翻译密钥', secret: true },
-    ],
-  },
-  tencent: {
-    label: '腾讯机器翻译',
-    short: '腾讯翻译',
-    speed: '~0.2s',
-    signup: 'https://console.cloud.tencent.com/tmt',
-    signupTip: '打开腾讯云 TMT 控制台开通（每月 500 万字符免费）',
-    fields: [
-      { key: 'secret_id', label: 'SecretId', placeholder: '输入腾讯云 SecretId' },
-      { key: 'secret_key', label: 'SecretKey', placeholder: '输入腾讯云 SecretKey', secret: true },
-    ],
-  },
-  google: {
-    label: 'Google 翻译',
-    short: 'Google 翻译',
-    speed: '~0.3s',
-    signup: 'https://console.cloud.google.com/apis/library/translate.googleapis.com',
-    signupTip: '打开 Google Cloud 启用 Translation API（需代理，每月 50 万字符免费）',
-    fields: [
-      { key: 'api_key', label: 'API Key', placeholder: '输入 Google Cloud API Key', secret: true },
-    ],
-  },
-};
-
-function openExternalUrl(url) {
-  window.open(url, '_blank', 'noopener,noreferrer');
-}
-
-function selectOptions(values, unit = '', current) {
-  const choices = current > 0 && !values.includes(current)
-    ? [...values, current].sort((a, b) => a - b) : values;
-  return choices.map((value) => ({
-    value, label: value === 0 ? '使用默认' : `${value.toLocaleString()}${unit}`,
-  }));
-}
-
-function sceneConfig(settings, scene, kind) {
-  if (scene === 'report') return {
-    ...(settings?.report?.llm_by_kind?.[kind] || {}),
-    compress_at: settings?.llm?.compress_at || 0,
-  };
-  if (scene === 'devlog') return {
-    ...(settings?.devlog?.llm || {}),
-    prompt: settings?.devlog?.prompt || '',
-    examples: settings?.devlog?.examples || '',
-    compress_at: settings?.llm?.compress_at || 0,
-  };
-  const value = settings?.ai?.[scene] || {};
-  return ['ssh', 'auto'].includes(scene)
-    ? { ...value, compress_at: settings?.llm?.compress_at || 0 } : value;
-}
-
-function updateBody(scene, kind, patch) {
-  if (scene === 'report') {
-    const { compress_at, ...report } = patch;
-    return { report: { llm_by_kind: { [kind]: report } },
-      ...(compress_at !== undefined ? { llm: { compress_at } } : {}) };
-  }
-  if (scene === 'devlog') {
-    const { prompt, examples, compress_at, ...llm } = patch;
-    return { devlog: { llm, ...(prompt !== undefined ? { prompt } : {}),
-      ...(examples !== undefined ? { examples } : {}) },
-    ...(compress_at !== undefined ? { llm: { compress_at } } : {}) };
-  }
-  const { compress_at, ...ai } = patch;
-  return { ai: { [scene]: ai },
-    ...(compress_at !== undefined ? { llm: { compress_at } } : {}) };
-}
+import {
+  AUTO_LIMIT_OPTIONS, EFFORTS, PROFILE_PRESETS, sceneConfig, selectOptions,
+  TEMPERATURE_OPTIONS, TOKEN_CHOICES, TOKEN_LABEL, TRANSLATE_PROVIDERS, updateBody,
+} from '../features/ai/aiModelMeta.js';
+import TranslateEngineFields from '../features/ai/TranslateEngineFields.jsx';
 
 /**
  * Feature-page model selector. Reads the same connection catalog as Settings and saves
@@ -138,15 +30,25 @@ export default function AiModelControl({ scene, kind = '', buttonLabel, size = '
 
   useEffect(() => {
     let alive = true;
-    api('GET', '/api/settings').then((result) => {
-      if (alive) {
-        setSettings(result);
-        setDraft(sceneConfig(result, scene, kind));
-      }
-    }).catch((error) => {
-      if (alive) message.error(`加载 AI 模型设置失败：${error.message}`);
-    });
-    return () => { alive = false; };
+    const load = () => {
+      api('GET', '/api/settings').then((result) => {
+        if (alive) {
+          setSettings(result);
+          setDraft(sceneConfig(result, scene, kind));
+        }
+      }).catch((error) => {
+        if (alive) message.error(`加载 AI 模型设置失败：${error.message}`);
+      });
+    };
+    load();
+    const onChanged = (ev) => {
+      if (!ev?.detail?.scene || ev.detail.scene === scene) load();
+    };
+    window.addEventListener('daymark-ai-settings-changed', onChanged);
+    return () => {
+      alive = false;
+      window.removeEventListener('daymark-ai-settings-changed', onChanged);
+    };
   }, [kind, message, scene]);
 
   const modelChoices = useMemo(() => {
@@ -221,6 +123,7 @@ export default function AiModelControl({ scene, kind = '', buttonLabel, size = '
         return { ...next, ai: { ...next.ai, [scene]: { ...config, ...scenePatch } } };
       });
       message.success('模型设置已保存');
+      window.dispatchEvent(new CustomEvent('daymark-ai-settings-changed', { detail: { scene, kind } }));
       setOpen(false);
     } catch (error) {
       message.error(`保存模型设置失败：${error.message}`);
@@ -237,7 +140,6 @@ export default function AiModelControl({ scene, kind = '', buttonLabel, size = '
   };
 
   const trEngine = scene === 'translate' ? (draft.engine || 'ai') : 'ai';
-  const trProviderMeta = trEngine !== 'ai' ? TRANSLATE_PROVIDERS[trEngine] : null;
   const savedTrEngine = scene === 'translate' ? (config.engine || 'ai') : 'ai';
   const label = (scene === 'translate' && savedTrEngine !== 'ai' && TRANSLATE_PROVIDERS[savedTrEngine])
     ? TRANSLATE_PROVIDERS[savedTrEngine].short
@@ -252,55 +154,12 @@ export default function AiModelControl({ scene, kind = '', buttonLabel, size = '
     }));
   };
   const translateEngineHeader = scene === 'translate' && (
-    <>
-      <div className="ai-model-control-heading">翻译引擎（机翻比 AI 快 5~20 倍）</div>
-      <Select
-        className="w-full"
-        value={trEngine}
-        onChange={(value) => setDraft((old) => ({ ...old, engine: value }))}
-        options={[
-          { value: 'ai', label: 'AI 大模型（语境最好 · 约 3~10s）' },
-          ...Object.entries(TRANSLATE_PROVIDERS).map(([k, v]) => ({
-            value: k, label: `${v.label}（${v.speed}）`,
-          })),
-        ]}
-      />
-      {trProviderMeta && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-          {trProviderMeta.fields.map((f) => (
-            <div className="ai-model-control-prompt" key={f.key} style={{ marginTop: 0 }}>
-              <span>{f.label}</span>
-              {f.secret ? (
-                <Input.Password
-                  size="small"
-                  value={draft.providers?.[trEngine]?.[f.key] || ''}
-                  placeholder={f.placeholder}
-                  onChange={(e) => updateProviderField(trEngine, f.key, e.target.value)}
-                />
-              ) : (
-                <Input
-                  size="small"
-                  value={draft.providers?.[trEngine]?.[f.key] || ''}
-                  placeholder={f.placeholder}
-                  onChange={(e) => updateProviderField(trEngine, f.key, e.target.value)}
-                />
-              )}
-            </div>
-          ))}
-          <Button
-            type="link"
-            size="small"
-            icon={<ExportOutlined />}
-            style={{ padding: 0, alignSelf: 'flex-start', height: 'auto' }}
-            onClick={() => openExternalUrl(trProviderMeta.signup)}
-            title={trProviderMeta.signupTip}
-          >
-            没有 Key？点此去 {trProviderMeta.label} 免费申请
-          </Button>
-          <span className="ai-model-control-hint">{trProviderMeta.signupTip}</span>
-        </div>
-      )}
-    </>
+    <TranslateEngineFields
+      engine={trEngine}
+      draft={draft}
+      onEngineChange={(value) => setDraft((old) => ({ ...old, engine: value }))}
+      onProviderFieldChange={updateProviderField}
+    />
   );
   const modelFields = (
     <>

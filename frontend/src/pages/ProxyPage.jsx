@@ -59,16 +59,32 @@ export default function ProxyPage({ go }) {
   const [composerFlow, setComposerFlow] = useState(null);
 
   useEffect(() => {
+    let handoff = null;
+    try {
+      const raw = sessionStorage.getItem('daymark_proxy_compose');
+      if (raw) {
+        sessionStorage.removeItem('daymark_proxy_compose');
+        handoff = JSON.parse(raw);
+      }
+    } catch { /* ignore */ }
     const qi = location.hash.indexOf('?');
-    if (qi < 0) return;
-    const sp = new URLSearchParams(location.hash.slice(qi + 1));
-    const curl = (sp.get('compose_url') || '').trim();
+    const sp = qi >= 0 ? new URLSearchParams(location.hash.slice(qi + 1)) : new URLSearchParams();
+    const curl = (handoff?.url || sp.get('compose_url') || '').trim();
     if (!curl) return;
-    setComposerFlow({ method: 'GET', url: curl, request: { headers: [], body_text: '' } });
+    setComposerFlow({
+      method: handoff?.method || 'GET',
+      url: curl,
+      request: {
+        headers: Array.isArray(handoff?.headers) ? handoff.headers : [],
+        body_text: typeof handoff?.body_text === 'string' ? handoff.body_text : '',
+      },
+    });
     setComposerOpen(true);
-    sp.delete('compose_url');
-    const rest = sp.toString();
-    history.replaceState(null, '', `#/proxy${rest ? `?${rest}` : ''}`);
+    if (sp.has('compose_url')) {
+      sp.delete('compose_url');
+      const rest = sp.toString();
+      history.replaceState(null, '', `#/proxy${rest ? `?${rest}` : ''}`);
+    }
   }, []);
   const [bpOpen, setBpOpen] = useState(false);
   const [certOpen, setCertOpen] = useState(false);

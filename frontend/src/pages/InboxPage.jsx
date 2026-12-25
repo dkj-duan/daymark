@@ -1,7 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { App, Button } from 'antd';
-import { InboxOutlined, PaperClipOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { App, Button, Checkbox, Space } from 'antd';
+import {
+  CheckSquareOutlined, DeleteOutlined, FileTextOutlined, InboxOutlined,
+  PaperClipOutlined, PlusOutlined, SearchOutlined,
+} from '@ant-design/icons';
+import dayjs from 'dayjs';
 import PageHead from '../components/PageHead.jsx';
+import AiModelControl from '../components/AiModelControl.jsx';
 import SearchInput from '../components/SearchInput.jsx';
 import RecordWorkspace, {
   WorkspaceDetailPane, WorkspaceError, WorkspaceFilters, WorkspaceList, WorkspaceRow, WorkspaceState,
@@ -9,7 +14,6 @@ import RecordWorkspace, {
 import InboxDetail, { InboxDraftDialog, inboxSource, TARGETS } from '../features/inbox/InboxDetail.jsx';
 import useWorkspaceQuery from '../hooks/useWorkspaceQuery.js';
 import { api } from '../lib/api.js';
-import { fmtTime } from '../lib/util.js';
 import '../styles/inbox.css';
 
 const BASE_ROUTE = '#/inbox';
@@ -17,27 +21,73 @@ const ENDPOINT = '/api/inbox';
 const VIEWS = [{ label: '待整理', value: 'pending' }, { label: '已转存', value: 'processed' }, { label: '已归档', value: 'archived' }];
 const EMPTY = { pending: '暂无待整理内容', processed: '暂无已转存记录', archived: '暂无归档记录' };
 
-function InboxRows({ snapshot, selected, onSelect, onReload, view, query }) {
+function fmtListTime(ts) {
+  if (!ts) return '';
+  const d = dayjs(ts);
+  if (!d.isValid()) return '';
+  return d.isSame(dayjs(), 'day') ? d.format('HH:mm') : d.format('MM-DD HH:mm');
+}
+
+function cleanPreview(item) {
+  const preview = String(item.preview || '').trim();
+  const title = String(item.title || '').trim();
+  if (!preview || preview === title) return '';
+  if (title && preview.startsWith(title)) {
+    return preview.slice(title.length).replace(/^[\s\-—·:：]+/, '').trim();
+  }
+  return preview;
+}
+
+function InboxRows({
+  snapshot, items, selected, onSelect, onReload, view, query, sourceFilter,
+  batchMode, pickedIds, onTogglePick,
+}) {
   if (!snapshot) return <WorkspaceState loading />;
   if (snapshot.error) return <WorkspaceError message={snapshot.error} onRetry={onReload} />;
-  const { items } = snapshot.result;
-  if (!items.length) return <WorkspaceState icon={query ? <SearchOutlined /> : <InboxOutlined />}
-    title={query ? '没有找到匹配的收件' : EMPTY[view]} />;
-  return <div className="rw-rows">
-    {items.map((item) => {
-      const source = inboxSource(item);
-      const preview = item.preview !== item.title ? item.preview : '';
-      return <WorkspaceRow key={item.id} className="inbox-row" tone={source.tone} icon={source.icon}
-        current={item.id === selected} onClick={() => onSelect(item.id)}>
-        <strong className="rw-row-title">{item.title}</strong>
-        {preview && <span className="rw-row-copy">{preview}</span>}
-        <span className="rw-row-meta">
-          <span>{source.label}</span><span>{fmtTime(item.created_at)}</span>
-          {item.asset_count > 0 && <span className="ib-image-count"><PaperClipOutlined />{item.asset_count} 张</span>}
-        </span>
-      </WorkspaceRow>;
-    })}
-  </div>;
+  if (!items.length) {
+    return (
+      <WorkspaceState
+        icon={query || sourceFilter !== 'all' ? <SearchOutlined /> : <InboxOutlined />}
+        title={query || sourceFilter !== 'all' ? '没有找到匹配的收件' : EMPTY[view]}
+      />
+    );
+  }
+  return (
+    <div className="rw-rows ib-rows">
+      {items.map((item) => {
+        const source = inboxSource(item);
+        const preview = cleanPreview(item);
+        const checked = pickedIds.includes(item.id);
+        return (
+          <WorkspaceRow
+            key={item.id}
+            className={`inbox-row${checked ? ' is-checked' : ''}`}
+            tone={source.tone}
+            icon={batchMode
+              ? <Checkbox checked={checked} onClick={(e) => e.stopPropagation()} onChange={() => onTogglePick(item.id)} />
+              : source.icon}
+            current={!batchMode && item.id === selected}
+            onClick={() => (batchMode ? onTogglePick(item.id) : onSelect(item.id))}
+          >
+            <span className="ib-row-top">
+              <strong className="rw-row-title">{item.title}</strong>
+              <span className="ib-row-time">{fmtListTime(item.created_at)}</span>
+            </span>
+            {preview && <span className="rw-row-copy">{preview}</span>}
+            <span className="rw-row-meta ib-row-meta">
+              <span className="ib-row-src" data-tone={source.tone}>{source.label}</span>
+              {item.asset_count > 0 && (
+                <span className="ib-image-count"><PaperClipOutlined />{item.asset_count} 张</span>
+              )}
+              {item.state === 'processed' && item.target_kind && TARGETS[item.target_kind] && (
+                <span className="ib-row-target">→ {TARGETS[item.target_kind]}</span>
+              )}
+            </span>
+          </WorkspaceRow>
+        );
+      })}
+    </div>
+  );
 }
 
 function useInboxActions({ onCreated, onDeleted, onRefresh }) {
@@ -65,9 +115,10 @@ function useInboxActions({ onCreated, onDeleted, onRefresh }) {
       message.success('已存入收件箱');
     });
   };
-  const organize = (id, target) => run(target, async () => {
+  const organize = (id, target, title = '') => run(target, async () => {
     const archive = target === 'archive';
-    await api('POST', `${ENDPOINT}/${id}/${archive ? 'archive' : 'convert'}`, archive ? {} : { target });
+    const payload = archive ? {} : (title ? { target, title } : { target });
+    await api('POST', `${ENDPOINT}/${id}/${archive ? 'archive' : 'convert'}`, payload);
     message.success(archive ? '已归档' : `已转为${TARGETS[target]}`);
     onRefresh();
   });
@@ -87,28 +138,110 @@ function useInboxActions({ onCreated, onDeleted, onRefresh }) {
 }
 
 export default function InboxPage({ itemId, go }) {
+  const { message, modal } = App.useApp();
   const [view, setView] = useState('pending');
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
+  const [batchMode, setBatchMode] = useState(false);
+  const [pickedIds, setPickedIds] = useState([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+
   const params = new URLSearchParams({ state: view, q: query, page: String(page) });
   const list = useWorkspaceQuery(`${ENDPOINT}?${params}`, revision);
-  const selected = itemId || list?.result?.items[0]?.id;
+  const rawItems = useMemo(() => list?.result?.items || [], [list?.result?.items]);
+
+  const sourceOptions = useMemo(() => {
+    const map = new Map();
+    for (const it of rawItems) {
+      const key = it.source || 'quick';
+      const meta = inboxSource(it);
+      map.set(key, { key, label: meta.label, count: (map.get(key)?.count || 0) + 1 });
+    }
+    return Array.from(map.values());
+  }, [rawItems]);
+
+  const visibleItems = useMemo(() => (
+    sourceFilter === 'all' ? rawItems : rawItems.filter((it) => (it.source || 'quick') === sourceFilter)
+  ), [rawItems, sourceFilter]);
+
+  useEffect(() => {
+    if (sourceFilter !== 'all' && !sourceOptions.some((s) => s.key === sourceFilter)) {
+      setSourceFilter('all');
+    }
+  }, [sourceFilter, sourceOptions]);
+
+  const selected = itemId || visibleItems[0]?.id;
   const detail = useWorkspaceQuery(selected ? `${ENDPOINT}/${selected}` : null, revision);
-  const reload = () => setRevision((count) => count + 1);
+
+  const reload = () => {
+    setRevision((count) => count + 1);
+    window.dispatchEvent(new Event('vigil-badges-refresh'));
+  };
   const select = (id) => go(`${BASE_ROUTE}/${id}`);
+  const togglePick = (id) => setPickedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const visibleIds = visibleItems.map((x) => x.id);
+
+  const runBatch = async (action) => {
+    if (!pickedIds.length || batchBusy) return;
+    const execute = async () => {
+      setBatchBusy(true);
+      try {
+        const res = await api('POST', `${ENDPOINT}/batch`, { ids: pickedIds, action });
+        setPickedIds([]);
+        setBatchMode(false);
+        reload();
+        if (action === 'merge-note' && res.note_uid) {
+          message.success(`已合并 ${res.count} 条为新笔记`);
+          go(`#/notes/${res.note_uid}`);
+        } else if (action === 'todo') {
+          message.success(`已批量转为 ${res.count} 条待办`);
+        } else if (action === 'archive') {
+          message.success(`已批量归档 ${res.count} 条`);
+        } else {
+          message.success(`已删除 ${res.count} 条收件`);
+          go(BASE_ROUTE);
+        }
+      } catch (e) {
+        message.error(e.message || '批量操作失败');
+      } finally {
+        setBatchBusy(false);
+      }
+    };
+    if (action === 'delete') {
+      modal.confirm({
+        title: `删除已选的 ${pickedIds.length} 条收件？`,
+        content: '删除后无法恢复（已转存生成的笔记或待办会保留）。',
+        okText: '确认删除',
+        okButtonProps: { danger: true },
+        onOk: execute,
+      });
+    } else {
+      await execute();
+    }
+  };
+
   const actions = useInboxActions({
     onRefresh: reload,
-    onCreated: (id) => { setView('pending'); setSearch(''); setQuery(''); setPage(1); select(id); },
+    onCreated: (id) => { setView('pending'); setSearch(''); setQuery(''); setSourceFilter('all'); setPage(1); select(id); },
     onDeleted: (id) => {
-      if (list?.result?.items.length === 1 && list.result.items[0].id === id) {
+      if (rawItems.length === 1 && rawItems[0].id === id) {
         setPage((current) => Math.max(1, current - 1));
       }
       go(BASE_ROUTE);
     },
   });
-  const changeView = (next) => { setView(next); setPage(1); go(BASE_ROUTE); };
+
+  const changeView = (next) => {
+    setView(next);
+    setSourceFilter('all');
+    setPage(1);
+    setPickedIds([]);
+    setBatchMode(false);
+    go(BASE_ROUTE);
+  };
   const searchInbox = (value) => {
     const trimmed = String(value || '').trim();
     setQuery(trimmed);
@@ -126,47 +259,160 @@ export default function InboxPage({ itemId, go }) {
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
+
   const detailPending = selected ? !detail : !list;
 
-  return <div className="page record-workspace inbox-page">
-    <PageHead icon={<InboxOutlined />} title="统一收件箱" sub="截图识字、剪贴板和速记"
-      acts={<Button type="primary" icon={<PlusOutlined />} onClick={() => actions.setDraftOpen(true)}>新建速记</Button>} />
-    <RecordWorkspace listLabel="收件列表" detailLabel="收件详情" hasRouteSelection={!!itemId}
-      onBack={() => go(BASE_ROUTE)}
-      list={<WorkspaceList header={<>
-        <WorkspaceFilters label="收件状态" value={view} options={VIEWS} onChange={changeView} />
-        <SearchInput
-          aria-label="搜索收件"
-          placeholder="搜索标题和正文…"
-          value={search}
-          onChange={(event) => {
-            const v = event.target.value;
-            setSearch(v);
-            if (!v.trim()) searchInbox('');
-          }}
-          onPressEnter={() => searchInbox(search)}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' && search) {
-              event.preventDefault();
-              setSearch('');
-              searchInbox('');
-            }
-          }}
-        />
-      </>} total={list?.result?.total} page={page} onPage={(next) => { setPage(next); go(BASE_ROUTE); }} noun="条收件">
-        <InboxRows snapshot={list} selected={selected} onSelect={select} onReload={reload} view={view} query={query} />
-      </WorkspaceList>}
-      detail={<WorkspaceDetailPane selected={selected} snapshot={detail?.error ? { error: detail.error } : detail}
-        pending={detailPending} onRetry={reload}
-        empty={<WorkspaceState icon={<InboxOutlined />} title="收件详情会显示在这里" />}>
-        {({ item }) => <InboxDetail item={item} working={actions.working} go={go} onDelete={() => actions.remove(item)}
-          onOrganize={(target) => {
-            // 转存后记录会从当前列表移走，保留详情链接用于查看结果。
-            select(item.id);
-            actions.organize(item.id, target);
-          }} />}
-      </WorkspaceDetailPane>} />
-    <InboxDraftDialog open={actions.draftOpen} working={actions.working === 'create'} draft={actions.draft}
-      onDraft={actions.setDraft} onClose={() => actions.setDraftOpen(false)} onCreate={actions.create} />
-  </div>;
+  return (
+    <div className="page record-workspace inbox-page">
+      <PageHead
+        icon={<InboxOutlined />}
+        title="统一收件箱"
+        sub="截图识字、剪贴板、速记与跨模块收集统一在此整理分流"
+        acts={(
+          <Space size={8}>
+            <AiModelControl scene="inbox" />
+            <Button onClick={() => { setBatchMode((v) => !v); setPickedIds([]); }}>
+              {batchMode ? '退出批量' : '批量整理'}
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => actions.setDraftOpen(true)}>
+              新建速记
+            </Button>
+          </Space>
+        )}
+      />
+
+      {batchMode && (
+        <div className="ib-batch-bar">
+          <Space size={8} wrap>
+            <Checkbox
+              checked={visibleIds.length > 0 && visibleIds.every((id) => pickedIds.includes(id))}
+              indeterminate={pickedIds.length > 0 && !visibleIds.every((id) => pickedIds.includes(id))}
+              onChange={(e) => setPickedIds(e.target.checked ? visibleIds : [])}
+            >
+              全选本页（已选 <b>{pickedIds.length}</b> 条）
+            </Checkbox>
+          </Space>
+          <Space size={6} wrap>
+            {view === 'pending' && (
+              <>
+                <Button size="small" type="primary" icon={<FileTextOutlined />} loading={batchBusy}
+                  disabled={!pickedIds.length} onClick={() => runBatch('merge-note')}>合并为笔记</Button>
+                <Button size="small" icon={<CheckSquareOutlined />} loading={batchBusy}
+                  disabled={!pickedIds.length} onClick={() => runBatch('todo')}>批量转待办</Button>
+                <Button size="small" loading={batchBusy}
+                  disabled={!pickedIds.length} onClick={() => runBatch('archive')}>批量归档</Button>
+              </>
+            )}
+            <Button size="small" danger icon={<DeleteOutlined />} loading={batchBusy}
+              disabled={!pickedIds.length} onClick={() => runBatch('delete')}>删除</Button>
+          </Space>
+        </div>
+      )}
+
+      <RecordWorkspace
+        listLabel="收件列表"
+        detailLabel="收件详情"
+        hasRouteSelection={!!itemId}
+        onBack={() => go(BASE_ROUTE)}
+        list={(
+          <WorkspaceList
+            header={(
+              <>
+                <WorkspaceFilters label="收件状态" value={view} options={VIEWS} onChange={changeView} />
+                <SearchInput
+                  aria-label="搜索收件"
+                  placeholder="搜索标题和正文…"
+                  value={search}
+                  onChange={(event) => {
+                    const v = event.target.value;
+                    setSearch(v);
+                    if (!v.trim()) searchInbox('');
+                  }}
+                  onPressEnter={() => searchInbox(search)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && search) {
+                      event.preventDefault();
+                      setSearch('');
+                      searchInbox('');
+                    }
+                  }}
+                />
+                {sourceOptions.length > 1 && (
+                  <div className="ib-source-chips" role="tablist" aria-label="按来源筛选">
+                    <button
+                      type="button"
+                      className={`ib-src-chip${sourceFilter === 'all' ? ' on' : ''}`}
+                      onClick={() => setSourceFilter('all')}
+                    >
+                      全部 <em>{rawItems.length}</em>
+                    </button>
+                    {sourceOptions.map((s) => (
+                      <button
+                        type="button"
+                        key={s.key}
+                        className={`ib-src-chip${sourceFilter === s.key ? ' on' : ''}`}
+                        onClick={() => setSourceFilter(s.key)}
+                      >
+                        {s.label} <em>{s.count}</em>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+            total={list?.result?.total}
+            page={page}
+            onPage={(next) => { setPage(next); go(BASE_ROUTE); }}
+            noun="条收件"
+          >
+            <InboxRows
+              snapshot={list}
+              items={visibleItems}
+              selected={selected}
+              onSelect={select}
+              onReload={reload}
+              view={view}
+              query={query}
+              sourceFilter={sourceFilter}
+              batchMode={batchMode}
+              pickedIds={pickedIds}
+              onTogglePick={togglePick}
+            />
+          </WorkspaceList>
+        )}
+        detail={(
+          <WorkspaceDetailPane
+            selected={selected}
+            snapshot={detail?.error ? { error: detail.error } : detail}
+            pending={detailPending}
+            onRetry={reload}
+            empty={<WorkspaceState icon={<InboxOutlined />} title="收件详情会显示在这里" />}
+          >
+            {({ item }) => (
+              <InboxDetail
+                item={item}
+                working={actions.working}
+                go={go}
+                onDelete={() => actions.remove(item)}
+                onOrganize={(target, title) => {
+                  // 转存后记录会从当前列表移走，保留详情链接用于查看结果。
+                  select(item.id);
+                  actions.organize(item.id, target, title);
+                }}
+              />
+            )}
+          </WorkspaceDetailPane>
+        )}
+      />
+
+      <InboxDraftDialog
+        open={actions.draftOpen}
+        working={actions.working === 'create'}
+        draft={actions.draft}
+        onDraft={actions.setDraft}
+        onClose={() => actions.setDraftOpen(false)}
+        onCreate={actions.create}
+      />
+    </div>
+  );
 }

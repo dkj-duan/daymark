@@ -108,6 +108,9 @@ DEFAULTS: dict[str, Any] = {
         # git 场景：Git 项目页的 AI 提交总结（Changelog / 站会 / 阶段总结 / 提测清单）。
         "git": {"connection_id": "", "model": "", "thinking": "auto",
                 "system_extra": "", "temperature": -1, "max_tokens": 4000},
+        # inbox 场景：统一收件箱的 AI 智能归类与摘要（vigil/inbox.py::ai_classify）。
+        "inbox": {"connection_id": "", "model": "", "thinking": "auto",
+                  "system_extra": "", "temperature": -1, "max_tokens": 4000},
         # auto 场景：自动化任务的 AI 编排（compile_graph）与节点生成（ai_generate）。
         # temperature -1 = 跟随引擎内置（编排 0.2、生成 0.4）；max_tokens 只抬高
         # 节点自身 max_chars 推出的额度，不压低（见 auto_engine._llm_cfg）。
@@ -212,6 +215,7 @@ DEFAULTS: dict[str, Any] = {
         "blocked_keywords": [],
         "sub_keywords": [],
         "sub_notify": True,
+        "watch_own_repos": False,
     },
     # 文件管理 / 本地搜索索引。roots = 要扫描建立索引的根目录（绝对路径，最多
     # 20 个；「一键全盘」= 全部本地磁盘的盘符根）；auto_interval_min = 定时增量
@@ -619,6 +623,7 @@ def llm_config(storage, scene: str = "report", scene_cfg: dict | None = None) ->
         "thinking": _thinking_flag(think),
         "temperature": temperature,
         "max_tokens": max_tokens,
+        "_scene": key,
         "timeout_sec": params["timeout_sec"],
     }
     if key in ("report", "devlog"):
@@ -1015,6 +1020,7 @@ def github_view(stored: dict | None) -> dict:
         "blocked_keywords": _clean_str_list(raw.get("blocked_keywords")),
         "sub_keywords": _clean_str_list(raw.get("sub_keywords")),
         "sub_notify": bool(raw.get("sub_notify", DEFAULTS["github"]["sub_notify"])),
+        "watch_own_repos": bool(raw.get("watch_own_repos", DEFAULTS["github"]["watch_own_repos"])),
     }
 
 
@@ -1172,6 +1178,7 @@ def ai_view(stored: dict | None) -> dict:
             "github": scene(raw.get("github") or {}, "github"),
             "files": scene(raw.get("files") or {}, "files"),
             "git": scene(raw.get("git") or {}, "git"),
+            "inbox": scene(raw.get("inbox") or {}, "inbox"),
             "translate": dict(scene(raw.get("translate") or {}, "translate"),
                               target_lang=_target_lang_val(
                                   (raw.get("translate") or {}).get("target_lang")),

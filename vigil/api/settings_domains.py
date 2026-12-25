@@ -200,9 +200,9 @@ class SettingsDomainsMixin:
         old = ai_view(self.storage.get_setting("ai", {}))
         new = {"ssh": dict(old["ssh"]), "notes": dict(old["notes"]),
                "github": dict(old["github"]), "files": dict(old["files"]),
-               "git": dict(old["git"]),
+               "git": dict(old["git"]), "inbox": dict(old["inbox"]),
                "translate": dict(old["translate"]), "auto": dict(old["auto"])}
-        for scene in ("ssh", "notes", "github", "files", "git", "translate", "auto"):
+        for scene in ("ssh", "notes", "github", "files", "git", "inbox", "translate", "auto"):
             s_in = a_in.get(scene)
             if not isinstance(s_in, dict):
                 continue

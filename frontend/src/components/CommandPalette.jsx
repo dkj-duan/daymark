@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { App as AntApp } from 'antd';
 import {
-  AimOutlined, ApiOutlined, AudioOutlined, CalendarOutlined, BookOutlined, CameraOutlined,
-  CheckSquareOutlined, CloudUploadOutlined, CopyOutlined, DiffOutlined, EditOutlined, FilePdfOutlined,
-  FileTextOutlined, FolderOpenOutlined,
-  CodeOutlined, FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
-  HomeOutlined, HourglassOutlined, InboxOutlined, LockOutlined, MobileOutlined, PictureOutlined, QrcodeOutlined,
-  PlusOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, ThunderboltOutlined,
-  ProfileOutlined, VideoCameraAddOutlined, VideoCameraOutlined, WifiOutlined,
-  ShareAltOutlined, RadarChartOutlined,
+  AimOutlined, ApiOutlined, AudioOutlined, BellOutlined, BookOutlined, BulbOutlined,
+  CalendarOutlined, CameraOutlined, CheckSquareOutlined, CloudSyncOutlined, CloudUploadOutlined,
+  CodeOutlined, CopyOutlined, DiffOutlined, EditOutlined, FilePdfOutlined, FileTextOutlined,
+  FolderOpenOutlined, FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined,
+  HistoryOutlined, HomeOutlined, HourglassOutlined, InboxOutlined, KeyOutlined, LockOutlined,
+  MobileOutlined, PictureOutlined, PlusOutlined, ProfileOutlined, QrcodeOutlined,
+  RadarChartOutlined, RobotOutlined, SearchOutlined, ShareAltOutlined, SnippetsOutlined,
+  ThunderboltOutlined, VideoCameraAddOutlined, VideoCameraOutlined, WifiOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { Hi, searchSnippet, dueShort } from '../lib/search.jsx';
@@ -15,8 +16,9 @@ import { kindLabel } from '../lib/reportPeriod.js';
 import { fmtBytes, rowType, TYPE_GLYPH } from '../pages/upload/constants.jsx';
 
 const TYPE_LABEL = {
-  action: '操作', todo: '待办', entry: '日报', devlog: '开发日志', report: '报告归档',
+  action: '操作', quick: '速记', todo: '待办', entry: '日报', devlog: '开发日志', report: '报告归档',
   project: '项目', monitor: '站点', clip: '剪贴板', note: '笔记', file: '文件',
+  frame: '屏幕记忆', port: '本机端口',
   trending: '热榜', inbox: '收件箱', ssh: 'SSH', countdown: '倒数日',
   proxy_rule: '抓包规则', proxy_session: '抓包归档', password: '密码库',
 };
@@ -67,13 +69,104 @@ const ACTIONS = [
   { id: 'export-data', title: '导出数据', sub: '设置 → 数据与隐私', icon: <CopyOutlined />, href: '#/settings?section=data' },
 ];
 
-export default function CommandPalette({ open, onClose, go }) {
+export default function CommandPalette({
+  open, onClose, go, themeMode = 'light', onToggleTheme, dnd, onSetDnd, onOpenShortcuts,
+}) {
+  const { message } = AntApp.useApp();
   const [q, setQ] = useState('');
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [active, setActive] = useState(0);
   const inputRef = useRef(null);
   const listRef = useRef(null);
+
+  const instantActions = useMemo(() => [
+    {
+      id: 'cmd-theme',
+      type: 'action',
+      title: themeMode === 'dark' ? '切换到浅色模式' : '切换到深色模式',
+      sub: '即时切换外观主题，不离开当前页面',
+      icon: <BulbOutlined />,
+      run: () => onToggleTheme?.(),
+    },
+    {
+      id: 'cmd-dnd',
+      type: 'action',
+      title: dnd?.active ? '关闭专注免打扰' : '开启专注免打扰（30 分钟）',
+      sub: dnd?.active ? '恢复桌面提醒弹窗与通知' : '30 分钟内静默桌面弹窗，专注工作不被打断',
+      icon: <BellOutlined />,
+      run: () => onSetDnd?.(dnd?.active ? 0 : 30),
+    },
+    {
+      id: 'cmd-sync-push',
+      type: 'action',
+      title: '立即云同步（上传）',
+      sub: '触发一次云端快照上传',
+      icon: <CloudSyncOutlined />,
+      run: () => window.dispatchEvent(new CustomEvent('vigil-trigger-sync', { detail: { kind: 'push' } })),
+    },
+    {
+      id: 'cmd-sync-pull',
+      type: 'action',
+      title: '立即云同步（拉取）',
+      sub: '从云端拉取最新快照与附件',
+      icon: <CloudSyncOutlined />,
+      run: () => window.dispatchEvent(new CustomEvent('vigil-trigger-sync', { detail: { kind: 'pull' } })),
+    },
+    {
+      id: 'cmd-shortcuts',
+      type: 'action',
+      title: '查看快捷键速查表',
+      sub: '按 Shift+? 随时查看全局与应用内快捷键',
+      icon: <KeyOutlined />,
+      run: () => onOpenShortcuts?.(),
+    },
+  ], [themeMode, onToggleTheme, dnd?.active, onSetDnd, onOpenShortcuts]);
+
+  const buildCaptureItems = useCallback((rawText) => {
+    const text = rawText.trim();
+    if (!text) return [];
+    const today = new Date();
+    const dayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    return [
+      {
+        id: 'cap-daily',
+        type: 'quick',
+        title: `记入今日日报：${text.slice(0, 48)}`,
+        sub: '直接写入日报随手记，不跳转页面',
+        icon: <EditOutlined />,
+        run: async () => {
+          await api('POST', '/api/report/entries', { title: '', content: text, day: dayStr });
+          message.success('已写入今日日报');
+          window.dispatchEvent(new Event('vigil-badges-refresh'));
+        },
+      },
+      {
+        id: 'cap-todo',
+        type: 'quick',
+        title: `新建待办：${text.slice(0, 48)}`,
+        sub: '直接加入待办清单',
+        icon: <CheckSquareOutlined />,
+        run: async () => {
+          await api('POST', '/api/todos', { title: text.slice(0, 200), priority: 1 });
+          message.success('已添加待办');
+          window.dispatchEvent(new Event('vigil-badges-refresh'));
+        },
+      },
+      {
+        id: 'cap-inbox',
+        type: 'quick',
+        title: `存入统一收件箱：${text.slice(0, 48)}`,
+        sub: '先收进来，稍后整理',
+        icon: <InboxOutlined />,
+        run: async () => {
+          await api('POST', '/api/inbox', { source: 'quick', text });
+          message.success('已存入统一收件箱');
+          window.dispatchEvent(new Event('vigil-badges-refresh'));
+        },
+      },
+    ];
+  }, [message]);
 
   useEffect(() => {
     if (open) {
@@ -86,7 +179,14 @@ export default function CommandPalette({ open, onClose, go }) {
   const runSearch = useCallback(async (text) => {
     const key = text.trim();
     if (!key) {
-      setItems(ACTIONS.slice(0, 12).map((a) => ({ ...a, type: 'action' })));
+      setItems([...instantActions, ...ACTIONS.slice(0, 10).map((a) => ({ ...a, type: 'action' }))]);
+      setActive(0);
+      return;
+    }
+    if (key.startsWith('>') || key.startsWith('》')) {
+      const cap = key.slice(1).trim();
+      setItems(cap ? buildCaptureItems(cap) : instantActions);
+      setActive(0);
       return;
     }
     setLoading(true);
@@ -94,6 +194,9 @@ export default function CommandPalette({ open, onClose, go }) {
       const d = await api('GET', `/api/search?q=${encodeURIComponent(key)}`);
       const out = [];
       const hit = (s) => String(s || '').toLowerCase().includes(key.toLowerCase());
+      for (const a of instantActions) {
+        if (hit(a.title) || hit(a.sub)) out.push({ ...a, detail: '' });
+      }
       for (const t of (d.todos || []).slice(0, 5)) {
         out.push({
           id: `todo-${t.id}`, type: 'todo', title: t.title, icon: <CheckSquareOutlined />,
@@ -175,6 +278,29 @@ export default function CommandPalette({ open, onClose, go }) {
           href: `#/upload?focus=${encodeURIComponent(f.id)}`,
         });
       }
+      for (const fr of (d.frames || []).slice(0, 3)) {
+        out.push({
+          id: `frame-${fr.id}`, type: 'frame',
+          title: fr.title || fr.app || '屏幕记忆',
+          sub: `屏幕记忆 · ${fr.app || ''}`,
+          icon: <HistoryOutlined />,
+          detail: fr.snippet ? searchSnippet(fr.snippet, key, 90) : '',
+          href: '#/memory',
+        });
+      }
+      for (const pt of (d.ports || []).slice(0, 3)) {
+        const qs = new URLSearchParams();
+        if (pt.port != null) qs.set('q', [pt.proto, pt.port].filter(Boolean).join(' '));
+        if (pt.pid != null) qs.set('pid', String(pt.pid));
+        out.push({
+          id: `port-${pt.key || `${pt.pid}-${pt.port}`}`, type: 'port',
+          title: `${String(pt.proto || '').toUpperCase()} :${pt.port} ${pt.process || pt.name || ''}`.trim(),
+          sub: `本机端口 · PID ${pt.pid}`,
+          icon: <ApiOutlined />,
+          detail: `${pt.addr || ''} · LISTEN`,
+          href: `#/ports?${qs.toString()}`,
+        });
+      }
       for (const g of (d.trending || []).slice(0, 4)) {
         out.push({
           id: `gh-${g.date}-${g.full_name}`, type: 'trending',
@@ -182,7 +308,7 @@ export default function CommandPalette({ open, onClose, go }) {
           sub: `GitHub 热榜 · ★${g.stars} · ${g.date}`,
           icon: <GithubOutlined />,
           detail: g.desc ? searchSnippet(g.desc, key, 90) : '',
-          href: `#/trending?date=${g.date || ''}`,
+          href: `#/trending?date=${g.date || ''}${g.lang ? `&lang=${encodeURIComponent(g.lang)}` : ''}`,
         });
       }
       for (const ib of (d.inbox || []).slice(0, 3)) {
@@ -250,26 +376,40 @@ export default function CommandPalette({ open, onClose, go }) {
       for (const a of ACTIONS) {
         if (hit(a.title) || hit(a.sub)) out.push({ ...a, type: 'action', detail: '' });
       }
-      setItems(out.slice(0, 22));
+      if (key.length >= 2) {
+        out.push(...buildCaptureItems(key).slice(0, 2));
+      }
+      setItems(out.slice(0, 24));
       setActive(0);
     } catch {
-      setItems(ACTIONS.filter((a) => a.title.includes(key) || a.sub.includes(key))
-        .map((a) => ({ ...a, type: 'action' })));
+      setItems([
+        ...instantActions.filter((a) => a.title.includes(key) || a.sub.includes(key)),
+        ...ACTIONS.filter((a) => a.title.includes(key) || a.sub.includes(key)).map((a) => ({ ...a, type: 'action' })),
+      ]);
     }
     setLoading(false);
-  }, []);
+  }, [instantActions, buildCaptureItems]);
 
   useEffect(() => {
     if (!open) return;
-    const t = setTimeout(() => runSearch(q), 180);
+    const t = setTimeout(() => runSearch(q), 160);
     return () => clearTimeout(t);
   }, [q, open, runSearch]);
 
-  const commit = useCallback((item) => {
+  const commit = useCallback(async (item) => {
     if (!item) return;
+    if (typeof item.run === 'function') {
+      onClose();
+      try {
+        await item.run();
+      } catch (e) {
+        message.error(e.message || '执行快捷指令失败');
+      }
+      return;
+    }
     if (item.href) go(item.href);
     onClose();
-  }, [go, onClose]);
+  }, [go, onClose, message]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -295,7 +435,8 @@ export default function CommandPalette({ open, onClose, go }) {
   const groups = useMemo(() => {
     const map = new Map();
     items.forEach((it, idx) => {
-      const key = it.type === 'action' ? '快捷操作' : '搜索结果';
+      const key = it.type === 'quick' ? '直接速记（不离开当前页）'
+        : it.type === 'action' ? '快捷操作' : '全站搜索结果';
       if (!map.has(key)) map.set(key, []);
       map.get(key).push({ ...it, _idx: idx });
     });
@@ -315,7 +456,7 @@ export default function CommandPalette({ open, onClose, go }) {
             ref={inputRef}
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索待办、日报、文件、剪贴板…或打开图片 / 视频 / Git"
+            placeholder="全站搜索笔记/待办/收件/端口/抓包/SSH… 或输入「> 内容」直接速记"
             aria-label="命令面板搜索"
           />
           <kbd className="cmdk-kbd">Esc</kbd>

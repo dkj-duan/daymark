@@ -9,68 +9,14 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { PanelHead, SettingRow, SettingRows, SettingsSection } from '../fields.jsx';
+import AiUsageAndPrompts from './AiUsageAndPrompts.jsx';
+import LlmVendorPickerModal from './llm/LlmVendorPickerModal.jsx';
+import LlmBatchImportModal from './llm/LlmBatchImportModal.jsx';
+import {
+  CONTEXT_PRESETS, GROUP_BADGE, hostOf, monogramOf, newId, OUTPUT_PRESETS,
+} from './llm/llmMeta.js';
 import { api } from '../../../lib/api.js';
 import { formatTokenCount, parseTokenCount } from '../../../lib/aiModelTokens.js';
-
-const CONTEXT_PRESETS = [['256K', 256000], ['512K', 512000], ['1M', 1000000]];
-const OUTPUT_PRESETS = [['32K', 32000], ['64K', 64000], ['128K', 128000]];
-
-const GROUP_META = [
-  { key: 'all', label: '全部' },
-  { key: 'cn', label: '国内主流' },
-  { key: 'agg', label: '聚合网关' },
-  { key: 'intl', label: '海外主流' },
-  { key: 'local', label: '本地部署' },
-  { key: 'custom', label: '自定义' },
-];
-
-const GROUP_BADGE = {
-  cn: { bg: '#eff6ff', color: '#2563eb', text: '国内' },
-  agg: { bg: '#f5f3ff', color: '#7c3aed', text: '聚合' },
-  intl: { bg: '#ecfdf5', color: '#059669', text: '海外' },
-  local: { bg: '#fff7ed', color: '#ea580c', text: '本地' },
-  custom: { bg: '#f1f5f9', color: '#475569', text: '自定义' },
-};
-
-const newId = () => `c${Math.random().toString(16).slice(2, 10)}`;
-
-function hostOf(url) {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url || '自定义地址';
-  }
-}
-
-function monogramOf(p) {
-  const s = String(p.id || p.label || '?');
-  if (/^deepseek/i.test(s)) return 'DS';
-  if (/^qwen/i.test(s)) return 'QW';
-  if (/^zhipu/i.test(s)) return 'ZP';
-  if (/^moonshot/i.test(s)) return 'KM';
-  if (/^doubao/i.test(s)) return 'DB';
-  if (/^mimo/i.test(s)) return 'MM';
-  if (/^minimax/i.test(s)) return 'MX';
-  if (/^stepfun/i.test(s)) return 'SF';
-  if (/^hunyuan/i.test(s)) return 'HY';
-  if (/^qianfan/i.test(s)) return 'QF';
-  if (/^yi$/i.test(s)) return 'YI';
-  if (/^baichuan/i.test(s)) return 'BC';
-  if (/^siliconflow/i.test(s)) return 'SF';
-  if (/^openrouter/i.test(s)) return 'OR';
-  if (/^modelscope/i.test(s)) return 'MS';
-  if (/^openai/i.test(s)) return 'OA';
-  if (/^gemini/i.test(s)) return 'GM';
-  if (/^xai/i.test(s)) return 'X';
-  if (/^groq/i.test(s)) return 'GQ';
-  if (/^mistral/i.test(s)) return 'MI';
-  if (/^together/i.test(s)) return 'TG';
-  if (/^fireworks/i.test(s)) return 'FW';
-  if (/^cohere/i.test(s)) return 'CO';
-  if (/^ollama/i.test(s)) return 'OL';
-  if (/^lmstudio/i.test(s)) return 'LM';
-  return 'AI';
-}
 
 /**
  * AI 设置：参考 Cherry Studio / LobeChat 的简化配置流。
@@ -626,104 +572,30 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
         </>
       )}
 
-      {/* 添加连接 · 厂商选择宫格弹窗 */}
-      <Modal
-        open={pickerOpen}
-        title="选择模型厂商"
-        width={720}
-        footer={null}
-        onCancel={() => { setPickerOpen(false); setPickerQ(''); }}
-      >
-        <div className="llm-picker">
-          <Input
-            allowClear
-            prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
-            placeholder="搜索厂商名称、ID 或接口域名（如 DeepSeek、Gemini、Ollama…）"
-            value={pickerQ}
-            onChange={(e) => setPickerQ(e.target.value)}
-          />
-          <div className="llm-picker-cats">
-            {GROUP_META.map((g) => (
-              <button
-                key={g.key}
-                type="button"
-                className={`llm-picker-cat${pickerGroup === g.key ? ' on' : ''}`}
-                onClick={() => setPickerGroup(g.key)}
-              >
-                {g.label}
-              </button>
-            ))}
-          </div>
-          <div className="llm-picker-grid">
-            {filteredProviders.map((p) => {
-              const badge = GROUP_BADGE[p.group] || GROUP_BADGE.custom;
-              const isDone = configured.has(p.id);
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="llm-picker-card"
-                  onClick={() => addConn(p.id)}
-                >
-                  <span className="llm-monogram is-lg" style={{ background: badge.bg, color: badge.color }}>
-                    {monogramOf(p)}
-                  </span>
-                  <div className="llm-picker-info">
-                    <div className="llm-picker-name">
-                      <span>{p.label}</span>
-                      {isDone && <i className="llm-picker-dot" title="已配置" />}
-                    </div>
-                    <div className="llm-picker-host">
-                      {p.no_key ? '本地免 Key · ' : ''}{hostOf(p.base_url)}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-            {!filteredProviders.length && (
-              <div style={{ gridColumn: '1 / -1', padding: '24px 0', textAlign: 'center', color: 'var(--text3)' }}>
-                没有匹配的厂商，可选择「自定义（OpenAI 兼容）」
-              </div>
-            )}
-          </div>
-        </div>
-      </Modal>
+      <AiUsageAndPrompts />
 
-      {/* 从已拉取模型批量勾选导入 */}
-      <Modal
+      <LlmVendorPickerModal
+        open={pickerOpen}
+        onCancel={() => { setPickerOpen(false); setPickerQ(''); }}
+        query={pickerQ}
+        onQueryChange={setPickerQ}
+        group={pickerGroup}
+        onGroupChange={setPickerGroup}
+        providers={filteredProviders}
+        configured={configured}
+        onSelect={addConn}
+      />
+
+      <LlmBatchImportModal
         open={importOpen}
-        title="从已拉取列表批量导入模型"
-        width={540}
-        okText={`保存目录（${importPicked.length}）`}
-        onOk={applyBatchImport}
         onCancel={() => setImportOpen(false)}
-      >
-        <div className="llm-import">
-          <Input
-            allowClear
-            prefix={<SearchOutlined style={{ color: 'var(--text3)' }} />}
-            placeholder="过滤模型 ID…"
-            value={importQ}
-            onChange={(e) => setImportQ(e.target.value)}
-          />
-          <div className="llm-import-list">
-            <Checkbox.Group
-              value={importPicked}
-              onChange={setImportPicked}
-              style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}
-            >
-              {filteredPulled.map((id) => (
-                <Checkbox key={id} value={id} style={{ marginInlineStart: 0 }}>
-                  <code style={{ fontSize: 12.5 }}>{id}</code>
-                </Checkbox>
-              ))}
-            </Checkbox.Group>
-            {!filteredPulled.length && (
-              <div style={{ textAlign: 'center', color: 'var(--text3)', padding: '20px 0' }}>无匹配模型</div>
-            )}
-          </div>
-        </div>
-      </Modal>
+        onOk={applyBatchImport}
+        query={importQ}
+        onQueryChange={setImportQ}
+        picked={importPicked}
+        onPickedChange={setImportPicked}
+        models={filteredPulled}
+      />
 
       {/* 单模型精细编辑弹窗 */}
       <Modal

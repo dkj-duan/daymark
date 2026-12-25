@@ -5,6 +5,8 @@ import {
   ArrowUpOutlined, CloseOutlined, CodeOutlined, EyeOutlined, FileTextOutlined,
   PaperClipOutlined, PlusOutlined, SelectOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
+import AiContextPicker from '../../components/AiContextPicker.jsx';
+import PromptSnippetPicker from '../../components/PromptSnippetPicker.jsx';
 
 function ComposerAttachment({ label, title, icon, onRemove }) {
   return (
@@ -100,6 +102,16 @@ export default function SshAiComposer({ inputRef, value, onInput, onSend, busy, 
             <Button size="small" type="text" icon={<EyeOutlined />} disabled={!connected}
               title="预览上下文" aria-label="预览上下文" aria-expanded={previewOpen} />
           </Popover>
+          <AiContextPicker
+            size="small"
+            label="@ 引用"
+            onInsert={(ctx) => onInput(`${value ? `${value}\n\n` : ''}${ctx}`)}
+          />
+          <PromptSnippetPicker
+            size="small"
+            label="模板"
+            onInsert={(txt) => onInput(`${value ? `${value}\n` : ''}${txt}`)}
+          />
           <span className="ssh-ai-composer-hint">Shift+Enter 换行</span>
           <Button className="ssh-ai-send" htmlType="submit" size="small" type="primary"
             icon={<ArrowUpOutlined />} loading={busy} disabled={!ready} aria-label="发送提问">发送</Button>

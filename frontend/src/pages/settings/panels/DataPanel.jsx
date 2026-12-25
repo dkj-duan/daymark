@@ -5,6 +5,7 @@ import { api } from '../../../lib/api.js';
 import { PanelHead, PresetNumber, SettingTile, SettingsSection } from '../fields.jsx';
 import SlideConfirm from '../../../components/SlideConfirm.jsx';
 import BackupSettings from './BackupSettings.jsx';
+import StorageAndModels from './StorageAndModels.jsx';
 
 export default function DataPanel({ dataDir, changeFolder, moving, exporting, downloadExport, retentionDays, set, orphans, purging, doPurge, fmtMb }) {
   const { message } = AntApp.useApp();
@@ -45,7 +46,8 @@ export default function DataPanel({ dataDir, changeFolder, moving, exporting, do
 
   return (
     <div className="set-panel card">
-      <PanelHead icon={<DatabaseOutlined />} color="ico-cyan" title="存储与备份" desc="数据文件夹、导出归档与历史清理" />
+      <PanelHead icon={<DatabaseOutlined />} color="ico-cyan" title="存储与备份" desc="空间体检、本地模型管理、数据文件夹与备份清理" />
+      <StorageAndModels />
       <SettingsSection title="数据位置" description="应用数据库与本地文件的存储目录">
         <SettingTile label="当前数据文件夹" description="迁移后保留旧目录，桌面端自动重启生效">
           <div className="path-row">

@@ -12,6 +12,7 @@ import CaptureBar from '../features/home/CaptureBar.jsx';
 import WeekTrackCard from '../features/home/WeekTrackCard.jsx';
 import TodayFeedCard from '../features/home/TodayFeedCard.jsx';
 import TodoFocusCard from '../features/home/TodoFocusCard.jsx';
+import InboxFocusCard from '../features/home/InboxFocusCard.jsx';
 import CountdownCard from '../features/home/CountdownCard.jsx';
 import LifeProgressCard from '../features/home/LifeProgressCard.jsx';
 import StatusToolsCard from '../features/home/StatusToolsCard.jsx';
@@ -38,6 +39,8 @@ export default function HomePage({ profile, go }) {
   const [todoTotal, setTodoTotal] = useState(0);
   const [cDays, setCDays] = useState([]);
   const [lifeData, setLifeData] = useState(null);
+  const [inboxItems, setInboxItems] = useState([]);
+  const [inboxTotal, setInboxTotal] = useState(0);
   const [feedEntries, setFeedEntries] = useState([]);
   const [feedLoading, setFeedLoading] = useState(false);
 
@@ -57,6 +60,9 @@ export default function HomePage({ profile, go }) {
   const listRequest = useRef(null);
   const feedRequest = useRef(null);
   const refreshAfterToggle = useRef(null);
+  const selectedDayRef = useRef(selectedDay);
+  const lastLiveRefreshRef = useRef(0);
+  selectedDayRef.current = selectedDay;
 
   const now = dayjs();
   const todayStr = now.format('YYYY-MM-DD');
@@ -98,11 +104,11 @@ export default function HomePage({ profile, go }) {
     }
   }, []);
 
-  const loadFeed = useCallback(async (day) => {
+  const loadFeed = useCallback(async (day, { silent = false } = {}) => {
     feedRequest.current?.abort();
     const controller = new AbortController();
     feedRequest.current = controller;
-    setFeedLoading(true);
+    if (!silent) setFeedLoading(true);
     try {
       const query = day
         ? `day=${encodeURIComponent(day)}&order=desc&page_size=60`
@@ -115,7 +121,7 @@ export default function HomePage({ profile, go }) {
     } catch (error) {
       if (!controller.signal.aborted) console.warn('首页轨迹刷新失败', error.message);
     } finally {
-      if (!controller.signal.aborted) setFeedLoading(false);
+      if (!silent && !controller.signal.aborted) setFeedLoading(false);
     }
   }, []);
 
@@ -139,42 +145,62 @@ export default function HomePage({ profile, go }) {
     read('/api/stats?range=week', setStats);
     read('/api/countdowns', (countdowns) => setCDays(countdowns.items || []));
     read('/api/life', setLifeData);
+    read('/api/inbox?state=pending&page=1', (ib) => {
+      setInboxItems(ib.items || []);
+      setInboxTotal(ib.total ?? 0);
+    });
   }, []);
 
-  const loadAll = useCallback(() => {
+  const loadAll = useCallback((opts) => {
+    lastLiveRefreshRef.current = Date.now();
     loadHome();
     loadLists();
-    loadFeed(selectedDay);
-  }, [loadHome, loadLists, loadFeed, selectedDay]);
+    loadFeed(selectedDayRef.current, opts);
+  }, [loadHome, loadLists, loadFeed]);
+
+  const refreshQuietly = useCallback((force = false) => {
+    if (document.hidden) return;
+    const nowMs = Date.now();
+    if (!force && nowMs - lastLiveRefreshRef.current < 1500) return;
+    lastLiveRefreshRef.current = nowMs;
+    loadHome();
+    loadLists();
+    loadFeed(selectedDayRef.current, { silent: true });
+  }, [loadHome, loadLists, loadFeed]);
 
   useEffect(() => {
     loadHome();
     loadLists();
-    const fast = setInterval(() => { if (!document.hidden) loadHome(); }, 12000);
-    const slow = setInterval(() => { if (!document.hidden) loadLists(); }, 60000);
+    const timer = setInterval(() => { refreshQuietly(true); }, 15000);
+    const onFocus = () => refreshQuietly();
+    const onVis = () => { if (document.visibilityState === 'visible') refreshQuietly(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVis);
     return () => {
-      clearInterval(fast);
-      clearInterval(slow);
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVis);
       clearTimeout(refreshAfterToggle.current);
       homeRequest.current?.abort();
       listRequest.current?.abort();
       feedRequest.current?.abort();
     };
-  }, [loadHome, loadLists]);
+  }, [loadHome, loadLists, refreshQuietly]);
 
   useEffect(() => {
     loadFeed(selectedDay);
   }, [selectedDay, loadFeed]);
 
-  /* 顶栏全局同步拉下来的倒数日/记录，回到首页时立即反映 */
+  /* 全局同步、命令面板速记、拖拽导入或任意角标变动时，首页立即静默同步最新数据 */
   useEffect(() => {
-    const onSyncDone = () => {
-      loadLists();
-      loadFeed(selectedDay);
+    const onExternalUpdate = () => refreshQuietly();
+    window.addEventListener('vigil-sync-done', onExternalUpdate);
+    window.addEventListener('vigil-badges-refresh', onExternalUpdate);
+    return () => {
+      window.removeEventListener('vigil-sync-done', onExternalUpdate);
+      window.removeEventListener('vigil-badges-refresh', onExternalUpdate);
     };
-    window.addEventListener('vigil-sync-done', onSyncDone);
-    return () => window.removeEventListener('vigil-sync-done', onSyncDone);
-  }, [loadLists, loadFeed, selectedDay]);
+  }, [refreshQuietly]);
 
   const submitCapture = async () => {
     const text = captureText.trim();
@@ -202,7 +228,8 @@ export default function HomePage({ profile, go }) {
         message.success('已存入统一收件箱');
       }
       setCaptureText('');
-      loadAll();
+      loadAll({ silent: true });
+      window.dispatchEvent(new Event('vigil-badges-refresh'));
     } catch (e) {
       message.error(e.message || '提交失败');
     }
@@ -222,7 +249,8 @@ export default function HomePage({ profile, go }) {
       });
       setTodoQuickInput('');
       message.success(`已添加 · 截止 ${due.format('M月D日 HH:mm')}`);
-      loadAll();
+      loadAll({ silent: true });
+      window.dispatchEvent(new Event('vigil-badges-refresh'));
     } catch (e) {
       message.error(e.message || '添加失败');
     }
@@ -236,10 +264,27 @@ export default function HomePage({ profile, go }) {
       clearTimeout(refreshAfterToggle.current);
       refreshAfterToggle.current = setTimeout(() => {
         setRemovingTodoId(null);
-        loadAll();
+        loadAll({ silent: true });
+        window.dispatchEvent(new Event('vigil-badges-refresh'));
       }, 320);
     } catch (e) {
       message.error(e.message);
+    }
+  };
+
+  const triageInbox = async (item, action) => {
+    try {
+      if (action === 'archive') {
+        await api('POST', `/api/inbox/${item.id}/archive`, {});
+        message.success('已归档');
+      } else {
+        await api('POST', `/api/inbox/${item.id}/convert`, { target: action });
+        message.success(action === 'todo' ? '已转为待办' : '已转为笔记');
+      }
+      loadAll({ silent: true });
+      window.dispatchEvent(new Event('vigil-badges-refresh'));
+    } catch (e) {
+      message.error(e.message || '操作失败');
     }
   };
 
@@ -313,51 +358,24 @@ export default function HomePage({ profile, go }) {
 
       <div className="hm-body">
         <div className="hm-col-main">
-          <WeekTrackCard
-            stats={stats}
-            mondayKey={mondayKey}
-            weekOfDay={weekOfDay}
-            selectedDay={selectedDay}
-            onToggleDay={toggleSelectedDay}
-            go={go}
-          />
+          <WeekTrackCard stats={stats} mondayKey={mondayKey} weekOfDay={weekOfDay}
+            selectedDay={selectedDay} onToggleDay={toggleSelectedDay} go={go} />
           <CountdownCard nearestDays={nearestDays} go={go} />
-          <TodayFeedCard
-            selectedDay={selectedDay}
-            todayStr={todayStr}
-            entries={feedEntries}
-            loading={feedLoading}
-            onClearDay={() => setSelectedDay(null)}
-            onFocusCapture={() => focusCapture('manual')}
-            go={go}
-          />
+          <TodayFeedCard selectedDay={selectedDay} todayStr={todayStr} entries={feedEntries}
+            loading={feedLoading} onClearDay={() => setSelectedDay(null)}
+            onFocusCapture={() => focusCapture('manual')} go={go} />
         </div>
 
         <aside className="hm-col-side">
-          <TodoFocusCard
-            now={now}
-            todos={todos}
-            todoToday={todoToday}
-            overdue={overdue}
-            hiddenTodos={hiddenTodos}
-            removingTodoId={removingTodoId}
-            quickInput={todoQuickInput}
-            onQuickInputChange={setTodoQuickInput}
-            onQuickAddSubmit={quickAddTodo}
-            defaultDueLabel={dueLabel}
-            onToggle={toggleTodo}
-            go={go}
-          />
+          <TodoFocusCard now={now} todos={todos} todoToday={todoToday} overdue={overdue}
+            hiddenTodos={hiddenTodos} removingTodoId={removingTodoId} quickInput={todoQuickInput}
+            onQuickInputChange={setTodoQuickInput} onQuickAddSubmit={quickAddTodo}
+            defaultDueLabel={dueLabel} onToggle={toggleTodo} go={go} />
+          <InboxFocusCard items={inboxItems} total={inboxTotal} now={now}
+            onAction={triageInbox} go={go} />
           <LifeProgressCard lifeData={lifeData} go={go} />
-          <StatusToolsCard
-            hasAlert={hasAlert}
-            alertCount={alertCount}
-            monitors={m}
-            todayCount={todayCount}
-            incidentsWeek={incidentsWeek}
-            weekGit={weekGit}
-            go={go}
-          />
+          <StatusToolsCard hasAlert={hasAlert} alertCount={alertCount} monitors={m}
+            todayCount={todayCount} incidentsWeek={incidentsWeek} weekGit={weekGit} go={go} />
         </aside>
       </div>
     </div>

@@ -114,7 +114,7 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 `notify.py`（通知渠道）、`auto_engine.py` + `auto_graph.py` + `auto_tools.py` + `auto_sql.py`（自动化节点图、免 SQL 预设、工作区/项目/只读工具面）、
 `file_index.py`（本地文件索引）、`peek.py`（Quick Look 预览列表与授权）、`passwords.py`（AES-GCM 密码库、安全体检与 CSV/加密备份）、
 `launcher.py` + `launcher_content.py`（全局启动器）、`pinyin_text.py`（拼音工具）、`json_utils.py`、
-`trending.py` / `trending_search.py` / `github_repos.py` / `github_workspace.py`（GitHub 热榜与个人仓库工作台）、`life.py`（人生进度）、`countdowns.py`（倒数日）、
+`trending.py` / `trending_search.py` / `github_repos.py` / `github_workspace.py` / `github_workspace_ext.py`（GitHub 热榜与个人仓库全栈工作台）、`life.py`（人生进度）、`countdowns.py`（倒数日）、
 `clipboard.py` + `clipboard_merge.py`、`ocr_format.py` + `ocr_notes.py`、`memory_tools.py`、`record_tools/`、`media_tasks.py`、
 `hotkey.py`、`autostart.py`、`updater.py`、`ip_tools.py`、`ports.py`、`ssh_tools.py` + `ssh_transfer.py` + `ssh_ai_agent.py`（SSH AI 安全协作操控）、
 `cal_tools.py`、`translate.py`、`context_budget.py`（长会话上下文压缩）、

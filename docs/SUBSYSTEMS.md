@@ -185,7 +185,7 @@
 - 「数据存疑」标注：只标注不排除（疑似刷星、官方增量与本地快照对不上等）。
 - `vigil/trending_search.py`：自然语言 → 检索条件 → Search API；无 AI Key 时降级为原文直搜。
 - 收藏：`gh_favs`（repo 跨设备身份、墓碑删除、LWW 合并），随云同步。
-- 「我的仓库」：`vigil/github_repos.py` 与 `vigil/github_workspace.py` 使用日迹的 GitHub Token 访问个人仓库，按当前账号和仓库 ID 校验读写。左栏透出星标/推送时间并支持公开/私有筛选与排序，概览汇总本地 Git、精确数量的待处理 Issue/PR、最新发布、最近提交和 README，并提供 `overview` / `commits` / `description` / `readme` / `ask` / `issue` / `pull` / `release` 全场景流式 AI 助手（复用 `/api/ai/chat/result` 与 `/stop`，私有仓库须勾选确认后才提交）。Issue 可转待办，AI 总结可直接存笔记、回填仓库描述或生成 Release 草稿；PR 合并指定当前提交 SHA，发布先保存草稿、再由用户确认。
+- 「我的仓库」：`vigil/github_repos.py`、`vigil/github_workspace.py` 与 `vigil/github_workspace_ext.py` 使用日迹保存的 GitHub `repo` 权限 Token 访问个人及协作/组织仓库，提供跨仓库待办总览（`/dashboard`）、API 配额状态（`/rate-limit`）、Fork 同步上游（`fork-sync`）、创建/设置增强、文件浏览器（递归 `tree` 模糊快搜/图片内联预览/提交前 Diff/笔记导入）、提交历史/Diff/分支管理、Issues & PR 全生命周期（全库 Search API、里程碑/指派人/标签筛选、真实 Compare 驱动 AI 起草 PR、待办互推、评论编辑删除、表情回应、行内评论/合并删分支）、Release 桌面流式大附件上传（≤2GB）与自动说明、Actions 查看/失败日志读取（`workflow-job-logs`）/重跑/触发、仓库洞察与流量（`insights`），以及全场景流式 AI 助手；热榜侧补齐真实 Star/Unstar、Fork 与 Watch 联动；`scheduler.py` 提供可选 30 分钟动态巡检（游标存 `sync_state` 表 `gh_watch_seen_at`，写入收件箱并弹提醒）。
 
 ## D3. 站点与端口监听
 

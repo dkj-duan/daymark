@@ -14,9 +14,12 @@ SOURCES = (
     ("inbox", "待整理收件箱"),
     ("notes", "最近笔记"),
     ("git", "今日 Git / 日报记录"),
+    ("devlog", "近期开发日志"),
     ("monitors", "站点监控状态"),
     ("memory", "今日屏幕活动"),
     ("proxy_errors", "最近抓包异常"),
+    ("github_favs", "GitHub 关注仓库"),
+    ("clipboard", "最近剪贴板文本"),
 )
 
 
@@ -67,6 +70,34 @@ def build_context(storage, keys: list[str], budget_chars: int = 6000) -> dict:
                         f"- [{e.get('source')}] {e.get('title') or str(e.get('content') or '')[:90]}"
                         for e in rows
                     )
+            elif key == "devlog":
+                rows = storage.list_devlogs(limit=5) or []
+                if rows:
+                    text = "### @近期开发日志\n" + "\n".join(
+                        f"- {d.get('day')} {d.get('title') or ''}：{str(d.get('excerpt') or d.get('body') or '')[:160]}"
+                        for d in rows
+                    )
+            elif key == "github_favs":
+                favs = storage.gh_fav_list() or []
+                if favs:
+                    text = "### @GitHub 关注仓库\n" + "\n".join(
+                        f"- {f.get('repo')}（★{f.get('stars') or 0}"
+                        + (f"，{f.get('latest_release')}" if f.get("latest_release") else "")
+                        + f"）：{str(f.get('desc') or '')[:90]}"
+                        for f in favs[:15]
+                    )
+            elif key == "clipboard":
+                clips = storage.clipboard_items(limit=12) or []
+                texts = [
+                    str(c.get("content") or c.get("text_preview") or "").strip()
+                    for c in clips if c.get("kind") == "text"
+                ]
+                safe_texts = [
+                    t[:120].replace("\n", " ") for t in texts
+                    if t and not any(k in t.lower() for k in ("password", "secret", "token=", "bearer ", "-----begin "))
+                ][:8]
+                if safe_texts:
+                    text = "### @最近剪贴板文本\n" + "\n".join(f"- {t}" for t in safe_texts)
             elif key == "monitors":
                 mons = storage.list_monitors() or []
                 incs = storage.incidents(limit=10) or []

@@ -1071,8 +1071,27 @@ class MonitorApiMixin:
         }
 
     def notices_timeline(self, match, query, body):
+        from .. import notify
         limit = _clamp_int((query.get("limit") or [40])[0], 1, 100, 40)
-        return 200, {"items": self.storage.notice_timeline(limit=limit)}
+        return 200, {
+            "items": self.storage.notice_timeline(limit=limit),
+            "dnd": notify.dnd_status(),
+        }
+
+    def notices_dnd_get(self, match, query, body):
+        from .. import notify
+        return 200, notify.dnd_status()
+
+    def notices_dnd_set(self, match, query, body):
+        from .. import notify
+        b = body or {}
+        try:
+            minutes = int(b.get("minutes", 0))
+        except (TypeError, ValueError):
+            raise ApiError(400, "免打扰时长必须是整数分钟") from None
+        if minutes < 0 or minutes > 720:
+            raise ApiError(400, "免打扰时长需在 0~720 分钟之间")
+        return 200, notify.set_dnd(minutes)
 
     def _range_bounds(self, query) -> tuple:
         import datetime as _dt

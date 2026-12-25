@@ -156,7 +156,8 @@ export default function MediaTasksPage({ taskId, go }) {
       detail={<WorkspaceDetailPane selected={selected} snapshot={detail} pending={selected ? !detail : !list} onRetry={reload}
         empty={<WorkspaceState icon={<ProfileOutlined />} title="任务详情会显示在这里" />}>
         {(shown) => <TaskDetail detail={shown} busy={actions.busy}
-          onAction={actions.taskAction} onOpen={actions.openFile} onSave={() => actions.saveFiles(shown.task.id)} />}
+          onAction={actions.taskAction} onOpen={actions.openFile}
+          onSave={() => actions.saveFiles(shown.task.id)} go={go} />}
       </WorkspaceDetailPane>} />
     <RetryPasswordDialog retry={actions.retry} busy={actions.busy} onClose={() => actions.setRetry(null)}
       onConfirm={actions.confirmRetry} onChange={(key, value) => actions.setRetry((current) => (

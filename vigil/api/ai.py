@@ -318,3 +318,42 @@ class AiApiMixin:
             keys = []
         budget = body.get("budget_chars", 6000)
         return 200, ai_context.build_context(self.storage, keys, budget_chars=budget)
+
+    # ---------- 全站 AI 用量看板 & 跨场景 Prompt 片段库 ----------
+
+    def ai_usage_get(self, match, query, body):
+        from .common import _clamp_int
+        days = _clamp_int((query.get("days") or [30])[0], 1, 365, 30)
+        return 200, self.storage.ai_usage_summary(days=days)
+
+    def ai_usage_clear(self, match, query, body):
+        removed = self.storage.clear_ai_usage()
+        return 200, {"ok": True, "removed": removed}
+
+    def ai_prompts_list(self, match, query, body):
+        from .. import ai_prompts
+        return 200, {
+            "items": ai_prompts.list_snippets(self.storage),
+            "presets": list(ai_prompts.PROMPT_PRESETS),
+        }
+
+    def ai_prompts_save(self, match, query, body):
+        from .. import ai_prompts
+        b = body or {}
+        if b.get("import_presets"):
+            return 200, ai_prompts.import_presets(self.storage)
+        try:
+            res = ai_prompts.save_snippet(
+                self.storage,
+                sid=b.get("id") or "",
+                title=b.get("title") or "",
+                content=b.get("content") or "",
+                category=b.get("category") or "通用",
+            )
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, res
+
+    def ai_prompts_delete(self, match, query, body):
+        from .. import ai_prompts
+        return 200, ai_prompts.delete_snippet(self.storage, match.group(1))

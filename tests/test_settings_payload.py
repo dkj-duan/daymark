@@ -50,6 +50,7 @@ class SettingsPayloadContractTest(unittest.TestCase):
             "pages/NotesTab.jsx": 'scene="notes"',
             "pages/TrendingPage.jsx": 'scene="github"',
             "pages/ScreenshotPage.jsx": 'scene="translate"',
+            "pages/InboxPage.jsx": 'scene="inbox"',
             "features/auto/ChatDock.jsx": 'scene="auto"',
             "features/reports/ReportWorkbench.jsx": 'scene="report"',
             "pages/DevlogPage.jsx": 'scene="devlog"',

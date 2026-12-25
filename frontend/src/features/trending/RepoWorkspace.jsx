@@ -3,17 +3,22 @@ import {
   Alert, App as AntApp, Button, Checkbox, Input, Modal, Segmented, Space, Tooltip,
 } from 'antd';
 import {
-  AppstoreOutlined, BranchesOutlined, CheckOutlined, CopyOutlined, FileTextOutlined,
-  ForkOutlined, GithubOutlined, IssuesCloseOutlined, LockOutlined, PullRequestOutlined,
-  ReloadOutlined, RobotOutlined, SettingOutlined, StarFilled, StarOutlined, StopOutlined, TagOutlined,
+  AppstoreOutlined, BarChartOutlined, BranchesOutlined, CheckOutlined, CopyOutlined, FileTextOutlined,
+  FolderOpenOutlined, ForkOutlined, GithubOutlined, HistoryOutlined, IssuesCloseOutlined,
+  LockOutlined, PullRequestOutlined, ReloadOutlined, RobotOutlined, SettingOutlined,
+  StarFilled, StarOutlined, StopOutlined, SyncOutlined, TagOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../../lib/api.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import AiModelControl from '../../components/AiModelControl.jsx';
 import SegTabs from '../../components/SegTabs.jsx';
+import RepoActions from './RepoActions.jsx';
 import { RepoAiDrawer, useRepoAiStream } from './RepoAiPanel.jsx';
+import RepoCommits from './RepoCommits.jsx';
 import RepoDiscussions from './RepoDiscussions.jsx';
+import RepoFiles from './RepoFiles.jsx';
+import RepoInsights from './RepoInsights.jsx';
 import RepoOverview from './RepoOverview.jsx';
 import RepoReleases from './RepoReleases.jsx';
 import { RepoMarkdown } from './RepoWorkspaceParts.jsx';
@@ -23,9 +28,13 @@ import {
 
 const TABS = [
   { value: 'overview', label: '概览', icon: <AppstoreOutlined /> },
+  { value: 'files', label: '文件', icon: <FolderOpenOutlined /> },
+  { value: 'commits', label: '提交', icon: <HistoryOutlined /> },
   { value: 'issues', label: 'Issues', icon: <IssuesCloseOutlined /> },
   { value: 'pulls', label: 'PR', icon: <PullRequestOutlined /> },
   { value: 'releases', label: '发布', icon: <TagOutlined /> },
+  { value: 'actions', label: 'Actions', icon: <ThunderboltOutlined /> },
+  { value: 'insights', label: '洞察', icon: <BarChartOutlined /> },
   { value: 'settings', label: '设置', icon: <SettingOutlined /> },
 ];
 
@@ -40,11 +49,19 @@ function RepoSettings({ repo, canWrite, onEdit, onArchive, onAskDesc }) {
     <dl className="repo-work-setting-fields">
       <div><dt>描述</dt><dd>{repo.description || '未填写'}</dd></div>
       <div><dt>主页</dt><dd>{repo.homepage || '未设置'}</dd></div>
+      <div><dt>可见性</dt><dd>{repo.private ? '私有仓库' : '公开仓库'}{repo.license ? ` · ${repo.license}` : ''}</dd></div>
+      <div><dt>默认分支</dt><dd><code>{repo.default_branch || 'main'}</code></dd></div>
+      <div><dt>Topics</dt><dd>{repo.topics?.length ? repo.topics.join(', ') : '未设置'}</dd></div>
+      <div><dt>功能开关</dt><dd>{[
+        repo.has_issues !== false ? 'Issues' : '',
+        repo.has_wiki ? 'Wiki' : '',
+        repo.has_discussions ? 'Discussions' : '',
+      ].filter(Boolean).join(' · ') || '全部关闭'}</dd></div>
       <div><dt>状态</dt><dd>{repo.archived ? '已归档' : '正常'}</dd></div>
     </dl>
     <div className="repo-work-setting-actions">
       {repo.can_edit && canWrite ? <Space wrap>
-        {!repo.archived && <Button size="small" onClick={() => onEdit(repo)}>编辑描述与主页</Button>}
+        {!repo.archived && <Button size="small" onClick={() => onEdit(repo)}>编辑仓库设置（描述 / Topics / 可见性）</Button>}
         <Button size="small" danger={!repo.archived} onClick={() => onArchive(repo)}>
           {repo.archived ? '恢复仓库' : '归档仓库'}
         </Button>
@@ -306,26 +323,40 @@ function DraftDialog({ request, close }) {
 }
 
 export default function RepoWorkspace({
-  repo, login, canWrite, pinned, togglePin, onEdit, onArchive, onRepoUpdated, go,
+  repo, login, canWrite, pinned, togglePin, onEdit, onArchive, onRepoUpdated, initialNav, go,
 }) {
   const { message } = AntApp.useApp();
-  const [selection, setSelection] = useState({ key: 'overview', number: null, draftBody: '' });
+  const [selection, setSelection] = useState({
+    key: initialNav?.tab || 'overview',
+    number: initialNav?.number || null,
+    draftBody: '',
+    filePath: '',
+    newPrHead: '',
+  });
   const [draft, setDraft] = useState(null);
   const [overviewData, setOverviewData] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [loadingOverview, setLoadingOverview] = useState(false);
+  const [syncingFork, setSyncingFork] = useState(false);
   const pane = useRef(null);
 
-  const identity = { login, name: repo.name, id: repo.id };
-  const slug = `${login}/${repo.name}`;
+  useEffect(() => {
+    if (initialNav?.tab) {
+      setSelection({ key: initialNav.tab, number: initialNav.number || null, draftBody: '', filePath: '', newPrHead: '' });
+    }
+  }, [initialNav?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const owner = repo.owner || login;
+  const identity = { login, owner, name: repo.name, id: repo.id };
+  const slug = `${owner}/${repo.name}`;
   const writable = canWrite && !repo.archived;
   const action = (name, fields) => api('POST', `${WORKSPACE_API}/${name}`, { ...fields, ...identity });
 
   const ai = useRepoAiStream({ action, repo });
 
-  const navigate = (key, number = null, draftBody = '') => {
+  const navigate = (key, number = null, draftBody = '', extra = {}) => {
     if (pane.current) pane.current.scrollTop = 0;
-    setSelection({ key, number, draftBody });
+    setSelection({ key, number, draftBody, filePath: extra.filePath || '', newPrHead: extra.newPrHead || '' });
   };
 
   const ask = (request) => {
@@ -339,7 +370,7 @@ export default function RepoWorkspace({
 
   const saveDescription = async (desc) => {
     const saved = await api('POST', `${REPOS_API}/update`, {
-      login, name: repo.name, id: repo.id,
+      login, owner, name: repo.name, id: repo.id,
       description: desc, homepage: repo.homepage || '',
     });
     onRepoUpdated?.(saved);
@@ -376,6 +407,19 @@ export default function RepoWorkspace({
   const openReleaseFromAi = (body) => {
     setDrawerOpen(false);
     navigate('releases', null, body);
+  };
+
+  const syncFork = async () => {
+    if (syncingFork) return;
+    setSyncingFork(true);
+    try {
+      const res = await action('fork-sync', { branch: repo.default_branch || 'main' });
+      message.success(res.message || '已同步上游仓库');
+    } catch (err) {
+      message.error(err.message || '同步上游失败');
+    } finally {
+      setSyncingFork(false);
+    }
   };
 
   const context = {
@@ -422,6 +466,13 @@ export default function RepoWorkspace({
                   className={pinned ? 'repo-work-pin is-pinned' : 'repo-work-pin'} onClick={togglePin}
                   icon={pinned ? <StarFilled /> : <StarOutlined />} />
               </Tooltip>
+              {repo.fork && writable && (
+                <Tooltip title={`同步上游仓库最新提交到 ${repo.default_branch || 'main'}`}>
+                  <Button size="small" icon={<SyncOutlined spin={syncingFork} />} loading={syncingFork} onClick={syncFork}>
+                    同步上游
+                  </Button>
+                </Tooltip>
+              )}
               <Button size="small" type="primary" ghost icon={<RobotOutlined />}
                 loading={loadingOverview} onClick={() => setDrawerOpen(true)}>
                 AI 仓库助手
@@ -448,14 +499,25 @@ export default function RepoWorkspace({
         <div className="repo-work-pane" ref={pane} role="tabpanel"
           aria-label={TABS.find((tab) => tab.value === selection.key)?.label}>
           {selection.key === 'overview' && <RepoOverview navigate={navigate} go={go} />}
+          {selection.key === 'files' && (
+            <RepoFiles initialPath={selection.filePath}
+              onConsumedPath={() => setSelection((s) => (s.filePath ? { ...s, filePath: '' } : s))} />
+          )}
+          {selection.key === 'commits' && (
+            <RepoCommits onOpenNewPr={(head) => navigate('pulls', null, '', { newPrHead: head })} />
+          )}
           {['issues', 'pulls'].includes(selection.key) && (
             <RepoDiscussions key={selection.key} kind={selection.key} number={selection.number}
+              initialNewPrHead={selection.newPrHead}
+              onConsumedNewPr={() => setSelection((s) => (s.newPrHead ? { ...s, newPrHead: '' } : s))}
               onSelect={(number) => navigate(selection.key, number)} go={go} />
           )}
           {selection.key === 'releases' && (
             <RepoReleases initialDraftBody={selection.draftBody}
               onConsumedDraft={() => setSelection((s) => (s.draftBody ? { ...s, draftBody: '' } : s))} />
           )}
+          {selection.key === 'actions' && <RepoActions />}
+          {selection.key === 'insights' && <RepoInsights />}
           {selection.key === 'settings' && (
             <RepoSettings repo={repo} canWrite={canWrite} onEdit={onEdit} onArchive={onArchive}
               onAskDesc={() => triggerAi('description', '', { openDrawer: true })} />

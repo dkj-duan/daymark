@@ -394,7 +394,7 @@
 .hm-cd    { grid-column: 2; grid-row: 1; }
 .hm-feed  { grid-column: 1 / -1; grid-row: 2; }
 
-/* 右栏永不出现列级滚动条：待办卡占弹性高度且内部列表可滚，人生与状态卡自然紧凑落底 */
+/* 右栏永不出现列级滚动条：待办卡弹性填充，收件卡自适应上限内滚动，人生与状态卡自然紧凑落底 */
 .hm-col-side {
   display: flex;
   flex-direction: column;
@@ -402,7 +402,8 @@
   min-height: 0;
   overflow: hidden;
 }
-.hm-todo   { flex: 1 1 0; min-height: 120px; }
+.hm-todo   { flex: 1 1 0; min-height: 118px; }
+.hm-inbox  { flex: 0 1 auto; min-height: 76px; max-height: 184px; }
 .hm-life   { flex: 0 0 auto; }
 .hm-status { flex: 0 0 auto; }
 
@@ -768,21 +769,21 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 14px 8px;
+  gap: 5px;
+  padding: 6px 8px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text3);
 }
 .hm-todo-empty-ico {
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   display: grid;
   place-items: center;
   background: var(--green-bg);
   color: var(--green);
-  font-size: 13px;
+  font-size: 12px;
 }
 .hm-todo-row {
   display: grid;
@@ -875,6 +876,111 @@
   min-width: 0;
 }
 .hm-todo-quick input::placeholder { color: var(--text3); }
+
+/* ---------- 右栏 · 待整理收件 ---------- */
+.hm-inbox .hm-panel-head { margin-bottom: 7px; }
+.hm-inbox-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 2px;
+}
+.hm-inbox-row {
+  flex: none;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 7px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--text);
+  transition: background var(--dur-fast) var(--ease), opacity .15s ease;
+}
+.hm-inbox-row:hover, .hm-inbox-row:focus-visible {
+  background: var(--surface-2);
+  outline: none;
+}
+.hm-inbox-row.is-busy { opacity: .55; pointer-events: none; }
+.hm-inbox-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--gold, #d97706);
+  flex: none;
+}
+.hm-inbox-dot.src-clipboard { background: var(--primary); }
+.hm-inbox-dot.src-ocr { background: var(--purple, #7c3aed); }
+.hm-inbox-dot.src-site, .hm-inbox-dot.src-ssh { background: var(--orange, #ea580c); }
+.hm-inbox-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+.hm-inbox-time {
+  flex: none;
+  font-size: 11px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.hm-inbox-acts {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.hm-inbox-row:hover .hm-inbox-time,
+.hm-inbox-row:focus-within .hm-inbox-time { display: none; }
+.hm-inbox-row:hover .hm-inbox-acts,
+.hm-inbox-row:focus-within .hm-inbox-acts { display: inline-flex; }
+.hm-inbox-act {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text3);
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.hm-inbox-act:hover {
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+.hm-inbox-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--text3);
+}
+.hm-inbox-empty-ico {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--green-bg);
+  color: var(--green);
+  font-size: 10.5px;
+}
 
 /* ---------- 右栏 · 人生进度 ---------- */
 .hm-life .hm-panel-head { margin-bottom: 8px; }
@@ -990,13 +1096,14 @@
     grid-template-rows: auto minmax(0, 1fr) auto;
     grid-template-areas:
       "track  todo    cd"
-      "feed   todo    cd"
+      "feed   todo    inbox"
       "feed   status  life";
   }
   .hm-col-main, .hm-col-side { display: contents; }
   .hm-track  { grid-area: track; }
   .hm-feed   { grid-area: feed; }
   .hm-todo   { grid-area: todo; }
+  .hm-inbox  { grid-area: inbox; max-height: none; }
   .hm-status { grid-area: status; }
   .hm-cd     { grid-area: cd; }
   .hm-cd-list { max-height: none; }
@@ -1050,8 +1157,13 @@
   .hm-chart-hint { margin-top: 3px; }
   .hm-cd-list { max-height: 98px; }
   .hm-cd-row { padding: 4px 8px; }
-  .hm-todo { min-height: 96px; }
+  .hm-todo { min-height: 92px; }
+  .hm-todo-empty { flex-direction: row; padding: 4px 6px; gap: 6px; }
+  .hm-todo-empty-ico { width: 20px; height: 20px; font-size: 10.5px; }
   .hm-todo-quick { margin-top: 5px; height: 28px; }
+  .hm-inbox { min-height: 62px; max-height: 128px; }
+  .hm-inbox .hm-panel-head { margin-bottom: 4px; }
+  .hm-inbox-row { height: 26px; padding: 0 6px; }
   .hm-life .hm-panel-head { margin-bottom: 5px; }
   .hm-life-num { margin-bottom: 5px; }
   .hm-life-num b { font-size: 19px; }

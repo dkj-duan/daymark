@@ -4,6 +4,8 @@ import {
   CheckOutlined, CloseOutlined, CopyOutlined, RobotOutlined,
 } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
+import AiContextPicker from '../../components/AiContextPicker.jsx';
+import PromptSnippetPicker from '../../components/PromptSnippetPicker.jsx';
 import AiProgress from '../../components/AiProgress.jsx';
 
 const PRESETS = [
@@ -81,14 +83,24 @@ export default function RefinePanel({
             {p.label}
           </button>
         ))}
+        <AiContextPicker
+          size="small"
+          label="@ 引用"
+          onInsert={(ctx) => setInstruction((prev) => `${prev ? `${prev}\n\n` : ''}${ctx}`.slice(0, 4000))}
+        />
+        <PromptSnippetPicker
+          size="small"
+          label="模板"
+          onInsert={(txt) => setInstruction((prev) => `${prev ? `${prev}\n` : ''}${txt}`.slice(0, 4000))}
+        />
       </div>
 
       <Input.TextArea
         rows={4}
         value={instruction}
         onChange={(e) => setInstruction(e.target.value)}
-        placeholder="例如：简单总结本周期重点工作与风险"
-        maxLength={500}
+        placeholder="例如：简单总结本周期重点工作与风险（可点上方 @ 引用补齐本机数据）"
+        maxLength={4000}
         className="refine-input"
       />
 

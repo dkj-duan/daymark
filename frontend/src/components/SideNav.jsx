@@ -14,26 +14,51 @@ const NEW_ACTIONS = [
   { key: 'entry', label: '记一笔', icon: <FileTextOutlined />, hash: '#/records?tab=daily' },
 ];
 
-export default function SideNav({ route, profile, go, collapsed, onToggleSide }) {
+export default function SideNav({ route, profile, badges = {}, go, collapsed, onToggleSide }) {
   const name = profile?.name || '本地用户';
   const bottomNav = [...BOTTOM_NAV_EXTRA];
+  const badgeFor = (key) => {
+    if (key === 'inbox' && badges.inbox_pending > 0) {
+      return { count: badges.inbox_pending, tone: 'primary' };
+    }
+    if (key === 'todo') {
+      const total = (badges.todo_overdue || 0) + (badges.todo_today || 0);
+      if (total > 0) return { count: total, tone: badges.todo_overdue > 0 ? 'danger' : 'muted' };
+    }
+    if (key === 'sites' && badges.incidents > 0) {
+      return { count: badges.incidents, tone: 'danger' };
+    }
+    if (key === 'mediaTasks' && badges.media_active > 0) {
+      return { count: badges.media_active, tone: 'live' };
+    }
+    return null;
+  };
   /* 菜单项常驻包一层 Tooltip，折叠/展开只改 title：节点类型不变。
      以前折叠才包 Tooltip、展开退回裸 button——React 会把整棵按钮重建一遍，
      展开瞬间 12 个菜单项闪一下（2026-10 真实反馈）。
      title 规则：有全称（tip）就常显全称（标签缩成 2 字后补语义）；
      没全称的只在折叠（纯图标）时显示标签，展开后不打扰。 */
-  const item = (it) => (
-    <Tooltip key={it.key} title={it.tip || (collapsed ? it.label : '')} placement="right">
-      <button
-        type="button"
-        className={`nav-item${route.page === it.key ? ' active' : ''}`}
-        onClick={() => go(it.hash)}
-        aria-current={route.page === it.key ? 'page' : undefined}
-      >
-        {it.icon}<span className="nav-label">{it.label}</span>
-      </button>
-    </Tooltip>
-  );
+  const item = (it) => {
+    const b = badgeFor(it.key);
+    return (
+      <Tooltip key={it.key} title={it.tip || (collapsed ? it.label : '')} placement="right">
+        <button
+          type="button"
+          className={`nav-item${route.page === it.key ? ' active' : ''}`}
+          onClick={() => go(it.hash)}
+          aria-current={route.page === it.key ? 'page' : undefined}
+        >
+          {it.icon}
+          <span className="nav-label">{it.label}</span>
+          {b && (
+            <span className={`nav-badge is-${b.tone}`} aria-label={`${b.count} 项`}>
+              {b.count > 99 ? '99+' : b.count}
+            </span>
+          )}
+        </button>
+      </Tooltip>
+    );
+  };
 
   const onNew = ({ key }) => {
     const hit = NEW_ACTIONS.find((a) => a.key === key);

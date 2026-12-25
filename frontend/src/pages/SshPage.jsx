@@ -140,9 +140,10 @@ export default function SshPage({ go }) {
   const [errAlert, setErrAlert] = useState(null);      // 报错感知提示 {text}
   const [askReq, setAskReq] = useState(null);
   const [linkedMonitor, setLinkedMonitor] = useState(null);
+  const pendingHandoffRef = useRef(null);
   // 请求仅交付一次，切换会话后不能再次执行上一个会话的操作。
   useEffect(() => { if (askReq) setAskReq(null); }, [askReq]);
-  // 接收来自站点监控等模块的「SSH AI 排查」上下文交棒
+  // 接收来自站点监控等模块的「SSH AI 排查」上下文交棒（支持自动连接关联主机并等待会话就绪后填入）
   useEffect(() => {
     try {
       const raw = sessionStorage.getItem('daymark_ssh_ai_prompt');
@@ -153,14 +154,46 @@ export default function SshPage({ go }) {
         setLinkedMonitor({ id: Number(payload.monitorId), name: String(payload.monitorName || '') });
       }
       if (payload?.text) {
-        setAskReq({ n: Date.now(), sid: activeId, mode: 'fill', text: String(payload.text) });
-        openAiPanel();
+        pendingHandoffRef.current = {
+          text: String(payload.text),
+          hostId: Number(payload.hostId || 0),
+          connected: false,
+        };
+        if (activeId && !payload.hostId) {
+          setAskReq({ n: Date.now(), sid: activeId, mode: 'fill', text: String(payload.text) });
+          openAiPanel();
+          pendingHandoffRef.current = null;
+        } else if (!payload.hostId) {
+          message.info('已携带监控故障快照，选择并连接主机后将自动打开 SSH AI 排障');
+        }
       }
     } catch {
       /* ignore invalid handoff */
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // 主机列表加载后，若交棒指定了关联 ssh_host_id，自动发起连接
+  useEffect(() => {
+    const h = pendingHandoffRef.current;
+    if (!h || !h.hostId || h.connected || !hosts.length) return;
+    const target = hosts.find((x) => Number(x.id) === h.hostId);
+    if (!target) {
+      h.connected = true;
+      return;
+    }
+    h.connected = true;
+    connectHost(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hosts]);
+  // 会话激活后把待交付的故障快照填入 SSH AI 面板
+  useEffect(() => {
+    const h = pendingHandoffRef.current;
+    if (!h || !activeId) return;
+    setAskReq({ n: Date.now(), sid: activeId, mode: 'fill', text: h.text });
+    openAiPanel();
+    pendingHandoffRef.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId]);
   const expanded = filesExpanded && dockOpen && dockTab === 'sftp' && !termFocused && !browsing;
   useEffect(() => { if (!expanded) setFilesExpanded(false); }, [expanded]);
   const analyzeFile = entry => {

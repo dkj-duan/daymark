@@ -698,6 +698,23 @@ CREATE TABLE IF NOT EXISTS lan_transfers (
 );
 CREATE INDEX IF NOT EXISTS idx_lan_transfers_created
     ON lan_transfers (created_at DESC);
+
+-- 全站 AI 调用用量统计（记录场景、模型、耗时、成功态与 Token 估算/实测）
+CREATE TABLE IF NOT EXISTS ai_usage (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts                INTEGER NOT NULL,
+    scene             TEXT NOT NULL DEFAULT '',
+    model             TEXT NOT NULL DEFAULT '',
+    ok                INTEGER NOT NULL DEFAULT 1,
+    ms                INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens      INTEGER NOT NULL DEFAULT 0,
+    estimated         INTEGER NOT NULL DEFAULT 0,
+    error             TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_ts
+    ON ai_usage (ts DESC);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA

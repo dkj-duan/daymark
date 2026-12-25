@@ -181,13 +181,29 @@ class ReportApiMixin:
         return 200, {"ok": True}
 
     def report_projects(self, match, query, body):
+        from .. import git_ops
+
         projects = self.storage.list_report_projects()
         today = datetime.date.today().strftime("%Y-%m-%d")
         counts = {}
         for e in self.storage.report_entries(day=today):
             if e["source"] == "git" and e["project_id"]:
                 counts[e["project_id"]] = counts.get(e["project_id"], 0) + 1
-        return 200, {"projects": projects, "today_commits": counts}
+        enriched = []
+        for p in projects:
+            slug = ""
+            path = p.get("path") or ""
+            if path and os.path.isdir(path):
+                try:
+                    remotes = sorted(git_ops.github_remotes(path))
+                    if remotes:
+                        slug = remotes[0]
+                except Exception as exc:
+                    import logging as _logging
+                    _logging.getLogger("vigil.api").debug("读取 Git 远端失败 %s：%s", path, exc)
+                    slug = ""
+            enriched.append({**p, "github_slug": slug})
+        return 200, {"projects": enriched, "today_commits": counts}
 
     def report_add_project(self, match, query, body):
         path = str(body.get("path") or "").strip().strip('"')

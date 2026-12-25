@@ -608,7 +608,7 @@ function DirResult({ result, onBack, onOpenDiff }) {
 }
 
 /* ---------- 主页面：全屏两态工作台（输入态 ⇄ 结果态） ---------- */
-export default function ComparePage({ initialIn, initialIns }) {
+export default function ComparePage({ initialIn, initialIns, clipA = '', clipB = '' }) {
   const { message } = AntApp.useApp();
   /* 默认页签：上次用的还在就用它；否则落「有内容」的那个页签——
      一次选两个图片自动跳过来时（URL 不带模式），不能停在空的文本页签上 */
@@ -891,13 +891,57 @@ export default function ComparePage({ initialIn, initialIns }) {
     setView('input');
   };
 
-  /* openDiff 预填完成后自动跑一次（等 state 真正落定） */
+  /* 剪贴板小窗多选 2 条 → 一键对比交棒（#/compare?clip_a=&clip_b=） */
+  useEffect(() => {
+    if (!clipA || !clipB) return undefined;
+    let alive = true;
+    api('GET', `/api/clipboard/compare-pair?a=${encodeURIComponent(clipA)}&b=${encodeURIComponent(clipB)}`)
+      .then((d) => {
+        if (!alive || !d) return;
+        const m = d.mode === 'image' ? 'image' : 'text';
+        autoRunRef.current = true;
+        setTextResult(null);
+        setImgResult(null);
+        setDirResult(null);
+        setMode(m);
+        if (m === 'image') {
+          if (d.left?.path) allowUserPath(d.left.path);
+          if (d.right?.path) allowUserPath(d.right.path);
+          setSrcs((prev) => ({
+            ...prev,
+            image: {
+              A: { text: '', path: d.left?.path || '', name: d.left?.name || '剪贴板图片 A' },
+              B: { text: '', path: d.right?.path || '', name: d.right?.name || '剪贴板图片 B' },
+            },
+          }));
+        } else {
+          setSrcs((prev) => ({
+            ...prev,
+            text: {
+              A: { text: String(d.left?.text || ''), path: '', name: d.left?.name || '剪贴板 A' },
+              B: { text: String(d.right?.text || ''), path: '', name: d.right?.name || '剪贴板 B' },
+            },
+          }));
+        }
+        setView('input');
+        history.replaceState(null, '', '#/compare');
+      })
+      .catch((e) => {
+        if (alive) message.error(e.message || '读取剪贴板对比内容失败');
+      });
+    return () => { alive = false; };
+  }, [clipA, clipB, message]);
+
+  /* openDiff / 剪贴板对比预填完成后自动跑一次（等 state 真正落定） */
   useEffect(() => {
     if (!autoRunRef.current) return;
-    if (!srcA.path || !srcB.path) return;
+    const ready = mode === 'text'
+      ? ((srcA.path || srcA.text.trim()) && (srcB.path || srcB.text.trim()))
+      : (srcA.path && srcB.path);
+    if (!ready) return;
     autoRunRef.current = false;
     run();
-  }, [srcA, srcB]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mode, srcA, srcB]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async () => {
     if (mode === 'dir') {

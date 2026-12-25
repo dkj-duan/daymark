@@ -40,8 +40,9 @@ class InboxApiMixin:
         return 201, {'item': item}
 
     def inbox_convert(self, match, query, body):
+        b = body or {}
         try:
-            result = inbox.convert(self.storage, match.group(1), body.get('target'))
+            result = inbox.convert(self.storage, match.group(1), b.get('target'), title=b.get('title') or '')
         except LookupError as exc:
             raise ApiError(404, str(exc)) from exc
         except ValueError as exc:
@@ -63,6 +64,14 @@ class InboxApiMixin:
     def inbox_delete(self, match, query, body):
         self.storage.delete_inbox_item(match.group(1))
         return 200, {'ok': True}
+
+    def inbox_batch(self, match, query, body):
+        b = body or {}
+        try:
+            result = inbox.batch_action(self.storage, b.get('ids') or [], str(b.get('action') or '').strip())
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, result
 
     def inbox_asset_save(self, match, query, body):
         asset = inbox.attachment_file(self.storage, match.group(1), int(match.group(2)))

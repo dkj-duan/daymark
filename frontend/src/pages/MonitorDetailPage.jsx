@@ -3,9 +3,10 @@ import {
   Alert, App as AntApp, Button, Empty, Modal, Segmented, Space, Tag, Timeline,
 } from 'antd';
 import {
-  AlertOutlined, ArrowLeftOutlined, CheckSquareOutlined, ClockCircleOutlined, EditOutlined,
-  GlobalOutlined, HistoryOutlined, InboxOutlined, PauseCircleOutlined, PlayCircleOutlined,
-  RadarChartOutlined, SafetyCertificateOutlined, SettingOutlined, SyncOutlined, ThunderboltOutlined,
+  AlertOutlined, ArrowLeftOutlined, CheckSquareOutlined, ClockCircleOutlined, CodeOutlined,
+  EditOutlined, GlobalOutlined, HistoryOutlined, InboxOutlined, PauseCircleOutlined,
+  PlayCircleOutlined, RadarChartOutlined, RobotOutlined, SafetyCertificateOutlined,
+  SettingOutlined, SyncOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import * as Charts from '../lib/charts.js';
@@ -293,6 +294,54 @@ export default function MonitorDetailPage({ monitorId, go }) {
     } catch (e) { message.error(e.message || '采集失败'); }
   };
 
+  const isHttpTarget = /^https?:\/\//i.test(monitor.target || '');
+  const linkedSshHostId = Number(cfg.ssl_renew?.ssh_host_id || 0);
+
+  const openProxyDebug = () => {
+    try {
+      const hdrs = cfg.headers && typeof cfg.headers === 'object'
+        ? Object.entries(cfg.headers).map(([k, v]) => [String(k), String(v)])
+        : [];
+      sessionStorage.setItem('daymark_proxy_compose', JSON.stringify({
+        method: String(cfg.method || 'GET').toUpperCase(),
+        url: monitor.target || '',
+        headers: hdrs,
+        body_text: typeof cfg.body === 'string' ? cfg.body : '',
+      }));
+    } catch { /* ignore */ }
+    go(`#/proxy?compose_url=${encodeURIComponent(monitor.target || '')}`);
+  };
+
+  const openSshTroubleshoot = (focusInc = null) => {
+    const lines = [
+      `请协助排查站点监控故障，先给出 3 个最可能的根因假设及只读排查命令：`,
+      `- 监控名称：${monitor.name}`,
+      `- 类型 / 目标：${monitor.type.toUpperCase()} · ${monitor.target}`,
+      `- 当前状态：${STATE_TEXT[state] || state}${monitor.latency ? `（延迟 ${fmtLatency(monitor.latency)}）` : ''}`,
+    ];
+    if (monitor.message) lines.push(`- 最近探测信息：${monitor.message}`);
+    if (focusInc) {
+      lines.push(`- 关注故障事件：${fmtTime(focusInc.started_at)} · ${focusInc.summary || '服务异常'}`);
+    } else if (incidents.length) {
+      const recent = incidents.slice(0, 3)
+        .map((it) => `  · ${fmtTime(it.started_at)} ${it.resolved_at ? `（持续 ${fmtDuration(it.resolved_at - it.started_at)}）` : '（进行中）'} ${it.summary || ''}`)
+        .join('\n');
+      lines.push(`- 近期故障记录：\n${recent}`);
+    }
+    if (cfg.last_fault_diag?.text) {
+      lines.push(`- 已采集只读故障快照（${fmtTime(cfg.last_fault_diag.at)}）：\n\`\`\`\n${String(cfg.last_fault_diag.text).slice(0, 2200)}\n\`\`\``);
+    }
+    try {
+      sessionStorage.setItem('daymark_ssh_ai_prompt', JSON.stringify({
+        monitorId: monitor.id,
+        monitorName: monitor.name,
+        hostId: linkedSshHostId || 0,
+        text: lines.join('\n'),
+      }));
+    } catch { /* ignore */ }
+    go('#/ssh');
+  };
+
   return (
     <div className="md-detail page-enter">
       {guideOpen && <RenewalGuide monitor={monitor} onClose={() => setGuideOpen(false)} onCheck={forceCheck} go={go} />}
@@ -331,6 +380,10 @@ export default function MonitorDetailPage({ monitorId, go }) {
             </span>
             <Tag style={{ marginInlineEnd: 0 }}>{cfg.json_check ? 'JSON API' : cfg.tls ? 'TCP + TLS' : /^https:\/\//i.test(monitor.target) ? 'HTTPS' : monitor.type.toUpperCase()}</Tag>
             <Button loading={monitor.checking} icon={<ThunderboltOutlined />} onClick={forceCheck}>立即检查</Button>
+            {isHttpTarget && (
+              <Button icon={<RadarChartOutlined />} onClick={openProxyDebug}>抓包调试</Button>
+            )}
+            <Button icon={<CodeOutlined />} onClick={() => openSshTroubleshoot()}>SSH 排障</Button>
             <Button icon={monitor.active ? <PauseCircleOutlined /> : <PlayCircleOutlined />} onClick={togglePause}>
               {monitor.active ? '暂停' : '恢复'}
             </Button>
@@ -375,9 +428,14 @@ export default function MonitorDetailPage({ monitorId, go }) {
                   message.error(e.message || '存入收件箱失败');
                 }
               }}>收件箱</Button>
-              <Button size="small" icon={<RadarChartOutlined />} onClick={() => go(`#/proxy?compose_url=${encodeURIComponent(monitor.target || '')}`)}>
-                去抓包
+              <Button size="small" type="primary" icon={<RobotOutlined />} onClick={() => openSshTroubleshoot()}>
+                SSH AI 排障
               </Button>
+              {isHttpTarget && (
+                <Button size="small" icon={<RadarChartOutlined />} onClick={openProxyDebug}>
+                  去抓包
+                </Button>
+              )}
             </Space>
           )}
         />
@@ -388,6 +446,18 @@ export default function MonitorDetailPage({ monitorId, go }) {
           message={state === 'retrying' ? '探测失败，等待确认' : monitor.type === 'domain' ? '域名需关注' : '响应缓慢'}
           description={monitor.message}
           style={{ marginBottom: 12 }}
+          action={(
+            <Space wrap size={6}>
+              <Button size="small" icon={<RobotOutlined />} onClick={() => openSshTroubleshoot()}>
+                SSH AI 排障
+              </Button>
+              {isHttpTarget && (
+                <Button size="small" icon={<RadarChartOutlined />} onClick={openProxyDebug}>
+                  抓包调试
+                </Button>
+              )}
+            </Space>
+          )}
         />
       )}
       {cert?.days != null && cert.days <= warnDays && (
@@ -418,6 +488,11 @@ export default function MonitorDetailPage({ monitorId, go }) {
           showIcon
           style={{ marginBottom: 12 }}
           message={`最近只读故障快照 · ${fmtTime(cfg.last_fault_diag.at)}`}
+          action={(
+            <Button size="small" type="primary" ghost icon={<RobotOutlined />} onClick={() => openSshTroubleshoot()}>
+              带快照进 SSH AI
+            </Button>
+          )}
           description={<pre style={{ margin: '6px 0 0', maxHeight: 160, overflow: 'auto', fontSize: 11, whiteSpace: 'pre-wrap' }}>{cfg.last_fault_diag.text}</pre>}
         />
       )}

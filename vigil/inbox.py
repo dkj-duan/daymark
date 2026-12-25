@@ -76,16 +76,16 @@ def capture_clipboard(storage, ids: list) -> dict:
         return storage.add_inbox_item('clipboard', _title(body, '剪贴板图片'), body, reference, assets)
 
 
-def _create_note(storage, row, origin):
+def _create_note(storage, row, origin, title=None):
     images = [f"![{asset['name']}](/api/notes/file/{asset['sha256']})" for asset in row['assets']]
     body = '\n\n'.join(block for block in [row['body'], *images, origin] if block)
-    note = storage.add_note(title=row['title'], body=body)
+    note = storage.add_note(title=(title or row['title']), body=body)
     for position, asset in enumerate(row['assets']):
         notes.attach_to_note(storage, note['uid'], asset, asset['name'], position)
     return note['uid']
 
 
-def convert(storage, item_id: str, target: str) -> dict:
+def convert(storage, item_id: str, target: str, title: str = '') -> dict:
     if not isinstance(target, str) or target not in DESTINATIONS:
         raise ValueError('不支持的整理目标')
     with storage.transaction():
@@ -96,62 +96,150 @@ def convert(storage, item_id: str, target: str) -> dict:
             return {'target_kind': target, 'target_id': row['target_id']}
         if row['state'] != 'pending':
             raise ValueError('这条记录已整理')
+        use_title = str(title or '').strip()[:100] or row['title']
         origin = f"[收件箱原件](#/inbox/{item_id})"
-        content = '\n\n'.join(block for block in [row['body'] or row['title'], origin] if block)
+        content = '\n\n'.join(block for block in [row['body'] or use_title, origin] if block)
         if target == 'note':
-            entity_id = _create_note(storage, row, origin)
+            entity_id = _create_note(storage, row, origin, title=use_title)
         elif target == 'todo':
-            entity_id = storage.add_todo(row['title'], notes=content, source='inbox')
+            entity_id = storage.add_todo(use_title, notes=content, source='inbox')
         elif target == 'countdown':
-            m = _DAY_RE.search(f"{row['title']} {row['body'] or ''}")
+            m = _DAY_RE.search(f"{use_title} {row['body'] or ''}")
             day_str = (m.group(0) if m else (date.today() + timedelta(days=7)).isoformat())
-            cd = storage.add_countdown(title=row['title'], day=day_str, note=content)
+            cd = storage.add_countdown(title=use_title, day=day_str, note=content)
             entity_id = cd['uid'] if isinstance(cd, dict) else cd
         else:
             entity_id = storage.add_report_entry(date.today().isoformat(), content,
-                                                 title=row['title'], ref=f'inbox:{item_id}')
+                                                 title=use_title, ref=f'inbox:{item_id}')
         if entity_id is None or not storage.finish_inbox_item(item_id, 'processed', target, str(entity_id)):
             raise ValueError('保存整理结果失败')
         return {'target_kind': target, 'target_id': str(entity_id)}
+
+
+def batch_action(storage, ids: list, action: str) -> dict:
+    """批量整理收件箱条目：archive / todo / merge-note / delete。"""
+    if not isinstance(ids, list) or not ids:
+        raise ValueError('请先勾选至少一条收件记录')
+    clean_ids = list(dict.fromkeys(str(i).strip() for i in ids if str(i).strip()))[:50]
+    if not clean_ids:
+        raise ValueError('请先勾选有效的收件记录')
+    if action not in ('archive', 'todo', 'merge-note', 'delete'):
+        raise ValueError('不支持的批量整理操作')
+
+    if action == 'delete':
+        count = 0
+        for item_id in clean_ids:
+            if storage.get_inbox_item(item_id) is not None:
+                storage.delete_inbox_item(item_id)
+                count += 1
+        return {'ok': True, 'action': action, 'count': count}
+
+    if action == 'archive':
+        count = 0
+        with storage.transaction():
+            for item_id in clean_ids:
+                row = storage.get_inbox_item(item_id)
+                if row and row['state'] == 'pending':
+                    if storage.finish_inbox_item(item_id, 'archived'):
+                        count += 1
+        return {'ok': True, 'action': action, 'count': count}
+
+    if action == 'todo':
+        created = []
+        for item_id in clean_ids:
+            row = storage.get_inbox_item(item_id)
+            if not row or row['state'] != 'pending':
+                continue
+            res = convert(storage, item_id, 'todo')
+            created.append(res['target_id'])
+        return {'ok': True, 'action': action, 'count': len(created), 'target_ids': created}
+
+    # merge-note：按勾选顺序把多条待整理收件合成一篇笔记（保留全部图片附件）
+    with storage.transaction():
+        rows = []
+        for item_id in clean_ids:
+            row = storage.get_inbox_item(item_id)
+            if row and row['state'] == 'pending':
+                rows.append(row)
+        if not rows:
+            raise ValueError('所选条目中没有可合并的待整理记录')
+        title = (f"{rows[0]['title']} 等 {len(rows)} 条整理" if len(rows) > 1 else rows[0]['title'])[:100]
+        sections = []
+        all_assets = []
+        for idx, row in enumerate(rows, 1):
+            imgs = [f"![{a['name']}](/api/notes/file/{a['sha256']})" for a in (row.get('assets') or [])]
+            all_assets.extend(row.get('assets') or [])
+            part = [f"## {idx}. {row['title']}"]
+            if row.get('body') and row['body'].strip() != row['title'].strip():
+                part.append(row['body'].strip())
+            if imgs:
+                part.extend(imgs)
+            part.append(f"[收件箱原件](#/inbox/{row['id']})")
+            sections.append('\n\n'.join(part))
+        note = storage.add_note(title=title, body='\n\n---\n\n'.join(sections), tags='收件整理')
+        for pos, asset in enumerate(all_assets):
+            notes.attach_to_note(storage, note['uid'], asset, asset['name'], pos)
+        for row in rows:
+            storage.finish_inbox_item(row['id'], 'processed', 'note', str(note['uid']))
+        return {'ok': True, 'action': action, 'count': len(rows), 'note_uid': note['uid']}
 
 
 def ai_classify(storage, item_id: str) -> dict:
     """调用当前默认 LLM 对收件箱条目生成简短摘要与归类建议（note/todo/report/countdown）。"""
     import json
     import logging
-    from . import reports
+    from . import reports, settings_contract
     log = logging.getLogger('vigil.inbox')
     row = storage.get_inbox_item(item_id)
     if row is None:
         raise LookupError('收件记录不存在')
-    cfg = reports.llm_config(storage)
-    if not cfg or not (cfg.get('api_key') or cfg.get('is_local')):
+    cfg = settings_contract.llm_config(storage, 'inbox')
+    if not reports._has_key_or_local(cfg):
+        cfg = settings_contract.llm_config(storage, 'report')
+    if not reports._has_key_or_local(cfg):
         raise ValueError('尚未配置可用的 AI 模型连接，请先到「设置 → AI 设置」配置')
-    text = f"标题：{row.get('title', '')}\n来源：{row.get('source', '')}\n内容：\n{str(row.get('body') or '')[:4000]}"
+    assets = row.get('assets') or []
+    parts = [
+        f"标题：{row.get('title', '')}",
+        f"来源：{row.get('source', '')}",
+    ]
+    if assets:
+        parts.append(f"附带图片：{len(assets)} 张")
+    parts.append(f"内容：\n{str(row.get('body') or '')[:4000]}")
+    text = '\n'.join(parts)
     system = (
-        '你是本地效率工具的收件箱整理助手。请阅读条目后只输出一个 JSON 对象（不要代码围栏）：\n'
+        '你是本地效率工具的收件箱整理助手。请阅读条目后只输出一个合法 JSON 对象（不要代码围栏或额外说明）：\n'
         '{"target": "note|todo|report|countdown", "summary": "不超过60字的摘要", '
-        '"suggested_title": "更清晰的短标题", "reason": "一句话说明推荐理由"}'
+        '"suggested_title": "更清晰的短标题", "reason": "一句话说明推荐理由"}\n'
+        '判定参考：需要执行的任务选 todo；资料/代码/接口/灵感选 note；工作进展/记录选 report；带明确日期的事件/截止日选 countdown。'
+    )
+    extra = str(settings_contract.ai_scene_settings(storage, 'inbox').get('system_extra') or '').strip()
+    if extra:
+        system = f'{system}\n\n用户附加要求：\n{extra}'
+    temp, max_tok = settings_contract.scene_llm_params(
+        storage, 'inbox', temp_fallback=0.2, tokens_fallback=600,
     )
     out, err = reports.llm_call(
         [{'role': 'system', 'content': system}, {'role': 'user', 'content': text}],
-        cfg, temperature=0.2, max_tokens=400, json_mode=True,
+        cfg, temperature=temp, max_tokens=max_tok, json_mode=True,
     )
     if err:
         log.warning('收件箱 AI 归类失败：%s', err)
         raise RuntimeError(f'AI 归类失败：{err}')
-    raw = str(out or '').strip()
-    if raw.startswith('```'):
-        raw = raw.strip('`').lstrip('json').strip()
+    raw = reports.strip_code_fence(str(out or '').strip())
+    parsed = None
     try:
         parsed = json.loads(raw)
     except ValueError:
         s_idx, e_idx = raw.find('{'), raw.rfind('}')
         if s_idx >= 0 and e_idx > s_idx:
-            parsed = json.loads(raw[s_idx:e_idx + 1])
-        else:
-            parsed = {'target': 'note', 'summary': raw[:100], 'suggested_title': row.get('title', ''), 'reason': ''}
-    target = str(parsed.get('target') or 'note').strip()
+            try:
+                parsed = json.loads(raw[s_idx:e_idx + 1])
+            except ValueError:
+                parsed = None
+    if not isinstance(parsed, dict):
+        parsed = {'target': 'note', 'summary': raw[:120], 'suggested_title': row.get('title', ''), 'reason': ''}
+    target = str(parsed.get('target') or 'note').strip().lower()
     if target not in DESTINATIONS:
         target = 'note'
     return {
@@ -159,4 +247,5 @@ def ai_classify(storage, item_id: str) -> dict:
         'summary': str(parsed.get('summary') or '').strip()[:200],
         'suggested_title': str(parsed.get('suggested_title') or row.get('title', '')).strip()[:100],
         'reason': str(parsed.get('reason') or '').strip()[:160],
+        'model': str(cfg.get('model') or '').strip(),
     }

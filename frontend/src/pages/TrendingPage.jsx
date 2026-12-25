@@ -133,12 +133,15 @@ function AiSearchEmpty({ onPick, recent, onClearRecent }) {
   );
 }
 
-export default function TrendingPage({ go }) {
+export default function TrendingPage({ initialTab = null, initialRepo = null, go }) {
   const { message } = AntApp.useApp();
   const today = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
 
   // 我的仓库独立加载，和榜单、收藏的数据分开。
-  const [mainTab, setMainTab] = useState('board');
+  const [mainTab, setMainTab] = useState(() => (initialTab === 'my-repos' || initialRepo ? '__repos__' : 'board'));
+  useEffect(() => {
+    if (initialTab === 'my-repos' || initialRepo) setMainTab('__repos__');
+  }, [initialTab, initialRepo]);
   const [meta, setMeta] = useState(metaCache);
   const [scope, setScope] = useState('hot');
   const [lang, setLang] = useState('');
@@ -939,7 +942,14 @@ export default function TrendingPage({ go }) {
         )}
       />
 
-      {managingRepos && <MyReposPanel onAuth={() => setAuthOpen(true)} authRevision={authRevision} go={go} />}
+      {managingRepos && (
+        <MyReposPanel
+          onAuth={() => setAuthOpen(true)}
+          authRevision={authRevision}
+          initialRepo={initialRepo}
+          go={go}
+        />
+      )}
 
       {/* 榜单独立筛选条（告别拥挤折行） */}
       {mainTab === 'board' && (
@@ -1186,6 +1196,7 @@ export default function TrendingPage({ go }) {
         onPrev={() => { if (drawerIdx > 0) setDrawerRepo(activeNavList[drawerIdx - 1]); }}
         onNext={() => { if (drawerIdx >= 0 && drawerIdx < activeNavList.length - 1) setDrawerRepo(activeNavList[drawerIdx + 1]); }}
         onToggleFav={toggleFav}
+        onStarSynced={(list) => { if (Array.isArray(list)) setStarredSet(new Set(list)); }}
         onToggleCompare={toggleCompare}
         onBlockRepo={(r) => { blockRepo(r); setDrawerRepo(''); }}
         onMarkedRead={handleMarkedRead}

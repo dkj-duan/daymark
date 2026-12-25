@@ -18,6 +18,7 @@ import os
 import smtplib
 import subprocess
 import ssl as ssl_mod
+import threading
 import time
 import traceback
 import urllib.request
@@ -26,6 +27,45 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 log = logging.getLogger("vigil.notify")
+
+_DND_LOCK = threading.Lock()
+_DND_UNTIL = 0.0  # epoch seconds; 0 = 关闭
+
+
+def set_dnd(minutes: int) -> dict:
+    """开启/关闭专注免打扰（仅静默本机弹窗与 Toast，不影响测试与 Webhook/邮件）。"""
+    global _DND_UNTIL
+    mins = max(0, min(720, int(minutes or 0)))
+    with _DND_LOCK:
+        _DND_UNTIL = (time.time() + mins * 60) if mins > 0 else 0.0
+    return dnd_status()
+
+
+def _is_recording() -> bool:
+    """录屏进行中（含暂停）自动静默桌面提醒，避免录进画面。"""
+    try:
+        from .record_tools import recorder
+        st = (recorder.status() or {}).get("state")
+        return st in ("recording", "paused")
+    except Exception:
+        return False
+
+
+def dnd_status() -> dict:
+    now = time.time()
+    with _DND_LOCK:
+        until = _DND_UNTIL
+        if until and until <= now:
+            until = 0.0
+    rec = _is_recording()
+    rem = max(0, int(until - now)) if until > now else 0
+    return {
+        "active": rem > 0,
+        "until": int(until * 1000) if rem > 0 else 0,
+        "remaining_sec": rem,
+        "recording_silent": rec,
+        "silenced": rem > 0 or rec,
+    }
 
 WEBHOOK_TYPES = [
     ("generic", "通用 JSON"),
@@ -126,18 +166,25 @@ class Notifier:
         title, body = self._compose(mon, event, message, duration_ms)
         ctx = self._build_context(mon, event, message, duration_ms, title, body)
         results = []
-        # 本机通知：优先右上角桌面弹窗；弹窗关闭/不可用/失败时回退系统 Toast
-        popup_ok = False
-        if s.get("desktop_popup", True) and callable(self.desktop_popup):
-            try:
-                popup_ok = self.desktop_popup(
-                    title, body, ctx.get("url", ""), event=event) is not False
-            except Exception:
-                traceback.print_exc()
-        if popup_ok:
-            results.append(("popup", "ok"))
-        elif s.get("toast"):
-            results.append(("toast", self._toast(title, body)))
+        # 本机通知：专注免打扰或录屏进行中时静默桌面弹窗与 Toast（测试通知除外）
+        dnd = dnd_status() if event != "test" else {"silenced": False}
+        if dnd.get("silenced"):
+            reason = "recording" if dnd.get("recording_silent") else "dnd"
+            log.info("通知本机弹窗已静默（%s）：%s", reason, title)
+            results.append(("popup", f"silenced:{reason}"))
+        else:
+            # 优先右上角桌面弹窗；弹窗关闭/不可用/失败时回退系统 Toast
+            popup_ok = False
+            if s.get("desktop_popup", True) and callable(self.desktop_popup):
+                try:
+                    popup_ok = self.desktop_popup(
+                        title, body, ctx.get("url", ""), event=event) is not False
+                except Exception:
+                    traceback.print_exc()
+            if popup_ok:
+                results.append(("popup", "ok"))
+            elif s.get("toast"):
+                results.append(("toast", self._toast(title, body)))
         for wh in s.get("webhooks") or []:
             if wh.get("enabled", True) and wh.get("url"):
                 results.append((f"webhook({wh.get('type', 'generic')})",
@@ -146,7 +193,7 @@ class Notifier:
         if mail.get("enabled") and mail.get("to"):
             results.append(("email", self._email(mail, ctx)))
         for name, res in results:
-            if res != "ok":
+            if res != "ok" and not str(res).startswith("silenced:"):
                 print(f"[daymark] 通知渠道 {name} 发送失败：{res}")
         return results
 

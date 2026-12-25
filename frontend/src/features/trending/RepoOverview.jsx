@@ -237,11 +237,21 @@ export default function RepoOverview({ navigate, go }) {
         <DiscussionsPreview issues={issues} pulls={pulls} navigate={navigate} />
         <CommitList items={commits} onSummarize={() => triggerAi('commits')} />
         <OverviewSection title="README" icon={<BookOutlined />}
-          action={readme?.text && (
-            <Button size="small" type="text" className="repo-work-head-ai-btn"
-              icon={<RobotOutlined />} onClick={() => triggerAi('readme')}>
-              AI 体检
-            </Button>
+          action={(
+            <Space size={4}>
+              {readme?.text && writable && (
+                <Button size="small" type="text"
+                  onClick={() => navigate('files', null, '', { filePath: readme.path || 'README.md' })}>
+                  在线编辑
+                </Button>
+              )}
+              {readme?.text && (
+                <Button size="small" type="text" className="repo-work-head-ai-btn"
+                  icon={<RobotOutlined />} onClick={() => triggerAi('readme')}>
+                  AI 体检
+                </Button>
+              )}
+            </Space>
           )}>
           <div className="repo-work-readme">
             {readme?.text ? <RepoMarkdown text={readme.text} /> : (

@@ -149,6 +149,7 @@ class Scheduler:
                                 # （已缓存年份零网络；失败走 cal_tools 的 30 分钟退避）
     TRENDING_CHECK_EVERY = 600   # 热榜自动落库的检查周期（每天一轮，失败按退避再来）
     TRENDING_RETRY_AFTER = 1800  # 抓取失败后的退避（秒）——别每 10 分钟重打一次 API
+    GH_WATCH_EVERY = 1800        # 个人仓库新 Issue/PR 巡检周期（30 分钟）
     FILES_INDEX_CHECK_EVERY = 60  # 文件索引增量刷新的检查周期（秒）
     MODEL_IDLE_CHECK_EVERY = 2    # 本地模型会话空闲释放的检查周期（秒）
 
@@ -187,6 +188,7 @@ class Scheduler:
         self._last_memory_clean = time.time()
         self._last_cal_warm = 0.0    # 0 = 启动第一拍就预热一次日历节假日
         self._last_trending_check = time.time()
+        self._last_gh_watch_check = time.time()
         self._files_index_retry_at = 0.0   # 增量扫描失败后的退避截止（秒）
         self._last_files_index_check = time.time()
         self._last_model_idle_check = time.time()
@@ -326,6 +328,9 @@ class Scheduler:
                 if now - self._last_trending_check >= self.TRENDING_CHECK_EVERY:
                     self._last_trending_check = now
                     self._pool.submit(self._trending_daily_fetch)
+                if now - self._last_gh_watch_check >= self.GH_WATCH_EVERY:
+                    self._last_gh_watch_check = now
+                    self._pool.submit(self._github_own_repos_watch)
                 if now - self._last_files_index_check >= self.FILES_INDEX_CHECK_EVERY:
                     self._last_files_index_check = now
                     self._pool.submit(self._files_index_incremental)
@@ -402,6 +407,50 @@ class Scheduler:
             log.exception("文件索引增量失败（30 分钟后重试）")
         finally:
             file_index.end_scan()
+
+    def _github_own_repos_watch(self):
+        """低频巡检个人仓库新 Issue / PR（需用户开启 watch_own_repos 且配置 Token）。
+        游标存 sync_state 表（键 gh_watch_seen_at），发现新条目写入收件箱并弹提醒。"""
+        try:
+            from .settings_contract import github_token, github_view
+            from . import github_workspace_ext as ext
+
+            gv = github_view(self.storage.get_setting("github", {}))
+            if not gv.get("watch_own_repos") or not github_token(self.storage):
+                return
+            seen_iso = str(self.storage.get_sync_state("gh_watch_seen_at", "") or "").strip()
+            snap = ext.dashboard(self.storage, scope="owned")
+            combined = list(snap.get("issues") or []) + list(snap.get("pulls") or [])
+            newest = seen_iso
+            fresh = []
+            for item in combined:
+                upd = str(item.get("updated_at") or "")
+                if upd > newest:
+                    newest = upd
+                if seen_iso and upd > seen_iso:
+                    fresh.append(item)
+            if not seen_iso:
+                # 首次启用仅建立基线游标，避免把历史旧 Issue/PR 全量灌进收件箱
+                if newest:
+                    self.storage.set_sync_state("gh_watch_seen_at", newest)
+                else:
+                    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    self.storage.set_sync_state("gh_watch_seen_at", now_iso)
+                return
+            if fresh:
+                for it in fresh[:10]:
+                    kind = "PR" if it.get("is_pr") else "Issue"
+                    title = f"[{it.get('full_name')}] {kind} #{it.get('number')} {it.get('title')}"[:120]
+                    body = f"{it.get('html_url')}\n作者：{it.get('author') or '未知'}\n更新时间：{it.get('updated_at') or ''}"
+                    self.storage.add_inbox_item("github", title, body, str(it.get("html_url") or ""), [])
+                preview = "、".join(
+                    f"{it.get('repo')}#{it.get('number')}" for it in fresh[:3]
+                ) + (f" 等 {len(fresh)} 条更新" if len(fresh) > 3 else "")
+                self.notifier.send_state({"name": "GitHub 仓库动态", "id": None}, "remind", preview)
+            if newest and newest != seen_iso:
+                self.storage.set_sync_state("gh_watch_seen_at", newest)
+        except Exception:
+            log.warning("巡检个人 GitHub 仓库动态失败", exc_info=True)
 
     def _trending_due(self, now) -> bool:
         """到没到设定的落榜时刻（github.fetch_time，"HH:MM"；00:00 = 一起来就抓）。

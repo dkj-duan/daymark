@@ -84,3 +84,58 @@ class InboxTest(unittest.TestCase):
         self.assertIn(f"#/inbox/{quick['id']}", todo['notes'])
         with self.assertRaises(ValueError):
             inbox.convert(self.storage, quick['id'], 'report')
+
+    def test_ai_classify_uses_settings_contract_and_handles_json(self):
+        from unittest.mock import patch
+        from vigil.api.common import ApiError
+        from vigil.notify import Notifier
+        row = inbox.capture_text(self.storage, '周五前完成接口联调\n记得补齐单测')
+        # 未配置 LLM 时抛出 ApiError(400)
+        api = Api(self.storage, None, Notifier(self.storage))
+        self.addCleanup(api._media_tasks.shutdown)
+        with self.assertRaises(ApiError) as cm:
+            api.handle('POST', f"/api/inbox/{row['id']}/ai-summary", {}, {})
+        self.assertEqual(cm.exception.status, 400)
+        self.assertIn('AI', cm.exception.message)
+
+        # 配置后能正确解析带代码围栏的 JSON 并返回建议，同时读取 inbox 场景独立参数与附加要求
+        api.handle('POST', '/api/settings', {}, {
+            'ai': {
+                'inbox': {
+                    'temperature': 0.5,
+                    'max_tokens': 1200,
+                    'system_extra': '优先归入 todo',
+                }
+            }
+        })
+        captured = {}
+
+        def fake_call(messages, cfg, **kwargs):
+            captured['messages'] = messages
+            captured['kwargs'] = kwargs
+            return (
+                '```json\n{"target": "todo", "summary": "周五前完成接口联调并补单测", '
+                '"suggested_title": "完成接口联调与单测", "reason": "有明确截止时间和行动项"}\n```',
+                None,
+            )
+
+        fake_cfg = {'api_key': 'sk-test', 'base_url': 'https://api.example.com/v1', 'model': 'gpt-4o-mini'}
+        with patch('vigil.settings_contract.llm_config', return_value=fake_cfg), \
+             patch('vigil.reports.llm_call', side_effect=fake_call):
+            status, payload = api.handle('POST', f"/api/inbox/{row['id']}/ai-summary", {}, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload['target'], 'todo')
+        self.assertEqual(payload['suggested_title'], '完成接口联调与单测')
+        self.assertEqual(payload['model'], 'gpt-4o-mini')
+        self.assertEqual(captured['kwargs']['temperature'], 0.5)
+        self.assertEqual(captured['kwargs']['max_tokens'], 1200)
+        self.assertIn('优先归入 todo', captured['messages'][0]['content'])
+
+        # 支持传入建议标题进行转存
+        status, conv = api.handle('POST', f"/api/inbox/{row['id']}/convert", {}, {
+            'target': 'todo',
+            'title': '完成接口联调与单测',
+        })
+        self.assertEqual(status, 200)
+        _, td = api.handle('GET', f"/api/todos/{conv['target_id']}", {}, {})
+        self.assertEqual(td['item']['title'], '完成接口联调与单测')

@@ -321,6 +321,34 @@ export default function ClipboardPopup() {
     }
   };
 
+  const checkedItems = checked.map((id) => (items || []).find((x) => x.id === id)).filter(Boolean);
+  const canCompare = checkedItems.length === 2 && (
+    (checkedItems[0].kind === 'text' && checkedItems[1].kind === 'text')
+    || (checkedItems[0].kind === 'image' && checkedItems[1].kind === 'image'
+      && checkedItems[0].file && checkedItems[1].file)
+  );
+
+  const onCompare = async () => {
+    if (!canCompare || busyRef.current) return;
+    const route = `#/compare?clip_a=${encodeURIComponent(checked[0])}&clip_b=${encodeURIComponent(checked[1])}`;
+    if (!window.pywebview?.api?.nav_main) {
+      window.location.assign(`/${route}`);
+      return;
+    }
+    busyRef.current = true;
+    try {
+      const reply = await window.pywebview.api.nav_main(route);
+      if (!reply?.ok) throw new Error(reply?.error || '打开内容对比失败');
+      setChecked([]);
+      setMulti(false);
+      closeWin();
+    } catch (e) {
+      message.error(e.message || '打开内容对比失败');
+    } finally {
+      busyRef.current = false;
+    }
+  };
+
   const moveSel = useCallback((delta) => {
     const list = items || [];
     if (!list.length) return;
@@ -498,6 +526,11 @@ export default function ClipboardPopup() {
               退出多选
             </button>
             {savedUid ? <button type="button" className="cb-action primary" onClick={openNote}>打开笔记</button> : <>
+              {canCompare && (
+                <button type="button" className="cb-action" disabled={merging}
+                  title="将选中的两条文本或两张图片直接送入内容对比"
+                  onClick={onCompare}>一键对比</button>
+              )}
               <button type="button" className="cb-action" disabled={!checked.length || merging}
                 onClick={() => onMerge(true)}>合并存笔记</button>
               <button type="button" className="cb-action" disabled={!checked.length || merging}

@@ -124,7 +124,7 @@ export default function GlobalSync({ go }) {
     return null;
   }, [applyStatus, message]);
 
-  const run = async (kind) => {
+  const run = useCallback(async (kind) => {
     if (busy || running) return;
     setBusy(kind);
     try {
@@ -140,7 +140,21 @@ export default function GlobalSync({ go }) {
       message.error(e.message || '同步失败');
     }
     if (aliveRef.current) setBusy(null);
-  };
+  }, [busy, running, message, waitDone]);
+
+  useEffect(() => {
+    const onTrigger = (e) => {
+      const kind = e?.detail?.kind === 'pull' ? 'pull' : 'push';
+      if (!on) {
+        message.info('尚未配置或启用云同步，正在打开同步设置');
+        go('#/settings?section=sync');
+        return;
+      }
+      run(kind);
+    };
+    window.addEventListener('vigil-trigger-sync', onTrigger);
+    return () => window.removeEventListener('vigil-trigger-sync', onTrigger);
+  }, [on, run, message, go]);
 
   const goSettings = () => {
     setOpen(false);

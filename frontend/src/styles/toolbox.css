@@ -579,3 +579,26 @@
     transition: none !important;
   }
 }
+
+
+/* 依赖就绪状态指示点（绿=全部就绪 / 琥珀=核心可用可选模型按需 / 红=缺核心依赖） */
+.tb-dep-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-left: 1px;
+}
+.tb-dep-dot.is-ready {
+  background: var(--green, #16a34a);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--green, #16a34a) 22%, transparent);
+}
+.tb-dep-dot.is-partial {
+  background: var(--orange, #d97706);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--orange, #d97706) 24%, transparent);
+}
+.tb-dep-dot.is-missing {
+  background: var(--red, #dc2626);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--red, #dc2626) 24%, transparent);
+}

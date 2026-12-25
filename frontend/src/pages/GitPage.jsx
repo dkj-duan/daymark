@@ -336,7 +336,9 @@ export default function GitPage({ initialQ, initialProjectId, go }) {
     return out;
   }, [entries]);
 
-  const activeName = projects?.find((p) => p.id === repo)?.name;
+  const activeProject = projects?.find((p) => p.id === repo) || null;
+  const activeName = activeProject?.name;
+  const activeGithubSlug = activeProject?.github_slug || '';
   const quickKey = selectedDay ? 'custom' : matchQuickRangeKey(range);
   const hasFilter = !!repo || !!author || !!(q && q.trim()) || !!(range && range[0])
     || !!selectedDay || commitType !== 'all' || hideMerges;
@@ -377,6 +379,16 @@ export default function GitPage({ initialQ, initialProjectId, go }) {
         )}
         acts={(
           <>
+            {activeGithubSlug && (
+              <Tooltip title={`在 GitHub 工作台打开 ${activeGithubSlug}`}>
+                <Button
+                  icon={<GithubOutlined />}
+                  onClick={() => go?.(`#/trending?tab=my-repos&repo=${encodeURIComponent(activeGithubSlug)}`)}
+                >
+                  GitHub 工作台
+                </Button>
+              </Tooltip>
+            )}
             <AiModelControl scene="git" />
             <Button
               type="primary"

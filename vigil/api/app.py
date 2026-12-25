@@ -132,6 +132,48 @@ class AppApiMixin:
             raise ApiError(400, str(exc)) from exc
         return 200, {"ok": True, "imported": counts}
 
+    def data_dir_audit(self, match, query, body):
+        from .. import storage_audit
+        return 200, storage_audit.audit_data_dir(self.storage)
+
+    def data_dir_cleanup(self, match, query, body):
+        from .. import storage_audit
+        try:
+            res = storage_audit.cleanup_storage(self.storage, (body or {}).get("action") or "")
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        except (OSError, sqlite3.Error) as exc:
+            log.exception("空间清理失败")
+            raise ApiError(500, f"空间清理失败：{exc}") from exc
+        return 200, res
+
+    def models_overview(self, match, query, body):
+        from .. import storage_audit
+        return 200, storage_audit.models_overview(self.storage)
+
+    def models_download(self, match, query, body):
+        from .. import storage_audit
+        try:
+            res = storage_audit.start_model_download(self.storage, (body or {}).get("key") or "")
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, res
+
+    def models_delete(self, match, query, body):
+        from .. import storage_audit
+        try:
+            res = storage_audit.delete_local_model(self.storage, (body or {}).get("key") or "")
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        except OSError as exc:
+            log.warning("删除模型文件失败：%s", exc)
+            raise ApiError(500, f"删除模型失败：{exc}") from exc
+        return 200, res
+
+    def toolbox_deps(self, match, query, body):
+        from .. import storage_audit
+        return 200, storage_audit.toolbox_deps(self.storage)
+
     def restart_app(self, match, query, body):
         if not self.restart_callback:
             raise ApiError(400, "当前运行方式不支持自动重启，请手动重启服务")

@@ -507,6 +507,7 @@ def get_prefs(storage) -> dict:
         "blocked_keywords": gv["blocked_keywords"],
         "sub_keywords": gv["sub_keywords"],
         "sub_notify": gv["sub_notify"],
+        "watch_own_repos": gv["watch_own_repos"],
         "has_token": gv["has_token"],
     }
 
@@ -519,6 +520,8 @@ def save_prefs(storage, patch: dict) -> dict:
             raw[key] = _clean_str_list(patch[key])
     if "sub_notify" in patch:
         raw["sub_notify"] = bool(patch["sub_notify"])
+    if "watch_own_repos" in patch:
+        raw["watch_own_repos"] = bool(patch["watch_own_repos"])
     storage.set_setting("github", raw)
     return get_prefs(storage)
 
@@ -595,6 +598,75 @@ def sync_github_stars(storage, import_to_favs: bool = False, max_pages: int = 3)
         "imported": imported,
         "starred_repos": sorted(storage.gh_starred_set()),
     }
+
+
+def _valid_repo_slug(repo: str) -> str:
+    from . import github_repos as gh
+
+    parts = str(repo or "").strip().split("/")
+    if len(parts) != 2 or not gh.LOGIN.fullmatch(parts[0]) or not gh._valid_name(parts[1]):
+        return ""
+    return f"{parts[0]}/{parts[1]}"
+
+
+def github_set_star(storage, repo: str, starred: bool) -> dict:
+    """在 GitHub 账号上真实 Star / Unstar 公开仓库，并同步本地 gh_starred 缓存。"""
+    from . import github_repos as gh
+
+    repo = _valid_repo_slug(repo)
+    if not repo:
+        return {"ok": False, "error": "仓库名称无效（应为 owner/name）"}
+    try:
+        token = gh._credential(storage)
+        method = "PUT" if starred else "DELETE"
+        gh._request(token, method, f"/user/starred/{repo}")
+        cur = storage.gh_starred_set()
+        if starred:
+            cur.add(repo)
+        else:
+            cur.discard(repo)
+        storage.gh_starred_replace(sorted(cur))
+        return {"ok": True, "repo": repo, "starred": bool(starred), "starred_repos": sorted(cur)}
+    except gh.GithubRepoError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def github_fork_repo(storage, repo: str) -> dict:
+    """Fork 指定公开仓库到当前 GitHub 账号。"""
+    from . import github_repos as gh
+
+    repo = _valid_repo_slug(repo)
+    if not repo:
+        return {"ok": False, "error": "仓库名称无效（应为 owner/name）"}
+    try:
+        token = gh._credential(storage)
+        data, _ = gh._request(token, "POST", f"/repos/{repo}/forks", {})
+        return {
+            "ok": True,
+            "full_name": (data or {}).get("full_name") or "",
+            "url": (data or {}).get("html_url") or "",
+            "id": (data or {}).get("id"),
+        }
+    except gh.GithubRepoError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def github_watch_repo(storage, repo: str, subscribed: bool) -> dict:
+    """订阅 / 取消订阅指定仓库的 GitHub Watch 通知。"""
+    from . import github_repos as gh
+
+    repo = _valid_repo_slug(repo)
+    if not repo:
+        return {"ok": False, "error": "仓库名称无效（应为 owner/name）"}
+    try:
+        token = gh._credential(storage)
+        if subscribed:
+            gh._request(token, "PUT", f"/repos/{repo}/subscription", {"subscribed": True, "ignored": False})
+        else:
+            gh._request(token, "DELETE", f"/repos/{repo}/subscription")
+        return {"ok": True, "repo": repo, "subscribed": bool(subscribed)}
+    except gh.GithubRepoError as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def check_fav_releases(storage, limit: int = 25) -> dict:

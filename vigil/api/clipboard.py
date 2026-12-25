@@ -68,6 +68,41 @@ class ClipboardApiMixin:
             raise ApiError(400, str(exc)) from exc
         return 200, {"ok": True, "uid": note["uid"]}
 
+    def clipboard_compare_pair(self, match, query, body):
+        """读取两条剪贴板历史，供内容对比页（#/compare）直接载入 A/B 两侧。"""
+        import os
+        from ..clipboard import data_dir_of
+        try:
+            id_a = int(self._q1(query, "a", "0"))
+            id_b = int(self._q1(query, "b", "0"))
+        except ValueError as exc:
+            raise ApiError(400, "无效的剪贴板条目编号") from exc
+        if id_a <= 0 or id_b <= 0 or id_a == id_b:
+            raise ApiError(400, "请选择两条不同的剪贴板条目进行对比")
+        item_a = self.storage.get_clipboard_item(id_a)
+        item_b = self.storage.get_clipboard_item(id_b)
+        if not item_a or not item_b:
+            raise ApiError(404, "所选剪贴板条目已不存在或被清理")
+        ka, kb = item_a.get("kind"), item_b.get("kind")
+        if ka == "text" and kb == "text":
+            return 200, {
+                "mode": "text",
+                "left": {"text": str(item_a.get("content") or ""), "name": f"剪贴板 #{id_a}"},
+                "right": {"text": str(item_b.get("content") or ""), "name": f"剪贴板 #{id_b}"},
+            }
+        if ka == "image" and kb == "image" and item_a.get("file") and item_b.get("file"):
+            base = data_dir_of(self.storage)
+            pa = os.path.abspath(os.path.join(base, item_a["file"]))
+            pb = os.path.abspath(os.path.join(base, item_b["file"]))
+            if not (os.path.isfile(pa) and os.path.isfile(pb)):
+                raise ApiError(404, "剪贴板图片文件已不存在")
+            return 200, {
+                "mode": "image",
+                "left": {"path": pa, "name": f"剪贴板图片 #{id_a}"},
+                "right": {"path": pb, "name": f"剪贴板图片 #{id_b}"},
+            }
+        raise ApiError(400, "仅支持对比 2 条文本或 2 张图片")
+
     def clipboard_delete(self, match, query, body):
         from ..clipboard import remove_clipboard_file
         rel = self.storage.delete_clipboard_item(int(match.group(1)))
