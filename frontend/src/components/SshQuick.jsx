@@ -2,8 +2,9 @@ import { belongsToHost, sendInput } from '../features/ssh/session.js';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Dropdown, Input, Select, Tooltip } from 'antd';
 import {
-  CodeOutlined, RightOutlined, ApiOutlined, ClearOutlined, CloseOutlined, CopyOutlined, DownOutlined, LinkOutlined,
-  PlayCircleOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, SnippetsOutlined,
+  ApiOutlined, ClearOutlined, CloseOutlined, CodeOutlined, CopyOutlined,
+  DownOutlined, FolderOpenOutlined, LinkOutlined, PlusOutlined, ReloadOutlined,
+  RightOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined, StopOutlined,
   ThunderboltOutlined, UpOutlined,
 } from '@ant-design/icons';
 import { isComposing, startPopupWindowDrag } from '../lib/popupWindow.js';
@@ -13,22 +14,31 @@ import TermStreamSanitizer from '../features/ssh/ssh-sanitizer.js';
 import { getStoredTheme } from '../lib/util.js';
 import { termTheme, watchTermTheme } from '../features/ssh/sshTermTheme.js';
 import { bindTermContextMenu } from '../features/ssh/termCopy.js';
-import { Markdown } from '../lib/markdown.jsx';
+import { parseDisk, parseFrac } from '../features/ssh/sysMetrics.jsx';
+import { nativePaths, stageDroppedItems } from '../features/ssh/dropStage.js';
+import TerminalSearchBar from '../features/ssh/TerminalSearchBar.jsx';
+import SshQuickSftp from '../features/ssh/SshQuickSftp.jsx';
 import SshCommandCards from './SshCommandCards.jsx';
+import AiModelControl from './AiModelControl.jsx';
+import AiContextPicker from './AiContextPicker.jsx';
+import PromptSnippetPicker from './PromptSnippetPicker.jsx';
 
 function closeWin() {
   if (window.pywebview?.api?.close_ssh_quick) window.pywebview.api.close_ssh_quick();
   else window.close();
 }
 
-/* ── 字号缩放（11–18，默认 12.5 与终端创建时一致） ──
-   小窗是**隐藏复用**的（进程内只挂载一次，不重新走初始化），所以字号只存
-   localStorage + 内存 state；改字号要对**所有已挂载终端**生效（多会话切换后
-   回来还是新字号），fit() 会触发 onResize → 后端 pty 的行列跟着重算。 */
 const FONT_KEY = 'vigil_sshq_font';
 const FONT_MIN = 11;
 const FONT_MAX = 18;
-const FONT_DEF = 13;   // 整数档：A−/A+ 走 12/13/14…，不会出现 12.5/13.5 这种半档
+const FONT_DEF = 13;
+
+const AI_QUICK_PROMPTS = [
+  { label: '分析报错', prompt: '请根据当前终端最近的输出，分析报错原因并给出排查和修复命令。' },
+  { label: '查 CPU / 内存', prompt: '给我一条安全只读命令，查看当前占用 CPU 和内存最高的前 10 个进程。' },
+  { label: '查端口服务', prompt: '给我一条安全只读命令，查看当前监听的 TCP/UDP 端口及对应进程。' },
+  { label: '查磁盘空间', prompt: '给我一条安全只读命令，检查磁盘挂载点使用率和占用最大的目录。' },
+];
 
 function readFontSize() {
   try {
@@ -38,8 +48,6 @@ function readFontSize() {
   return FONT_DEF;
 }
 
-/* 对一组 {term, fit} 改字号并重排。xterm 6 走 term.options.fontSize；
-   老版本没有 options 时退回 setOption('fontSize', n)。 */
 function applyFontSize(items, n) {
   items.forEach(({ term, fit } = {}) => {
     if (!term) return;
@@ -51,8 +59,10 @@ function applyFontSize(items, n) {
   });
 }
 
-/* 常用命令下拉的菜单项：名称 + 命令预览（命令太长时省略号），
-   同时回传 key → 命令文本的映射（菜单项 key 是唯一身份）。 */
+function shellQuote(path) {
+  return `'${String(path || '').replace(/'/g, "'\\''")}'`;
+}
+
 function snipLabel(name, command) {
   return (
     <span className="sshq-snip" title={command}>
@@ -67,7 +77,7 @@ function snipMenu(mySnips) {
   const items = [{
     key: 'g-builtin',
     type: 'group',
-    label: '常用',
+    label: '常用命令',
     children: BUILTIN_SNIPS.map(([name, command], i) => {
       cmds[`b${i}`] = command;
       return { key: `b${i}`, label: snipLabel(name, command) };
@@ -82,23 +92,35 @@ function snipMenu(mySnips) {
         cmds[key] = s.command;
         return { key, label: snipLabel(s.name || s.command, s.command) };
       })
-      : [{ key: 'g-mine-empty', disabled: true, label: '还没有保存的命令，先去主窗口 SSH 页添加' }],
+      : [{ key: 'g-mine-empty', disabled: true, label: '还没有保存的命令，可在主窗口 SSH 页添加' }],
   }];
   return { items, cmds };
 }
 
-/* SSH 快捷终端小窗：热键呼出即用，会话与主窗口共享（后端会话管理器在
-   HTTP 服务层，小窗只是又一个「客户端」）。单会话附着：顶部切换会话/主机，
-   再按呼出热键隐藏并保活，Esc 留给终端。 */
+function metricLevel(pct) {
+  const n = Number(pct);
+  if (!Number.isFinite(n)) return '';
+  if (n >= 85) return 'hot';
+  if (n >= 65) return 'warm';
+  return 'cool';
+}
+
+/* SSH 快捷终端小窗：多会话标签 + 终端搜索 + 侧滑 SFTP + 拖拽上传 + AI 运维助手 + 实时遥测状态条 */
 export default function SshQuick() {
   const { message, modal } = AntApp.useApp();
   const [hosts, setHosts] = useState([]);
-  const [sessions, setSessions] = useState([]);       // 活会话（服务端为准）
+  const [sessions, setSessions] = useState([]);
   const [activeId, setActiveId] = useState('');
-  const [connecting, setConnecting] = useState('');   // 正在连接的 host_id
+  const [connecting, setConnecting] = useState('');
   const [needAuth, setNeedAuth] = useState(false);
-  const [mySnips, setMySnips] = useState([]);         // /api/ssh/snips 我的命令
+  const [mySnips, setMySnips] = useState([]);
   const [fontSize, setFontSize] = useState(readFontSize);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [sftpOpen, setSftpOpen] = useState(false);
+  const [termDragOver, setTermDragOver] = useState(false);
+  const [hostInfo, setHostInfo] = useState(null);
+  const [hostStats, setHostStats] = useState(null);
+  const [infoLoading, setInfoLoading] = useState(false);
   const boxRef = useRef(null);
 
   const termsRef = useRef({});
@@ -108,8 +130,7 @@ export default function SshQuick() {
   const sendRef = useRef(null);
   const resizeRef = useRef(null);
   const pendingRef = useRef({});
-  const pollAbort = useRef(null);
-  const fontRef = useRef(fontSize);                   // 供 SshTerm 创建时读取当前字号
+  const fontRef = useRef(fontSize);
   sessionsRef.current = sessions;
   activeRef.current = activeId;
   fontRef.current = fontSize;
@@ -127,10 +148,10 @@ export default function SshQuick() {
     delete sinceRef.current[sid];
     sessionsRef.current = sessionsRef.current.filter((x) => x.id !== sid);
     setSessions(sessionsRef.current);
-    setActiveId(cur => cur === sid ? '' : cur);
+    setActiveId((cur) => (cur === sid ? (sessionsRef.current[0]?.id || '') : cur));
   }, []);
 
-  /* 单会话长轮询：常驻循环，跟随 activeId 重启 */
+  /* 单会话长轮询 */
   useEffect(() => {
     if (!activeId) return undefined;
     const sid = activeId;
@@ -141,11 +162,13 @@ export default function SshQuick() {
       while (!stop) {
         if (!termsRef.current[sid]) { await sleep(100); continue; }
         try {
-          const d = await api('GET',
-            `/api/ssh/output?session_id=${encodeURIComponent(sid)}&since=${sinceRef.current[sid] ?? 0}&wait=6`);
+          const d = await api(
+            'GET',
+            `/api/ssh/output?session_id=${encodeURIComponent(sid)}&since=${sinceRef.current[sid] ?? 0}&wait=6`,
+          );
           if (stop) break;
           if (!termsRef.current[sid]) continue;
-          if (d.closed) {           // 先交付尾部数据再收
+          if (d.closed) {
             if (d.data) writeB64(sid, d.data);
             dropSession(sid);
             break;
@@ -166,10 +189,9 @@ export default function SshQuick() {
     return () => { stop = true; };
   }, [activeId, dropSession, writeB64, message]);
 
-  /* 按键发送（在途合并，同主窗口策略） */
   const sendToSession = useCallback((sid, data) => sendInput(
-    pendingRef.current, sid, data, { api, dropSession, message, modal }),
-  [dropSession, message, modal]);
+    pendingRef.current, sid, data, { api, dropSession, message, modal },
+  ), [dropSession, message, modal]);
 
   sendRef.current = sendToSession;
   resizeRef.current = (sid, cols, rows) => {
@@ -178,29 +200,26 @@ export default function SshQuick() {
 
   const onTermReady = useCallback((sid, term, fit) => {
     termsRef.current[sid] = { term, fit };
-    // 后挂载的终端跟上当前字号（SshTerm 创建时已按 fontRef 取过，这里兜一次）
     applyFontSize([{ term, fit }], fontRef.current);
   }, []);
   const onTermDispose = useCallback((sid) => {
     delete termsRef.current[sid];
   }, []);
 
-  /* 我的命令：进小窗拉一次（之后每次打开下拉再刷新一次，主窗口存的新命令立刻可见） */
   const loadSnips = useCallback(async () => {
     try {
       const d = await api('GET', '/api/ssh/snips');
       setMySnips(d.snips || []);
-    } catch { /* 拉不到就只显示内置命令 */ }
+    } catch { /* 静默降级到内置命令 */ }
   }, []);
 
-  /* ── 初始化：鉴权检查 + 主机/会话加载 + 自动附着/回连 ── */
   const loadSessions = useCallback(async () => {
     try {
       const d = await api('GET', '/api/ssh/sessions');
       const live = (d.sessions || []).filter((s) => !s.closed);
       sessionsRef.current = live;
       setSessions(live);
-      setActiveId(cur => live.some(s => s.id === cur) ? cur : (live[0]?.id || ''));
+      setActiveId((cur) => (live.some((s) => s.id === cur) ? cur : (live[0]?.id || '')));
       return live;
     } catch { return []; }
   }, []);
@@ -210,18 +229,55 @@ export default function SshQuick() {
     try {
       const d = await api('POST', '/api/ssh/connect', { host_id: host.id });
       sinceRef.current[d.id] = 0;
-      const live = await loadSessions();
+      await loadSessions();
       setActiveId(d.id);
       message.success(`已连接 ${d.label}`);
-      // 新会话不在 live 列表也无妨：setSessions 由 loadSessions 完成，
-      // activeId 已指向它
-      void live;
     } catch (e) {
       message.error(e.message || '连接失败', 4);
     } finally {
       setConnecting('');
     }
   }, [loadSessions, message]);
+
+  const disconnectSession = useCallback(async (sid, label) => {
+    try {
+      await api('POST', '/api/ssh/close', { session_id: sid });
+      dropSession(sid);
+      if (label) message.info(`已断开 ${label}`);
+    } catch (error) {
+      message.error(error.message || '断开会话失败');
+    }
+  }, [dropSession, message]);
+
+  /* 实时拉取当前主机遥测（CPU / 内存 / 磁盘 / 延迟），失败静默不打扰终端 */
+  const fetchTelemetry = useCallback(async (sid, force = false) => {
+    if (!sid) return;
+    if (force) setInfoLoading(true);
+    try {
+      const [infoRes, statsRes] = await Promise.all([
+        api('GET', `/api/ssh/info?session_id=${encodeURIComponent(sid)}${force ? '&force=1' : ''}`).catch(() => null),
+        api('GET', `/api/ssh/stats?session_id=${encodeURIComponent(sid)}`).catch(() => null),
+      ]);
+      if (activeRef.current !== sid) return;
+      if (infoRes?.ok) setHostInfo(infoRes);
+      if (statsRes?.ok) setHostStats(statsRes);
+    } finally {
+      if (force) setInfoLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setHostInfo(null);
+    setHostStats(null);
+    setSearchOpen(false);
+    if (!activeId) return undefined;
+    const sid = activeId;
+    const t0 = setTimeout(() => fetchTelemetry(sid, false), 600);
+    const iv = setInterval(() => {
+      if (!document.hidden && activeRef.current === sid) fetchTelemetry(sid, false);
+    }, 25000);
+    return () => { clearTimeout(t0); clearInterval(iv); };
+  }, [activeId, fetchTelemetry]);
 
   useEffect(() => {
     (async () => {
@@ -231,12 +287,11 @@ export default function SshQuick() {
       } catch { /* 无鉴权端点异常按未设密码处理 */ }
       try {
         const d = await api('GET', '/api/ssh/hosts');
-        const hosts = d.hosts || [];
-        setHosts(hosts);
+        const list = d.hosts || [];
+        setHosts(list);
         const live = await loadSessions();
-        if (live.length) return;                    // 有活会话 → 自动附着第一个
-        // 没有会话：自动回连最近使用的主机
-        const last = [...hosts]
+        if (live.length) return;
+        const last = [...list]
           .sort((a, b) => (b.last_connected_at || 0) - (a.last_connected_at || 0))[0];
         if (last) {
           if (last.auth_type === 'password' && !last.has_password) return;
@@ -255,14 +310,13 @@ export default function SshQuick() {
     })();
   }, [loadSessions]);
 
-  /* 我的命令：挂载时拉一次（小窗是隐藏复用的，所以下拉每次打开还会再刷一次） */
   useEffect(() => { loadSnips(); }, [loadSnips]);
 
   useEffect(() => {
     if (!activeId) return;
     const frame = requestAnimationFrame(() => termsRef.current[activeId]?.fit.fit());
     return () => cancelAnimationFrame(frame);
-  }, [activeId]);
+  }, [activeId, sftpOpen]);
 
   const refresh = useCallback(async () => {
     try {
@@ -270,12 +324,12 @@ export default function SshQuick() {
       setHosts(d.hosts || []);
       setNeedAuth(false);
       await Promise.all([loadSessions(), loadSnips()]);
+      if (activeRef.current) fetchTelemetry(activeRef.current, true);
     } catch (e) {
       message.error(e.message || '无法刷新主机列表');
     }
-  }, [loadSessions, loadSnips, message]);
+  }, [fetchTelemetry, loadSessions, loadSnips, message]);
 
-  // 隐藏复用只刷新主机和会话，不重复发起连接。Esc 留给 vim 等终端程序。
   useEffect(() => {
     const wake = () => {
       refresh();
@@ -295,18 +349,68 @@ export default function SshQuick() {
     } catch (error) { message.error(error.message); }
   };
 
-  /* Select 选项：活会话（可附着） + 主机（可新连） */
+  /* 拖放文件直接上传至远端当前用户目录 */
+  const handleTerminalDrop = async (e) => {
+    e.preventDefault();
+    setTermDragOver(false);
+    const sid = activeRef.current;
+    if (!sid) {
+      message.warning('先连接一台主机再拖入上传');
+      return;
+    }
+    const direct = nativePaths(e.dataTransfer);
+    const key = 'sshq-drop-up';
+    message.loading({ key, content: '正在准备上传文件…', duration: 0 });
+    try {
+      let paths = direct;
+      if (!paths.length) {
+        const staged = await stageDroppedItems(e.dataTransfer);
+        paths = staged.paths;
+      }
+      if (!paths.length) {
+        message.destroy(key);
+        return;
+      }
+      const d = await api('POST', '/api/ssh/sftp/upload', {
+        session_id: sid,
+        paths,
+        remote_dir: '.',
+        mode: 'overwrite',
+      });
+      if (!d.job_id) {
+        message.success({ key, content: `已上传 ${paths.length} 项到远端主目录` });
+        return;
+      }
+      for (let i = 0; i < 300; i += 1) {
+        await new Promise((r) => setTimeout(r, 450));
+        const st = await api('GET', `/api/ssh/sftp/upload/status?job_id=${encodeURIComponent(d.job_id)}`);
+        if (st.status !== 'running') {
+          if (st.status === 'done') {
+            message.success({ key, content: `上传完成（${st.done_files || paths.length} 项 → 远端主目录）` });
+          } else {
+            message.error({ key, content: st.error || '上传失败' });
+          }
+          return;
+        }
+      }
+      message.info({ key, content: '后台仍在继续上传，可在主窗口 SSH 页查看进度' });
+    } catch (err) {
+      message.error({ key, content: err.message || '文件上传失败' });
+    }
+  };
+
   const sessOptions = sessions.map((s) => ({
     value: `s:${s.id}`, label: `● ${s.label}`, live: true, sid: s.id,
   }));
-  const hostOptions = hosts
-    .filter((h) => !(h.auth_type === 'password' && !h.has_password))
+  const connectableHosts = hosts.filter((h) => !(h.auth_type === 'password' && !h.has_password));
+  const hostOptions = connectableHosts
     .filter((h) => !sessions.some((s) => belongsToHost(s, h)))
     .map((h) => ({
       value: `h:${h.id}`, label: `＋ ${h.name || h.host}`, host: h,
     }));
 
   const onPick = (v) => {
+    if (!v) return;
     if (v.startsWith('s:')) { setActiveId(v.slice(2)); return; }
     if (v.startsWith('h:')) {
       const host = hosts.find((h) => `h:${h.id}` === v);
@@ -317,26 +421,20 @@ export default function SshQuick() {
   const activeSess = sessions.find((s) => s.id === activeId);
   const snip = snipMenu(mySnips);
 
-  /* ── 终端操作：都作用于「当前活动会话」，没有会话只提示，不抛 ── */
-
-  /* 常用命令：与主窗口 sendSnip 用同一个换行符（主窗是 `\n`）——两处语义必须一致，
-     否则同一条命令在主窗能跑、在小窗不执行（\r 在个别 shell 下只算回车不换行）。 */
   const runSnip = ({ key }) => {
     const cmd = snip.cmds[key];
     if (!cmd) return;
     if (!activeRef.current) { message.warning('先连接一台主机'); return; }
     sendRef.current?.(activeRef.current, `${cmd}\n`);
-    termsRef.current[activeRef.current]?.term?.focus?.();   // 发完把键盘交回终端
+    termsRef.current[activeRef.current]?.term?.focus?.();
   };
 
-  /* 清屏：只清本地显示（当前行变首行），不打扰远端 shell */
   const clearTerm = () => {
     const t = termsRef.current[activeRef.current];
     if (!t?.term) { message.warning('先连接一台主机'); return; }
     try { t.term.clear(); } catch { /* ignore */ }
   };
 
-  /* 复制选区 */
   const copySel = async () => {
     const sel = termsRef.current[activeRef.current]?.term?.getSelection?.() || '';
     if (!sel) { message.warning('先选中终端里的文字'); return; }
@@ -346,7 +444,6 @@ export default function SshQuick() {
     } catch { message.warning('写剪贴板被系统拒绝，请用 Ctrl+Shift+C'); }
   };
 
-  /* 粘贴：原样发到当前会话，**不追加回车**（粘贴是往命令行里贴内容） */
   const pasteToTerm = async () => {
     if (!activeRef.current) { message.warning('先连接一台主机'); return; }
     let text = '';
@@ -354,10 +451,9 @@ export default function SshQuick() {
     catch { message.warning('系统不允许读取剪贴板，请用 Ctrl+Shift+V'); return; }
     if (!text) { message.warning('剪贴板里没有文字'); return; }
     sendRef.current?.(activeRef.current, text);
-    termsRef.current[activeRef.current]?.term?.focus?.();     // 粘完能接着敲
+    termsRef.current[activeRef.current]?.term?.focus?.();
   };
 
-  /* 字号：写 state + 所有已挂载终端 + localStorage */
   const setFont = (n) => {
     const next = Math.round(Math.min(FONT_MAX, Math.max(FONT_MIN, n)));
     setFontSize(next);
@@ -365,22 +461,19 @@ export default function SshQuick() {
     try { localStorage.setItem(FONT_KEY, String(next)); } catch { /* ignore */ }
   };
 
-  /* ── AI 运维助手（复用主窗同一套接口：/api/ssh/ai 流式 + 会话历史由前端持有） ──
-     小窗里刻意只做「问一句 + 看回答 + 一键把命令发到终端」，不做会话存档/列表
-     （那套留在主窗），保持这里一屏能装下。 */
+  /* ── AI 运维助手（增强：模型切换 / @引用 / 模板 / 一键诊断 / 停止生成） ── */
   const [aiOpen, setAiOpen] = useState(false);
   const [aiLogOpen, setAiLogOpen] = useState(true);
-  const [aiCtx, setAiCtx] = useState(true);          // 附上终端最近输出当上下文
-  const [chat, setChat] = useState([]);              // [{role, content, error?, streaming?}]
+  const [aiCtx, setAiCtx] = useState(true);
+  const [chat, setChat] = useState([]);
   const [aiInput, setAiInput] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
-  const [chatSid, setChatSid] = useState(null);      // 存档会话 id（与主窗共用同一份）
+  const [chatSid, setChatSid] = useState(null);
+  const aiJobIdRef = useRef('');
   const conversation = useRef(0);
   const aiLogRef = useRef(null);
-  const aiStickRef = useRef(true);                   // 是否贴底跟滚（用户往上翻时不要拽他）
+  const aiStickRef = useRef(true);
 
-  /* 存档一条消息：与主窗 SshAiPanel 同一套接口与口径（不带 session_id 时后端建新会话）；
-     失败只提示、绝不打断聊天。会话已被删除（404）时回 null，下一条自动建新会话。 */
   const saveAiMsg = async (sid, msg) => {
     try {
       const d = await api('POST', '/api/ssh/ai/session/save', {
@@ -396,17 +489,15 @@ export default function SshQuick() {
     }
   };
 
-  // 切换终端后，旧会话的延迟回包不能覆盖新会话，也不能借用新终端输出。
   useEffect(() => {
     setChat([]);
     setChatSid(null);
     setAiInput('');
     setAiBusy(false);
+    aiJobIdRef.current = '';
     return () => { conversation.current++; };
   }, [activeId]);
 
-  /* 切会话/切主机：默认载入该主机**最新一条**存档会话（列表按 updated_at DESC，第一条即最新），
-     这样主窗问过的东西在小窗能接着问，反过来也一样。读不到存档不影响聊天。 */
   useEffect(() => {
     if (!aiOpen || aiBusy) return undefined;
     const id = conversation.current;
@@ -415,27 +506,24 @@ export default function SshQuick() {
     let alive = true;
     (async () => {
       try {
-        const d = await api('GET',
-          `/api/ssh/ai/sessions?host=${encodeURIComponent(hostKey)}`);
+        const d = await api('GET', `/api/ssh/ai/sessions?host=${encodeURIComponent(hostKey)}`);
         const first = (d.sessions || [])[0];
         if (!first) {
           if (alive && id === conversation.current) { setChat([]); setChatSid(null); }
           return;
         }
-        const m = await api('GET',
-          `/api/ssh/ai/session/messages?session_id=${first.id}`);
+        const m = await api('GET', `/api/ssh/ai/session/messages?session_id=${first.id}`);
         if (!alive || id !== conversation.current) return;
         setChat((m.messages || []).map((x) => ({
           role: x.role, content: x.content, error: !!x.error, streaming: false,
         })));
         setChatSid(first.id);
         aiStickRef.current = true;
-      } catch { /* 存档接口不可用时照样能问，只是不留档 */ }
+      } catch { /* 存档接口不可用时照样能问 */ }
     })();
     return () => { alive = false; };
   }, [aiOpen, activeId, activeSess?.host_key]);
 
-  /* 回复渲染：共用主窗的 SshCommandCards（命令卡带危险护栏 / 存为快捷命令 / 预判影响） */
   const renderReply = (text) => (
     <SshCommandCards
       text={text}
@@ -446,25 +534,32 @@ export default function SshQuick() {
       }}
       onAskImpact={(cmd) => setAiInput(
         '先别执行。分析这条命令会改动什么、有什么风险、如何回退：\n```bash\n'
-        + cmd + '\n```')}
+        + cmd + '\n```',
+      )}
     />
   );
 
-  const sendAi = async () => {
-    const prompt = aiInput.trim();
+  const stopAi = async () => {
+    const jid = aiJobIdRef.current;
+    if (!jid) return;
+    try {
+      await api('POST', '/api/ssh/ai/stop', { job_id: jid });
+    } catch { /* 忽略停止失败 */ }
+  };
+
+  const sendAi = async (overridePrompt = null) => {
+    const prompt = String(overridePrompt !== null ? overridePrompt : aiInput).trim();
     if (!prompt || aiBusy) return;
     const id = ++conversation.current;
-    // 条数与后端 SSH_HISTORY_MAX 对齐，长会话由上下文预算决定压缩（见设置 → AI 设置）
     const history = chat.filter((m) => !m.error).slice(-60)
       .map((m) => ({ role: m.role, content: m.content }));
-    setAiInput('');
+    if (overridePrompt === null) setAiInput('');
     setAiLogOpen(true);
-    aiStickRef.current = true;      // 主动提问后重新贴底跟滚
+    aiStickRef.current = true;
     setAiBusy(true);
     setChat((prev) => [...prev,
       { role: 'user', content: prompt },
       { role: 'assistant', content: '', streaming: true }]);
-    // 存档与主窗共用一份：首条消息会建会话拿回 session_id；终态才落库（中间态不落）
     let sid = await saveAiMsg(chatSid, { role: 'user', content: prompt });
     if (id !== conversation.current) return;
     setChatSid(sid);
@@ -477,6 +572,7 @@ export default function SshQuick() {
         host_key: activeSess?.host_key || '',
         include_screen: aiCtx && !!activeId,
       });
+      aiJobIdRef.current = d.job_id || '';
       let finalText = '';
       let finalErr = false;
       while (id === conversation.current) {
@@ -497,7 +593,7 @@ export default function SshQuick() {
               : m)));
           break;
         }
-        await new Promise((res) => setTimeout(res, 250));   // 250ms 轮询，流式跟手
+        await new Promise((res) => setTimeout(res, 250));
       }
       if (finalText.trim() || finalErr) {
         sid = await saveAiMsg(sid, { role: 'assistant', content: finalText, error: finalErr });
@@ -513,11 +609,11 @@ export default function SshQuick() {
       sid = await saveAiMsg(sid, { role: 'assistant', content: text, error: true });
       if (id === conversation.current) setChatSid(sid);
     } finally {
+      aiJobIdRef.current = '';
       if (id === conversation.current) setAiBusy(false);
     }
   };
 
-  /* 回答进来自动贴底——但**只在用户本来就贴着底**时跟（否则往上翻看历史会被一直拽回去） */
   const onAiScroll = () => {
     const el = aiLogRef.current;
     if (el) aiStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
@@ -527,19 +623,28 @@ export default function SshQuick() {
     if (el && aiStickRef.current) el.scrollTop = el.scrollHeight;
   }, [chat, aiLogOpen]);
 
-  /* 快捷键：工具条上的操作都有键盘入口。用 ref 存最新回调，订阅只挂一次。
-     Ctrl+Shift+C/V（避开终端的 Ctrl+C = SIGINT）、Ctrl +/- 调字号。 */
+  /* 快捷键：Ctrl+Shift+F 搜索 / Ctrl+Shift+C/V 复制粘贴 / Ctrl +/- 调字号 / Ctrl+1..9 切标签 */
   const actRef = useRef({});
-  actRef.current = { copySel, pasteToTerm, setFont, fontSize };
+  actRef.current = { copySel, pasteToTerm, setFont, fontSize, sessions, activeId };
   useEffect(() => {
     const onKey = (e) => {
-      if (e.defaultPrevented || e.isComposing || e.target.closest?.('.sshq-ai,.ant-select')) return;
+      if (e.defaultPrevented || e.isComposing || e.target.closest?.('.sshq-ai,.sshq-sftp,.ant-select')) return;
       if (!(e.ctrlKey || e.metaKey)) return;
       const k = e.key.toLowerCase();
       const act = actRef.current;
+      if (e.shiftKey && k === 'f') {
+        e.preventDefault();
+        if (act.activeId) setSearchOpen((v) => !v);
+        return;
+      }
       if (e.shiftKey && k === 'c') { e.preventDefault(); act.copySel?.(); return; }
       if (e.shiftKey && k === 'v') { e.preventDefault(); act.pasteToTerm?.(); return; }
       if (e.shiftKey) return;
+      if (/^[1-9]$/.test(k)) {
+        const target = act.sessions[Number(k) - 1];
+        if (target) { e.preventDefault(); setActiveId(target.id); }
+        return;
+      }
       if (k === '=' || k === '+') { e.preventDefault(); act.setFont?.(act.fontSize + 1); return; }
       if (k === '-' || k === '_') { e.preventDefault(); act.setFont?.(act.fontSize - 1); }
     };
@@ -547,27 +652,108 @@ export default function SshQuick() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  /* 解析实时遥测数据 */
+  const cpuPct = hostInfo?.cpu !== '' && hostInfo?.cpu != null ? Math.round(Number(hostInfo.cpu)) : null;
+  const memParsed = hostInfo?.mem ? parseFrac(hostInfo.mem) : null;
+  const diskParsed = hostInfo?.disk ? parseDisk(hostInfo.disk) : null;
+  const latestLat = hostStats?.latency?.length ? hostStats.latency[hostStats.latency.length - 1] : null;
+  const osShort = String(hostInfo?.os || '').replace(/\s+LTS.*/i, '').slice(0, 22);
+  const telemetryTip = hostInfo
+    ? [
+      hostInfo.hostname && `主机：${hostInfo.hostname}`,
+      hostInfo.os && `系统：${hostInfo.os}`,
+      hostInfo.kernel && `内核：${hostInfo.kernel}`,
+      hostInfo.uptime && `运行：${hostInfo.uptime}`,
+      hostInfo.load && `负载：${hostInfo.load}`,
+      '点击刷新实时指标',
+    ].filter(Boolean).join('\n')
+    : '点击采集主机指标';
+
+  const newHostMenu = {
+    items: connectableHosts.length
+      ? connectableHosts.map((h) => ({
+        key: h.id,
+        label: (
+          <span className="sshq-host-opt">
+            <span>{h.name || h.host}</span>
+            <small>{h.username ? `${h.username}@` : ''}{h.host}</small>
+          </span>
+        ),
+      }))
+      : [{ key: 'empty', disabled: true, label: '没有可直接连接的主机' }],
+    onClick: ({ key }) => {
+      const host = hosts.find((h) => h.id === key);
+      if (host) doConnect(host);
+    },
+  };
+
   return (
     <div ref={boxRef} className="sshq">
-      <div className="sshq-bar" onMouseDown={event => startPopupWindowDrag('ssh', event)}>
+      <div className="sshq-bar" onMouseDown={(event) => startPopupWindowDrag('ssh', event)}>
         <strong className="sshq-title"><CodeOutlined /> SSH</strong>
-        <span className={`dot${activeSess ? ' on' : ''}`} />
-        <Select
-          disabled={!!connecting}
-          className="sshq-pick"
-          aria-label="选择会话或主机"
-          showSearch
-          filterOption={(text, option) => [option.label, option.host?.host, option.host?.username]
-            .some(value => value?.toLowerCase().includes(text.toLowerCase()))}
-          size="small"
-          placeholder={connecting ? '连接中…' : '选择会话或主机'}
-          value={activeId ? `s:${activeId}` : undefined}
-          options={[...sessOptions, ...hostOptions]}
-          onChange={onPick}
-          notFoundContent="没有匹配的会话或可连接主机"
-          popupMatchSelectWidth={false}
-        />
+
+        {sessions.length > 0 ? (
+          <div className="sshq-tabs" role="tablist" aria-label="SSH 活动会话">
+            {sessions.map((s, idx) => {
+              const on = s.id === activeId;
+              return (
+                <div
+                  key={s.id}
+                  role="button"
+                  tabIndex={0}
+                  className={`sshq-tab${on ? ' on' : ''}`}
+                  title={`${s.label}（Ctrl+${idx + 1} 切换）`}
+                  onClick={() => setActiveId(s.id)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setActiveId(s.id); }}
+                >
+                  <span className={`dot${on ? ' on' : ''}`} />
+                  <span className="sshq-tab-label">{s.label}</span>
+                  <button
+                    type="button"
+                    className="sshq-tab-x"
+                    title={`断开 ${s.label}`}
+                    aria-label={`断开 ${s.label}`}
+                    onClick={(ev) => { ev.stopPropagation(); disconnectSession(s.id, s.label); }}
+                  >
+                    <CloseOutlined />
+                  </button>
+                </div>
+              );
+            })}
+            <Dropdown trigger={['click']} menu={newHostMenu} disabled={!!connecting}>
+              <button
+                type="button"
+                className="sshq-tab-add"
+                title="新建连接到其他主机"
+                aria-label="新建连接"
+              >
+                <PlusOutlined />
+              </button>
+            </Dropdown>
+          </div>
+        ) : (
+          <>
+            <span className="dot" />
+            <Select
+              disabled={!!connecting}
+              className="sshq-pick"
+              aria-label="选择会话或主机"
+              showSearch
+              filterOption={(text, option) => [option.label, option.host?.host, option.host?.username]
+                .some((value) => value?.toLowerCase().includes(text.toLowerCase()))}
+              size="small"
+              placeholder={connecting ? '连接中…' : '选择主机快速连接…'}
+              value={undefined}
+              options={[...sessOptions, ...hostOptions]}
+              onChange={onPick}
+              notFoundContent="没有可连接的主机"
+              popupMatchSelectWidth={false}
+            />
+          </>
+        )}
+
         <span className="sshq-grip" title="按住拖动窗口" />
+
         <div className="sshq-actions">
           <Dropdown
             trigger={['click']}
@@ -575,46 +761,72 @@ export default function SshQuick() {
             onOpenChange={(open) => { if (open) loadSnips(); }}
             menu={{ items: snip.items, onClick: runSnip }}
           >
-            {/* 触发键用原生 title 而非 antd Tooltip：Tooltip 是 forwardRef 组件，
-                rc-trigger 会把它当触发节点（拿到的是 imperative handle 不是 DOM），
-                两层弹层嵌套会让下拉定位失效 */}
             <Button size="small" type="text" icon={<ThunderboltOutlined />} title="常用命令" />
           </Dropdown>
-          <Tooltip title={`减小字号（当前 ${fontSize}）`}>
+          <Tooltip title="在终端输出中搜索（Ctrl+Shift+F）">
+            <Button
+              size="small"
+              type="text"
+              icon={<SearchOutlined />}
+              className={searchOpen ? 'on' : ''}
+              disabled={!activeSess}
+              aria-label="搜索终端输出"
+              onClick={() => setSearchOpen((v) => !v)}
+            />
+          </Tooltip>
+          <Tooltip title={sftpOpen ? '收起 SFTP 文件栏' : '快捷 SFTP 文件浏览与上传'}>
+            <Button
+              size="small"
+              type="text"
+              icon={<FolderOpenOutlined />}
+              className={sftpOpen ? 'on' : ''}
+              disabled={!activeSess}
+              aria-label="SFTP 文件"
+              onClick={() => setSftpOpen((v) => !v)}
+            />
+          </Tooltip>
+
+          <span className="sshq-div" aria-hidden="true" />
+
+          <Tooltip title={`减小字号（当前 ${fontSize}px）`}>
             <Button className="sshq-abtn" size="small" type="text"
               onClick={() => setFont(fontSize - 1)}>A−</Button>
           </Tooltip>
-          <Tooltip title={`放大字号（当前 ${fontSize}）`}>
+          <Tooltip title={`放大字号（当前 ${fontSize}px）`}>
             <Button className="sshq-abtn" size="small" type="text"
               onClick={() => setFont(fontSize + 1)}>A+</Button>
           </Tooltip>
           <Tooltip title="清屏（只清本地显示，不动 shell）">
             <Button size="small" type="text" icon={<ClearOutlined />} onClick={clearTerm} />
           </Tooltip>
-          <Tooltip title="复制选中文字">
+          <Tooltip title="复制选中文字（Ctrl+Shift+C）">
             <Button size="small" type="text" icon={<CopyOutlined />} onClick={copySel} />
           </Tooltip>
-          <Tooltip title="粘贴剪贴板内容到当前会话">
+          <Tooltip title="粘贴剪贴板内容到终端（Ctrl+Shift+V）">
             <Button size="small" type="text" icon={<SnippetsOutlined />} onClick={pasteToTerm} />
           </Tooltip>
-          <Tooltip title={aiOpen ? '收起 AI 运维助手' : 'AI 运维助手（问一句，命令可一键发到终端）'}>
-            <Button size="small" type="text" aria-label="AI 运维助手" aria-pressed={aiOpen} className={aiOpen ? 'on' : ''}
-              icon={<RobotOutlined />} onClick={() => setAiOpen((v) => !v)} />
-          </Tooltip>
 
-          <Tooltip title="刷新会话与主机">
+          <span className="sshq-div" aria-hidden="true" />
+
+          <Tooltip title={aiOpen ? '收起 AI 运维助手' : 'AI 运维助手（一键排查报错与生成命令）'}>
+            <Button
+              size="small"
+              type="text"
+              aria-label="AI 运维助手"
+              aria-pressed={aiOpen}
+              className={aiOpen ? 'on' : ''}
+              icon={<RobotOutlined />}
+              onClick={() => setAiOpen((v) => !v)}
+            />
+          </Tooltip>
+          <Tooltip title="刷新会话、主机与遥测">
             <Button size="small" type="text" icon={<ReloadOutlined />}
               aria-label="刷新会话与主机" onClick={refresh} />
           </Tooltip>
           {activeSess && (
             <Tooltip title={`断开 ${activeSess.label}`}>
               <Button size="small" type="text" danger icon={<LinkOutlined />}
-                onClick={async () => {
-                  try {
-                    await api('POST', '/api/ssh/close', { session_id: activeId });
-                    dropSession(activeId);
-                  } catch (error) { message.error(error.message || '断开会话失败'); }
-                }} />
+                onClick={() => disconnectSession(activeId, activeSess.label)} />
             </Tooltip>
           )}
           <Tooltip title="在主窗口打开完整 SSH 工作台">
@@ -622,47 +834,139 @@ export default function SshQuick() {
               aria-label="打开 SSH 工作台" onClick={openWorkbench} />
           </Tooltip>
         </div>
+
         <Tooltip title="隐藏窗口，保留会话">
           <Button size="small" type="text" icon={<CloseOutlined />} aria-label="隐藏终端窗口" onClick={closeWin} />
         </Tooltip>
       </div>
 
-      <div className="sshq-term">
-        {sessions.map((s) => (
-          <div key={s.id} className={`sshq-term-box${activeId === s.id ? ' active' : ''}`}>
-            <SshTerm
-              sid={s.id} active={activeId === s.id}
-              onReady={onTermReady} onDispose={onTermDispose}
-              sendRef={sendRef} resizeRef={resizeRef} fontRef={fontRef} />
-          </div>
-        ))}
-        {!activeSess && (
-          <div className="sshq-empty">
-            <div className="sshq-welcome">
-              <CodeOutlined className="sshq-hero" />
-              <strong>{connecting ? '正在连接主机…' : '快捷终端'}</strong>
-              {needAuth ? '请先在主窗口登录'
-                : sessions.length ? '在上方选择会话继续操作'
-                : hostOptions.length ? '选择主机快速连接，也可以在上方搜索'
-                  : hosts.length ? '当前主机需要在 SSH 工作台验证身份' : '在 SSH 工作台添加主机后即可快速连接'}
-              {!needAuth && hostOptions.slice(0, 4).map(({ host }) => (
-                <button type="button" key={host.id} className="sshq-host" disabled={!!connecting}
-                  onClick={() => doConnect(host)}>
-                  <span>{host.name || host.host}</span>
-                  <small>{host.username ? host.username + '@' : ''}{host.host}</small>
-                  <RightOutlined />
-                </button>
-              ))}
-              <Button type="link" onClick={openWorkbench}>打开 SSH 工作台</Button>
+      <div className="sshq-main">
+        <div
+          className="sshq-term"
+          onDragOver={(e) => {
+            if (!activeId) return;
+            e.preventDefault();
+            setTermDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget)) return;
+            setTermDragOver(false);
+          }}
+          onDrop={handleTerminalDrop}
+        >
+          {searchOpen && activeId && (
+            <div className="sshq-search-float">
+              <TerminalSearchBar
+                terminal={termsRef.current[activeId]?.term}
+                onClose={() => {
+                  setSearchOpen(false);
+                  termsRef.current[activeId]?.term?.focus?.();
+                }}
+              />
             </div>
-          </div>
+          )}
+
+          {sessions.map((s) => (
+            <div key={s.id} className={`sshq-term-box${activeId === s.id ? ' active' : ''}`}>
+              <SshTerm
+                sid={s.id}
+                active={activeId === s.id}
+                onReady={onTermReady}
+                onDispose={onTermDispose}
+                sendRef={sendRef}
+                resizeRef={resizeRef}
+                fontRef={fontRef}
+              />
+            </div>
+          ))}
+
+          {!activeSess && (
+            <div className="sshq-empty">
+              <div className="sshq-welcome">
+                <CodeOutlined className="sshq-hero" />
+                <strong>{connecting ? '正在连接主机…' : '快捷 SSH 终端'}</strong>
+                <span className="sshq-welcome-sub">
+                  {needAuth ? '请先在主窗口登录'
+                    : sessions.length ? '在上方选择会话继续操作'
+                      : hostOptions.length ? '点击主机秒连，支持多标签、SFTP 拖放上传与 AI 运维排查'
+                        : hosts.length ? '当前主机需要在 SSH 工作台验证身份' : '在 SSH 工作台添加主机后即可快速连接'}
+                </span>
+                {!needAuth && connectableHosts.slice(0, 5).map((host) => (
+                  <button
+                    type="button"
+                    key={host.id}
+                    className="sshq-host"
+                    disabled={!!connecting}
+                    onClick={() => doConnect(host)}
+                  >
+                    <span>{host.name || host.host}</span>
+                    <small>{host.username ? `${host.username}@` : ''}{host.host}</small>
+                    <RightOutlined />
+                  </button>
+                ))}
+                <Button type="link" onClick={openWorkbench}>打开完整 SSH 工作台</Button>
+              </div>
+            </div>
+          )}
+
+          {termDragOver && (
+            <div className="sshq-drop">
+              <span>松开文件即可 SFTP 上传至远端主目录（~）</span>
+            </div>
+          )}
+        </div>
+
+        {sftpOpen && activeSess && (
+          <SshQuickSftp
+            sessionId={activeId}
+            onClose={() => {
+              setSftpOpen(false);
+              termsRef.current[activeId]?.term?.focus?.();
+            }}
+            onInsertPath={(p) => {
+              if (!activeRef.current) return;
+              sendRef.current?.(activeRef.current, `${shellQuote(p)} `);
+              termsRef.current[activeRef.current]?.term?.focus?.();
+            }}
+            onCdDir={(dir) => {
+              if (!activeRef.current) return;
+              sendRef.current?.(activeRef.current, `cd ${shellQuote(dir)}\n`);
+              termsRef.current[activeRef.current]?.term?.focus?.();
+            }}
+          />
         )}
       </div>
 
-      {/* AI 运维助手：终端**下方**一条，默认关（关了整窗给终端）；开着时回答区最多 1/3 窗高、
-          可单独收起，输入行恒定一行。回答里的 bash 命令可一键发到当前会话。 */}
       {aiOpen && (
         <div className="sshq-ai">
+          <div className="sshq-ai-bar">
+            <span className="sshq-ai-brand"><RobotOutlined /> AI 运维助手</span>
+            <AiModelControl scene="ssh" size="small" />
+            <AiContextPicker
+              size="small"
+              label="@ 引用"
+              onInsert={(ctx) => setAiInput((prev) => `${prev ? `${prev}\n\n` : ''}${ctx}`)}
+            />
+            <PromptSnippetPicker
+              size="small"
+              label="模板"
+              onInsert={(txt) => setAiInput((prev) => `${prev ? `${prev}\n` : ''}${txt}`)}
+            />
+            <div className="sshq-ai-chips">
+              {AI_QUICK_PROMPTS.map((qp) => (
+                <button
+                  key={qp.label}
+                  type="button"
+                  className="sshq-ai-chip"
+                  disabled={aiBusy || !activeId}
+                  onClick={() => sendAi(qp.prompt)}
+                >
+                  {qp.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {aiLogOpen && chat.length > 0 && (
             <div className="sshq-ai-log" ref={aiLogRef} onScroll={onAiScroll}>
               {chat.map((m, i) => (
@@ -677,15 +981,15 @@ export default function SshQuick() {
               ))}
             </div>
           )}
+
           <div className="sshq-ai-row">
-            <RobotOutlined className="sshq-ai-mark" title="AI 运维助手" />
             <Input
               className="sshq-ai-input"
               size="small"
               value={aiInput}
               placeholder={activeId ? '问 AI：这台机器怎么了…（Enter 发送）' : '先连接一台主机'}
               onChange={(e) => setAiInput(e.target.value)}
-              onPressEnter={event => { if (!isComposing(event) && !event.repeat) sendAi(); }}
+              onPressEnter={(event) => { if (!isComposing(event) && !event.repeat) sendAi(); }}
               disabled={aiBusy}
             />
             <Tooltip title={activeId
@@ -707,24 +1011,67 @@ export default function SshQuick() {
                     icon={aiLogOpen ? <DownOutlined /> : <UpOutlined />}
                     onClick={() => setAiLogOpen((v) => !v)} />
                 </Tooltip>
-                <Tooltip title="新对话（当前这段留在主窗历史里）">
+                <Tooltip title="新对话（当前记录保存在主窗历史中）">
                   <Button size="small" type="text" icon={<PlusOutlined />}
-                    disabled={aiBusy} onClick={() => { conversation.current++; setChat([]); setChatSid(null); setAiInput(''); }} />
+                    disabled={aiBusy}
+                    onClick={() => { conversation.current++; setChat([]); setChatSid(null); setAiInput(''); }} />
                 </Tooltip>
               </>
             )}
-            <Button size="small" type="primary" loading={aiBusy}
-              disabled={!aiInput.trim()} onClick={sendAi}>发送</Button>
+            {aiBusy ? (
+              <Button size="small" danger icon={<StopOutlined />} onClick={stopAi}>停止</Button>
+            ) : (
+              <Button size="small" type="primary" disabled={!aiInput.trim()} onClick={() => sendAi()}>发送</Button>
+            )}
           </div>
         </div>
       )}
+
+      {/* 底部超紧凑遥测与快捷键状态条 */}
+      <footer className="sshq-status">
+        {activeSess ? (
+          <Tooltip title={telemetryTip}>
+            <button
+              type="button"
+              className="sshq-metrics"
+              onClick={() => fetchTelemetry(activeId, true)}
+              disabled={infoLoading}
+            >
+              <span className="sshq-m-host">{activeSess.label}</span>
+              {latestLat != null && (
+                <span className={`sshq-mpill ${latestLat > 200 ? 'warm' : 'cool'}`}>
+                  {Math.round(latestLat)} ms
+                </span>
+              )}
+              {cpuPct != null && (
+                <span className={`sshq-mpill ${metricLevel(cpuPct)}`}>CPU {cpuPct}%</span>
+              )}
+              {memParsed && (
+                <span className={`sshq-mpill ${metricLevel(memParsed.pct)}`}>
+                  MEM {Math.round(memParsed.pct)}%
+                </span>
+              )}
+              {diskParsed && (
+                <span className={`sshq-mpill ${metricLevel(diskParsed.pct)}`}>
+                  DISK {diskParsed.pct}%
+                </span>
+              )}
+              {osShort && <span className="sshq-m-os">{osShort}</span>}
+            </button>
+          </Tooltip>
+        ) : (
+          <span className="sshq-m-idle">未连接会话</span>
+        )}
+        <span className="sshq-status-r">
+          <span>{fontSize}px</span>
+          <span className="sshq-status-sep">·</span>
+          <span>拖入文件可上传 · Ctrl+Shift+F 搜索</span>
+        </span>
+      </footer>
     </div>
   );
 }
 
-/* xterm 终端视图：与主窗口同款生命周期（挂载创建一次，卸载销毁）。
-   fontRef 是稳定 ref，只用来在创建时读当前字号——不进每次改字号的路径
-   （改字号对已存在的 term 生效，不重建实例） */
 function SshTerm({ sid, active, onReady, onDispose, sendRef, resizeRef, fontRef }) {
   const boxRef = useRef(null);
   const termRef = useRef(null);
@@ -741,11 +1088,9 @@ function SshTerm({ sid, active, onReady, onDispose, sendRef, resizeRef, fontRef 
       ]);
       await import('@xterm/xterm/css/xterm.css');
       if (disposed || !boxRef.current) return;
-      // 配色与字号都取「当前值」，创建后由 watchTermTheme 跟随主题刷新
-      //（xterm 的颜色是创建时写进实例的，切主题不会自己重绘）
       term = new Terminal({
         fontFamily: 'ui-monospace, Consolas, "Courier New", monospace',
-        fontSize: fontRef?.current ?? FONT_DEF, cursorBlink: true, scrollback: 3000,
+        fontSize: fontRef?.current ?? FONT_DEF, cursorBlink: true, scrollback: 4000,
         theme: termTheme(getStoredTheme()),
       });
       termRef.current = term;

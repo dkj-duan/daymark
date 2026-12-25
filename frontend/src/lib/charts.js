@@ -1,9 +1,8 @@
 /* 手写 SVG 图表：sparkline / lineChart / beatStrip。
  * 直接操作传入的 DOM 容器绘制（React 里配合 ref 使用），零图表库依赖。
- * 主题相关颜色走 CSS class / var，黑夜模式无需重绘。 */
+ * 主题相关颜色走 CSS class / var，黑夜模式无需重绘。
+ * 曲线采用 Fritsch-Carlson 单调三次插值，保证非均匀时间间隔绝不回绕或过冲。 */
 const NS = 'http://www.w3.org/2000/svg';
-/* 颜色用 CSS 令牌（深浅色自动切换）；SVG 表现属性不认 var()，
-   el() 会把 var(...) 值改走 style（参与 CSS 级联） */
 const COLOR = { up: 'var(--green)', degraded: 'var(--orange)', down: 'var(--red)', pending: 'var(--primary)' };
 const LINE = 'var(--primary)';
 const HB_CLASS = { 0: 'down', 1: 'up', 2: 'degraded' };
@@ -48,18 +47,57 @@ function esc(s) {
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-/* Catmull-Rom 转贝塞尔平滑曲线，控制点钳制在绘图区内防过冲 */
-function smoothPath(pts, yMin, yMax) {
-  if (pts.length < 3) {
-    return pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+/* Fritsch-Carlson 单调三次样条：控制点严格落在相邻两点 X 区间内，
+   非均匀时间间隔下绝不会出现 X 轴倒绕打结，也不会在峰谷处过冲。 */
+function smoothPath(rawPts, yMin, yMax) {
+  if (!rawPts.length) return '';
+  // 合并 X 坐标几乎重合的点，避免除零
+  const pts = [rawPts[0]];
+  for (let i = 1; i < rawPts.length; i++) {
+    const prev = pts[pts.length - 1];
+    if (rawPts[i][0] - prev[0] > 0.25) {
+      pts.push(rawPts[i]);
+    } else {
+      pts[pts.length - 1] = rawPts[i];
+    }
   }
-  const clamp = (v) => Math.min(Math.max(v, yMin), yMax);
+  const n = pts.length;
+  if (n < 2) return `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+  if (n === 2) {
+    return `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)} L${pts[1][0].toFixed(1)} ${pts[1][1].toFixed(1)}`;
+  }
+
+  const dx = new Array(n - 1);
+  const slope = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    dx[i] = pts[i + 1][0] - pts[i][0];
+    slope[i] = (pts[i + 1][1] - pts[i][1]) / dx[i];
+  }
+
+  const m = new Array(n);
+  m[0] = slope[0];
+  m[n - 1] = slope[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (slope[i - 1] * slope[i] <= 0) {
+      m[i] = 0;
+    } else {
+      const w1 = 2 * dx[i] + dx[i - 1];
+      const w2 = dx[i] + 2 * dx[i - 1];
+      m[i] = (w1 + w2) / (w1 / slope[i - 1] + w2 / slope[i]);
+    }
+  }
+
+  const clampY = (v) => Math.min(Math.max(v, yMin), yMax);
   let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[Math.max(i - 1, 0)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(i + 2, pts.length - 1)];
-    const c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = clamp(p1[1] + (p2[1] - p0[1]) / 6);
-    const c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = clamp(p2[1] - (p3[1] - p1[1]) / 6);
-    d += `C${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const h = dx[i] / 3;
+    const c1x = p1[0] + h;
+    const c1y = clampY(p1[1] + m[i] * h);
+    const c2x = p2[0] - h;
+    const c2y = clampY(p2[1] - m[i + 1] * h);
+    d += ` C${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
   }
   return d;
 }
@@ -67,7 +105,7 @@ function smoothPath(pts, yMin, yMax) {
 function gradientDefs(svg, id, color) {
   const defs = el('defs', {});
   const grad = el('linearGradient', { id, x1: 0, y1: 0, x2: 0, y2: 1 });
-  grad.appendChild(el('stop', { offset: '0%', 'stop-color': color, 'stop-opacity': .3 }));
+  grad.appendChild(el('stop', { offset: '0%', 'stop-color': color, 'stop-opacity': .26 }));
   grad.appendChild(el('stop', { offset: '100%', 'stop-color': color, 'stop-opacity': 0 }));
   defs.appendChild(grad);
   svg.appendChild(defs);
@@ -99,10 +137,8 @@ export function sparkline(container, points, opts = {}) {
 export function lineChart(container, points, opts = {}) {
   container.innerHTML = '';
   const w = Math.max(container.clientWidth || 640, 240);
-  /* 高度优先取容器实际高度（详情页一屏布局让图表随窗口伸缩），
-     没量到（初次挂载/隐藏）再落回 260，并夹在合理区间防极端窗口 */
-  const h = opts.height || Math.max(170, Math.min(340, container.clientHeight || 260));
-  const padL = 52, padR = 14, padT = 16, padB = 28;
+  const h = opts.height || Math.max(190, Math.min(360, container.clientHeight || 260));
+  const padL = 52, padR = 16, padT = 16, padB = 28;
   const svg = el('svg', { viewBox: `0 0 ${w} ${h}`, width: '100%', height: h });
   container.style.position = 'relative';
   container.appendChild(svg);
@@ -113,8 +149,11 @@ export function lineChart(container, points, opts = {}) {
     svg.appendChild(t);
     return;
   }
-  const t0 = points[0].t, t1 = points[points.length - 1].t || t0 + 1;
-  const okLats = points.filter((p) => p.s !== 0).map((p) => Math.max(p.l, 0));
+
+  // 保证按时间戳升序绘制
+  const sorted = [...points].sort((a, b) => (a.t || 0) - (b.t || 0));
+  const t0 = sorted[0].t, t1 = sorted[sorted.length - 1].t || t0 + 1;
+  const okLats = sorted.filter((p) => p.s !== 0).map((p) => Math.max(p.l, 0));
   const yMax = niceCeil(Math.max(...okLats, 10) * 1.15);
   const X = (t) => padL + (t - t0) / (t1 - t0 || 1) * (w - padL - padR);
   const Y = (l) => padT + (1 - Math.max(l, 0) / yMax) * (h - padT - padB);
@@ -141,12 +180,12 @@ export function lineChart(container, points, opts = {}) {
   }
 
   let i = 0; // 故障区间底纹
-  while (i < points.length) {
-    if (points[i].s === 0) {
+  while (i < sorted.length) {
+    if (sorted[i].s === 0) {
       let j = i;
-      while (j < points.length && points[j].s === 0) j++;
-      const x1 = X(points[Math.max(i - 1, 0)].t);
-      const x2 = X(points[Math.min(j, points.length - 1)].t);
+      while (j < sorted.length && sorted[j].s === 0) j++;
+      const x1 = X(sorted[Math.max(i - 1, 0)].t);
+      const x2 = X(sorted[Math.min(j, sorted.length - 1)].t);
       svg.appendChild(el('rect', {
         x: x1, y: padT, width: Math.max(x2 - x1, 2), height: h - padT - padB,
         class: 'chart-fail-band',
@@ -155,12 +194,46 @@ export function lineChart(container, points, opts = {}) {
     } else i++;
   }
 
-  const xy = points.map((p) => [X(p.t), Y(p.l)]);
+  const xy = sorted.map((p) => [X(p.t), Y(p.l)]);
   const id = `vg-line-${++uid}`;
   gradientDefs(svg, id, LINE);
   const lineD = smoothPath(xy, padT, h - padB);
-  svg.appendChild(el('path', { d: `${lineD} L ${xy[xy.length - 1][0].toFixed(1)} ${h - padB} L ${xy[0][0].toFixed(1)} ${h - padB} Z`, fill: `url(#${id})` }));
-  svg.appendChild(el('path', { d: lineD, fill: 'none', stroke: LINE, 'stroke-width': 2, 'stroke-linecap': 'round' }));
+
+  const areaEl = el('path', {
+    d: `${lineD} L ${xy[xy.length - 1][0].toFixed(1)} ${h - padB} L ${xy[0][0].toFixed(1)} ${h - padB} Z`,
+    fill: `url(#${id})`,
+    class: 'chart-area-anim',
+  });
+  svg.appendChild(areaEl);
+
+  const lineEl = el('path', {
+    d: lineD, fill: 'none', stroke: LINE, 'stroke-width': 2, 'stroke-linecap': 'round',
+    class: 'chart-line-anim',
+  });
+  svg.appendChild(lineEl);
+
+  // 动态描边入场动画：计算真实路径长度，首次或切换时间范围时平滑画线
+  if (opts.animate !== false && typeof lineEl.getTotalLength === 'function') {
+    try {
+      const len = lineEl.getTotalLength();
+      if (len > 0 && Number.isFinite(len)) {
+        lineEl.style.setProperty('--chart-len', `${Math.ceil(len)}`);
+        lineEl.classList.add('is-drawing');
+      }
+    } catch { /* ignore */ }
+  }
+
+  // 最新样本点呼吸灯信标
+  const lastPt = sorted[sorted.length - 1];
+  const lastX = X(lastPt.t);
+  const lastY = Y(lastPt.l);
+  const lastColor = lastPt.s === 0 ? COLOR.down : lastPt.s === 2 ? COLOR.degraded : LINE;
+  svg.appendChild(el('circle', {
+    cx: lastX, cy: lastY, r: 4, fill: lastColor, class: 'chart-live-ring',
+  }));
+  svg.appendChild(el('circle', {
+    cx: lastX, cy: lastY, r: 3.5, fill: lastColor, class: 'chart-dot-ring', 'stroke-width': 1.8,
+  }));
 
   const guide = el('line', { y1: padT, y2: h - padB, class: 'chart-guide', 'stroke-dasharray': '3 4', visibility: 'hidden' });
   const dot = el('circle', { r: 4.5, fill: LINE, class: 'chart-dot-ring', 'stroke-width': 2, visibility: 'hidden' });
@@ -175,11 +248,11 @@ export function lineChart(container, points, opts = {}) {
     const rect = svg.getBoundingClientRect();
     const px = (ev.clientX - rect.left) / rect.width * w;
     let best = 0, bd = Infinity;
-    points.forEach((p, idx) => {
+    sorted.forEach((p, idx) => {
       const dx = Math.abs(X(p.t) - px);
       if (dx < bd) { bd = dx; best = idx; }
     });
-    const p = points[best];
+    const p = sorted[best];
     guide.setAttribute('x1', X(p.t)); guide.setAttribute('x2', X(p.t));
     guide.setAttribute('visibility', 'visible');
     dot.setAttribute('cx', X(p.t)); dot.setAttribute('cy', Y(p.l));
@@ -202,17 +275,39 @@ export function lineChart(container, points, opts = {}) {
 
 export function beatStrip(container, beats, opts = {}) {
   container.innerHTML = '';
+  container.style.position = 'relative';
   const limit = opts.limit || 100;
   const list = (beats || []).slice(-limit);
   const wrap = document.createElement('div');
   wrap.className = 'beat-strip';
-  for (const raw of list) {
-    // 兼容 API 心跳字段（time/status/latency）与图表点字段（t/s/l）
+
+  const tip = document.createElement('div');
+  tip.className = 'chart-tip beat-tip';
+  tip.style.display = 'none';
+
+  const total = list.length;
+  list.forEach((raw, idx) => {
     const b = { t: raw.t ?? raw.time, s: raw.s ?? raw.status, l: raw.l ?? raw.latency, msg: raw.msg };
     const d = document.createElement('div');
-    d.className = 'beat ' + (HB_CLASS[b.s] || 'pending');
-    d.title = `${fmtFull(b.t)} · ${b.s === 0 ? '失败' : fmtLat(b.l)}${b.msg ? ' · ' + b.msg : ''}`;
+    const isLatest = idx === total - 1;
+    d.className = `beat ${HB_CLASS[b.s] || 'pending'}${isLatest ? ' is-latest' : ''}`;
+    d.style.setProperty('--beat-delay', `${Math.min(idx * 5, 360)}ms`);
+    d.addEventListener('mouseenter', () => {
+      const box = container.getBoundingClientRect();
+      const br = d.getBoundingClientRect();
+      const statusTxt = b.s === 0 ? '<b class="tip-fail">失败</b>' : b.s === 2 ? '<b>降级 · ' + fmtLat(b.l) + '</b>' : '<b>正常 · ' + fmtLat(b.l) + '</b>';
+      tip.innerHTML = `${fmtFull(b.t)}<br>${statusTxt}${b.msg ? '<br>' + esc(b.msg).slice(0, 60) : ''}`;
+      tip.style.display = 'block';
+      const left = Math.min(Math.max(br.left - box.left - 24, 0), Math.max(box.width - 190, 0));
+      tip.style.left = `${left}px`;
+      tip.style.top = '-52px';
+    });
+    d.addEventListener('mouseleave', () => {
+      tip.style.display = 'none';
+    });
     wrap.appendChild(d);
-  }
+  });
+
   container.appendChild(wrap);
+  container.appendChild(tip);
 }

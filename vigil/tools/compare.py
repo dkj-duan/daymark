@@ -58,7 +58,8 @@ def _char_segments(a: str, b: str):
     return a_segs or None, b_segs or None
 
 
-def diff_text(left: str, right: str) -> dict:
+def diff_text(left: str, right: str, *, ignore_ws: bool = False,
+              ignore_case: bool = False) -> dict:
     """两段文本 → 渲染 IR。
 
     blocks[].type:
@@ -72,7 +73,16 @@ def diff_text(left: str, right: str) -> dict:
     if len(ll) > MAX_TEXT_LINES or len(rl) > MAX_TEXT_LINES:
         raise CompareError(400, f"文本过大（单侧超过 {MAX_TEXT_LINES} 行）")
 
-    sm = difflib.SequenceMatcher(None, ll, rl, autojunk=False)
+    if ignore_ws or ignore_case:
+        def _norm(line: str) -> str:
+            s = " ".join(line.split()) if ignore_ws else line
+            return s.lower() if ignore_case else s
+        cmp_l = [_norm(x) for x in ll]
+        cmp_r = [_norm(x) for x in rl]
+    else:
+        cmp_l, cmp_r = ll, rl
+
+    sm = difflib.SequenceMatcher(None, cmp_l, cmp_r, autojunk=False)
     blocks: list[dict] = []
     stats = {"added": 0, "removed": 0, "changed": 0}
     for tag, i1, i2, j1, j2 in sm.get_opcodes():

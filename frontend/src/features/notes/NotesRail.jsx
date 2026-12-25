@@ -1,14 +1,34 @@
-/* 笔记左栏：紧凑搜索 + 分组/标签双筛选 + 2 行清爽笔记清单。
-   打开/保存/分组等状态仍由 NotesTab 统一管理。 */
+/* 笔记左栏：双视图（笔记列表 / 分组目录）+ 智能折叠持久化 + 分组直达新建 + 快捷整理。
+   打开/保存/分组增删改等状态仍由 NotesTab 统一管理。 */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Dropdown, Empty, Select, Tooltip } from 'antd';
 import {
-  DownOutlined, FolderOpenOutlined, MoreOutlined,
-  PlusOutlined, PushpinOutlined, RightOutlined,
+  ArrowLeftOutlined, CheckOutlined, DeleteOutlined, DownOutlined, EditOutlined,
+  ExpandAltOutlined, FileTextOutlined, FilterOutlined, FolderAddOutlined,
+  FolderOpenOutlined, FolderOutlined, InboxOutlined, MoreOutlined,
+  PlusOutlined, PushpinOutlined, RightOutlined, ShrinkOutlined, SwapOutlined,
 } from '@ant-design/icons';
 import { fmtTime } from '../../lib/util.js';
 import { Hi } from '../../lib/search.jsx';
 import SearchInput from '../../components/SearchInput.jsx';
+
+const COLLAPSED_KEY = 'daymark_notes_collapsed_v1';
+
+function loadSavedCollapsed() {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_KEY);
+    if (raw == null) return { saved: false, set: new Set() };
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr)) return { saved: true, set: new Set(arr.map(String)) };
+  } catch { /* ignore */ }
+  return { saved: false, set: new Set() };
+}
+
+function saveCollapsed(set) {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...set]));
+  } catch { /* ignore */ }
+}
 
 /* 去掉摘要里扎眼的 Markdown 围栏/标题符号，让预览像成品阅读器一样干净 */
 function cleanExcerpt(raw) {
@@ -21,18 +41,103 @@ function cleanExcerpt(raw) {
 
 function shortTime(ts) {
   const full = fmtTime(ts);
-  // 去掉秒数，给标题留足宽度
   return full ? full.replace(/:\d{2}$/, '') : '';
 }
 
+function NotesRailSkeleton() {
+  return (
+    <div className="notes-rail-skel" aria-label="正在加载笔记列表">
+      {[0, 1].map((g) => (
+        <div key={g} className="notes-skel-group">
+          <div className="notes-skel-head">
+            <span className="notes-skel-bar w-28" />
+            <span className="notes-skel-pill" />
+          </div>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="notes-skel-row">
+              <div className="notes-skel-line">
+                <span className={`notes-skel-bar ${i === 1 ? 'w-55' : 'w-72'}`} />
+                <span className="notes-skel-bar w-16" />
+              </div>
+              <span className={`notes-skel-bar thin ${i === 2 ? 'w-48' : 'w-84'}`} />
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 const NoteRow = React.memo(function NoteRow({
-  n, hit, hl, selected, onOpen, onHover, onLeave,
+  n, hit, hl, selected, groups, onOpen, onHover, onLeave,
+  onTogglePin, onMoveNote, onMoveToNewGroup, onDeleteNote,
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
   const excerpt = useMemo(() => cleanExcerpt(n.excerpt), [n.excerpt]);
+  const curFolder = n.folder || '';
+
+  const menuItems = useMemo(() => {
+    const moveChildren = [
+      {
+        key: 'move:__ungrouped__',
+        label: '未分组',
+        icon: curFolder === '' ? <CheckOutlined /> : <InboxOutlined />,
+        disabled: curFolder === '',
+      },
+      ...(groups || []).map((g) => ({
+        key: `move:${g.name}`,
+        label: g.name,
+        icon: curFolder === g.name ? <CheckOutlined /> : <FolderOutlined />,
+        disabled: curFolder === g.name,
+      })),
+      { type: 'divider' },
+      {
+        key: 'move_new',
+        label: '新建分组并移入…',
+        icon: <FolderAddOutlined />,
+      },
+    ];
+    return [
+      {
+        key: 'pin',
+        label: n.pinned ? '取消置顶' : '置顶笔记',
+        icon: <PushpinOutlined />,
+      },
+      {
+        key: 'move',
+        label: '移动到分组',
+        icon: <SwapOutlined />,
+        children: moveChildren,
+      },
+      { type: 'divider' },
+      {
+        key: 'delete',
+        label: '删除笔记',
+        icon: <DeleteOutlined />,
+        danger: true,
+      },
+    ];
+  }, [n.pinned, curFolder, groups]);
+
+  const onMenuClick = ({ key, domEvent }) => {
+    domEvent?.stopPropagation?.();
+    setMenuOpen(false);
+    if (key === 'pin') {
+      onTogglePin?.(n);
+    } else if (key === 'delete') {
+      onDeleteNote?.(n);
+    } else if (key === 'move_new') {
+      onMoveToNewGroup?.(n.uid);
+    } else if (key.startsWith('move:')) {
+      const target = key === 'move:__ungrouped__' ? '' : key.slice(5);
+      onMoveNote?.(n, target);
+    }
+  };
+
   return (
     <article
       id={`focus-note-${n.uid}`}
-      className={`note-row${selected ? ' active' : ''}${hit ? ' focus-hit' : ''}`}
+      className={`note-row${selected ? ' active' : ''}${hit ? ' focus-hit' : ''}${menuOpen ? ' menu-open' : ''}`}
       role="button"
       tabIndex={0}
       onClick={(e) => {
@@ -55,7 +160,27 @@ const NoteRow = React.memo(function NoteRow({
         <div className="note-row-title">
           {n.pinned && <span className="note-row-pin" title="已置顶"><PushpinOutlined /></span>}
           <span className="note-row-title-text"><Hi text={n.title || '（无标题）'} q={hl} /></span>
-          <span className="note-row-time">{shortTime(n.updated_at)}</span>
+          <span className="note-row-trail">
+            <span className="note-row-time">{shortTime(n.updated_at)}</span>
+            <span className="note-row-acts" onClick={(e) => e.stopPropagation()}>
+              <Dropdown
+                trigger={['click']}
+                open={menuOpen}
+                onOpenChange={setMenuOpen}
+                menu={{ items: menuItems, onClick: onMenuClick }}
+                placement="bottomRight"
+              >
+                <Button
+                  type="text"
+                  size="small"
+                  className="note-row-act-btn"
+                  icon={<MoreOutlined />}
+                  aria-label="笔记快捷操作"
+                  title="置顶、移动分组或删除"
+                />
+              </Dropdown>
+            </span>
+          </span>
         </div>
         <div className="note-row-sub">
           <span className="note-row-excerpt">
@@ -75,40 +200,79 @@ const NoteRow = React.memo(function NoteRow({
 });
 
 export default function NotesRail({
-  items, groups, folderFilter, ungrouped, onFolderFilter, q, tag, tags, hl, selectedUid, focusNow,
+  items, groups, folderFilter, ungrouped, onFolderFilter, q, tag, tags, hl, selectedUid, selectedFolder, focusNow,
   loading, moreLoading, hasMore, total, error, bodyRef, onSearch, onTag, onOpen, onHover, onLeave,
   onLoadMore, onRetry,
-  onCreateInGroup, onDeleteGroup,
+  onCreateInGroup, onCreateGroup, onQuickCreateGroup, onRenameGroup, onDeleteGroup,
+  onTogglePin, onMoveNote, onMoveToNewGroup, onDeleteNote,
 }) {
-  const [collapsed, setCollapsed] = useState(() => new Set());
+  const initialCollapse = useMemo(() => loadSavedCollapsed(), []);
+  const [collapsed, setCollapsed] = useState(initialCollapse.set);
+  const hasSavedCollapseRef = useRef(initialCollapse.saved);
+  const smartInitDoneRef = useRef(initialCollapse.saved);
+  const [railMode, setRailMode] = useState('list'); // 'list' | 'folders'
+  const [dirFilter, setDirFilter] = useState('');
+  const [cameFromDir, setCameFromDir] = useState(false);
+
   const filtering = !!q.trim() || !!tag;
   const activeNote = (items || []).find((n) => n.uid === selectedUid);
-  const activeFolder = activeNote?.folder || '';
+  const activeFolder = selectedFolder !== undefined ? selectedFolder : (activeNote?.folder || '');
   const autoExpandedRef = useRef('');
 
+  // 全库真实总数（不因筛选某个分组而变成该分组数量）
+  const realTotal = useMemo(() => {
+    const gSum = (groups || []).reduce((acc, g) => acc + Number(g.count || 0), 0);
+    return Number(ungrouped || 0) + gSum;
+  }, [groups, ungrouped]);
+
+  const groupCountMap = useMemo(() => {
+    const m = new Map([['', Number(ungrouped || 0)]]);
+    for (const g of groups || []) m.set(g.name, Number(g.count || 0));
+    return m;
+  }, [groups, ungrouped]);
+
+  // 首次访问（无本地折叠记忆）且分组数 >= 3 时，默认只展开当前活动分组或首个有笔记的分组，避免满屏手风琴
+  useEffect(() => {
+    if (smartInitDoneRef.current || hasSavedCollapseRef.current) return;
+    if (!items || !(groups || []).length) return;
+    if ((groups || []).length < 3) {
+      smartInitDoneRef.current = true;
+      return;
+    }
+    smartInitDoneRef.current = true;
+    const allNames = ['', ...(groups || []).map((g) => g.name)];
+    const keepOpen = selectedUid && activeNote
+      ? activeFolder
+      : ((items[0]?.folder ?? groups[0]?.name) || '');
+    const next = new Set(allNames.filter((n) => n !== keepOpen));
+    setCollapsed(next);
+  }, [items, groups, selectedUid, activeNote, activeFolder]);
+
+  // 打开某篇笔记时，自动展开其所在分组（仅触发一次，不阻挠用户后续手动收起）
   useEffect(() => {
     if (!selectedUid) {
       autoExpandedRef.current = '';
       return;
     }
-    if (!activeNote || autoExpandedRef.current === selectedUid) return;
+    if ((!activeNote && selectedFolder === undefined) || autoExpandedRef.current === selectedUid) return;
     autoExpandedRef.current = selectedUid;
     setCollapsed((old) => {
       if (!old.has(activeFolder)) return old;
       const next = new Set(old);
       next.delete(activeFolder);
+      if (hasSavedCollapseRef.current) saveCollapsed(next);
       return next;
     });
-  }, [selectedUid, activeFolder, items]);
+  }, [selectedUid, activeFolder, activeNote, selectedFolder]);
 
   useEffect(() => {
-    if (!selectedUid || !activeNote) return undefined;
+    if (!selectedUid || !activeNote || railMode !== 'list') return undefined;
     const t = setTimeout(() => {
       document.getElementById(`focus-note-${selectedUid}`)
         ?.scrollIntoView({ block: 'nearest' });
     }, 80);
     return () => clearTimeout(t);
-  }, [selectedUid, collapsed, items]);
+  }, [selectedUid, collapsed, items, railMode, activeNote]);
 
   const sections = useMemo(() => {
     const byFolder = new Map();
@@ -124,86 +288,221 @@ export default function NotesRail({
       if (key && !known.includes(key)) list.push({ name: key, label: key, deletable: true });
     }
     return list
-      .map((s) => ({ ...s, items: byFolder.get(s.name) || [] }))
+      .map((s) => {
+        const secItems = byFolder.get(s.name) || [];
+        const serverCount = groupCountMap.has(s.name) ? groupCountMap.get(s.name) : secItems.length;
+        return {
+          ...s,
+          items: secItems,
+          totalCount: filtering ? secItems.length : Math.max(serverCount, secItems.length),
+        };
+      })
       .filter((s) => {
         if (q.trim()) return s.items.length > 0;
         if (folderFilter !== null) return s.name === folderFilter;
         if (filtering) return s.items.length > 0;
-        if (s.name === '') return s.items.length > 0 || known.length === 0;
+        if (s.name === '') return s.items.length > 0 || s.totalCount > 0 || known.length === 0;
         return true;
       });
-  }, [items, groups, filtering, folderFilter, q]);
+  }, [items, groups, filtering, folderFilter, q, groupCountMap]);
+
+  // 列表搜索模式下，同步匹配分组名称（空分组也能被搜到并直接新建）
+  const matchedGroups = useMemo(() => {
+    const kw = q.trim().toLowerCase();
+    if (!kw || railMode !== 'list') return [];
+    const out = [];
+    if ('未分组'.includes(kw)) {
+      out.push({ name: '', label: '未分组', count: Number(ungrouped || 0), deletable: false });
+    }
+    for (const g of groups || []) {
+      if (g.name.toLowerCase().includes(kw)) {
+        out.push({ name: g.name, label: g.name, count: Number(g.count || 0), deletable: true });
+      }
+    }
+    return out;
+  }, [q, railMode, groups, ungrouped]);
+
+  // 分组目录视图下的筛选列表
+  const dirGroups = useMemo(() => {
+    const kw = dirFilter.trim().toLowerCase();
+    const list = (groups || []).map((g) => ({
+      name: g.name,
+      label: g.name,
+      count: Number(g.count || 0),
+    }));
+    if (!kw) return list;
+    return list.filter((g) => g.name.toLowerCase().includes(kw));
+  }, [groups, dirFilter]);
+
+  const canQuickCreateFromDir = useMemo(() => {
+    const kw = dirFilter.trim();
+    if (!kw || kw === '未分组' || kw.length > 60) return false;
+    return !(groups || []).some((g) => g.name.toLowerCase() === kw.toLowerCase());
+  }, [dirFilter, groups]);
 
   const toggle = (name) => {
+    hasSavedCollapseRef.current = true;
     setCollapsed((old) => {
       const next = new Set(old);
       if (next.has(name)) next.delete(name); else next.add(name);
+      saveCollapsed(next);
       return next;
     });
   };
 
-  // 全库真实总数（不因筛选某个分组而变成该分组数量）
-  const realTotal = useMemo(() => {
-    const gSum = (groups || []).reduce((acc, g) => acc + Number(g.count || 0), 0);
-    return Number(ungrouped || 0) + gSum;
-  }, [groups, ungrouped]);
+  const canBulkToggle = railMode === 'list' && folderFilter === null && !q.trim() && sections.length > 1;
+  const allCollapsed = canBulkToggle && sections.every((s) => collapsed.has(s.name));
 
-  const folderOptions = useMemo(() => {
-    const opts = [{ value: '__all__', label: `全部笔记 (${realTotal || total || 0})` }];
-    if (ungrouped > 0) opts.push({ value: '__ungrouped__', label: `未分组 (${ungrouped})` });
-    for (const g of groups || []) {
-      opts.push({ value: g.name, label: `${g.name} (${g.count || 0})` });
-    }
-    return opts;
-  }, [groups, ungrouped, realTotal, total]);
+  const toggleAllCollapsed = () => {
+    hasSavedCollapseRef.current = true;
+    setCollapsed(() => {
+      const next = allCollapsed ? new Set() : new Set(sections.map((s) => s.name));
+      saveCollapsed(next);
+      return next;
+    });
+  };
 
-  const folderSelectVal = folderFilter === null
-    ? '__all__'
-    : (folderFilter === '' ? '__ungrouped__' : folderFilter);
-
-  const onSelectFolder = (val) => {
-    if (val === '__all__') {
-      onFolderFilter(null);
-      return;
-    }
-    const target = val === '__ungrouped__' ? '' : val;
+  const enterFolder = (folderName, fromDir = false) => {
+    setCameFromDir(fromDir);
+    setDirFilter('');
+    setRailMode('list');
     setCollapsed((old) => {
+      if (!old.has(folderName)) return old;
       const next = new Set(old);
-      next.delete(target);
+      next.delete(folderName);
+      if (hasSavedCollapseRef.current) saveCollapsed(next);
       return next;
     });
-    onFolderFilter(target);
+    onFolderFilter(folderName);
   };
 
+  const exitFolder = () => {
+    onFolderFilter(null);
+    if (cameFromDir) {
+      setRailMode('folders');
+      setCameFromDir(false);
+    }
+  };
+
+  const switchMode = (mode) => {
+    if (mode === railMode) return;
+    setRailMode(mode);
+    if (mode === 'folders') {
+      setDirFilter('');
+    } else {
+      setDirFilter('');
+      setCameFromDir(false);
+    }
+  };
+
+  const focusedLabel = folderFilter === '' ? '未分组' : (folderFilter || '');
+  const focusedCount = folderFilter !== null
+    ? (filtering ? (items || []).length : (groupCountMap.get(folderFilter) ?? (items || []).length))
+    : 0;
   const empty = (items || []).length === 0;
+  const showFocusedBanner = railMode === 'list' && folderFilter !== null && !q.trim();
+
+  const buildFolderMenu = (name, isCustom, inFocused = false) => {
+    const m = [];
+    if (!inFocused) {
+      m.push({ key: 'focus', label: '仅查看此分组', icon: <FilterOutlined /> });
+    }
+    m.push({ key: 'create', label: '在此分组新建笔记', icon: <PlusOutlined /> });
+    if (isCustom) {
+      m.push({ type: 'divider' });
+      m.push({ key: 'rename', label: '重命名分组', icon: <EditOutlined /> });
+      m.push({ key: 'delete', danger: true, label: '删除分组', icon: <DeleteOutlined /> });
+    }
+    return {
+      items: m,
+      onClick: ({ key, domEvent }) => {
+        domEvent?.stopPropagation?.();
+        if (key === 'focus') enterFolder(name, railMode === 'folders');
+        else if (key === 'create') onCreateInGroup(name);
+        else if (key === 'rename') onRenameGroup?.(name);
+        else if (key === 'delete') onDeleteGroup?.(name);
+      },
+    };
+  };
 
   return (
     <div className="notes-rail-layout">
       <aside className="notes-rail">
         <div className="notes-rail-tools">
-          <SearchInput
-            className="notes-rail-search"
-            value={q}
-            onChange={onSearch}
-            placeholder="搜索全部笔记…"
-            aria-label="搜索全部笔记"
-          />
+          <div className="notes-rail-search-row">
+            {railMode === 'folders' ? (
+              <SearchInput
+                className="notes-rail-search"
+                value={dirFilter}
+                onChange={(v) => setDirFilter(typeof v === 'string' ? v : v.target.value)}
+                placeholder="筛选分组名称…"
+                aria-label="筛选分组名称"
+              />
+            ) : (
+              <SearchInput
+                className="notes-rail-search"
+                value={q}
+                onChange={onSearch}
+                placeholder="搜索笔记或分组…"
+                aria-label="搜索笔记或分组"
+              />
+            )}
+            <div className="notes-rail-icon-acts">
+              <Tooltip title="新建分组">
+                <Button
+                  size="small"
+                  type="text"
+                  className="notes-rail-icon-btn"
+                  icon={<FolderAddOutlined />}
+                  onClick={() => onCreateGroup?.()}
+                  aria-label="新建分组"
+                />
+              </Tooltip>
+              {canBulkToggle && (
+                <Tooltip title={allCollapsed ? '全部展开分组' : '全部收起分组'}>
+                  <Button
+                    size="small"
+                    type="text"
+                    className="notes-rail-icon-btn"
+                    icon={allCollapsed ? <ExpandAltOutlined /> : <ShrinkOutlined />}
+                    onClick={toggleAllCollapsed}
+                    aria-label={allCollapsed ? '全部展开分组' : '全部收起分组'}
+                  />
+                </Tooltip>
+              )}
+            </div>
+          </div>
+
           <div className="notes-rail-filters">
-            <Select
-              size="small"
-              className="notes-rail-folder-sel"
-              value={folderSelectVal}
-              onChange={onSelectFolder}
-              options={folderOptions}
-              popupMatchSelectWidth={false}
-              aria-label="筛选笔记分组"
-              virtual={false}
-            />
-            {(tags || []).length > 0 && (
+            <div className="notes-rail-tabs" role="tablist" aria-label="列表视图切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={railMode === 'list'}
+                className={`notes-rail-tab${railMode === 'list' ? ' active' : ''}`}
+                onClick={() => switchMode('list')}
+              >
+                笔记
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={railMode === 'folders'}
+                className={`notes-rail-tab${railMode === 'folders' ? ' active' : ''}`}
+                onClick={() => switchMode('folders')}
+              >
+                分组
+                <span className="notes-rail-tab-num">{(groups || []).length}</span>
+              </button>
+            </div>
+
+            {railMode === 'list' && (tags || []).length > 0 ? (
               <Select
                 size="small"
                 className="notes-rail-tag"
                 allowClear
+                showSearch
+                optionFilterProp="label"
                 placeholder="标签"
                 value={tag || undefined}
                 onChange={(value) => onTag(value || null)}
@@ -212,104 +511,409 @@ export default function NotesRail({
                 popupMatchSelectWidth={false}
                 virtual={false}
               />
+            ) : (
+              <span className="notes-rail-summary">
+                共 {realTotal || total || 0} 篇
+              </span>
             )}
           </div>
         </div>
 
-        <div className="notes-rail-body" ref={bodyRef}>
-          {loading && <div className="notes-loading">加载中…</div>}
-          {!loading && error && (
-            <div className="notes-empty" role="alert">
-              <p>加载笔记失败：{error}</p>
-              <Button size="small" onClick={onRetry}>重试</Button>
-            </div>
-          )}
-          {!loading && !error && empty && (
-            <div className="notes-empty">
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={filtering ? '没有匹配的笔记' : folderFilter !== null ? '此分组暂无笔记' : '还没有笔记'}
+        {showFocusedBanner && (
+          <div className="notes-active-folder">
+            <Tooltip title={cameFromDir ? '返回分组目录' : '返回全部笔记'}>
+              <Button
+                type="text"
+                size="small"
+                className="notes-af-back"
+                icon={<ArrowLeftOutlined />}
+                onClick={exitFolder}
+                aria-label={cameFromDir ? '返回分组目录' : '返回全部笔记'}
               />
-              {filtering && <Button size="small" onClick={() => { onSearch(''); onTag(null); }}>清除筛选</Button>}
-            </div>
-          )}
-          {!loading && !empty && sections.map((sec) => {
-            const isCollapsed = collapsed.has(sec.name);
-            return (
-              <section className="note-folder" key={sec.name || 'ungrouped'}>
+            </Tooltip>
+            <FolderOpenOutlined className="notes-af-ico" />
+            <span className="notes-af-name" title={focusedLabel}>{focusedLabel}</span>
+            <span className="notes-af-count">{focusedCount}</span>
+            <span className="notes-af-ops">
+              <Tooltip title={`在「${focusedLabel}」新建笔记`}>
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  className="notes-af-add"
+                  icon={<PlusOutlined />}
+                  onClick={() => onCreateInGroup(folderFilter)}
+                >
+                  新建
+                </Button>
+              </Tooltip>
+              {folderFilter !== '' && (
+                <Dropdown trigger={['click']} menu={buildFolderMenu(folderFilter, true, true)}>
+                  <Button
+                    type="text"
+                    size="small"
+                    className="note-folder-act"
+                    icon={<MoreOutlined />}
+                    aria-label={`${focusedLabel} 分组操作`}
+                  />
+                </Dropdown>
+              )}
+            </span>
+          </div>
+        )}
+
+        {railMode === 'folders' ? (
+          <div className="notes-rail-body notes-dir-body">
+            {!dirFilter.trim() && (
+              <div className="notes-dir-section">
                 <div
-                  className={`note-folder-head${selectedUid && sec.name === activeFolder ? ' active' : ''}`}
+                  className={`note-dir-row${folderFilter === null ? ' active' : ''}`}
                   role="button"
                   tabIndex={0}
-                  onClick={() => toggle(sec.name)}
+                  onClick={() => { setCameFromDir(false); setRailMode('list'); onFolderFilter(null); }}
                   onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      toggle(sec.name);
+                      setCameFromDir(false); setRailMode('list'); onFolderFilter(null);
                     }
                   }}
                 >
-                  <span className="note-folder-toggle">
-                    {isCollapsed ? <RightOutlined /> : <DownOutlined />}
-                  </span>
-                  <FolderOpenOutlined className="note-folder-ico" />
-                  <span className="note-folder-name">{sec.label}</span>
-                  <span className="note-folder-count" title="当前已加载的笔记数">{sec.items.length}</span>
-                  <span className="note-folder-acts" onClick={(e) => e.stopPropagation()}>
-                    <Tooltip title="在此分组新建笔记">
+                  <FileTextOutlined className="note-dir-ico" />
+                  <span className="note-dir-name">全部笔记</span>
+                  <span className="note-folder-count">{realTotal || total || 0}</span>
+                </div>
+                <div
+                  className={`note-dir-row${folderFilter === '' ? ' active' : ''}${selectedUid && activeFolder === '' ? ' has-cur' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => enterFolder('', true)}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); enterFolder('', true); }
+                  }}
+                >
+                  <InboxOutlined className="note-dir-ico" />
+                  <span className="note-dir-name">未分组</span>
+                  <span className="note-folder-count">{ungrouped || 0}</span>
+                  <span className="note-dir-acts" onClick={(e) => e.stopPropagation()}>
+                    <Tooltip title="在「未分组」新建笔记">
                       <Button
-                        type="text" size="small" className="note-folder-act"
+                        type="text" size="small" className="note-folder-act is-add"
                         icon={<PlusOutlined />}
-                        onClick={() => onCreateInGroup(sec.name)}
-                        aria-label={`在 ${sec.label} 新建笔记`}
+                        onClick={() => onCreateInGroup('')}
+                        aria-label="在未分组新建笔记"
                       />
                     </Tooltip>
-                    {sec.deletable && (
-                      <Dropdown
-                        trigger={['click']}
-                        menu={{
-                          items: [{ key: 'delete', danger: true, label: '删除分组' }],
-                          onClick: () => onDeleteGroup(sec.name),
-                        }}
-                      >
-                        <Button
-                          type="text" size="small" className="note-folder-act"
-                          icon={<MoreOutlined />} aria-label={`${sec.label} 分组操作`}
-                        />
-                      </Dropdown>
-                    )}
                   </span>
                 </div>
-                {!isCollapsed && (
-                  <div className="note-folder-items">
-                    {sec.items.map((n) => (
-                      <NoteRow
-                        key={n.uid}
-                        n={n}
-                        hit={focusNow === `note-${n.uid}`}
-                        selected={selectedUid === n.uid}
-                        hl={hl}
-                        onOpen={onOpen}
-                        onHover={onHover}
-                        onLeave={onLeave}
-                      />
-                    ))}
-                    {!sec.items.length && (
-                      <div className="note-folder-empty">空分组 · 点 + 新建一篇</div>
-                    )}
-                  </div>
-                )}
-              </section>
-            );
-          })}
-          {!loading && !empty && (
-            <div className="notes-list-more">
-              <span>已显示 {items.length} / {total} 篇</span>
-              {hasMore && <Button size="small" loading={moreLoading} onClick={onLoadMore}>加载更多</Button>}
+              </div>
+            )}
+
+            <div className="notes-dir-heading">
+              <span>自定义分组 ({dirGroups.length})</span>
+              <button
+                type="button"
+                className="notes-dir-new-link"
+                onClick={() => onCreateGroup?.()}
+              >
+                <PlusOutlined /> 新建
+              </button>
             </div>
-          )}
-        </div>
+
+            {dirGroups.length === 0 ? (
+              <div className="notes-dir-empty">
+                <p>{dirFilter.trim() ? `没有匹配「${dirFilter.trim()}」的分组` : '还没有自定义分组'}</p>
+                {canQuickCreateFromDir ? (
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<FolderAddOutlined />}
+                    onClick={async () => {
+                      const name = dirFilter.trim();
+                      const ok = await onQuickCreateGroup?.(name);
+                      if (ok) setDirFilter('');
+                    }}
+                  >
+                    新建分组「{dirFilter.trim()}」
+                  </Button>
+                ) : !dirFilter.trim() && (
+                  <Button size="small" icon={<FolderAddOutlined />} onClick={() => onCreateGroup?.()}>
+                    新建分组
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <div className="notes-dir-section">
+                {dirGroups.map((g) => {
+                  const isCurrent = selectedUid && activeFolder === g.name;
+                  const isFocused = folderFilter === g.name;
+                  return (
+                    <div
+                      key={g.name}
+                      className={`note-dir-row${isFocused ? ' active' : ''}${isCurrent ? ' has-cur' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => enterFolder(g.name, true)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          enterFolder(g.name, true);
+                        }
+                      }}
+                    >
+                      {isCurrent || isFocused
+                        ? <FolderOpenOutlined className="note-dir-ico is-accent" />
+                        : <FolderOutlined className="note-dir-ico" />}
+                      <span className="note-dir-name" title={g.name}>
+                        <Hi text={g.name} q={dirFilter.trim()} />
+                      </span>
+                      {isCurrent && <span className="note-dir-dot" title="当前正在编辑此分组中的笔记" />}
+                      <span className="note-folder-count">{g.count}</span>
+                      <span className="note-dir-acts" onClick={(e) => e.stopPropagation()}>
+                        <Tooltip title={`在「${g.name}」新建笔记`}>
+                          <Button
+                            type="text" size="small" className="note-folder-act is-add"
+                            icon={<PlusOutlined />}
+                            onClick={() => onCreateInGroup(g.name)}
+                            aria-label={`在 ${g.name} 新建笔记`}
+                          />
+                        </Tooltip>
+                        <Dropdown trigger={['click']} menu={buildFolderMenu(g.name, true)}>
+                          <Button
+                            type="text" size="small" className="note-folder-act"
+                            icon={<MoreOutlined />}
+                            aria-label={`${g.name} 分组操作`}
+                          />
+                        </Dropdown>
+                      </span>
+                    </div>
+                  );
+                })}
+                {canQuickCreateFromDir && (
+                  <button
+                    type="button"
+                    className="note-dir-quick-create"
+                    onClick={async () => {
+                      const name = dirFilter.trim();
+                      const ok = await onQuickCreateGroup?.(name);
+                      if (ok) setDirFilter('');
+                    }}
+                  >
+                    <FolderAddOutlined /> 新建分组「{dirFilter.trim()}」
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="notes-rail-body" ref={bodyRef}>
+            {matchedGroups.length > 0 && (
+              <div className="notes-match-groups">
+                <div className="notes-match-head">匹配分组 ({matchedGroups.length})</div>
+                {matchedGroups.map((g) => (
+                  <div
+                    key={g.name || '__ungrouped__'}
+                    className="notes-match-row"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => enterFolder(g.name, false)}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        enterFolder(g.name, false);
+                      }
+                    }}
+                  >
+                    <FolderOpenOutlined className="note-dir-ico is-accent" />
+                    <span className="note-dir-name"><Hi text={g.label} q={q.trim()} /></span>
+                    <span className="note-folder-count">{g.count}</span>
+                    <Tooltip title={`在「${g.label}」新建笔记`}>
+                      <Button
+                        type="text"
+                        size="small"
+                        className="note-folder-act is-add"
+                        icon={<PlusOutlined />}
+                        onClick={(e) => { e.stopPropagation(); onCreateInGroup(g.name); }}
+                        aria-label={`在 ${g.label} 新建笔记`}
+                      />
+                    </Tooltip>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {loading && <NotesRailSkeleton />}
+
+            {!loading && error && (
+              <div className="notes-empty" role="alert">
+                <p>加载笔记失败：{error}</p>
+                <Button size="small" onClick={onRetry}>重试</Button>
+              </div>
+            )}
+
+            {!loading && !error && empty && (
+              <div className="notes-empty">
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={
+                    filtering
+                      ? (matchedGroups.length ? '无正文匹配的笔记，可点上方分组进入' : '没有匹配的笔记')
+                      : folderFilter !== null
+                        ? `「${focusedLabel}」暂无笔记`
+                        : '还没有笔记'
+                  }
+                />
+                <div className="notes-empty-acts">
+                  {filtering && (
+                    <Button size="small" onClick={() => { onSearch(''); onTag(null); }}>
+                      清除筛选
+                    </Button>
+                  )}
+                  {!filtering && folderFilter !== null && (
+                    <>
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<PlusOutlined />}
+                        onClick={() => onCreateInGroup(folderFilter)}
+                      >
+                        在此分组新建
+                      </Button>
+                      <Button size="small" onClick={exitFolder}>
+                        查看全部
+                      </Button>
+                    </>
+                  )}
+                  {!filtering && folderFilter === null && (
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<PlusOutlined />}
+                      onClick={() => onCreateInGroup('')}
+                    >
+                      新建笔记
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {!loading && !empty && showFocusedBanner && (
+              <div className="note-folder-items is-focused">
+                {(items || []).map((n) => (
+                  <NoteRow
+                    key={n.uid}
+                    n={n}
+                    hit={focusNow === `note-${n.uid}`}
+                    selected={selectedUid === n.uid}
+                    hl={hl}
+                    groups={groups}
+                    onOpen={onOpen}
+                    onHover={onHover}
+                    onLeave={onLeave}
+                    onTogglePin={onTogglePin}
+                    onMoveNote={onMoveNote}
+                    onMoveToNewGroup={onMoveToNewGroup}
+                    onDeleteNote={onDeleteNote}
+                  />
+                ))}
+              </div>
+            )}
+
+            {!loading && !empty && !showFocusedBanner && sections.map((sec) => {
+              const isCollapsed = !q.trim() && collapsed.has(sec.name);
+              const isActiveGroup = selectedUid && sec.name === activeFolder;
+              const countTitle = !filtering && sec.items.length < sec.totalCount
+                ? `共 ${sec.totalCount} 篇（已加载 ${sec.items.length} 篇）`
+                : `${sec.totalCount} 篇笔记`;
+              return (
+                <section className="note-folder" key={sec.name || 'ungrouped'}>
+                  <div
+                    className={`note-folder-head${isActiveGroup ? ' active' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => toggle(sec.name)}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggle(sec.name);
+                      }
+                    }}
+                  >
+                    <span className="note-folder-toggle">
+                      {isCollapsed ? <RightOutlined /> : <DownOutlined />}
+                    </span>
+                    {isCollapsed
+                      ? <FolderOutlined className="note-folder-ico" />
+                      : <FolderOpenOutlined className="note-folder-ico" />}
+                    <span className="note-folder-name" title={sec.label}>{sec.label}</span>
+                    <span className="note-folder-count" title={countTitle}>{sec.totalCount}</span>
+                    <span className="note-folder-acts" onClick={(e) => e.stopPropagation()}>
+                      <Tooltip title={`在「${sec.label}」新建笔记`}>
+                        <Button
+                          type="text" size="small" className="note-folder-act is-add"
+                          icon={<PlusOutlined />}
+                          onClick={() => onCreateInGroup(sec.name)}
+                          aria-label={`在 ${sec.label} 新建笔记`}
+                        />
+                      </Tooltip>
+                      <Dropdown
+                        trigger={['click']}
+                        menu={buildFolderMenu(sec.name, sec.deletable)}
+                      >
+                        <Button
+                          type="text" size="small" className="note-folder-act is-more"
+                          icon={<MoreOutlined />}
+                          aria-label={`${sec.label} 分组操作`}
+                        />
+                      </Dropdown>
+                    </span>
+                  </div>
+                  {!isCollapsed && (
+                    <div className="note-folder-items">
+                      {sec.items.map((n) => (
+                        <NoteRow
+                          key={n.uid}
+                          n={n}
+                          hit={focusNow === `note-${n.uid}`}
+                          selected={selectedUid === n.uid}
+                          hl={hl}
+                          groups={groups}
+                          onOpen={onOpen}
+                          onHover={onHover}
+                          onLeave={onLeave}
+                          onTogglePin={onTogglePin}
+                          onMoveNote={onMoveNote}
+                          onMoveToNewGroup={onMoveToNewGroup}
+                          onDeleteNote={onDeleteNote}
+                        />
+                      ))}
+                      {!sec.items.length && (
+                        <button
+                          type="button"
+                          className="note-folder-empty-btn"
+                          onClick={() => onCreateInGroup(sec.name)}
+                        >
+                          <PlusOutlined /> 在「{sec.label}」新建第一篇笔记
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
+
+            {!loading && !empty && (
+              <div className="notes-list-more">
+                <span>已显示 {items.length} / {total} 篇</span>
+                {hasMore && <Button size="small" loading={moreLoading} onClick={onLoadMore}>加载更多</Button>}
+              </div>
+            )}
+          </div>
+        )}
       </aside>
     </div>
   );

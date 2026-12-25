@@ -160,7 +160,7 @@ class DirTabCountContractTest(unittest.TestCase):
     @staticmethod
     def _jsx() -> str:
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "frontend", "src", "pages", "ComparePage.jsx")
+                            "frontend", "src", "features", "compare", "CompareDirResult.jsx")
         with open(path, encoding="utf-8") as fh:
             return fh.read()
 

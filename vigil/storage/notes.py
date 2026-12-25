@@ -289,6 +289,31 @@ class NotesStorageMixin:
             self._db.execute("DELETE FROM note_groups WHERE name = ?", (name,))
             return len(rows)
 
+    def rename_note_group(self, old_name: str, new_name: str) -> int:
+        """重命名分组：更新分组表与组内所有未删除笔记（同步推进 rev/rev_at）。"""
+        old_name = self._note_folder_name(old_name)
+        new_name = self._note_folder_name(new_name)
+        if not old_name or not new_name or old_name == new_name:
+            return 0
+        with self.transaction():
+            old_row = self._db.execute(
+                "SELECT created_at FROM note_groups WHERE name = ?",
+                (old_name,)).fetchone()
+            created_at = int(old_row["created_at"]) if old_row else now_ms()
+            self._db.execute(
+                "INSERT OR IGNORE INTO note_groups (name, created_at) VALUES (?, ?)",
+                (new_name, created_at))
+            self._db.execute("DELETE FROM note_groups WHERE name = ?", (old_name,))
+            rows = self._db.execute(
+                f"SELECT uid, {_REVISION_COLUMNS} FROM notes WHERE folder = ? AND deleted_at IS NULL",
+                (old_name,)).fetchall()
+            if rows:
+                timestamp = now_ms()
+                self._db.executemany(
+                    f"UPDATE notes SET folder = ?, {_REVISION_UPDATE} WHERE uid = ?",
+                    [(new_name, *self._next_note_revision(row, timestamp), row["uid"]) for row in rows])
+            return len(rows)
+
     def note_file_counts(self) -> dict:
         """各笔记的非图片附件数（列表徽标用）：一条聚合查询替代逐篇 N+1。"""
         rows = self._fetch_all(

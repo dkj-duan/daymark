@@ -42,20 +42,63 @@
 /* ---------- 图表容器（抽屉复用） ---------- */
 .spark { width: 100%; height: 34px; }
 .spark-lg { width: 100%; height: 40px; }
-.beat-strip { display: flex; gap: 3px; }
+.beat-strip { display: flex; gap: 3px; padding: 4px 0 2px; }
 .beat {
-  flex: 1; height: 26px; min-width: 3px; border-radius: 3px; background: var(--surface-3);
+  flex: 1; height: 28px; min-width: 3px; border-radius: 3px; background: var(--surface-3);
   transition: transform var(--dur-fast) var(--ease), filter var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
   transform-origin: center bottom;
+  animation: mdBeatWave .36s var(--ease-out) both;
+  animation-delay: var(--beat-delay, 0ms);
 }
 .beat:hover {
-  transform: scaleY(1.18);
-  filter: brightness(.94);
-  box-shadow: 0 2px 6px rgba(16, 24, 40, .12);
+  transform: scaleY(1.24);
+  filter: brightness(1.06);
+  box-shadow: 0 2px 8px rgba(16, 24, 40, .14);
 }
-.beat.up { background: var(--green); }
-.beat.degraded { background: var(--orange); }
+.beat.up { background: var(--green); opacity: .82; }
+.beat.degraded { background: var(--orange); opacity: .9; }
 .beat.down { background: var(--red); }
+.beat.is-latest {
+  opacity: 1;
+  animation: mdBeatWave .36s var(--ease-out) both, mdBeatLatest 2.4s ease-in-out .55s infinite;
+  animation-delay: var(--beat-delay, 0ms), .55s;
+}
+@keyframes mdBeatWave {
+  from { opacity: 0; transform: scaleY(0.18); }
+  to { transform: scaleY(1); }
+}
+@keyframes mdBeatLatest {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.16); box-shadow: 0 0 8px color-mix(in srgb, var(--green) 50%, transparent); }
+}
+
+/* SVG 曲线绘制与呼吸信标动画 */
+.chart-line-anim.is-drawing {
+  stroke-dasharray: var(--chart-len, 1200);
+  stroke-dashoffset: var(--chart-len, 1200);
+  animation: mdChartDraw .72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.chart-area-anim {
+  animation: mdAreaFade .55s ease-out .15s both;
+}
+.chart-live-ring {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mdLiveBeacon 2.2s ease-out .6s infinite;
+}
+@keyframes mdChartDraw {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes mdAreaFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes mdLiveBeacon {
+  0% { opacity: 0.55; transform: scale(1); }
+  75% { opacity: 0; transform: scale(3); }
+  100% { opacity: 0; transform: scale(3); }
+}
 .chart-tip {
   position: absolute; z-index: 5; pointer-events: none;
   background: var(--card); border: 1px solid var(--border);
@@ -103,30 +146,42 @@ svg .chart-fail-band {
 }
 .md-top {
   flex: none;
-  display: flex; align-items: center; gap: 12px;
-  margin: 0 0 10px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 10px;
+  margin: 0 0 8px; flex-wrap: wrap;
 }
 .md-detail .page-head { flex: none; margin-bottom: 10px; }
 .md-detail .ant-alert { flex: none; }
 .md-back {
   display: inline-flex; align-items: center; gap: 6px;
-  height: 34px; padding: 0 14px;
+  height: 30px; padding: 0 12px;
   border-radius: 99px; border: 1px solid var(--border);
   background: var(--card); color: var(--text2);
-  font: inherit; font-size: 13px; cursor: pointer;
+  font: inherit; font-size: 12.5px; cursor: pointer;
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .md-back:hover {
-  border-color: var(--border); color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); color: var(--primary);
   background: var(--primary-weak); transform: translateX(-2px);
 }
 .md-back:focus-visible { outline: 2px solid rgba(37, 99, 235, .45); outline-offset: 2px; }
-.md-top-tip { font-size: 12px; color: var(--text2); }
+.md-top-tip { font-size: 11.5px; color: var(--text3); }
+.md-state-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 24px; padding: 0 10px; border-radius: 99px;
+  font-size: 12px; font-weight: 650;
+  background: var(--surface-2); border: 1px solid var(--soft-border);
+}
+.md-state-pill.is-up { background: var(--green-bg); border-color: color-mix(in srgb, var(--green) 24%, transparent); }
+.md-state-pill.is-down { background: var(--red-bg); border-color: color-mix(in srgb, var(--red) 24%, transparent); }
+.md-state-pill.is-degraded, .md-state-pill.is-retrying { background: var(--orange-bg); }
+.md-state-pill .dot.up { animation: mdDotPulse 2.4s ease-out infinite; }
+.md-state-pill .dot.down { animation: mdDotPulse 1.4s ease-out infinite; }
+@keyframes mdDotPulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 45%, transparent); }
+  70% { box-shadow: 0 0 0 6px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
 
-/* 页头：已统一到 components/PageHead.jsx（base.css 的 .page-head）
-   原 .md-hero / .md-hero-logo(56px 色块) / .md-hero-main / .md-hero-title(含 h1 20px/700 覆写) /
-   .md-hero-url / .md-hero-meta 已删除：监控名 + 状态走标题行，地址与检查节奏并进 sub，
-   指标卡保留为第二行 stats（.md-hero-metrics 沿用原样，只是宿主换到 .page-head-stats） */
 .md-detail .page-head-stats { flex: 1 1 100%; min-width: 0; }
 .md-state {
   display: inline-flex; align-items: center; gap: 6px;
@@ -138,16 +193,18 @@ svg .chart-fail-band {
 }
 .md-metric {
   background: var(--soft); border: 1px solid var(--border);
-  border-radius: 12px; padding: 10px 12px; text-align: center;
+  border-radius: 11px; padding: 9px 12px; text-align: center;
   min-width: 0;
+  animation: countIn .36s var(--ease-out) both;
+  animation-delay: calc(var(--m-i, 0) * 45ms);
 }
 .md-metric-v {
-  font-size: 18px; font-weight: 700;
+  font-size: 18px; font-weight: 750;
   font-variant-numeric: tabular-nums; line-height: 1.2;
 }
-.md-metric-k { font-size: 11.5px; color: var(--text2); margin-top: 4px; }
+.md-metric-k { font-size: 11px; color: var(--text3); margin-top: 3px; }
 
-/* 内容区独立滚动：顶部标题/操作固定，只有这块滚——页面不出全局滚动条 */
+/* 内容区独立滚动 */
 .md-scroll {
   flex: 1;
   min-height: 0;
@@ -156,43 +213,64 @@ svg .chart-fail-band {
 }
 .md-grid {
   display: grid;
-  /* 有证书/域名卡时左宽右窄：图表吃宽度，到期卡信息行窄点刚好 */
   grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
-  /* start：面板各自自然高，矮面板不被拉到同行高（「最近检查」大空白就是这么来的） */
-  align-items: start;
+  /* stretch 让同行的「延迟趋势」与「TLS 证书」齐高，消除图表下方的不对称空白 */
+  align-items: stretch;
   gap: 12px;
 }
 .md-grid .md-chart { grid-column: 1 / -1; }
-/* 有到期卡时图表退回左列、与证书卡并排 */
 .md-grid.has-expiry .md-chart { grid-column: auto; }
 .md-grid .md-span2 { grid-column: 1 / -1; }
 .md-panel {
   min-width: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
   animation: fadeUp var(--dur-slow) var(--ease) both;
 }
+.md-panel-head { padding: 12px 18px 10px; flex: none; }
+.md-panel-body { padding: 0 18px 14px; flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.md-lat-pills {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.md-lat-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; border-radius: 99px;
+  background: var(--surface-2); border: 1px solid var(--soft-border);
+  font-size: 11.5px; font-variant-numeric: tabular-nums;
+}
+.md-lat-pill em { font-style: normal; color: var(--text3); }
+.md-lat-pill b { font-weight: 650; color: var(--text); }
+.md-chart-canvas { flex: 1; min-height: 230px; }
 .md-cert-hero {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 .md-cert-hero .md-metric { padding-inline: 6px; }
 .md-cert-hero .md-metric-v { font-size: 16px; white-space: nowrap; }
+.md-cert-bar {
+  height: 6px; border-radius: 99px; background: var(--surface-3);
+  overflow: hidden; margin-bottom: 10px;
+}
+.md-cert-bar i {
+  display: block; height: 100%; border-radius: 99px;
+  transition: width .5s var(--ease-out);
+}
+.md-beat-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 8px; font-size: 11px; color: var(--text3); font-variant-numeric: tabular-nums;
+}
 .md-detail .dot.retrying, .md-detail .dot.stale { background: var(--orange); }
-.md-panel-head { padding: 12px 18px 8px; }
-.md-panel-body { padding: 0 18px 14px; }
-/* 图表定高：完整展示模式下容器不再被拉伸，给曲线一个稳定舞台 */
-.md-chart .md-panel-body > div { height: 280px; }
 .md-grid .md-panel:nth-child(2) { animation-delay: .05s; }
 .md-grid .md-panel:nth-child(3) { animation-delay: .09s; }
 .md-grid .md-panel:nth-child(4) { animation-delay: .13s; }
-.md-panel-head { padding: 14px 18px 10px; }
-.md-panel-body { padding: 0 18px 16px; }
 .md-panel-extra { font-size: 12px; color: var(--text2); }
 .md-kv { display: flex; flex-direction: column; gap: 0; }
 .md-kv > div {
   display: flex; justify-content: space-between; gap: 16px;
-  padding: 10px 0; border-top: 1px solid var(--border);
-  font-size: 13px;
+  padding: 8px 0; border-top: 1px solid var(--soft-border);
+  font-size: 12.5px;
 }
 .md-kv > div:first-child { border-top: none; padding-top: 2px; }
 .md-kv span { color: var(--text2); flex: none; }
@@ -223,4 +301,10 @@ svg .chart-fail-band {
 @keyframes countIn {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .beat, .beat.is-latest, .chart-line-anim.is-drawing, .chart-area-anim,
+  .chart-live-ring, .md-state-pill .dot.up, .md-state-pill .dot.down, .md-metric {
+    animation: none !important;
+  }
 }

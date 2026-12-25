@@ -36,18 +36,29 @@ const empty = {
 
 function Summary({ rows, choose, view, filter }) {
   const count = (state) => rows.filter((r) => r.state === state).length;
+  const probCount = rows.filter((r) => r.problem).length;
+  const dueCount = rows.filter((r) => r.due).length;
   const stats = [
-    ['health', 'all', '全部监控', rows.length, <GlobalOutlined />, `${count('paused')} 已暂停 · ${count('pending')} 待检查`],
-    ['health', 'up', '运行正常', count('up'), <CheckCircleOutlined />, '最近一次检查正常'],
-    ['health', 'problem', '需关注', rows.filter((r) => r.problem).length, <AlertOutlined />,
-      `${count('down')} 故障 · ${count('degraded')} 降级 · ${count('retrying') + count('stale')} 待核实`],
-    ['expiry', 'due', '临期或过期', rows.filter((r) => r.due).length, <SafetyCertificateOutlined />,
-      `${rows.filter((r) => r.tls && r.due).length} 张证书 · ${rows.filter((r) => r.domain && r.due).length} 个域名`],
+    ['health', 'all', '全部监控', rows.length, <GlobalOutlined />, `${count('paused')} 已暂停 · ${count('pending')} 待检查`, 'tone-blue'],
+    ['health', 'up', '运行正常', count('up'), <CheckCircleOutlined />, '最近一次检查正常', 'tone-green'],
+    ['health', 'problem', '需关注', probCount, <AlertOutlined />,
+      `${count('down')} 故障 · ${count('degraded')} 降级 · ${count('retrying') + count('stale')} 待核实`,
+      probCount > 0 ? 'tone-red' : 'tone-muted'],
+    ['expiry', 'due', '临期或过期', dueCount, <SafetyCertificateOutlined />,
+      `${rows.filter((r) => r.tls && r.due).length} 张证书 · ${rows.filter((r) => r.domain && r.due).length} 个域名`,
+      dueCount > 0 ? 'tone-orange' : 'tone-muted'],
   ];
   return (
     <div className="sm-summary">
-      {stats.map(([tab, key, label, value, icon, hint]) => (
-        <button type="button" key={key} aria-pressed={tab === view && key === filter} onClick={() => choose(tab, key)}>
+      {stats.map(([tab, key, label, value, icon, hint, tone], idx) => (
+        <button
+          type="button"
+          key={key}
+          className={`sm-stat-card ${tone}`}
+          style={{ '--card-i': idx }}
+          aria-pressed={tab === view && key === filter}
+          onClick={() => choose(tab, key)}
+        >
           <span>{icon}{label}</span><strong>{value}</strong><small>{hint}</small>
         </button>
       ))}

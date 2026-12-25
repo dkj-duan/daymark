@@ -38,6 +38,14 @@ class PasswordsApiMixin:
     def passwords_item_reveal(self, match, query, body):
         return 200, {"ok": True, **self._pw(pw.reveal_entry, match.group(1))}
 
+    def passwords_item_totp(self, match, query, body):
+        return 200, {"ok": True, **self._pw(pw.totp_entry, match.group(1))}
+
+    def passwords_item_favorite(self, match, query, body):
+        fav = (body or {}).get("favorite") if isinstance(body, dict) and "favorite" in body else None
+        item = self._pw(pw.toggle_favorite, match.group(1), fav)
+        return 200, {"ok": True, "item": item}
+
     def passwords_item_create(self, match, query, body):
         item = self._pw(pw.save_entry, body)
         return 200, {"ok": True, "item": item}
@@ -63,3 +71,25 @@ class PasswordsApiMixin:
 
     def passwords_export_encrypted(self, match, query, body):
         return 200, {"ok": True, **self._pw(pw.export_encrypted)}
+
+    def passwords_import_encrypted(self, match, query, body):
+        body = body or {}
+        return 200, {"ok": True, **self._pw(pw.import_encrypted, body.get("backup"), body.get("master"))}
+
+    def passwords_clipboard_copy(self, match, query, body):
+        body = body or {}
+        return 200, {"ok": True, **self._pw(
+            pw.copy_secret_to_clipboard,
+            entry_id=str(body.get("id") or ""),
+            kind=str(body.get("kind") or "password"),
+            text=body.get("text") if "text" in body else None,
+            clear_sec=body.get("clear_sec", 30),
+        )}
+
+    def passwords_clipboard_clear(self, match, query, body):
+        body = body or {}
+        force = bool(body.get("force", True))
+        return 200, {"ok": True, **pw.clear_secret_clipboard(force=force)}
+
+    def passwords_clipboard_cancel(self, match, query, body):
+        return 200, {"ok": True, **pw.cancel_secret_clipboard_clear()}

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, DatePicker, Tag, Tooltip } from 'antd';
+import { App as AntApp, DatePicker, Dropdown, Tag, Tooltip } from 'antd';
 import {
-  CopyOutlined, FileTextOutlined, LeftOutlined, MailOutlined,
+  BookOutlined, CheckOutlined, CloseOutlined, CopyOutlined, DownloadOutlined,
+  EditOutlined, FileTextOutlined, LeftOutlined, MailOutlined, MoreOutlined,
   ReloadOutlined, RightOutlined, RobotOutlined, SendOutlined,
 } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
@@ -9,7 +10,7 @@ import { Markdown } from '../../lib/markdown.jsx';
 import TiptapEditor from '../../components/TiptapEditor.jsx';
 import ReportDiffConfirm from '../../components/ReportDiffConfirm.jsx';
 import AiProgress from '../../components/AiProgress.jsx';
-import { BackToTop, PageLoadingDeferred } from '../../lib/ui.jsx';
+import { BackToTop } from '../../lib/ui.jsx';
 import RefinePanel from './RefinePanel.jsx';
 import ProjectScopePicker from './ProjectScopePicker.jsx';
 import AiModelControl from '../../components/AiModelControl.jsx';
@@ -49,6 +50,22 @@ function parseOverview(mdText) {
   return chips.length ? chips : null;
 }
 
+function ReportDocSkeleton() {
+  return (
+    <div className="report-doc-skel" aria-label="正在加载报告正文">
+      <span className="rds-bar title" />
+      <span className="rds-bar w-85" />
+      <span className="rds-bar w-70" />
+      <span className="rds-bar w-92" />
+      <div style={{ height: 10 }} />
+      <span className="rds-bar sub" />
+      <span className="rds-bar w-80" />
+      <span className="rds-bar w-60" />
+      <span className="rds-bar w-76" />
+    </div>
+  );
+}
+
 export default function ReportWorkbench({
   kind, period, view, staleView, loading, projects, scope, scopeDirty,
   onScopeChange, onNavigate, onKind, onRefresh, onSaved,
@@ -58,6 +75,8 @@ export default function ReportWorkbench({
   const [busy, setBusy] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [draft, setDraft] = useState(null);
+  const [manualEdit, setManualEdit] = useState(false);
+  const [editMd, setEditMd] = useState('');
   const [showDiff, setShowDiff] = useState(true);
   const [diffConfirm, setDiffConfirm] = useState(null);
   const [useLlm, setUseLlm] = useState(false);
@@ -67,6 +86,8 @@ export default function ReportWorkbench({
 
   useEffect(() => {
     setDraft(null);
+    setManualEdit(false);
+    setEditMd('');
     setDiffConfirm(null);
     setShowDiff(true);
   }, [kind, period]);
@@ -94,12 +115,11 @@ export default function ReportWorkbench({
     })();
   }, [kind]);
 
-  /* 切类型/周期时 staleView 是上一份正文：先顶着旧内容，新数据到了再整体淡入，
-     避免「加载占位闪一下」。头部统计仍只认当前 view，免得旧数字短暂挂在新标题下。 */
   const sheetView = view || staleView;
   const sheetKey = sheetView ? `${sheetView.kind}-${sheetView.period}` : `${kind}-${period}`;
-  const displayMd = draft || sheetView?.md || '';
-  const overviewChips = useMemo(() => parseOverview(draft || sheetView?.md || ''), [draft, sheetView?.md]);
+  const displayMd = manualEdit ? editMd : (draft || sheetView?.md || '');
+  const overviewChips = useMemo(() => parseOverview(displayMd), [displayMd]);
+  const wordCount = useMemo(() => (displayMd || '').replace(/\s/g, '').length, [displayMd]);
   const [rangeStart, rangeEnd] = periodRange(kind, period);
   const rangeText = `${rangeStart.format('YYYY-MM-DD')} ~ ${rangeEnd.format('YYYY-MM-DD')}`;
   const progress = useMemo(() => periodProgress(kind, period), [kind, period]);
@@ -109,8 +129,6 @@ export default function ReportWorkbench({
   const currentAnchor = periodAnchor(kind, currentPeriod(kind));
   const canNext = !nextAnchor.isAfter(currentAnchor, 'day');
 
-  // 头部一律跟着「当前显示的那一份」走：切类型时沿用上一份，等新数据一起换，
-  // 否则标签/引用/统计会在加载间隙被清空再出现，看起来就是工具栏在闪。
   const coverage = sheetView?.meta?.coverage || [];
   const coverUsed = coverage.filter((x) => x.source === 'report').length;
   const coverMissing = coverage.length - coverUsed;
@@ -121,6 +139,8 @@ export default function ReportWorkbench({
 
   const statusTag = !sheetView ? (
     <span className="tag-soft gray">加载中</span>
+  ) : manualEdit ? (
+    <span className="tag-soft orange">编辑中</span>
   ) : draft ? (
     <span className="tag-soft purple">精修草稿</span>
   ) : sheetView.exists ? (
@@ -171,6 +191,7 @@ export default function ReportWorkbench({
         });
       }
       setDraft(null);
+      setManualEdit(false);
       await onSaved?.();
       message.success(`${kindLabel(kind)}已生成（${r.source === 'llm' ? 'AI 润色' : '模板'}）`);
       if (r.llm_error) message.warning(`AI：${r.llm_error}`);
@@ -179,7 +200,7 @@ export default function ReportWorkbench({
   };
 
   const generate = () => {
-    if (loading || busy) return;          // 切报告间隙旧 view 还在路上，别拿它判断是否覆盖
+    if (loading || busy) return;
     if (!view?.exists) return doGenerate();
     modal.confirm({
       title: `重新生成${periodText}`,
@@ -200,18 +221,98 @@ export default function ReportWorkbench({
       });
       setDiffConfirm(null);
       setDraft(null);
+      setManualEdit(false);
       await onSaved?.();
       message.success(usePolished ? '已保存润色稿' : '已保存模板稿');
     } catch (e) { message.error(e.message); }
     setBusy(false);
   };
 
+  const startManualEdit = () => {
+    setEditMd(draft || sheetView?.md || '');
+    setManualEdit(true);
+  };
+
+  const cancelManualEdit = () => {
+    setManualEdit(false);
+    setEditMd('');
+  };
+
+  const saveManualEdit = async () => {
+    if (!editMd.trim()) {
+      message.warning('报告内容不能为空');
+      return false;
+    }
+    setBusy(true);
+    try {
+      await api('POST', '/api/report/save', {
+        kind, period, md: editMd, meta: view?.meta || sheetView?.meta || null,
+      });
+      setManualEdit(false);
+      setDraft(null);
+      await onSaved?.();
+      message.success(`已保存${periodText}`);
+      return true;
+    } catch (e) {
+      message.error(e.message || '保存失败');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const copy = async (fmt = 'md') => {
     if (!displayMd.trim()) return;
     try {
       await navigator.clipboard.writeText(fmt === 'plain' ? mdToPlain(displayMd) : displayMd);
-      message.success(fmt === 'plain' ? '已复制纯文本' : '已复制到剪贴板');
+      message.success(fmt === 'plain' ? '已复制纯文本' : '已复制 Markdown');
     } catch { message.error('复制失败'); }
+  };
+
+  const downloadMd = () => {
+    if (!displayMd.trim()) return;
+    const blob = new Blob([displayMd], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${kindLabel(kind)}-${period}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    message.success(`已导出 ${kindLabel(kind)}-${period}.md`);
+  };
+
+  const saveToNotes = async () => {
+    if (!displayMd.trim()) return;
+    setBusy(true);
+    try {
+      const res = await api('POST', '/api/notes', {
+        title: periodText,
+        body: displayMd,
+        folder: '报告归档',
+        tags: kindLabel(kind),
+      });
+      const uid = res?.note?.uid;
+      if (uid) {
+        message.open({
+          type: 'success',
+          duration: 4,
+          content: (
+            <span className="report-toast-link">
+              已存为笔记（报告归档）
+              <button type="button" onClick={() => { location.hash = `#/notes/${uid}`; }}>
+                打开查看
+              </button>
+            </span>
+          ),
+        });
+      }
+    } catch (e) {
+      message.error(e.message || '存为笔记失败');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const sendMail = async () => {
@@ -258,6 +359,24 @@ export default function ReportWorkbench({
     goPeriod(next);
   };
 
+  const exportMenu = {
+    items: [
+      { key: 'plain', icon: <FileTextOutlined />, label: '复制纯文本（无 Markdown 符号）' },
+      { key: 'download', icon: <DownloadOutlined />, label: `导出 ${kindLabel(kind)}-${period}.md` },
+      { key: 'note', icon: <BookOutlined />, label: '存为笔记（报告归档）' },
+      { type: 'divider' },
+      { key: 'mail', icon: <MailOutlined />, label: '发送报告邮件', disabled: !sheetView?.exists },
+    ],
+    onClick: ({ key }) => {
+      if (key === 'plain') copy('plain');
+      else if (key === 'download') downloadMd();
+      else if (key === 'note') saveToNotes();
+      else if (key === 'mail') sendMail();
+    },
+  };
+
+  const isSwitching = loading && !view;
+
   return (
     <div className="report-workbench">
       <div className="report-kind-fallback">
@@ -269,6 +388,7 @@ export default function ReportWorkbench({
           items={REPORT_KINDS.map((k) => ({ value: k, label: KIND_META[k].label }))}
         />
       </div>
+
       <div className="gen-head report-head">
         <div className="gen-head-main">
           <span className="ico ico-purple gen-head-ico"><FileTextOutlined /></span>
@@ -276,7 +396,7 @@ export default function ReportWorkbench({
             <div className="gen-head-title-row">
               <h2 className="gen-head-title">{periodText}</h2>
               {statusTag}
-              {sheetView?.meta?.source === 'llm' && <span className="tag-soft purple">AI</span>}
+              {sheetView?.meta?.source === 'llm' && <span className="tag-soft purple">AI 润色</span>}
             </div>
             <div className="gen-head-meta report-nav-line">
               <div className="gen-week-step" role="group" aria-label="切换报告周期">
@@ -305,7 +425,15 @@ export default function ReportWorkbench({
               </div>
               <span>{rangeText}</span>
               <span className="gen-head-sep">·</span>
-              <span>{progress.text}{progress.current ? ` · ${progress.pct}%` : ''}</span>
+              <span className="report-prog-pill">
+                <span>{progress.text}</span>
+                {progress.current && (
+                  <>
+                    <span className="report-prog-track"><i style={{ width: `${progress.pct}%` }} /></span>
+                    <b>{progress.pct}%</b>
+                  </>
+                )}
+              </span>
               <span className="gen-head-sep">·</span>
               <ProjectScopePicker
                 projects={projects}
@@ -331,7 +459,7 @@ export default function ReportWorkbench({
               )}
             </div>
             {overviewChips && (
-              <div className="gen-head-meta">
+              <div className="gen-head-meta report-kpi-row">
                 {overviewChips.map((c) => (
                   <span key={c.key} className="gen-kpi-chip" title={c.label}>
                     <b>{c.value}</b>{c.label}
@@ -358,7 +486,7 @@ export default function ReportWorkbench({
                 <span className="gen-pill-dot" aria-hidden="true" />
               </button>
             </Tooltip>
-            <Tooltip title="打开 AI 精修">
+            <Tooltip title="打开 AI 精修面板">
               <button
                 type="button"
                 className={`gen-pill${refineOpen ? ' on purple' : ''}`}
@@ -371,57 +499,105 @@ export default function ReportWorkbench({
             </Tooltip>
             <button type="button" className="gen-pill solid" disabled={busy} onClick={generate}>
               <SendOutlined />
-              <span>{busy ? '生成中…' : '生成'}</span>
+              <span>{busy ? '生成中…' : (view?.exists ? '重新生成' : '生成')}</span>
             </button>
           </div>
         </div>
       </div>
 
       <div className={`report-body${refineOpen ? ' has-refine' : ''}`}>
-        <section className="card gen-doc report-doc">
+        <section className={`card gen-doc report-doc${isSwitching ? ' is-loading' : ''}`}>
           <div className="gen-doc-head">
             <span className="card-title">
               <span className="ico ico-purple"><FileTextOutlined /></span>
               报告正文
-              {draft && <Tag color="purple" style={{ marginLeft: 8 }}>精修预览</Tag>}
-              {!draft && sheetView && !sheetView.exists && <Tag color="processing" style={{ marginLeft: 8 }}>草稿</Tag>}
+              {manualEdit && <Tag color="orange" style={{ marginLeft: 8 }}>正在编辑</Tag>}
+              {!manualEdit && draft && <Tag color="purple" style={{ marginLeft: 8 }}>精修预览</Tag>}
+              {!manualEdit && !draft && sheetView && !sheetView.exists && (
+                <Tag color="processing" style={{ marginLeft: 8 }}>预览草稿</Tag>
+              )}
             </span>
-            {draft && (
+            {draft && !manualEdit && (
               <button type="button" className="card-link" onClick={() => setShowDiff((v) => !v)}>
                 {showDiff ? '只看草稿' : '对比原文'}
               </button>
             )}
-            {/* 内容级操作跟着正文卡片走；顶部工具条只留生成相关（AI / 精修 / 生成） */}
+
             <div className="report-doc-acts" role="toolbar" aria-label="报告内容操作">
-              <Tooltip title="复制 Markdown">
-                <button type="button" className="gen-icon-btn" disabled={!displayMd.trim() || busy}
-                        onClick={() => copy('md')} aria-label="复制 Markdown">
-                  <CopyOutlined /><span>复制</span>
-                </button>
-              </Tooltip>
-              <Tooltip title="复制纯文本">
-                <button type="button" className="gen-icon-btn" disabled={!displayMd.trim() || busy}
-                        onClick={() => copy('plain')} aria-label="复制纯文本">
-                  <FileTextOutlined /><span>纯文本</span>
-                </button>
-              </Tooltip>
-              <Tooltip title="发送邮件">
-                <button type="button" className="gen-icon-btn" disabled={!sheetView?.exists || busy}
-                        onClick={sendMail} aria-label="发送邮件">
-                  <MailOutlined /><span>邮件</span>
-                </button>
-              </Tooltip>
-              <span className="gen-action-div" aria-hidden="true" />
-              <Tooltip title="刷新">
-                <button type="button" className="gen-icon-btn" onClick={onRefresh} disabled={busy}
-                        aria-label="刷新">
-                  <ReloadOutlined />
-                </button>
-              </Tooltip>
+              {manualEdit ? (
+                <>
+                  <button
+                    type="button"
+                    className="gen-pill solid sm"
+                    disabled={busy}
+                    onClick={saveManualEdit}
+                  >
+                    <CheckOutlined /><span>保存修改</span>
+                  </button>
+                  <button type="button" className="gen-icon-btn" disabled={busy} onClick={cancelManualEdit}>
+                    <CloseOutlined /><span>取消</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  {!draft && (
+                    <Tooltip title="直接编辑当前报告正文">
+                      <button
+                        type="button"
+                        className="gen-icon-btn"
+                        disabled={!sheetView || busy}
+                        onClick={startManualEdit}
+                      >
+                        <EditOutlined /><span>编辑</span>
+                      </button>
+                    </Tooltip>
+                  )}
+                  <Tooltip title="复制 Markdown">
+                    <button
+                      type="button"
+                      className="gen-icon-btn"
+                      disabled={!displayMd.trim() || busy}
+                      onClick={() => copy('md')}
+                      aria-label="复制 Markdown"
+                    >
+                      <CopyOutlined /><span>复制</span>
+                    </button>
+                  </Tooltip>
+                  <Dropdown trigger={['click']} menu={exportMenu} disabled={!displayMd.trim() || busy}>
+                    <button type="button" className="gen-icon-btn" aria-label="更多导出与操作">
+                      <MoreOutlined /><span>导出</span>
+                    </button>
+                  </Dropdown>
+                  <span className="gen-action-div" aria-hidden="true" />
+                  <Tooltip title="刷新当前报告">
+                    <button
+                      type="button"
+                      className="gen-icon-btn"
+                      onClick={onRefresh}
+                      disabled={busy}
+                      aria-label="刷新"
+                    >
+                      <ReloadOutlined spin={loading} />
+                    </button>
+                  </Tooltip>
+                </>
+              )}
             </div>
           </div>
-          {!sheetView && !draft ? (
-            <PageLoadingDeferred minHeight={240} />
+
+          {!sheetView && !draft && !manualEdit ? (
+            <ReportDocSkeleton />
+          ) : manualEdit ? (
+            <div className="gen-doc-body" ref={docBodyRef}>
+              <div className="md-body report-sheet is-editing">
+                <TiptapEditor
+                  value={editMd}
+                  placeholder="直接编辑报告内容，Ctrl+S 快速保存…"
+                  onSaveShortcut={saveManualEdit}
+                  onChange={setEditMd}
+                />
+              </div>
+            </div>
           ) : draft && showDiff ? (
             <div className="gen-diff-split">
               <div className="gen-diff-pane">
@@ -451,6 +627,28 @@ export default function ReportWorkbench({
               </div>
             </div>
           )}
+
+          {(sheetView || draft || manualEdit) && (
+            <div className="report-doc-foot">
+              <span>{wordCount} 字</span>
+              {wordCount > 0 && (
+                <>
+                  <span className="rdf-sep">·</span>
+                  <span>约 {Math.max(1, Math.ceil(wordCount / 380))} 分钟阅读</span>
+                </>
+              )}
+              {sheetView?.meta?.source && (
+                <>
+                  <span className="rdf-sep">·</span>
+                  <span>{sheetView.meta.source === 'llm' ? 'AI 润色生成' : '模板汇总生成'}</span>
+                </>
+              )}
+              <span className="rdf-tip">
+                {manualEdit ? 'Ctrl+S 保存修改' : '可点击右上角「编辑」微调内容，或使用「精修」AI 改写'}
+              </span>
+            </div>
+          )}
+
           <BackToTop containerRef={docBodyRef} threshold={240} />
           {generating && <AiProgress title={`正在生成${kindLabel(kind)}`} />}
         </section>
@@ -464,7 +662,8 @@ export default function ReportWorkbench({
             useLlm={useLlm}
             hasDraft={!!draft}
             busy={busy}
-            onDraft={(next) => { setDraft(next); setShowDiff(true); }}
+            onEnableLlm={toggleLlm}
+            onDraft={(next) => { setManualEdit(false); setDraft(next); setShowDiff(true); }}
             onApply={applyDraft}
             onDiscard={discardDraft}
             onCopy={() => copy('md')}

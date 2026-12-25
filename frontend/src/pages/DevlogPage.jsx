@@ -1,6 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Tooltip } from 'antd';
-import { ClockCircleOutlined, DeleteOutlined, RobotOutlined, SaveOutlined } from '@ant-design/icons';
+import {
+  BranchesOutlined, CheckSquareOutlined, ClockCircleOutlined, CopyOutlined,
+  DeleteOutlined, FileTextOutlined, LayoutOutlined, PlusOutlined,
+  RobotOutlined, SaveOutlined,
+} from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
 import TiptapEditor from '../components/TiptapEditor.jsx';
@@ -11,11 +15,33 @@ import AiProgress from '../components/AiProgress.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
 
 const AUTOSAVE_MS = 1500;
+const MAT_OPEN_KEY = 'daymark_devlog_mat_open';
+
+function loadMatOpen() {
+  try {
+    const v = localStorage.getItem(MAT_OPEN_KEY);
+    return v == null ? true : v !== '0';
+  } catch { return true; }
+}
+
+function DevlogSkeleton() {
+  return (
+    <div className="dl-skel" aria-label="正在加载开发日志">
+      <span className="daily-skel-bar w-32" />
+      <span className="daily-skel-bar thin w-85" />
+      <span className="daily-skel-bar thin w-72" />
+      <span className="daily-skel-bar thin w-64" />
+      <div style={{ height: 10 }} />
+      <span className="daily-skel-bar w-24" />
+      <span className="daily-skel-bar thin w-80" />
+      <span className="daily-skel-bar thin w-50" />
+    </div>
+  );
+}
 
 /**
- * 开发日志正文（「记录」页的一个标签）。
- * 日期、搜索与切页守卫由 RecordsPage 持有；这里负责编辑与成文。
- * 所见即所得（TipTap 渲染即编辑），不再有编辑/分栏/预览三态。
+ * 开发日志写作台（「记录」页标签）：
+ * 左侧卡片化所见即所得编辑器 + 右侧可折叠「当日素材」面板（一键引用记录/Git/待办/屏幕活动）。
  */
 export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
   const { message, modal } = AntApp.useApp();
@@ -30,10 +56,14 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
   const [llmCfg, setLlmCfg] = useState(false);
   const [useLlm, setUseLlm] = useState(false);
   const [llmSaving, setLlmSaving] = useState(false);
-  /* LLM 成文后的 Diff 确认：确认才落库 */
   const [diffConfirm, setDiffConfirm] = useState(null);
-  /* 仅「一键总结」调用期间为 true：进度覆盖层只盖成文，不盖确认保存 */
   const [generating, setGenerating] = useState(false);
+
+  // 右侧「当日素材」辅助栏
+  const [matOpen, setMatOpen] = useState(loadMatOpen);
+  const [matLoading, setMatLoading] = useState(false);
+  const [materials, setMaterials] = useState({ manual: [], git: [], todos: [], apps: [], totalSec: 0 });
+
   const timerRef = useRef(null);
   const dayRef = useRef(day);
   const editRef = useRef(null);
@@ -42,6 +72,9 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
   const dayKey = day.format('YYYY-MM-DD');
   useEffect(() => { dayRef.current = day; }, [day]);
   useEffect(() => { snapRef.current = { title, content }; }, [title, content]);
+  useEffect(() => {
+    try { localStorage.setItem(MAT_OPEN_KEY, matOpen ? '1' : '0'); } catch { /* ignore */ }
+  }, [matOpen]);
 
   const flushTimer = () => {
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
@@ -60,10 +93,31 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
     setReady(true);
   }, [message]);
 
-  useEffect(() => { load(day); }, [day, load]);
+  const loadMaterials = useCallback(async (d) => {
+    const ds = d.format('YYYY-MM-DD');
+    setMatLoading(true);
+    try {
+      const [ent, st, tl] = await Promise.all([
+        api('GET', `/api/report/entries?day=${ds}&order=asc&page_size=100`).catch(() => null),
+        api('GET', `/api/stats?range=custom&start=${ds}&end=${ds}`).catch(() => null),
+        api('GET', `/api/timeline?day=${encodeURIComponent(ds)}`).catch(() => null),
+      ]);
+      const rows = ent?.entries || [];
+      setMaterials({
+        manual: rows.filter((e) => e.source === 'manual'),
+        git: rows.filter((e) => e.source === 'git'),
+        todos: st?.completed_todos || [],
+        apps: tl?.activity?.top_apps || [],
+        totalSec: tl?.activity?.total_seconds || 0,
+      });
+    } finally {
+      setMatLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { load(day); loadMaterials(day); }, [day, load, loadMaterials]);
   useEffect(() => () => flushTimer(), []);
 
-  /* 搜索命中点进来时滚到正文并描一圈，时长由父级控制 */
   useFocusScroll(focus, [entry]);
   const ring = !!focus && focus === `devlog-${entry?.id}`;
 
@@ -96,12 +150,11 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
     }, AUTOSAVE_MS);
   }, [flush]);
 
-  /* 离开（切日期 / 切标签）守卫：有改动就静默自动保存后放行，不弹「未保存」三选一 */
   useEffect(() => {
     setGuard((target) => {
       if (!dirty && !timerRef.current) return true;
       (async () => {
-        const ok = await saveNow();     // flush 内部会清掉防抖定时器，快照已是最新
+        const ok = await saveNow();
         if (ok) onProceed(target);
         else message.error('自动保存失败，仍停留在本页');
       })();
@@ -117,9 +170,15 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
     scheduleSave();
   };
 
-  /* 开发日志有自己的 AI 开关（devlog.llm.enabled）；旧库未拆分时回落
-     report.llm.enabled。是否配好 Key 仍以连接注册表为准。
-     页面每次挂载都重读，所以在设置页配好 Key 后返回本页即生效。 */
+  const appendMarkdown = (block, tip = '已插入正文') => {
+    const cur = (snapRef.current.content || '').trimEnd();
+    const next = cur ? `${cur}\n\n${block}` : block;
+    setContent(next);
+    setDirty(true);
+    scheduleSave();
+    message.success(tip);
+  };
+
   useEffect(() => {
     Promise.all([
       api('GET', '/api/settings'),
@@ -155,10 +214,10 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
     }
   };
 
-  const applyGenerated = (r, entry, silent = false) => {
+  const applyGenerated = (r, ent, silent = false) => {
     flushTimer();
-    setEntry(entry || r.entry || null);
-    setTitle(entry?.title || r.entry?.title || r.title || title);
+    setEntry(ent || r.entry || null);
+    setTitle(ent?.title || r.entry?.title || r.title || title);
     setContent(r.md || '');
     setDirty(false);
     setSavedAt(Date.now());
@@ -171,10 +230,8 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
     setBusy(true);
     setGenerating(true);
     try {
-      /* LLM 开着先出稿不落库，Diff 确认后再 /api/devlog 保存 */
       const r = await api('POST', '/api/devlog/auto',
-                          { day: dayKey, overwrite, use_llm: useLlm,
-                            preview: !!useLlm });
+                          { day: dayKey, overwrite, use_llm: useLlm, preview: !!useLlm });
       if (r.preview && r.source === 'llm' && r.template_md && r.md !== r.template_md) {
         setDiffConfirm({ polished: r.md, template: r.template_md, llmError: r.llm_error, title: r.title });
         message.info('已生成日志稿，对比确认后再保存');
@@ -216,8 +273,6 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
       okText: '覆盖生成',
       cancelText: '取消',
       okButtonProps: { danger: true },
-      /* 不要把 doAuto 的 promise 返给 antd：否则弹窗会等 LLM 生成完才关，
-         和进度覆盖层叠两层；确认即关，等待反馈交给 AiProgress */
       onOk: () => { doAuto(true); },
     });
   };
@@ -240,86 +295,280 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
     });
   };
 
+  const copyMarkdown = async () => {
+    const md = title.trim() ? `# ${title.trim()}\n\n${content}` : content;
+    if (!md.trim()) { message.info('暂无可复制内容'); return; }
+    try {
+      await navigator.clipboard.writeText(md);
+      message.success('已复制 Markdown');
+    } catch { message.error('复制失败'); }
+  };
+
+  const insertScreenActivity = () => {
+    const apps = materials.apps || [];
+    if (!apps.length) {
+      message.info(`${dayKey} 暂无屏幕活动记录`);
+      return;
+    }
+    const lines = apps.map((a) => `- ${a.app}：${Math.max(1, Math.round((a.seconds || 0) / 60))} 分钟`);
+    const totalMin = Math.max(1, Math.round((materials.totalSec || 0) / 60));
+    appendMarkdown(`### 屏幕活动（共 ${totalMin} 分钟）\n${lines.join('\n')}`, '已插入屏幕活动分布');
+  };
+
+  const insertAllMaterials = () => {
+    const sections = [];
+    if (materials.manual.length) {
+      sections.push(`### 今日记录\n${materials.manual.map((e) => `- ${e.title ? `**${e.title}**：${e.content || ''}` : (e.content || '')}`).join('\n')}`);
+    }
+    if (materials.git.length) {
+      sections.push(`### Git 提交\n${materials.git.map((e) => `- [${e.project_name || '项目'}] ${e.content || e.title}`).join('\n')}`);
+    }
+    if (materials.todos.length) {
+      sections.push(`### 完成待办\n${materials.todos.map((t) => `- [x] ${t.title}`).join('\n')}`);
+    }
+    if (!sections.length) {
+      message.info('当天暂无可插入的素材');
+      return;
+    }
+    appendMarkdown(sections.join('\n\n'), '已将当日全部素材插入正文');
+  };
+
+  const matCount = materials.manual.length + materials.git.length + materials.todos.length;
+  const wordCount = useMemo(() => (content || '').replace(/\s/g, '').length, [content]);
+
   const status = saving ? '保存中…'
     : dirty ? '有改动未保存'
       : savedAt ? `已自动保存 ${dayjs(savedAt).format('HH:mm:ss')}`
-        : ready && entry ? '已保存' : '';
+        : ready && entry ? '已保存' : '草稿未落盘';
 
   return (
     <div className="devlog-page">
-      <div className="fit-none dl-actions">
-        <input
-          className="dl-title"
-          placeholder="日志标题"
-          value={title}
-          maxLength={120}
-          onChange={edit(setTitle)}
-        />
-        <div className="dl-actions-r">
-          <span className={`dl-status${dirty ? ' dirty' : ''}`}>{status}</span>
-          <AiModelControl scene="devlog" size="small" />
-          <Tooltip title={llmCfg ? '生成时用大模型把素材写成日志（日志独立开关）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
-            <Button
-              size="small"
-              type={useLlm && llmCfg ? 'primary' : 'default'}
-              icon={<RobotOutlined />}
-              disabled={!llmCfg || busy || llmSaving}
-              onClick={toggleLlm}
-              aria-pressed={!!(useLlm && llmCfg)}
-            >
-              AI
-              <span className="dl-ai-dot" aria-hidden="true" />
-            </Button>
-          </Tooltip>
-          <Tooltip title="把当天屏幕记忆记录的应用使用时长追加到正文">
-            <Button size="small" icon={<ClockCircleOutlined />} onClick={async () => {
-              try {
-                const tl = await api('GET', `/api/timeline?day=${encodeURIComponent(dayKey)}`);
-                const apps = tl?.activity?.top_apps || [];
-                if (!apps.length) {
-                  message.info(`${dayKey} 暂无屏幕活动记录`);
-                  return;
-                }
-                const lines = apps.map((a) => `- ${a.app}：${Math.max(1, Math.round((a.seconds || 0) / 60))} 分钟`);
-                const totalMin = Math.max(1, Math.round((tl?.activity?.total_seconds || 0) / 60));
-                const block = `\n\n### 屏幕活动（共 ${totalMin} 分钟）\n${lines.join('\n')}`;
-                const next = (snapRef.current.content || '').trimEnd() + block;
-                setContent(next);
-                setDirty(true);
-                scheduleSave();
-                message.success('已带入当日屏幕活动分布');
-              } catch (e) {
-                message.error(e.message || '读取屏幕活动失败');
-              }
-            }}>
-              带入屏幕活动
-            </Button>
-          </Tooltip>
-          <Tooltip title="用当天的日报记录、Git 提交、完成待办拼出结构化草稿">
-            <Button size="small" icon={<RobotOutlined />} loading={busy} onClick={askAuto}>
-              一键总结
-            </Button>
-          </Tooltip>
-          <Button size="small" icon={<SaveOutlined />} disabled={!dirty} onClick={saveNow}>保存</Button>
-          <Tooltip title="删除这一天">
-            <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={!entry} onClick={doDelete} />
-          </Tooltip>
-        </div>
-      </div>
+      <div className={`dl-stage${matOpen ? ' has-mat' : ''}`}>
+        {/* 左侧主写作卡片 */}
+        <div className={`dl-main-card${ring ? ' focus-hit' : ''}`}>
+          <div className="fit-none dl-actions">
+            <input
+              className="dl-title"
+              placeholder={`${dayKey} 开发日志标题…`}
+              value={title}
+              maxLength={120}
+              onChange={edit(setTitle)}
+            />
+            <div className="dl-actions-r">
+              <AiModelControl scene="devlog" size="small" />
+              <Tooltip title={llmCfg ? '生成时用大模型把素材写成日志（日志独立开关）' : '未配置模型或密钥，请到设置 → AI 设置填写'}>
+                <Button
+                  size="small"
+                  type={useLlm && llmCfg ? 'primary' : 'default'}
+                  icon={<RobotOutlined />}
+                  disabled={!llmCfg || busy || llmSaving}
+                  onClick={toggleLlm}
+                  aria-pressed={!!(useLlm && llmCfg)}
+                >
+                  AI
+                  <span className="dl-ai-dot" aria-hidden="true" />
+                </Button>
+              </Tooltip>
+              <Tooltip title="用当天的日报记录、Git 提交、完成待办拼出结构化草稿">
+                <Button size="small" type="primary" ghost icon={<RobotOutlined />} loading={busy} onClick={askAuto}>
+                  一键总结
+                </Button>
+              </Tooltip>
+              <Tooltip title="复制整篇 Markdown">
+                <Button size="small" icon={<CopyOutlined />} disabled={!content.trim()} onClick={copyMarkdown} />
+              </Tooltip>
+              <Tooltip title={matOpen ? '收起当日素材栏' : '展开当日素材栏（快捷引用记录/Git/待办）'}>
+                <Button
+                  size="small"
+                  type={matOpen ? 'primary' : 'default'}
+                  ghost={matOpen}
+                  icon={<LayoutOutlined />}
+                  onClick={() => setMatOpen((v) => !v)}
+                >
+                  素材{matCount > 0 ? ` ${matCount}` : ''}
+                </Button>
+              </Tooltip>
+              <Button size="small" icon={<SaveOutlined />} disabled={!dirty} onClick={saveNow}>保存</Button>
+              <Tooltip title="删除这一天">
+                <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={!entry} onClick={doDelete} />
+              </Tooltip>
+            </div>
+          </div>
 
-      {/* 所见即所得：TipTap 渲染即编辑，不再有编辑/分栏/预览三态 */}
-      <div className={`dl-work${ring ? ' focus-hit' : ''}`}>
-        <div className="dl-edit" ref={editRef}>
-          <TiptapEditor
-            value={content}
-            placeholder="今天做了什么？记下来。"
-            onSaveShortcut={() => saveNow().then((ok) => ok && message.success('已保存'))}
-            onChange={(md) => edit(setContent)(md)}
-          />
+          <div className="dl-work">
+            <div className="dl-edit" ref={editRef}>
+              {!ready ? (
+                <DevlogSkeleton />
+              ) : (
+                <TiptapEditor
+                  key={dayKey}
+                  value={content}
+                  placeholder="今天做了什么？记下来，或点右侧素材一键引用…"
+                  onSaveShortcut={() => saveNow().then((ok) => ok && message.success('已保存'))}
+                  onChange={(md) => edit(setContent)(md)}
+                />
+              )}
+            </div>
+            <BackToTop containerRef={editRef} />
+            {generating && <AiProgress title="正在生成开发日志" />}
+          </div>
+
+          <div className="dl-statusbar">
+            <span className={`dl-sb-dot${dirty ? ' dirty' : saving ? ' saving' : ' ok'}`} />
+            <span className={`dl-status${dirty ? ' dirty' : ''}`}>{status}</span>
+            <span className="dl-sb-sep">·</span>
+            <span>{wordCount} 字</span>
+            {wordCount > 0 && (
+              <>
+                <span className="dl-sb-sep">·</span>
+                <span>约 {Math.max(1, Math.ceil(wordCount / 350))} 分钟阅读</span>
+              </>
+            )}
+            <span className="dl-sb-hint">Ctrl+S 快速保存</span>
+          </div>
         </div>
-        {/* 滚动在 .dl-edit 这一层，按钮挂在它外面（.dl-work 已是 relative）才不会跟着滚走 */}
-        <BackToTop containerRef={editRef} />
-        {generating && <AiProgress title="正在生成开发日志" />}
+
+        {/* 右侧可折叠「当日素材」面板：边看当天记录/提交/待办/屏幕活动边写日志 */}
+        {matOpen && (
+          <aside className="dl-mat-card" aria-label="当日素材">
+            <div className="dl-mat-head">
+              <div>
+                <b>当日素材</b>
+                <span>{dayKey}</span>
+              </div>
+              <Tooltip title="将当天所有记录、Git 提交与已完成待办插入正文">
+                <Button
+                  size="small"
+                  type="link"
+                  icon={<PlusOutlined />}
+                  disabled={matCount === 0}
+                  onClick={insertAllMaterials}
+                >
+                  全部插入
+                </Button>
+              </Tooltip>
+            </div>
+
+            <div className="dl-mat-scroll">
+              {matLoading ? (
+                <div className="dl-mat-skel">
+                  {[0, 1, 2].map((i) => <div key={i} className="dl-mat-skel-row" />)}
+                </div>
+              ) : (matCount === 0 && !materials.apps.length) ? (
+                <div className="dl-mat-empty">
+                  <p>这一天暂无自动采集到的记录、提交或待办</p>
+                </div>
+              ) : (
+                <>
+                  {materials.manual.length > 0 && (
+                    <div className="dl-mat-sec">
+                      <div className="dl-mat-sec-title">
+                        <FileTextOutlined /> 我的记录 ({materials.manual.length})
+                      </div>
+                      {materials.manual.map((e) => {
+                        const line = e.title
+                          ? `- **${e.title}**：${e.content || ''}`
+                          : `- ${e.content || ''}`;
+                        return (
+                          <div className="dl-mat-item" key={e.id}>
+                            <div className="dl-mat-item-txt" title={e.content || e.title}>
+                              {e.title || e.content}
+                            </div>
+                            <Tooltip title="引用插入正文">
+                              <Button
+                                size="small"
+                                type="text"
+                                className="dl-mat-add"
+                                icon={<PlusOutlined />}
+                                onClick={() => appendMarkdown(line)}
+                              />
+                            </Tooltip>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {materials.git.length > 0 && (
+                    <div className="dl-mat-sec">
+                      <div className="dl-mat-sec-title">
+                        <BranchesOutlined /> Git 提交 ({materials.git.length})
+                      </div>
+                      {materials.git.map((e) => {
+                        const txt = e.content || e.title || '';
+                        const line = `- [${e.project_name || '项目'}] ${txt}`;
+                        return (
+                          <div className="dl-mat-item" key={e.id}>
+                            <div className="dl-mat-item-txt" title={txt}>
+                              <em>{e.project_name || '项目'}</em> {txt}
+                            </div>
+                            <Tooltip title="引用插入正文">
+                              <Button
+                                size="small"
+                                type="text"
+                                className="dl-mat-add"
+                                icon={<PlusOutlined />}
+                                onClick={() => appendMarkdown(line)}
+                              />
+                            </Tooltip>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {materials.todos.length > 0 && (
+                    <div className="dl-mat-sec">
+                      <div className="dl-mat-sec-title">
+                        <CheckSquareOutlined /> 完成待办 ({materials.todos.length})
+                      </div>
+                      {materials.todos.map((t) => (
+                        <div className="dl-mat-item" key={t.id}>
+                          <div className="dl-mat-item-txt" title={t.title}>{t.title}</div>
+                          <Tooltip title="引用插入正文">
+                            <Button
+                              size="small"
+                              type="text"
+                              className="dl-mat-add"
+                              icon={<PlusOutlined />}
+                              onClick={() => appendMarkdown(`- [x] ${t.title}`)}
+                            />
+                          </Tooltip>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {materials.apps.length > 0 && (
+                    <div className="dl-mat-sec">
+                      <div className="dl-mat-sec-title">
+                        <span><ClockCircleOutlined /> 屏幕活动（{Math.max(1, Math.round((materials.totalSec || 0) / 60))} 分）</span>
+                        <Button size="small" type="link" onClick={insertScreenActivity}>插入</Button>
+                      </div>
+                      <div className="dl-mat-apps">
+                        {materials.apps.slice(0, 6).map((a) => {
+                          const mins = Math.max(1, Math.round((a.seconds || 0) / 60));
+                          const maxSec = Math.max(1, materials.apps[0]?.seconds || 1);
+                          return (
+                            <div className="dl-mat-app" key={a.app}>
+                              <div className="dl-mat-app-top">
+                                <span>{a.app}</span>
+                                <b>{mins}m</b>
+                              </div>
+                              <div className="dl-mat-app-bar">
+                                <i style={{ width: `${Math.max(8, Math.round(((a.seconds || 0) / maxSec) * 100))}%` }} />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </aside>
+        )}
       </div>
 
       <ReportDiffConfirm

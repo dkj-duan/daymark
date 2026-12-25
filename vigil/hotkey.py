@@ -138,8 +138,8 @@ FEATURE_MAIN = HotkeyFeature(
     None, "日迹 Daymark", 0, 0, True)
 FEATURE_QUICK = HotkeyFeature(
     "quick", "全局启动器", _get_hotkey_config, "ctrl+alt+d",
-    # uTools 式启动器：宽一些放下「标题 + 说明 + 类型徽标」三列
-    "/quick", "日迹 · 启动器", 660, 540, False)
+    # uTools / Raycast 式启动器：700×600 并可自由调宽，剪贴板卡片 + 识别结果 + 继续搜索一屏完整呈现
+    "/quick", "日迹 · 启动器", 700, 600, True)
 FEATURE_CLIPBOARD = HotkeyFeature(
     "clipboard", "剪贴板历史", _clipboard_hotkey_config, "ctrl+alt+v",
     "/clipboard", "日迹 · 剪贴板历史", 600, 680, False, True)
@@ -174,10 +174,9 @@ FEATURE_IP = HotkeyFeature(
 
 FEATURE_SEARCH = HotkeyFeature(
     "search", "文件搜索", _files_hotkey_config, "ctrl+alt+f",
-    # 搜索小窗：输入即搜（本地索引）、↑↓ 选择、Enter 打开、Esc 关闭。
-    # 700 高：空态要完整放下「快速筛选 + 7 行语法速查 + 上次搜索」——560 时
-    # 底部示例和排序说明会被截掉（2026-10-20 用户反馈）。
-    "/search-quick", "日迹 · 文件搜索", 720, 700, True)
+    # 搜索小窗：左侧列表 + 右侧实时文件预览（图片/PDF/Office/代码/音视频/压缩包）。
+    # 1180×760 并支持自由缩放，点击文件即可直接完整预览。
+    "/search-quick", "日迹 · 文件搜索", 1180, 760, True)
 
 FEATURE_PEEK = HotkeyFeature(
     "peek", "文件预览", _peek_hotkey_config, "space",

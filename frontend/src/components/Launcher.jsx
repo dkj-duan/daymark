@@ -1,57 +1,81 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Empty } from 'antd';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { App as AntApp, Empty, Tooltip } from 'antd';
 import {
-  ApiOutlined, AudioOutlined, BookOutlined, CheckSquareOutlined, CodeOutlined,
-  DesktopOutlined, DiffOutlined, EditOutlined, FilePdfOutlined, FileTextOutlined,
-  FolderOpenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined,
-  PictureOutlined, ProfileOutlined, QrcodeOutlined, ReloadOutlined,
+  ApiOutlined, AudioOutlined, BookOutlined, CalculatorOutlined, CheckSquareOutlined,
+  ClockCircleOutlined, CloseOutlined, CodeOutlined, DesktopOutlined, DiffOutlined,
+  EditOutlined, EnterOutlined, EyeOutlined, FilePdfOutlined, FileTextOutlined,
+  FolderOpenOutlined, GithubOutlined, GlobalOutlined, HistoryOutlined, InboxOutlined,
+  LoadingOutlined, PictureOutlined, ProfileOutlined, QrcodeOutlined, ReloadOutlined,
   ShareAltOutlined, SnippetsOutlined, ThunderboltOutlined, VideoCameraOutlined,
-  CloseOutlined,
 } from '@ant-design/icons';
 import QuickNote from './QuickNote.jsx';
 import SearchInput from './SearchInput.jsx';
 import PopupHeader from './PopupHeader.jsx';
 import { isComposing } from '../lib/popupWindow.js';
+import {
+  browseBucketOf, buildInstantItems, searchGroupOf,
+} from '../lib/launcherInstant.js';
 
-/* 结果类型 → 图标与徽标色（与主应用命令面板同语言） */
+/* 结果类型 → 图标、徽标文案与语义色调（与主应用命令面板同语言） */
 const KIND_META = {
-  page: { icon: <ThunderboltOutlined />, label: '页面' },
-  app: { icon: <DesktopOutlined />, label: '应用' },
-  todo: { icon: <CheckSquareOutlined />, label: '待办' },
-  'todo-add': { icon: <CheckSquareOutlined />, label: '待办' },
-  note: { icon: <FileTextOutlined />, label: '笔记' },
-  entry: { icon: <ProfileOutlined />, label: '日报' },
-  devlog: { icon: <BookOutlined />, label: '日志' },
-  report: { icon: <ProfileOutlined />, label: '报告' },
-  project: { icon: <GithubOutlined />, label: 'Git' },
-  monitor: { icon: <GlobalOutlined />, label: '监听' },
-  port: { icon: <ApiOutlined />, label: '端口' },
-  clip: { icon: <SnippetsOutlined />, label: '剪贴板' },
-  file: { icon: <FolderOpenOutlined />, label: '文件' },
-  'quick-save': { icon: <EditOutlined />, label: '速记' },
-  form: { icon: <EditOutlined />, label: '速记' },
-  'memory-toggle': { icon: <HistoryOutlined />, label: '记忆' },
-  'app-rescan': { icon: <ReloadOutlined />, label: '扫描' },
-  trending: { icon: <GithubOutlined />, label: '热榜' },
-  'auto-run': { icon: <ThunderboltOutlined />, label: '自动化' },
-  'content-open': { icon: <ThunderboltOutlined />, label: '打开' },
+  page: { icon: <ThunderboltOutlined />, label: '页面', tone: 'blue' },
+  app: { icon: <DesktopOutlined />, label: '应用', tone: 'cyan' },
+  todo: { icon: <CheckSquareOutlined />, label: '待办', tone: 'green' },
+  'todo-add': { icon: <CheckSquareOutlined />, label: '待办', tone: 'green' },
+  'todo-new': { icon: <CheckSquareOutlined />, label: '待办', tone: 'green' },
+  'inbox-capture': { icon: <InboxOutlined />, label: '收件箱', tone: 'orange' },
+  note: { icon: <FileTextOutlined />, label: '笔记', tone: 'purple' },
+  entry: { icon: <ProfileOutlined />, label: '日报', tone: 'purple' },
+  devlog: { icon: <BookOutlined />, label: '日志', tone: 'purple' },
+  report: { icon: <ProfileOutlined />, label: '报告', tone: 'purple' },
+  project: { icon: <GithubOutlined />, label: 'Git', tone: 'indigo' },
+  monitor: { icon: <GlobalOutlined />, label: '监听', tone: 'cyan' },
+  port: { icon: <ApiOutlined />, label: '端口', tone: 'orange' },
+  clip: { icon: <SnippetsOutlined />, label: '剪贴板', tone: 'blue' },
+  file: { icon: <FolderOpenOutlined />, label: '文件', tone: 'amber' },
+  'quick-save': { icon: <EditOutlined />, label: '速记', tone: 'purple' },
+  form: { icon: <EditOutlined />, label: '速记', tone: 'purple' },
+  'memory-toggle': { icon: <HistoryOutlined />, label: '记忆', tone: 'indigo' },
+  'app-rescan': { icon: <ReloadOutlined />, label: '扫描', tone: 'gray' },
+  trending: { icon: <GithubOutlined />, label: '热榜', tone: 'indigo' },
+  'auto-run': { icon: <ThunderboltOutlined />, label: '自动化', tone: 'orange' },
+  'content-open': { icon: <ThunderboltOutlined />, label: '打开', tone: 'blue' },
+  'instant-copy': { icon: <CalculatorOutlined />, label: '即时', tone: 'green' },
 };
 
-/* 识别动作按工具显示图标与徽标（内容卡和结果行共用） */
+/* 识别动作按工具显示图标、徽标与色调（内容卡和结果行共用） */
 const CONTENT_TOOL_META = {
-  json: { icon: <CodeOutlined />, label: 'JSON' },
-  images: { icon: <PictureOutlined />, label: '图片' },
-  videos: { icon: <VideoCameraOutlined />, label: '视频' },
-  audio: { icon: <AudioOutlined />, label: '音频' },
-  pdf: { icon: <FilePdfOutlined />, label: 'PDF' },
-  compare: { icon: <DiffOutlined />, label: '对比' },
-  qr: { icon: <QrcodeOutlined />, label: '二维码' },
-  note: { icon: <EditOutlined />, label: '笔记' },
-  url: { icon: <GlobalOutlined />, label: '链接' },
-  open: { icon: <FolderOpenOutlined />, label: '打开' },
-  reveal: { icon: <FolderOpenOutlined />, label: '定位' },
-  lan: { icon: <ShareAltOutlined />, label: '局域网' },
+  json: { icon: <CodeOutlined />, label: 'JSON', tone: 'amber' },
+  images: { icon: <PictureOutlined />, label: '图片', tone: 'purple' },
+  videos: { icon: <VideoCameraOutlined />, label: '视频', tone: 'pink' },
+  audio: { icon: <AudioOutlined />, label: '音频', tone: 'cyan' },
+  pdf: { icon: <FilePdfOutlined />, label: 'PDF', tone: 'red' },
+  compare: { icon: <DiffOutlined />, label: '对比', tone: 'indigo' },
+  qr: { icon: <QrcodeOutlined />, label: '二维码', tone: 'green' },
+  note: { icon: <EditOutlined />, label: '笔记', tone: 'purple' },
+  url: { icon: <GlobalOutlined />, label: '链接', tone: 'blue' },
+  open: { icon: <FolderOpenOutlined />, label: '打开', tone: 'gray' },
+  reveal: { icon: <FolderOpenOutlined />, label: '定位', tone: 'gray' },
+  lan: { icon: <ShareAltOutlined />, label: '局域网', tone: 'blue' },
 };
+
+const BROWSE_TABS = [
+  { key: 'all', label: '全部' },
+  { key: 'recent', label: '最近常用' },
+  { key: 'daily', label: '日常' },
+  { key: 'work', label: '工作台' },
+  { key: 'tools', label: '工具箱' },
+];
+
+const SEARCH_TABS = [
+  { key: 'all', label: '全部' },
+  { key: 'instant', label: '即时' },
+  { key: 'auto', label: '自动化' },
+  { key: 'page', label: '页面' },
+  { key: 'app', label: '应用' },
+  { key: 'data', label: '记录' },
+  { key: 'capture', label: '新建' },
+];
 
 const CLIP_DISMISS_KEY = 'vigil_launcher_clip_dismiss';
 
@@ -98,10 +122,15 @@ async function importLauncherFile(file) {
 }
 
 function itemMeta(it) {
-  if (it.kind === 'content-open') {
-    return CONTENT_TOOL_META[it.tool] || { icon: <ThunderboltOutlined />, label: '打开' };
+  if (it.kind === 'instant-copy') {
+    if (it.instantType === 'time') return { icon: <ClockCircleOutlined />, label: it.badge || '时间', tone: 'cyan' };
+    if (it.instantType === 'color') return { icon: null, label: it.badge || '色值', tone: 'custom', swatch: it.swatch };
+    return { icon: <CalculatorOutlined />, label: it.badge || '计算', tone: 'green' };
   }
-  return KIND_META[it.kind] || { icon: <ThunderboltOutlined />, label: it.kind };
+  if (it.kind === 'content-open') {
+    return CONTENT_TOOL_META[it.tool] || { icon: <ThunderboltOutlined />, label: '打开', tone: 'blue' };
+  }
+  return KIND_META[it.kind] || { icon: <ThunderboltOutlined />, label: it.kind, tone: 'gray' };
 }
 
 function fileUrl(path) {
@@ -143,24 +172,60 @@ function closeWin() {
   }
 }
 
-/** uTools 式全局启动器：quick 小窗升级版。
- *  搜索三源：内置动作 / 本机应用 / 日迹内容；键盘 ↑↓ 选择、Enter 执行、Esc 关闭；
- *  「速记工作内容」动作内嵌原速记完整表单（onBack 返回启动器）。 */
+function HighlightText({ text, query }) {
+  const str = String(text || '');
+  const clean = String(query || '').trim().replace(/^(?:>|\/note\s+|\/daily\s+|\/todo\s+|\/inbox\s+|t\s+|i\s+)/i, '');
+  if (!clean || clean.length < 1) return str;
+  const parts = clean.split(/\s+/).filter(Boolean).slice(0, 4);
+  if (!parts.length) return str;
+  const escaped = parts.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  try {
+    const re = new RegExp(`(${escaped})`, 'ig');
+    const segs = str.split(re);
+    return segs.map((seg, idx) => (
+      idx % 2 === 1 ? <mark key={idx} className="lc-hl">{seg}</mark> : seg
+    ));
+  } catch {
+    return str;
+  }
+}
+
+function LauncherSkeleton() {
+  return (
+    <div className="lc-skel" aria-label="正在加载启动器列表">
+      {[0, 1, 2, 3, 4].map((i) => (
+        <div key={i} className="lc-skel-row">
+          <span className="lc-skel-ico" />
+          <span className="lc-skel-lines">
+            <i className="t" style={{ width: `${38 + (i * 11) % 30}%` }} />
+            <i className="s" style={{ width: `${55 + (i * 13) % 28}%` }} />
+          </span>
+          <span className="lc-skel-pill" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** uTools / Raycast 式全局启动器：quick 小窗升级版。
+ *  支持即时计算/时间戳/色值/快捷前缀、动态分类筛选、剪贴板识别预览、
+ *  本机应用与日迹内容聚合搜索；键盘 ↑↓ 选择、Tab 切分类、Enter 执行、Esc 关闭。 */
 export default function Launcher() {
   const { message } = AntApp.useApp();
   const [q, setQ] = useState('');
   const [items, setItems] = useState([]);
-  /* 首屏就在加载：防抖那 160ms 里「列表空 + 不在加载」会先亮一帧
-     「输入关键词开始搜索」再跳成列表，看着像没数据 */
   const [loading, setLoading] = useState(true);
-  const [loaded, setLoaded] = useState(false);    // 至少查过一次，空态才有意义
-  const [failed, setFailed] = useState(false);    // 取数失败（桥/接口没就绪）要明说，别装成"没结果"
-  const [reloadKey, setReloadKey] = useState(0);  // 窗口复用 / 桥就绪 → 重新拉一次默认列表
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [resultQuery, setResultQuery] = useState('');
   const [active, setActive] = useState(0);
+  const [scopeTab, setScopeTab] = useState('all');
   const [mode, setMode] = useState('search');
-  const [flash, setFlash] = useState('');   // 执行成功的短暂反馈
-  const [content, setContent] = useState(null);   // 剪贴板/粘贴识别结果
+  const [flash, setFlash] = useState('');
+  const [runningId, setRunningId] = useState('');
+  const [content, setContent] = useState(null);
+  const [imgZoom, setImgZoom] = useState(false);
   const [clipLoading, setClipLoading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef(null);
@@ -181,9 +246,11 @@ export default function Launcher() {
 
   const showContent = useCallback((next, force = false) => {
     if (!next) return;
-    if (!force && qRef.current.trim()) return;   // 已经在搜索了，别被迟到的剪贴板结果打断
+    if (!force && qRef.current.trim()) return;
     if (!force && next.seq && Number(next.seq) === dismissedSeqRef.current) return;
     setContent(next);
+    setImgZoom(false);
+    setScopeTab('all');
     setActive(0);
     if (force) setQ('');
   }, []);
@@ -193,13 +260,14 @@ export default function Launcher() {
     try {
       const next = await fetchClipboardContent();
       if (next) showContent(next, force);
+      else if (force) message.info('剪贴板暂无可识别的图片、文件或结构化内容');
     } catch (e) {
-      // 剪贴板读失败不打扰用户：启动器仍可正常搜索
+      if (force) message.warning('读取剪贴板失败');
       console.debug?.('launcher clipboard scan failed', e?.message);
     } finally {
       setClipLoading(false);
     }
-  }, [showContent]);
+  }, [message, showContent]);
 
   const clearContent = useCallback(() => {
     if (content?.seq) {
@@ -209,6 +277,7 @@ export default function Launcher() {
       } catch { /* ignore */ }
     }
     setContent(null);
+    setImgZoom(false);
     setActive(0);
     setTimeout(() => inputRef.current?.focus(), 0);
   }, [content]);
@@ -257,7 +326,6 @@ export default function Launcher() {
     e.preventDefault();
     setClipLoading(true);
     try {
-      // 桌面端直接读系统剪贴板：图片/文件路径都能拿到；普通搜索文字返回 null
       const snap = await fetchClipboardContent();
       if (snap) {
         showContent(snap, true);
@@ -305,11 +373,68 @@ export default function Launcher() {
     }
   }, [importDroppedFiles, message, showContent]);
 
+  const trimmedQ = q.trim();
+  const instantItems = useMemo(() => buildInstantItems(trimmedQ), [trimmedQ]);
   const contentActions = content?.actions || [];
-  // 识别动作置顶，下面仍保留常规搜索/默认入口；开始输入或点 × 就回到普通搜索
-  // 防抖期间不允许 Enter 执行上一条查询的动作。
-  const matches = resultQuery === q.trim() ? items : [];
-  const shownItems = [...contentActions, ...matches];
+  const matches = resultQuery === trimmedQ ? items : [];
+
+  /* 计算当前可用的分类筛选胶囊 */
+  const availableTabs = useMemo(() => {
+    if (contentActions.length && !trimmedQ) return [];
+    if (!trimmedQ) {
+      if (!matches.length) return [];
+      const counts = { all: matches.length, recent: 0, daily: 0, work: 0, tools: 0 };
+      matches.forEach((it) => {
+        const b = browseBucketOf(it);
+        if (b in counts) counts[b] += 1;
+      });
+      return BROWSE_TABS
+        .filter((t) => t.key === 'all' || counts[t.key] > 0)
+        .map((t) => ({ ...t, count: counts[t.key] }));
+    }
+    const allSearch = [...instantItems, ...matches];
+    if (allSearch.length <= 3) return [];
+    const counts = { all: allSearch.length };
+    allSearch.forEach((it) => {
+      const g = searchGroupOf(it);
+      counts[g] = (counts[g] || 0) + 1;
+    });
+    const tabs = SEARCH_TABS
+      .filter((t) => t.key === 'all' || counts[t.key] > 0)
+      .map((t) => ({ ...t, count: counts[t.key] }));
+    return tabs.length > 2 ? tabs : [];
+  }, [contentActions.length, instantItems, matches, trimmedQ]);
+
+  useEffect(() => {
+    if (scopeTab !== 'all' && !availableTabs.some((t) => t.key === scopeTab)) {
+      setScopeTab('all');
+    }
+  }, [availableTabs, scopeTab]);
+
+  /* 合并展示列表：即时计算/快捷前缀 → 剪贴板识别动作 → 常规搜索/浏览结果 */
+  const shownItems = useMemo(() => {
+    if (contentActions.length && !trimmedQ) {
+      return [...contentActions, ...matches];
+    }
+    if (!trimmedQ) {
+      if (scopeTab === 'all') return matches;
+      return matches.filter((it) => browseBucketOf(it) === scopeTab);
+    }
+    const base = [...instantItems, ...matches];
+    if (scopeTab === 'all') return base;
+    return base.filter((it) => searchGroupOf(it) === scopeTab);
+  }, [contentActions, instantItems, matches, scopeTab, trimmedQ]);
+
+  /* 空查询全量视图下识别 MRU 最近使用的分界点 */
+  const mruCount = useMemo(() => {
+    if (trimmedQ || contentActions.length || scopeTab !== 'all') return 0;
+    let n = 0;
+    for (const it of shownItems) {
+      if (it.kind === 'app' || (it.sub && it.sub.includes('最近使用'))) n += 1;
+      else break;
+    }
+    return n;
+  }, [contentActions.length, scopeTab, shownItems, trimmedQ]);
 
   const runSearch = useCallback(async (text) => {
     const cur = ++seq.current;
@@ -321,7 +446,7 @@ export default function Launcher() {
       setItems(list);
       setActive(0);
       setFailed(false);
-    } catch (e) {
+    } catch {
       if (cur !== seq.current) return;
       setItems([]);
       setFailed(true);
@@ -330,30 +455,24 @@ export default function Launcher() {
   }, []);
 
   useEffect(() => {
-    /* 空查询＝默认列表（页面直达），没必要等防抖：开机/再呼出应当立刻铺出来；
-       敲字时才需要 160ms 防抖 */
     setLoading(true);
-    const t = setTimeout(() => runSearch(q), q.trim() ? 160 : 0);
+    const t = setTimeout(() => runSearch(q), q.trim() ? 140 : 0);
     return () => { clearTimeout(t); seq.current++; };
   }, [q, reloadKey, runSearch]);
 
-  /* 每次呼出自动看一次剪贴板：有 JSON/图片/文件就直接出内容卡。
-     只读剪贴板、不写、不上云；用户点 × 后同一序号不再自动弹。 */
   useEffect(() => {
     setContent(null);
-    const t = setTimeout(() => scanClipboard(false), 140);
+    const t = setTimeout(() => scanClipboard(false), 120);
     return () => clearTimeout(t);
   }, [reloadKey, scanClipboard]);
 
-  /* 窗口隐藏复用：再次呼出按新窗口语义重置。
-     必须同时 bump reloadKey——上次是空查询的话 setQ('') 不改变依赖，
-     光清空会让启动器停在没有默认数据的空窗上。 */
   useEffect(() => {
     const onReshow = () => {
       clearTimeout(hideTimer.current);
       pendingAction.current = null;
-      setQ(''); setItems([]); setActive(0); setMode('search'); setFlash('');
-      setContent(null); setClipLoading(false); setDragOver(false);
+      setQ(''); setItems([]); setActive(0); setScopeTab('all');
+      setMode('search'); setFlash(''); setRunningId('');
+      setContent(null); setImgZoom(false); setClipLoading(false); setDragOver(false);
       setReloadKey((k) => k + 1);
       setTimeout(() => inputRef.current?.focus(), 40);
     };
@@ -368,8 +487,6 @@ export default function Launcher() {
   useEffect(() => {
     const focus = () => {
       setTimeout(() => inputRef.current?.focus(), 40);
-      /* 已经查过一轮却还是空的（冷启动桥没就绪 / 取数失败）→ 借着焦点补一次；
-         首屏那几次 focus 不参与，免得反复重置防抖把首查推后 */
       if (loadedRef.current && !itemsRef.current.length) setReloadKey((k) => k + 1);
     };
     window.addEventListener('pywebviewready', focus);
@@ -384,18 +501,31 @@ export default function Launcher() {
 
   const commit = useCallback(async (item) => {
     if (!item || pendingAction.current) return;
-    if (item.kind === 'form') {          // 速记完整表单：切视图不关窗
+    if (item.kind === 'instant-copy') {
+      try {
+        await navigator.clipboard.writeText(item.copyText || item.title || '');
+        setFlash(`已复制：${String(item.copyText || item.title).slice(0, 28)}`);
+        hideTimer.current = setTimeout(() => {
+          setFlash('');
+        }, 1600);
+      } catch {
+        message.error('复制失败');
+      }
+      return;
+    }
+    if (item.kind === 'form') {
       setMode('form');
       return;
     }
     const token = Symbol();
     pendingAction.current = token;
+    setRunningId(item.id || 'running');
     try {
       const r = await execItem(item);
       if (pendingAction.current !== token) return;
+      setRunningId('');
       if (r && r.ok) {
         if (r.navigate && !hasBridge()) {
-          // 浏览器降级：启动器页直接跳主应用
           location.href = `/${r.navigate}`;
           return;
         }
@@ -403,7 +533,7 @@ export default function Launcher() {
         hideTimer.current = setTimeout(() => {
           pendingAction.current = null;
           closeWin();
-        }, r.message ? 550 : 120);
+        }, r.message ? 520 : 120);
       } else {
         pendingAction.current = null;
         message.error((r && r.error) || '执行失败');
@@ -411,6 +541,7 @@ export default function Launcher() {
     } catch (e) {
       if (pendingAction.current !== token) return;
       pendingAction.current = null;
+      setRunningId('');
       message.error(e.message || '执行失败，请重试');
     }
   }, [message]);
@@ -419,7 +550,16 @@ export default function Launcher() {
     if (isComposing(e) || e.defaultPrevented) return;
     if (e.key === 'Escape') {
       e.preventDefault();
+      if (imgZoom) { setImgZoom(false); return; }
       closeWin();
+      return;
+    }
+    if (e.key === 'Tab' && availableTabs.length > 1) {
+      e.preventDefault();
+      const idx = availableTabs.findIndex((t) => t.key === scopeTab);
+      const nextIdx = (idx + (e.shiftKey ? -1 : 1) + availableTabs.length) % availableTabs.length;
+      setScopeTab(availableTabs[nextIdx].key);
+      setActive(0);
       return;
     }
     if (e.ctrlKey && e.key.toLowerCase() === 'f') {
@@ -454,11 +594,20 @@ export default function Launcher() {
   useEffect(() => {
     const el = listRef.current?.querySelector('.lc-item.active');
     el?.scrollIntoView({ block: 'nearest' });
-  }, [active, items, content]);
+  }, [active, items, content, scopeTab]);
 
   if (mode === 'form') {
-    return <QuickNote embedded onBack={() => { setMode('search'); setTimeout(() => inputRef.current?.focus(), 30); }} />;
+    return (
+      <QuickNote
+        embedded
+        onBack={() => { setMode('search'); setTimeout(() => inputRef.current?.focus(), 30); }}
+      />
+    );
   }
+
+  const headDetail = trimmedQ
+    ? (loading ? '搜索中…' : `${shownItems.length} 个结果`)
+    : (content ? '已识别剪贴板内容' : '应用、工具与即时计算');
 
   return (
     <div
@@ -469,38 +618,84 @@ export default function Launcher() {
       onDrop={onDrop}
     >
       <PopupHeader feature="quick" icon={<ThunderboltOutlined />} title="启动器"
-        detail={q.trim() ? (loading ? '搜索中…' : `${matches.length} 个结果`) : '应用、工具与工作记录'} onClose={closeWin}>
-        <button type="button" className="popup-tool" onClick={() => commit({ kind: 'form' })}><EditOutlined />速记</button>
+        detail={headDetail} onClose={closeWin}>
+        <Tooltip title="打开完整速记表单（支持日报 / 收件箱 / 待办）">
+          <button type="button" className="popup-tool" onClick={() => commit({ kind: 'form' })}>
+            <EditOutlined />速记
+          </button>
+        </Tooltip>
       </PopupHeader>
+
       <div className="lc-inputbar">
         <div className="lc-query">
           <SearchInput
             ref={inputRef}
             className="lc-input"
-            placeholder="搜索，或直接粘贴 JSON / 图片 / 文件…"
+            placeholder="搜索应用/记录，或输入算式、时间戳、#色值、> 速记、t 待办…"
             value={q}
             spellCheck={false}
             onChange={(e) => {
               const next = e.target.value;
               setQ(next);
-              // 开始输入即回到搜索语义：剪贴板动作不抢回车
+              setActive(0);
               if (next.trim() && content) {
                 setContent(null);
-                setActive(0);
+                setImgZoom(false);
               }
             }}
             aria-label="搜索应用、工具与记录"
           />
+          {!content && !trimmedQ && (
+            <Tooltip title="读取当前系统剪贴板">
+              <button
+                type="button"
+                className="lc-clip-btn"
+                disabled={clipLoading}
+                onClick={() => scanClipboard(true)}
+                aria-label="读取剪贴板"
+              >
+                {clipLoading ? <LoadingOutlined /> : <SnippetsOutlined />}
+              </button>
+            </Tooltip>
+          )}
           {(loading || clipLoading) && <span className="lc-loading-dot" />}
         </div>
+
+        {availableTabs.length > 0 && (
+          <div className="lc-tabs" role="tablist" aria-label="结果分类筛选">
+            {availableTabs.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={scopeTab === tab.key}
+                className={`lc-tab${scopeTab === tab.key ? ' on' : ''}`}
+                onClick={() => { setScopeTab(tab.key); setActive(0); inputRef.current?.focus(); }}
+              >
+                <span>{tab.label}</span>
+                {tab.key !== 'all' && <em>{tab.count}</em>}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {content ? (
         <div className="lc-content">
           {content.image_path ? (
-            <img className="lc-content-thumb" src={fileUrl(content.image_path)} alt="" />
+            <Tooltip title="点击放大预览图片">
+              <button
+                type="button"
+                className="lc-thumb-btn"
+                onClick={() => setImgZoom(true)}
+                aria-label="放大预览剪贴板图片"
+              >
+                <img className="lc-content-thumb" src={fileUrl(content.image_path)} alt="" />
+                <span className="lc-thumb-mask"><EyeOutlined /></span>
+              </button>
+            </Tooltip>
           ) : (
-            <span className="lc-content-ico">
+            <span className={`lc-content-ico tone-${(CONTENT_TOOL_META[content.actions?.[0]?.tool] || CONTENT_TOOL_META.open).tone}`}>
               {(CONTENT_TOOL_META[content.actions?.[0]?.tool] || CONTENT_TOOL_META.open).icon}
             </span>
           )}
@@ -514,48 +709,113 @@ export default function Launcher() {
               <code className="lc-content-preview">{content.preview}</code>
             ) : null}
           </span>
-          <button type="button" className="lc-content-x" title="清除识别结果" onClick={clearContent}>
-            <CloseOutlined />
-          </button>
+          <Tooltip title="忽略本次识别结果">
+            <button type="button" className="lc-content-x" onClick={clearContent} aria-label="清除识别结果">
+              <CloseOutlined />
+            </button>
+          </Tooltip>
         </div>
       ) : null}
 
       <div className="lc-list" ref={listRef}>
-        {shownItems.map((it, i) => {
-          const meta = itemMeta(it);
-          return (
-            <React.Fragment key={`${i < contentActions.length ? 'action' : 'match'}-${it.id}`}>
-              {contentActions.length > 0 && i === 0 && <div className="lc-section">识别结果</div>}
-              {contentActions.length > 0 && i === contentActions.length && <div className="lc-section">继续搜索</div>}
-              <button type="button" className={`lc-item${i === active ? ' active' : ''}`}
-                onMouseMove={() => setActive(i)} onClick={() => commit(it)}>
-                <span className="lc-item-ico">{meta.icon}</span>
-                <span className="lc-item-main">
-                  <span className="lc-item-title">{it.title}</span>
-                  {it.sub && <span className="lc-item-sub">{it.sub}</span>}
-                </span>
-                <span className="lc-item-kind">{meta.label}</span>
-                {i < 9 && <kbd className="lc-key">Alt {i + 1}</kbd>}
-              </button>
-            </React.Fragment>
-          );
-        })}
+        {!loaded && loading && !shownItems.length ? (
+          <LauncherSkeleton />
+        ) : (
+          shownItems.map((it, i) => {
+            const meta = itemMeta(it);
+            const isInstant = it.kind === 'instant-copy' || it.id?.startsWith('prefix-');
+            const isActive = i === active;
+            const isBusy = runningId && runningId === it.id;
+            const showSection = (() => {
+              if (contentActions.length > 0 && !trimmedQ) {
+                if (i === 0) return '识别结果';
+                if (i === contentActions.length) return '继续搜索';
+              }
+              if (trimmedQ && instantItems.length > 0) {
+                if (i === 0) return '即时结果';
+                if (i === instantItems.length) return '匹配与动作';
+              }
+              if (mruCount > 0) {
+                if (i === 0) return '最近使用';
+                if (i === mruCount) return '全部功能';
+              }
+              return '';
+            })();
+
+            return (
+              <React.Fragment key={`${i < contentActions.length ? 'action' : 'match'}-${it.id}-${i}`}>
+                {showSection && <div className="lc-section">{showSection}</div>}
+                <button
+                  type="button"
+                  className={`lc-item${isActive ? ' active' : ''}${isInstant ? ' is-instant' : ''}`}
+                  onMouseMove={() => { if (active !== i) setActive(i); }}
+                  onClick={() => commit(it)}
+                >
+                  {meta.swatch ? (
+                    <span className="lc-item-ico lc-swatch" style={{ background: meta.swatch }} />
+                  ) : (
+                    <span className={`lc-item-ico tone-${meta.tone || 'blue'}`}>
+                      {isBusy ? <LoadingOutlined /> : meta.icon}
+                    </span>
+                  )}
+                  <span className="lc-item-main">
+                    <span className="lc-item-title">
+                      {trimmedQ && !isInstant
+                        ? <HighlightText text={it.title} query={trimmedQ} />
+                        : it.title}
+                    </span>
+                    {it.sub && (
+                      <span className="lc-item-sub">
+                        {trimmedQ && !isInstant
+                          ? <HighlightText text={it.sub} query={trimmedQ} />
+                          : it.sub}
+                      </span>
+                    )}
+                  </span>
+                  <span className={`lc-item-kind tone-${meta.tone || 'blue'}`}>{meta.label}</span>
+                  {isActive ? (
+                    <kbd className="lc-key is-enter"><EnterOutlined /></kbd>
+                  ) : i < 9 ? (
+                    <kbd className="lc-key">Alt {i + 1}</kbd>
+                  ) : null}
+                </button>
+              </React.Fragment>
+            );
+          })
+        )}
+
         {loaded && !shownItems.length && !loading && (
           <Empty
             className="lc-empty"
-            imageStyle={{ height: 56 }}
+            imageStyle={{ height: 52 }}
             description={failed
               ? '没取到数据 · Esc 关掉再按一次热键重开'
-              : (q.trim() ? '没有匹配的结果' : '输入关键词开始搜索')}
+              : (trimmedQ ? '没有匹配的结果' : '输入关键词开始搜索')}
           />
         )}
       </div>
 
-      {dragOver ? <div className="lc-drop">松开以识别文件</div> : null}
+      {imgZoom && content?.image_path ? (
+        <div className="lc-img-modal" onClick={() => setImgZoom(false)} role="dialog" aria-label="图片放大预览">
+          <img src={fileUrl(content.image_path)} alt="" />
+          <div className="lc-img-cap">
+            <span>{content.title} · {content.sub}</span>
+            <span>点击任意处或按 Esc 关闭预览</span>
+          </div>
+        </div>
+      ) : null}
+
+      {dragOver ? (
+        <div className="lc-drop">
+          <span className="lc-drop-card">松开文件或文本以自动识别并分流</span>
+        </div>
+      ) : null}
 
       <footer className="lc-foot">
         <span className="lc-foot-hint">
-          <kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 执行 · <kbd>Esc</kbd> 关闭
+          <kbd>↑</kbd><kbd>↓</kbd> 选择
+          {availableTabs.length > 1 && <> · <kbd>Tab</kbd> 分类</>}
+          {' '}· <kbd>Enter</kbd> 执行 · <kbd>Esc</kbd> 关闭
         </span>
         <span className={`lc-flash${flash ? ' show' : ''}`}>{flash || ''}</span>
       </footer>

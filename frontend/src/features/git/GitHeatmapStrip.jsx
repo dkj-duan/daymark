@@ -54,26 +54,31 @@ export default function GitHeatmapStrip({
   const types = data?.types || {};
   const typeTotal = Object.values(types).reduce((s, n) => s + (Number(n) || 0), 0);
   const maxDay = data?.max || 0;
+  const loading = !data;
 
   return (
-    <section className={`gt-heat-card${collapsed ? ' is-collapsed' : ''}`}>
+    <section className={`gt-heat-card${collapsed ? ' is-collapsed' : ''}${loading ? ' is-loading' : ''}`}>
       <div className="gt-heat-head">
         <div className="gt-heat-summary">
           <span className="gt-heat-title">
             <FireOutlined />
             <span>近一年活跃度</span>
           </span>
-          <span className="gt-heat-kpi">
-            <b>{data?.total ?? 0}</b> 提交
-            <em>·</em>
-            <b>{data?.active_days ?? 0}</b> 活跃天
-            {(data?.streak ?? 0) > 0 && (
-              <>
-                <em>·</em>
-                <span className="gt-streak">连续 {data.streak} 天</span>
-              </>
-            )}
-          </span>
+          {loading ? (
+            <span className="gt-skel-bar" style={{ width: 148, height: 14 }} />
+          ) : (
+            <span className="gt-heat-kpi">
+              <b>{data?.total ?? 0}</b> 提交
+              <em>·</em>
+              <b>{data?.active_days ?? 0}</b> 活跃天
+              {(data?.streak ?? 0) > 0 && (
+                <>
+                  <em>·</em>
+                  <span className="gt-streak">连续 {data.streak} 天</span>
+                </>
+              )}
+            </span>
+          )}
         </div>
 
         {typeTotal > 0 && (
@@ -149,7 +154,13 @@ export default function GitHeatmapStrip({
                 ))}
               </div>
               <div className="gt-heat-grid" role="grid" aria-label="近一年每日提交热力图">
-                {weeks.map((col, ci) => (
+                {loading ? Array.from({ length: 48 }, (_, ci) => (
+                  <div key={`sk-${ci}`} className="gt-heat-col">
+                    {Array.from({ length: 7 }, (__, ri) => (
+                      <span key={ri} className="gt-heat-cell gt-skel-cell" />
+                    ))}
+                  </div>
+                )) : weeks.map((col, ci) => (
                   <div key={ci} className="gt-heat-col">
                     {col.map((cell, ri) => {
                       if (!cell) return <span key={`e-${ci}-${ri}`} className="gt-heat-cell empty" />;

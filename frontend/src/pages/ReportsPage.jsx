@@ -6,7 +6,6 @@ import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
 import TabSearch from '../components/TabSearch.jsx';
 import { Hi, searchSnippet } from '../lib/search.jsx';
-import { PageLoadingDeferred } from '../lib/ui.jsx';
 import ReportLibrary from '../features/reports/ReportLibrary.jsx';
 import ReportWorkbench from '../features/reports/ReportWorkbench.jsx';
 import {
@@ -284,7 +283,22 @@ export default function ReportsPage({ kind, period, current, refine, q: qProp, h
           onSelect={setActivePeriod}
         />
         {!activePeriod ? (
-          <div className="reports-boot"><PageLoadingDeferred minHeight={240} /></div>
+          <div className="reports-boot" aria-label="正在加载报告工作台">
+            <div className="reports-boot-head card">
+              <span className="rds-bar title" />
+              <span className="rds-bar w-60" />
+            </div>
+            <div className="reports-boot-doc card">
+              <span className="rds-bar title" />
+              <span className="rds-bar w-85" />
+              <span className="rds-bar w-70" />
+              <span className="rds-bar w-92" />
+              <div style={{ height: 10 }} />
+              <span className="rds-bar sub" />
+              <span className="rds-bar w-80" />
+              <span className="rds-bar w-60" />
+            </div>
+          </div>
         ) : (
           <ReportWorkbench
             kind={activeKind}

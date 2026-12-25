@@ -555,9 +555,17 @@ class FilesApiMixin:
             if not path or not os.path.isfile(path):
                 continue
             name = os.path.basename(path)
+            size, mtime = None, None
+            try:
+                st = os.stat(path)
+                size = int(st.st_size)
+                mtime = int(st.st_mtime * 1000)
+            except OSError:
+                pass
             results.append({
                 "path": path, "name": name, "dir": os.path.dirname(path),
                 "ext": os.path.splitext(name)[1].lower(),
+                "size": size, "mtime": mtime, "is_dir": False,
                 "kind": fm.kind_of(name),
                 "used_at": row.get("used_at") or 0, "hits": row.get("hits") or 0,
             })

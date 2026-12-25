@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { App as AntApp, Input, Tag } from 'antd';
+import { App as AntApp, Button, Input, Tag, Tooltip } from 'antd';
 import {
-  CheckOutlined, CloseOutlined, CopyOutlined, RobotOutlined,
+  CheckOutlined, ClearOutlined, CloseOutlined, CopyOutlined, RobotOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
 import AiContextPicker from '../../components/AiContextPicker.jsx';
@@ -9,15 +9,20 @@ import PromptSnippetPicker from '../../components/PromptSnippetPicker.jsx';
 import AiProgress from '../../components/AiProgress.jsx';
 
 const PRESETS = [
-  { key: 'compress', label: '压缩篇幅' },
-  { key: 'impact', label: '补强成果' },
-  { key: 'split', label: '研发/协作' },
-  { key: 'polish', label: '通顺润色' },
+  { key: 'compress', label: '压缩篇幅', tip: '精简冗余描述，突出核心产出' },
+  { key: 'impact', label: '补强成果', tip: '强化量化指标与业务价值表达' },
+  { key: 'split', label: '研发/协作', tip: '按研发交付与跨团队协作重排结构' },
+  { key: 'polish', label: '通顺润色', tip: '统一语气与书面表达，保留全部事实' },
+];
+
+const QUICK_PROMPTS = [
+  { label: '补充下期计划', text: '在文末补充简洁务实的下周期工作计划与潜在风险提示。' },
+  { label: '管理层汇报版', text: '改写为面向管理层的汇报口吻：结论先行，3 条核心进展 + 风险与支持需求。' },
 ];
 
 export default function RefinePanel({
   kind, period, md, llmCfg, useLlm, hasDraft, busy,
-  onDraft, onApply, onDiscard, onCopy, onToggleDiff, diffView, onClose,
+  onEnableLlm, onDraft, onApply, onDiscard, onCopy, onToggleDiff, diffView, onClose,
 }) {
   const { message } = AntApp.useApp();
   const [instruction, setInstruction] = useState('');
@@ -25,8 +30,8 @@ export default function RefinePanel({
   const [refineBusy, setRefineBusy] = useState(false);
   const [chat, setChat] = useState([]);
 
-  const runRefine = async (usePreset) => {
-    const text = instruction.trim();
+  const runRefine = async (usePreset, overrideText = null) => {
+    const text = (overrideText !== null ? overrideText : instruction).trim();
     if (!text && !usePreset) {
       message.warning('请填写要求，或点选上方预设');
       return;
@@ -49,11 +54,14 @@ export default function RefinePanel({
         setChat((c) => [...c,
           { role: 'user', content: label },
           { role: 'assistant', content: r.md.slice(0, 2000) }]);
-        message.success('精修草稿已就绪，确认对比后再保存');
+        if (overrideText === null) setInstruction('');
+        message.success('精修草稿已就绪，对比确认后再保存');
       }
     } catch (e) { message.error(e.message); }
     setRefineBusy(false);
   };
+
+  const turns = chat.filter((m) => m.role === 'user');
 
   return (
     <aside className="card gen-refine-panel report-refine" aria-label="AI 精修">
@@ -61,28 +69,82 @@ export default function RefinePanel({
         <span className="grp-title">
           <span className="ico ico-purple"><RobotOutlined /></span>
           AI 精修
+          {turns.length > 0 && <span className="refine-turn-badge">{turns.length} 轮</span>}
         </span>
-        <button type="button" className="grp-close" onClick={onClose} aria-label="关闭精修">
-          <CloseOutlined />
-        </button>
+        <div className="grp-head-r">
+          {turns.length > 0 && (
+            <Tooltip title="清空多轮精修上下文">
+              <button
+                type="button"
+                className="grp-close"
+                onClick={() => { setChat([]); message.info('已清空精修对话上下文'); }}
+                aria-label="清空精修历史"
+              >
+                <ClearOutlined />
+              </button>
+            </Tooltip>
+          )}
+          <button type="button" className="grp-close" onClick={onClose} aria-label="关闭精修">
+            <CloseOutlined />
+          </button>
+        </div>
       </div>
-      <p className="grp-hint">
-        {!llmCfg ? '请先在设置 → AI 设置配置模型与密钥。'
-          : !useLlm ? '精修依赖 AI 开关，请先打开报告头部的 AI。'
-            : '改写当前报告，结果在正文区对比，确认后保存。'}
-      </p>
+
+      {!llmCfg ? (
+        <div className="refine-gate">
+          <span>请先在「设置 → AI 设置」配置模型与密钥后再使用精修。</span>
+          <Button size="small" type="link" onClick={() => { location.hash = '#/settings?section=llm'; }}>
+            前往配置
+          </Button>
+        </div>
+      ) : !useLlm ? (
+        <div className="refine-gate">
+          <span>当前报告类型的 AI 开关未开启。</span>
+          {onEnableLlm && (
+            <Button size="small" type="primary" ghost icon={<ThunderboltOutlined />} onClick={onEnableLlm}>
+              一键开启 AI
+            </Button>
+          )}
+        </div>
+      ) : (
+        <p className="grp-hint">
+          点选预设（双击立即执行）或输入要求，结果在左侧对比确认后再保存。
+        </p>
+      )}
 
       <div className="refine-presets">
         {PRESETS.map((p) => (
+          <Tooltip key={p.key} title={`${p.tip}（双击直接执行）`}>
+            <button
+              type="button"
+              className={`refine-chip${preset === p.key ? ' on' : ''}`}
+              disabled={refineBusy}
+              onClick={() => setPreset((cur) => (cur === p.key ? '' : p.key))}
+              onDoubleClick={() => {
+                if (llmCfg && useLlm && !refineBusy) {
+                  setPreset(p.key);
+                  runRefine(p.key, '');
+                }
+              }}
+            >
+              {p.label}
+            </button>
+          </Tooltip>
+        ))}
+        {QUICK_PROMPTS.map((qp) => (
           <button
-            key={p.key}
+            key={qp.label}
             type="button"
-            className={`refine-chip${preset === p.key ? ' on' : ''}`}
-            onClick={() => setPreset((cur) => (cur === p.key ? '' : p.key))}
+            className="refine-chip is-soft"
+            disabled={refineBusy}
+            onClick={() => setInstruction((prev) => (prev ? `${prev}\n${qp.text}` : qp.text))}
           >
-            {p.label}
+            + {qp.label}
           </button>
         ))}
+      </div>
+
+      <div className="refine-tools-row">
         <AiContextPicker
           size="small"
           label="@ 引用"
@@ -91,7 +153,7 @@ export default function RefinePanel({
         <PromptSnippetPicker
           size="small"
           label="模板"
-          onInsert={(txt) => setInstruction((prev) => `${prev ? `${prev}\n` : ''}${txt}`.slice(0, 4000))}
+          onInsert={(txt) => setInstruction((prev) => `${prev ? `${prev}\n\n` : ''}${txt}`.slice(0, 4000))}
         />
       </div>
 
@@ -99,9 +161,15 @@ export default function RefinePanel({
         rows={4}
         value={instruction}
         onChange={(e) => setInstruction(e.target.value)}
-        placeholder="例如：简单总结本周期重点工作与风险（可点上方 @ 引用补齐本机数据）"
+        placeholder="输入精修要求，Ctrl+Enter 立即执行（可点上方 @ 引用补齐本机数据）"
         maxLength={4000}
         className="refine-input"
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !refineBusy && llmCfg && useLlm) {
+            e.preventDefault();
+            runRefine(preset || undefined);
+          }
+        }}
       />
 
       <button
@@ -113,6 +181,18 @@ export default function RefinePanel({
         <RobotOutlined />
         <span>{refineBusy ? '精修中…' : '开始精修'}</span>
       </button>
+
+      {turns.length > 0 && (
+        <div className="refine-history">
+          <div className="refine-history-head">本会话精修记录</div>
+          {turns.slice(-4).map((t, i) => (
+            <div key={i} className="refine-history-item" title={t.content}>
+              <span>#{turns.length - Math.min(4, turns.length) + i + 1}</span>
+              <em>{t.content}</em>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="refine-status">
         {refineBusy ? (

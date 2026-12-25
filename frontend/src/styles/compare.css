@@ -1,10 +1,9 @@
-/* ---------- 对比页 · 全屏两态工作台（质感版） ----------
-   页头已统一到 components/PageHead.jsx（.page-head，实色 32px 图标块），
-   对比模式用 components/SegTabs.jsx（.seg-tabs）。
-   页面固定高度：全局滚动条消灭，只有内部区域滚动。
-   视觉语言：白色卡片浮在浅灰画布上、发丝线分隔、分层阴影、
-   毛玻璃吸附表头、色调胶囊 chips —— 贴 macOS/iOS 应用手感。 */
+/* ============================================================
+   内容对比工作台（重构版）：铺满桌面内容区 + 紧凑不拉伸 Diff 网格
+   ============================================================ */
+.page:has(.page-compare) { max-width: none; width: 100%; margin: 0; }
 .app-content:has(.page-compare) { overflow: hidden; }
+
 .page-compare {
   height: 100%;
   min-height: 0;
@@ -15,27 +14,20 @@
 }
 .page-compare .spacer { flex: 1; }
 
-/* 轻量状态过渡（输入态 ⇄ 结果态） */
-@keyframes cmp-fade {
+@keyframes cmpFade {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
 }
-.cmp-result { animation: cmp-fade var(--dur-fast) var(--ease); }
+.cmp-result { animation: cmpFade var(--dur-fast) var(--ease-out); }
 
-/* ---------- 页头与对比模式：已统一到 components/PageHead.jsx（.page-head）
-   + components/SegTabs.jsx（.seg-tabs）----------
-   原 .cmp-topbar（输入态顶栏）/ .cmp-subtitle（说明）/ .cmp-modes / .cmp-mode
-   （自成一派的分段）已删除；说明文案挪进页头 sub，模式切换进第二行 tools，
-   「清空」进 acts。输入态主操作行 .cmp-actions 与结果态面板头一律保持原样。 */
-
-/* ---------- 输入态源卡片：A [swap] B，撑满剩余高度 ---------- */
+/* ---------- 输入态源卡片：A [swap] B ---------- */
 .cmp-sources {
   display: grid;
-  grid-template-columns: 1fr 44px 1fr;
+  grid-template-columns: minmax(0, 1fr) 42px minmax(0, 1fr);
   gap: 10px;
   align-items: stretch;
   flex: 1;
-  min-height: 240px;
+  min-height: 260px;
 }
 @media (max-width: 860px) {
   .cmp-sources { grid-template-columns: 1fr; }
@@ -44,37 +36,40 @@
 }
 
 .cmp-card {
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+  position: relative;
+  border: 1px solid var(--border);
   border-radius: var(--radius, 14px);
   overflow: hidden;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--surface, #fff);
-  box-shadow: var(--shadow-1, 0 1px 2px rgba(16, 24, 40, 0.03));
+  background: var(--card);
+  box-shadow: var(--shadow-1);
   transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
-  animation: cmp-fade var(--dur) var(--ease-out) both;
 }
-.cmp-sources .cmp-card:last-child { animation-delay: 0.04s; }
-.cmp-card:hover { box-shadow: var(--shadow-2, 0 6px 20px rgba(16, 24, 40, 0.06)); }
+.cmp-card:focus-within {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+}
+.cmp-card.side-b:focus-within {
+  border-color: color-mix(in srgb, var(--green) 48%, var(--border));
+}
 .cmp-card.drag {
   border-color: var(--primary);
-  box-shadow: 0 0 0 4px var(--primary-weak, #eef4ff),
-    var(--shadow-2, 0 6px 20px rgba(16, 24, 40, 0.06));
+  box-shadow: 0 0 0 3px var(--primary-weak), var(--shadow-2);
 }
+
 .cmp-card-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
-  background: var(--soft, rgba(128, 128, 128, 0.04));
+  gap: 7px;
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--soft-border);
+  background: var(--soft);
   flex: none;
 }
-/* A/B 徽章：显式 side class（不再依赖 :last-child 推断） */
 .cmp-badge {
   font-weight: 700;
-  font-size: 12px;
+  font-size: 11.5px;
   width: 22px;
   height: 22px;
   display: inline-flex;
@@ -84,40 +79,104 @@
   color: #fff;
   background: var(--primary);
   flex: none;
-  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.35);
 }
-.cmp-card.side-b .cmp-badge {
-  background: var(--green, #16a34a);
-  box-shadow: 0 1px 3px rgba(22, 163, 74, 0.35);
-}
+.cmp-card.side-b .cmp-badge { background: var(--green); }
 .cmp-name {
-  font-size: 12px;
-  color: var(--text2, inherit);
-  opacity: 0.85;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cmp-textarea {
+
+/* 文本直接可输入编辑器 */
+.cmp-editor {
   flex: 1;
   min-height: 0;
-  height: auto !important;
+  width: 100%;
+  border: 0;
+  outline: none;
   resize: none;
-  overflow: auto;
-  font-family: ui-monospace, Consolas, "Courier New", monospace !important;
+  padding: 13px 15px;
+  background: var(--card);
+  color: var(--text);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.68;
+  tab-size: 2;
 }
-.cmp-card .ant-input {
-  font-family: ui-monospace, Consolas, "Courier New", monospace !important;
+.cmp-editor::placeholder { color: var(--text3); opacity: .75; }
+
+.cmp-card-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--soft-border);
+  background: var(--soft);
+  font-size: 11.5px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.cmp-foot-hint { font-size: 11px; opacity: .85; }
+.cmp-foot-link {
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.cmp-foot-link:hover { text-decoration: underline; }
+
+.cmp-peek {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 13px 15px;
+  background: var(--surface-2);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.68;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text2);
 }
 
-/* 空态大号上传热区：显眼、可点、可拖；图标坐在色调圆角块里（iOS app-icon 手感） */
+/* 拖拽覆盖层 */
+.cmp-drop-mask {
+  position: absolute;
+  inset: 8px;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  border: 2px dashed var(--primary);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+  opacity: .95;
+}
+.cmp-drop-mask span {
+  padding: 8px 16px;
+  border-radius: 9px;
+  background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+  color: var(--primary);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+/* 上传热区与文件卡 */
 .cmp-upload {
   flex: 1;
   min-height: 170px;
   margin: 12px;
-  border: 1.5px dashed var(--border, rgba(128, 128, 128, 0.35));
+  border: 1.5px dashed var(--border);
   border-radius: 12px;
   display: flex;
   flex-direction: column;
@@ -125,7 +184,7 @@
   justify-content: center;
   gap: 7px;
   cursor: pointer;
-  color: inherit;
+  color: var(--text);
   transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 .cmp-upload:hover {
@@ -135,18 +194,14 @@
 .cmp-upload .icon {
   font-size: 26px;
   color: var(--primary);
-  opacity: 1;
   padding: 14px;
-  background: var(--primary-weak, #eef4ff);
-  border-radius: 16px;
-  margin-bottom: 4px;
-  transition: transform var(--dur-fast) var(--ease-out);
+  background: var(--primary-weak);
+  border-radius: 15px;
+  margin-bottom: 2px;
 }
-.cmp-upload:hover .icon { transform: translateY(-2px) scale(1.04); }
 .cmp-upload .t1 { font-size: 14px; font-weight: 600; }
-.cmp-upload .t2 { font-size: 12px; opacity: 0.55; }
+.cmp-upload .t2 { font-size: 12px; color: var(--text3); }
 
-/* 已载入文件的紧凑面板 */
 .cmp-loaded {
   flex: 1;
   min-height: 140px;
@@ -160,124 +215,113 @@
   font-size: 26px;
   color: var(--primary);
   padding: 14px;
-  background: var(--primary-weak, #eef4ff);
-  border-radius: 16px;
-}
-.cmp-loaded .fn { font-size: 14px; font-weight: 600; word-break: break-all; }
-.cmp-loaded .sub { font-size: 12px; opacity: 0.6; margin-top: 5px; }
-.cmp-loaded .sub.err { color: var(--red, #d4380d); opacity: 0.85; }
-
-/* 选中即预览（2026-10-16 用户口径）：文本文件载入后直接铺内容——
-   与 .cmp-loaded 同占满卡片体；行数脚注贴底。字体对齐 .cmp-grid 的行文本 */
-.cmp-peek {
-  flex: 1;
-  min-height: 140px;
-  overflow: auto;
-  padding: 12px 14px;
-  background: var(--surface-2, rgba(128, 128, 128, 0.03));
-  font-family: ui-monospace, Consolas, "Courier New", monospace;
-  font-size: 12.5px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  word-break: break-word;
-  color: var(--text2, #444);
-}
-.cmp-peek-foot {
+  background: var(--primary-weak);
+  border-radius: 15px;
   flex: none;
-  padding: 5px 12px;
-  border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
-  background: var(--soft, rgba(128, 128, 128, 0.04));
-  font-size: 12px;
-  color: var(--text3, rgba(0, 0, 0, 0.45));
 }
+.cmp-loaded .meta { min-width: 0; }
+.cmp-loaded .fn { font-size: 14px; font-weight: 650; color: var(--text); word-break: break-all; }
+.cmp-loaded .sub { font-size: 12px; color: var(--text3); margin-top: 4px; word-break: break-all; }
+.cmp-loaded .sub.err { color: var(--red); }
 
-/* 图片空态大热区 */
+/* 图片源槽 */
 .cmp-img-slot {
   flex: 1;
-  min-height: 140px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  color: inherit;
-}
-.cmp-img-slot.has { cursor: default; background: var(--surface-2, rgba(128, 128, 128, 0.03)); }
-.cmp-img-slot img {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  display: block;
-}
-.cmp-img-slot-empty {
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  font-size: 13px;
-  opacity: 0.55;
-}
-.cmp-drop-icon {
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  border: 1px dashed rgba(128, 128, 128, 0.45);
-  display: inline-flex;
-  align-items: center;
   justify-content: center;
-  font-size: 22px;
-  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  background: var(--surface-2);
+  position: relative;
+  overflow: hidden;
+  padding: 12px;
 }
-.cmp-card.drag .cmp-drop-icon {
-  border-color: var(--primary);
-  color: var(--primary);
+.cmp-img-slot img {
+  max-width: 100%;
+  max-height: calc(100% - 34px);
+  object-fit: contain;
+  border-radius: 8px;
+  display: block;
 }
-.cmp-drop-sub { font-size: 12px; opacity: 0.75; }
+.cmp-img-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  border-top: 1px solid var(--soft-border);
+  font-size: 11.5px;
+  color: var(--text2);
+}
+.cmp-img-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-img-bar em { font-style: normal; flex: none; color: var(--text3); font-variant-numeric: tabular-nums; }
 
-/* A/B 中间的圆形交换键 */
-.cmp-swap-wrap {
+/* 目录路径选择 */
+.cmp-dir-pick {
+  flex: 1;
+  min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
 }
+.cmp-dir-pick .cmp-upload { margin: 0; min-height: 150px; }
+
+/* 中间交换按钮 */
+.cmp-swap-wrap { display: flex; align-items: center; justify-content: center; }
 .cmp-swap {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
-  background: var(--surface, #fff);
-  color: inherit;
-  font-size: 16px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text2);
+  font-size: 15px;
   cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform var(--dur-slow) var(--ease-out), box-shadow var(--dur) var(--ease), border-color var(--dur) var(--ease);
-  box-shadow: var(--shadow-1, 0 1px 4px rgba(0, 0, 0, 0.1));
+  display: grid;
+  place-items: center;
+  box-shadow: var(--shadow-1);
+  transition: transform var(--dur) var(--ease-out), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .cmp-swap:hover {
   transform: rotate(180deg);
   border-color: var(--primary);
   color: var(--primary);
-  box-shadow: var(--shadow-2, 0 2px 8px rgba(0, 0, 0, 0.16));
 }
 
-/* ---------- 输入态主操作行 ---------- */
+/* 输入态底部操作条 */
 .cmp-actions {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+  flex-wrap: wrap;
   padding: 2px 0;
   flex: none;
 }
-.cmp-actions .ant-btn-primary {
-  border-radius: 10px;
-  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.28);
-  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
-}
-.cmp-actions .ant-btn-primary:hover { transform: translateY(-1px); }
+.cmp-pre-opts { display: flex; align-items: center; gap: 6px; }
+.cmp-actions .ant-btn-primary { border-radius: 10px; min-width: 128px; }
 
-/* ---------- 结果态：容器与统一工具栏 ---------- */
+.cmp-pdf-install {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--primary-weak);
+  border: 1px dashed color-mix(in srgb, var(--primary) 40%, transparent);
+  flex: none;
+}
+
+/* ---------- 结果态容器与统一工具栏 ---------- */
 .cmp-result {
   display: flex;
   flex-direction: column;
@@ -285,19 +329,20 @@
   flex: 1;
   min-height: 0;
 }
+.cmp-result.is-busy { opacity: .72; pointer-events: none; }
+
 .cmp-toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
   flex: none;
   flex-wrap: wrap;
-  padding: 8px 10px;
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+  padding: 8px 11px;
+  border: 1px solid var(--border);
   border-radius: 12px;
-  background: var(--surface, #fff);
-  box-shadow: var(--shadow-1, 0 1px 2px rgba(16, 24, 40, 0.03));
+  background: var(--card);
+  box-shadow: var(--shadow-1);
 }
-/* docx/pdf 逐行模式的内嵌条：视觉降级，无返回/标题 */
 .cmp-toolbar.embedded {
   padding: 6px 8px;
   border-style: dashed;
@@ -308,33 +353,33 @@
 .cmp-toolbar-title {
   font-size: 13px;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  color: var(--text);
   white-space: nowrap;
-  margin-right: 2px;
 }
-.cmp-result-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-right: 2px;
+.cmp-stat-group,
+.cmp-opt-group,
+.cmp-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
 }
+.cmp-find-input { width: 156px; }
 .cmp-nav-num {
   font-size: 12px;
-  min-width: 44px;
+  min-width: 38px;
   text-align: center;
-  opacity: 0.75;
+  color: var(--text3);
   font-variant-numeric: tabular-nums;
 }
 
-/* ---------- chips：统计组 + 可切换按钮组（iOS 色调胶囊） ---------- */
+/* 色调胶囊 chips */
 .cmp-chip {
-  font-size: 12px;
-  padding: 3px 10px;
+  font-size: 11.5px;
+  padding: 3px 9px;
   border-radius: 999px;
-  background: var(--surface-3, rgba(128, 128, 128, 0.12));
+  background: var(--surface-3);
+  color: var(--text2);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -343,160 +388,203 @@
 }
 .cmp-chip.btn {
   cursor: pointer;
-  border: none;
+  border: 1px solid transparent;
   font: inherit;
-  font-size: 12px;
-  color: inherit;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  font-size: 11.5px;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
-.cmp-chip.btn:hover { background: var(--hover, rgba(128, 128, 128, 0.2)); }
+.cmp-chip.btn:hover { background: var(--hover); color: var(--text); }
 .cmp-chip.btn.on {
-  background: var(--primary);
-  color: #fff;
+  background: var(--primary-weak);
+  border-color: color-mix(in srgb, var(--primary) 36%, transparent);
+  color: var(--primary);
   font-weight: 600;
-  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.3);
 }
-.cmp-chip.btn.on:hover { background: var(--primary); }
-.cmp-chip.add { background: var(--green-bg); color: var(--green); }
-.cmp-chip.del { background: var(--red-bg); color: var(--red); }
-.cmp-chip.mod { background: var(--orange-bg); color: var(--orange); }
-.cmp-chip.ok  { background: var(--green-bg); color: var(--green); }
+.cmp-chip.btn.on.mod { background: var(--orange-bg); border-color: color-mix(in srgb, var(--orange) 36%, transparent); color: var(--orange); }
+.cmp-chip.btn.on.del { background: var(--red-bg); border-color: color-mix(in srgb, var(--red) 36%, transparent); color: var(--red); }
+.cmp-chip.btn.on.add { background: var(--green-bg); border-color: color-mix(in srgb, var(--green) 36%, transparent); color: var(--green); }
+.cmp-chip.add { background: var(--green-bg); color: var(--green); font-weight: 600; }
+.cmp-chip.del { background: var(--red-bg); color: var(--red); font-weight: 600; }
+.cmp-chip.mod { background: var(--orange-bg); color: var(--orange); font-weight: 600; }
+.cmp-chip.ok  { background: var(--green-bg); color: var(--green); font-weight: 600; }
 
 .cmp-warn {
-  font-size: 13px;
-  padding: 10px 14px;
+  font-size: 12.5px;
+  padding: 9px 13px;
   border-radius: 10px;
   background: var(--orange-bg);
   color: var(--orange);
-}
-.cmp-pdf-install {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 13px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: var(--primary-weak, rgba(37, 99, 235, 0.08));
-  border: 1px dashed color-mix(in srgb, var(--primary) 40%, transparent);
   flex: none;
 }
 
-/* ---------- 文本 diff 网格：Kaleidoscope 式双栏 ---------- */
+.cmp-toast-link { display: inline-flex; align-items: center; gap: 8px; }
+.cmp-toast-link button {
+  border: 0; background: none; padding: 0; color: var(--primary);
+  font-weight: 600; cursor: pointer; text-decoration: underline;
+}
+
+.cmp-result-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ---------- 文本 Diff 网格：关键 align-content: start 彻底消灭行拉伸 ---------- */
 .cmp-grid {
   display: grid;
-  grid-template-columns: 46px 1fr 46px 1fr;
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+  grid-template-columns: 48px minmax(0, 1fr) 48px minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  align-content: start;
+  align-items: stretch;
+  border: 1px solid var(--border);
   border-radius: 12px;
   overflow: auto;
   flex: 1;
-  min-height: 160px;
-  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  min-height: 180px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
   font-size: 13px;
   line-height: 1.65;
-  align-items: stretch;
-  background: var(--surface, rgba(255, 255, 255, 0.6));
-  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
+  background: var(--card);
+  box-shadow: var(--shadow-1);
 }
+.cmp-grid.is-unified {
+  grid-template-columns: 48px 48px 22px minmax(0, 1fr);
+}
+
 .cmp-head {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 3;
   display: flex;
   align-items: center;
   gap: 7px;
-  background: color-mix(in srgb, var(--surface, #fff) 82%, transparent);
-  backdrop-filter: blur(10px) saturate(1.2);
-  padding: 7px 10px;
+  height: 36px;
+  background: color-mix(in srgb, var(--surface-2) 94%, var(--card));
+  backdrop-filter: blur(8px);
+  padding: 0 12px;
   font-family: system-ui, sans-serif;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--text2);
-  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.22));
-  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
 }
-/* A/B 侧标色点（蓝 A / 绿 B），毛玻璃吸附表头 */
-.cmp-head::before {
+.cmp-head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-head.ha { grid-column: 1 / 3; border-right: 1px solid var(--border); }
+.cmp-head.hb { grid-column: 3 / 5; }
+.cmp-head.hu { grid-column: 1 / -1; gap: 8px; }
+.cmp-head.ha::before,
+.cmp-head.hb::before {
   content: "";
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-weak, #eef4ff);
   flex: none;
+  background: var(--primary);
 }
-.cmp-head.hb::before {
-  background: var(--green, #16a34a);
-  box-shadow: 0 0 0 3px var(--green-bg, #e9f9ef);
-}
-.cmp-head.ha { grid-column: 1 / 3; }
-.cmp-head.hb { grid-column: 3 / 5; }
+.cmp-head.hb::before { background: var(--green); }
+.hu-a { color: var(--red); }
+.hu-b { color: var(--green); }
+.hu-sep { opacity: .45; }
+
 .cmp-ln {
   text-align: right;
-  padding: 0 8px;
+  padding: 2px 8px;
   user-select: none;
   color: var(--text3);
   font-size: 11.5px;
-  border-right: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
+  border-right: 1px solid var(--soft-border);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.cmp-sig {
+  text-align: center;
+  padding: 2px 0;
+  user-select: none;
+  font-weight: 700;
+  font-size: 12px;
+}
+.cmp-sig.delete { color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
+.cmp-sig.insert { color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); }
 .cmp-tx {
-  padding: 0 10px;
+  padding: 2px 12px;
   white-space: pre-wrap;
-  word-break: break-all;
+  word-break: break-word;
   min-width: 0;
 }
-.cmp-tx.delete, .cmp-ln.delete { background: rgba(229, 72, 77, 0.09); }
-.cmp-tx.insert, .cmp-ln.insert { background: rgba(22, 163, 74, 0.09); }
-.cmp-tx.replace, .cmp-ln.replace { background: rgba(217, 119, 6, 0.08); }
+.cmp-grid.is-nowrap .cmp-tx { white-space: pre; word-break: normal; }
+.cmp-grid:not(.is-unified) .cmp-tx:nth-of-type(odd) {
+  border-right: 1px solid var(--soft-border);
+}
+
+.cmp-tx.delete, .cmp-ln.delete { background: color-mix(in srgb, var(--red) 9%, transparent); }
+.cmp-tx.insert, .cmp-ln.insert { background: color-mix(in srgb, var(--green) 9%, transparent); }
+.cmp-tx.replace, .cmp-ln.replace { background: color-mix(in srgb, var(--orange) 9%, transparent); }
 .cmp-tx.void, .cmp-ln.void {
   background: repeating-linear-gradient(
     135deg,
-    rgba(128, 128, 128, 0.05),
-    rgba(128, 128, 128, 0.05) 6px,
+    color-mix(in srgb, var(--text3) 6%, transparent),
+    color-mix(in srgb, var(--text3) 6%, transparent) 6px,
     transparent 6px,
     transparent 12px
   );
 }
 
-/* 行内字符级高亮 */
-.cmp-grid mark {
-  border-radius: 3px;
-  padding: 0 1px;
-  color: inherit;
-}
-mark.cmp-del { background: rgba(229, 72, 77, 0.32); }
-mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
+/* 行内字符级高亮 + 页内搜索高亮 */
+.cmp-grid mark { border-radius: 3px; padding: 0 1px; color: inherit; }
+mark.cmp-del { background: color-mix(in srgb, var(--red) 30%, transparent); }
+mark.cmp-add { background: color-mix(in srgb, var(--green) 32%, transparent); }
+mark.cmp-find { background: color-mix(in srgb, var(--primary) 28%, transparent); outline: 1px solid color-mix(in srgb, var(--primary) 50%, transparent); }
 
 .cmp-fold {
   grid-column: 1 / -1;
-  border: none;
-  background: var(--surface-2, rgba(128, 128, 128, 0.07));
-  color: var(--text3, inherit);
+  border: 0;
+  border-top: 1px dashed var(--soft-border);
+  border-bottom: 1px dashed var(--soft-border);
+  background: var(--surface-2);
+  color: var(--text3);
   font: inherit;
-  font-size: 12px;
   font-family: system-ui, sans-serif;
-  padding: 5px;
+  font-size: 12px;
+  padding: 6px;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.cmp-fold:hover {
-  background: var(--primary-weak, rgba(128, 128, 128, 0.12));
-  color: var(--primary);
-}
+.cmp-fold:hover { background: var(--primary-weak); color: var(--primary); }
+
 .cmp-change {
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--orange, #d97706) 55%, transparent);
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--orange) 60%, transparent);
+}
+.cmp-change.is-current {
+  box-shadow: inset 3px 0 0 var(--primary), inset 0 1px 0 color-mix(in srgb, var(--primary) 35%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--primary) 35%, transparent);
+}
+
+.cmp-grid-empty {
+  grid-column: 1 / -1;
+  padding: 56px 20px;
+  text-align: center;
+  font-family: system-ui, sans-serif;
+  font-size: 13px;
+  color: var(--text3);
 }
 
 /* ---------- xlsx 网格对比 ---------- */
+.cmp-xwrap {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
 .cmp-xgrid {
   display: inline-grid;
-  grid-auto-rows: minmax(26px, auto);
-  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  grid-auto-rows: minmax(28px, auto);
+  align-content: start;
+  font-family: ui-monospace, Consolas, monospace;
   font-size: 12.5px;
   min-width: 100%;
 }
@@ -504,54 +592,49 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   position: sticky;
   top: 0;
   z-index: 2;
-  background: color-mix(in srgb, var(--surface, #fff) 84%, transparent);
-  backdrop-filter: blur(8px);
+  background: var(--surface-2);
   text-align: center;
-  padding: 4px 6px;
+  padding: 5px 6px;
   font-weight: 600;
   color: var(--text2);
-  border-right: 1px solid var(--soft-border, rgba(128, 128, 128, 0.18));
-  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+  border-right: 1px solid var(--soft-border);
+  border-bottom: 1px solid var(--border);
   font-family: system-ui, sans-serif;
   font-size: 12px;
 }
 .cmp-xhead.corner { z-index: 3; }
 .cmp-xgut, .cmp-xgut-head {
-  background: var(--surface-2, rgba(128, 128, 128, 0.1));
-  border-left: 1px solid var(--soft-border, rgba(128, 128, 128, 0.18));
-  border-right: 1px solid var(--soft-border, rgba(128, 128, 128, 0.18));
+  background: var(--surface-3);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
 }
 .cmp-xgut-head { position: sticky; top: 0; z-index: 2; }
 .cmp-xnum {
   text-align: center;
+  padding: 4px 2px;
   color: var(--text3);
-  border-right: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
-  background: var(--soft, rgba(128, 128, 128, 0.06));
+  border-right: 1px solid var(--soft-border);
+  border-bottom: 1px solid var(--soft-border);
+  background: var(--soft);
   font-family: system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
 }
 .cmp-xcell {
-  padding: 3px 8px;
-  border-right: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
-  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.1));
+  padding: 4px 8px;
+  border-right: 1px solid var(--soft-border);
+  border-bottom: 1px solid var(--soft-border);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.cmp-xcell.x-del { background: color-mix(in srgb, var(--red, #dc2626) 14%, transparent); }
-.cmp-xcell.x-add { background: color-mix(in srgb, var(--green, #16a34a) 15%, transparent); }
-.cmp-xcell.x-mod { background: color-mix(in srgb, var(--orange, #f59e0b) 22%, transparent); }
+.cmp-xcell.x-del { background: color-mix(in srgb, var(--red) 13%, transparent); }
+.cmp-xcell.x-add { background: color-mix(in srgb, var(--green) 14%, transparent); }
+.cmp-xcell.x-mod { background: color-mix(in srgb, var(--orange) 20%, transparent); }
 .cmp-xcell.x-void {
-  background: repeating-linear-gradient(
-    135deg,
-    rgba(128, 128, 128, 0.05),
-    rgba(128, 128, 128, 0.05) 6px,
-    transparent 6px,
-    transparent 12px
-  );
+  background: repeating-linear-gradient(135deg, rgba(128,128,128,.06), rgba(128,128,128,.06) 6px, transparent 6px, transparent 12px);
 }
-.cmp-xnum.del { background: color-mix(in srgb, var(--red, #dc2626) 16%, transparent); }
-.cmp-xnum.add { background: color-mix(in srgb, var(--green, #16a34a) 17%, transparent); }
+.cmp-xnum.del { background: color-mix(in srgb, var(--red) 15%, transparent); }
+.cmp-xnum.add { background: color-mix(in srgb, var(--green) 16%, transparent); }
 
 /* ---------- docx 原文预览 ---------- */
 .cmp-docx-panes {
@@ -561,17 +644,18 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
-.cmp-docx-pane {
-  overflow: auto;
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
-  border-radius: 12px;
-  background: var(--surface-2, #fff);
-  padding: 10px;
+.cmp-docx-col {
+  min-width: 0;
   min-height: 0;
-  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface-2);
 }
-/* 与文件页预览同一套纸面样式：压掉 docx-preview 默认灰底 / 72pt-90pt 打印边距 /
-   浓阴影；column flex 下 width:auto 会让短文档缩窄，必须显式撑满分栏 */
+.cmp-docx-col .cmp-head { border-right: none; }
+.cmp-docx-pane { flex: 1; min-height: 0; overflow: auto; padding: 10px; }
 .cmp-docx-pane .cmp-docx-doc-wrapper { background: transparent !important; padding: 0 !important; }
 .cmp-docx-pane .cmp-docx-doc {
   background: #fff !important;
@@ -581,253 +665,184 @@ mark.cmp-add { background: rgba(34, 197, 94, 0.34); }
   padding: 18px 22px !important;
   margin: 0 0 10px !important;
   border-radius: 8px;
-  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05)) !important;
+  box-shadow: var(--shadow-1) !important;
   font-size: 13px;
   line-height: 1.65;
 }
 .cmp-docx-pane .cmp-docx-doc table { border-collapse: collapse; }
 .cmp-docx-pane .cmp-docx-doc td,
 .cmp-docx-pane .cmp-docx-doc th { border: 1px solid #d0d7de; padding: 3px 6px; }
-.cmp-docx-pane p.cmp-docx-mod,
-.cmp-docx-pane table.cmp-docx-mod {
-  background: color-mix(in srgb, var(--orange, #f59e0b) 20%, transparent);
-  outline: 1px solid color-mix(in srgb, var(--orange, #d97706) 50%, transparent);
+.cmp-docx-pane p.cmp-docx-mod, .cmp-docx-pane table.cmp-docx-mod {
+  background: rgba(245, 158, 11, .2);
+  outline: 1px solid rgba(217, 119, 6, .45);
 }
-.cmp-docx-pane p.cmp-docx-del,
-.cmp-docx-pane table.cmp-docx-del {
-  background: color-mix(in srgb, var(--red, #dc2626) 14%, transparent);
-  outline: 1px solid color-mix(in srgb, var(--red, #dc2626) 45%, transparent);
+.cmp-docx-pane p.cmp-docx-del, .cmp-docx-pane table.cmp-docx-del {
+  background: rgba(220, 38, 38, .14);
+  outline: 1px solid rgba(220, 38, 38, .42);
 }
-.cmp-docx-pane p.cmp-docx-add,
-.cmp-docx-pane table.cmp-docx-add {
-  background: color-mix(in srgb, var(--green, #16a34a) 16%, transparent);
-  outline: 1px solid color-mix(in srgb, var(--green, #16a34a) 50%, transparent);
+.cmp-docx-pane p.cmp-docx-add, .cmp-docx-pane table.cmp-docx-add {
+  background: rgba(22, 163, 74, .16);
+  outline: 1px solid rgba(22, 163, 74, .45);
 }
 
-/* ---------- pdf 逐页预览：页卡片浮起 ---------- */
-.cmp-pdf-pages {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-.cmp-pdf-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
+/* ---------- pdf 逐页预览 ---------- */
+.cmp-pdf-pages { display: flex; flex-direction: column; gap: 16px; padding-bottom: 12px; }
+.cmp-pdf-row { display: flex; flex-direction: column; gap: 8px; }
 .cmp-pdf-tag { display: flex; }
-.cmp-pdf-imgs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
+.cmp-pdf-imgs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .cmp-pdf-imgs figure {
   margin: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  background: var(--surface, #fff);
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+  background: var(--card);
+  border: 1px solid var(--border);
   border-radius: 12px;
   padding: 8px;
-  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
+  box-shadow: var(--shadow-1);
 }
-.cmp-pdf-imgs img {
-  width: 100%;
-  border-radius: 6px;
-}
+.cmp-pdf-imgs img { width: 100%; border-radius: 6px; }
 .cmp-pdf-imgs figcaption,
 .cmp-img-side figcaption {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  text-align: center;
   font-size: 12px;
   font-weight: 600;
   color: var(--text2);
 }
 .cmp-pdf-imgs figure:first-child figcaption::before,
 .cmp-img-side figure:first-child figcaption::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--primary);
+  content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--primary);
 }
 .cmp-pdf-imgs figure:last-child figcaption::before,
 .cmp-img-side figure:last-child figcaption::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--green, #16a34a);
+  content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green);
 }
 .cmp-void {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 120px;
-  border: 1px dashed rgba(128, 128, 128, 0.35);
-  border-radius: 8px;
-  opacity: 0.5;
-  font-size: 12px;
+  display: grid; place-items: center; height: 140px;
+  border: 1px dashed var(--border); border-radius: 8px; color: var(--text3); font-size: 12px;
 }
 
-/* ---------- 图片结果 ---------- */
-.cmp-img-side {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+/* ---------- 图片结果舞台（缩放 + 透明棋盘底纹） ---------- */
+.cmp-img-stage {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  padding: 14px;
+  align-items: center;
 }
+.cmp-img-stage.is-checker {
+  background-color: var(--card);
+  background-image:
+    linear-gradient(45deg, var(--surface-3) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--surface-3) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--surface-3) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--surface-3) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+.cmp-img-canvas {
+  margin: 0 auto;
+  max-width: none;
+  transition: width var(--dur-fast) var(--ease-out);
+}
+.cmp-img-side { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .cmp-img-side figure {
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  background: var(--surface, #fff);
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+  gap: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 8px;
-  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
+  padding: 10px;
 }
 .cmp-img-side img, .cmp-img-one img {
   width: 100%;
-  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.22));
-  border-radius: 10px;
+  border-radius: 8px;
   object-fit: contain;
-  background: var(--surface-2, rgba(128, 128, 128, 0.05));
+  display: block;
 }
-.cmp-img-one img { border-radius: 12px; box-shadow: var(--shadow-1); }
-.cmp-blend { display: flex; flex-direction: column; gap: 8px; }
+.cmp-fade-wrap { display: flex; flex-direction: column; gap: 8px; }
 .cmp-blend-view {
   position: relative;
   border-radius: 12px;
   overflow: hidden;
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
-  box-shadow: var(--shadow-2, 0 6px 20px rgba(16, 24, 40, 0.06));
+  border: 1px solid var(--border);
 }
-.cmp-blend-view img {
-  width: 100%;
-  display: block;
-}
+.cmp-blend-view img { width: 100%; display: block; }
 .cmp-blend-view img:first-child { position: relative; }
-.cmp-blend-view img + img {
-  position: absolute;
-  inset: 0;
-  height: 100%;
-}
-.cmp-blend-line {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  background: #fff;
-  box-shadow: 0 0 6px rgba(0, 0, 0, 0.5);
-  pointer-events: none;
-}
-.cmp-blend input[type="range"] { width: 100%; }
-/* 淡化对比：在图上左右拖动调透明度 */
-.cmp-fade-drag {
-  cursor: ew-resize;
-  touch-action: none;
-  user-select: none;
-}
-.cmp-fade-drag img {
-  pointer-events: none;
-  user-select: none;
-  -webkit-user-drag: none;
-}
+.cmp-blend-view img + img { position: absolute; inset: 0; height: 100%; }
+.cmp-fade-drag { cursor: ew-resize; touch-action: none; user-select: none; }
+.cmp-fade-drag img { pointer-events: none; user-select: none; -webkit-user-drag: none; }
 .cmp-fade-bar {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  height: 3px;
-  background: var(--primary, #2563eb);
-  pointer-events: none;
+  position: absolute; left: 0; bottom: 0; height: 3px;
+  background: var(--primary); pointer-events: none;
 }
-.cmp-hint {
-  font-size: 12px;
-  opacity: 0.6;
-}
+.cmp-fade-tip { text-align: center; font-size: 12px; color: var(--text3); }
 
 /* ---------- 目录对比 ---------- */
-/* 文件夹模式的 A/B 卡片与文本、图片共用同一套空态/已选态语言：
-   空态复用 .cmp-upload 的大号虚线热区（图标坐在色调圆角块里），已选复用 .cmp-loaded，
-   这里只把热区的外边距收掉，让它与路径输入框在同一个内边距里对齐
-   （否则会叠出双份 12px，与另两种模式的卡片错位）。 */
-.cmp-dir-pick {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-}
-.cmp-dir-pick .cmp-upload {
-  margin: 0;
-  min-height: 140px;
-}
-.cmp-dir-tabs {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-.cmp-dir-hint {
-  font-size: 12px;
-  opacity: 0.55;
-  white-space: nowrap;
-}
+.cmp-dir-tabs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cmp-dir-hint { font-size: 12px; color: var(--text3); white-space: nowrap; }
 .cmp-dir-list {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+  border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
-  background: var(--surface, #fff);
-  box-shadow: var(--shadow-1, 0 1px 3px rgba(0, 0, 0, 0.05));
+  background: var(--card);
+  box-shadow: var(--shadow-1);
 }
 .cmp-dir-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 96px 96px 92px;
+  grid-template-columns: minmax(0, 1fr) 96px 96px 88px;
   align-items: center;
   gap: 8px;
   padding: 7px 12px;
   font-size: 13px;
-  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  border-bottom: 1px solid var(--soft-border);
   transition: background var(--dur-fast) var(--ease);
 }
-.cmp-dir-row:not(.head):hover { background: var(--hover, rgba(128, 128, 128, 0.04)); }
 .cmp-dir-row:last-child { border-bottom: none; }
 .cmp-dir-row.head {
-  background: color-mix(in srgb, var(--surface, #fff) 84%, transparent);
-  backdrop-filter: blur(8px);
-  font-size: 12px;
+  background: var(--surface-2);
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--text3);
-  position: sticky;
-  top: 0;
-  z-index: 1;
 }
+.cmp-dir-row:not(.head):hover { background: var(--hover); }
 .cmp-dir-row .rel {
-  min-width: 0;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--mono, ui-monospace, monospace);
-  font-size: 12.5px;
+  color: var(--text);
 }
 .cmp-dir-row .size {
+  text-align: right;
   font-size: 12px;
   color: var(--text3);
-  text-align: right;
   font-variant-numeric: tabular-nums;
 }
 .cmp-dir-empty {
-  padding: 48px 0;
+  padding: 48px 16px;
   text-align: center;
   font-size: 13px;
-  opacity: 0.5;
+  color: var(--text3);
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+@media (max-width: 780px) {
+  .cmp-find-input { width: 120px; }
+  .cmp-docx-panes, .cmp-pdf-imgs, .cmp-img-side { grid-template-columns: 1fr; }
+  .cmp-dir-row { grid-template-columns: minmax(0, 1fr) 76px 76px; }
+  .cmp-dir-row .size:nth-of-type(2) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cmp-result, .cmp-swap, .cmp-img-canvas { animation: none !important; transition: none !important; }
 }

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, DatePicker, Segmented } from 'antd';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, DatePicker, Segmented, Tooltip } from 'antd';
 import { BookOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
@@ -14,19 +14,18 @@ const TABS = [
   { value: 'devlog', label: '开发日志' },
 ];
 const TAB_KEY = 'vigil.records.tab';
+const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
 const SEARCH_LABEL = {
   daily: '搜索日报记录',
   devlog: '搜索开发日志',
 };
 
-/* 每个标签页的搜索接口与结果字段映射 */
 const SEARCH_SOURCE = {
   daily: {
     url: (q) => `/api/report/entries?q=${q}&order=desc&page_size=60`,
     rows: (d) => d.entries,
     row: (e) => ({
       key: `entry-${e.id}`, day: e.day, focus: `entry-${e.id}`,
-      // 纯内容条目（速记无标题）：首行兜底，别显示「无主题」
       title: e.title || (e.content || '').split('\n')[0] || '（无主题）',
       sub: e.content,
       tag: e.source === 'git' ? 'Git' : '记录',
@@ -45,7 +44,6 @@ const SEARCH_SOURCE = {
 
 export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusProp, hl: hlProp }) {
   const [tab, setTab] = useState(() => {
-    /* sessionStorage 可能残留已迁移的周报标签，不在 TABS 里就回落日报 */
     const saved = tabProp || sessionStorage.getItem(TAB_KEY) || 'daily';
     return TABS.some((t) => t.value === saved) ? saved : 'daily';
   });
@@ -54,16 +52,16 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
   const [hits, setHits] = useState(null);
   const [hitBusy, setHitBusy] = useState(false);
   const [focusId, setFocusId] = useState(focusProp || null);
-  /* 只用于正文/列表描色，不回填搜索框 */
   const [hlTerm, setHlTerm] = useState(hlProp || '');
+  const [weekMarks, setWeekMarks] = useState({});
   const hitTimer = useRef(null);
 
   const dayKey = day.format('YYYY-MM-DD');
+  const todayKey = dayjs().format('YYYY-MM-DD');
   const searching = !!q.trim();
 
   useEffect(() => { sessionStorage.setItem(TAB_KEY, tab); }, [tab]);
 
-  /* 从首页卡片 / 全局搜索 / 命令面板再次进来时，跟随新的标签、日期与目标条目 */
   useEffect(() => {
     if (tabProp && TABS.some((t) => t.value === tabProp)) setTab(tabProp);
     if (dayProp) setDay(dayjs(dayProp));
@@ -71,7 +69,6 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
     setHlTerm(hlProp || '');
   }, [tabProp, dayProp, focusProp, hlProp]);
 
-  /* 标签页与日期同步进 hash，刷新、后退、复制链接都回到同一屏 */
   useEffect(() => {
     const sp = new URLSearchParams({ tab, day: dayKey });
     if (focusId) sp.set('focus', focusId);
@@ -80,7 +77,6 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
     if (location.hash !== hash) location.replace(hash);
   }, [tab, dayKey, focusId, hlTerm]);
 
-  /* 高亮只在跳进来那一刻描一圈，之后交还给正常浏览 */
   useFocusScroll(focusId, [dayKey, tab]);
   useEffect(() => {
     if (!focusId) return undefined;
@@ -88,7 +84,40 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
     return () => clearTimeout(t);
   }, [focusId, hits]);
 
-  /* 切走前问一下当前标签页（开发日志有未保存改动时会静默自动保存再放行） */
+  /* 7 天快跳带：展示当前选中日所在窗口（含今天时以今天为右端），并标记有活动的日期点 */
+  const stripDays = useMemo(() => {
+    const today = dayjs().startOf('day');
+    const cur = day.startOf('day');
+    const anchor = cur.isAfter(today.subtract(6, 'day')) && !cur.isAfter(today)
+      ? today
+      : cur.add(3, 'day').isAfter(today) ? today : cur.add(3, 'day');
+    return Array.from({ length: 7 }, (_, i) => anchor.subtract(6 - i, 'day'));
+  }, [day]);
+
+  const stripStart = stripDays[0].format('YYYY-MM-DD');
+  const stripEnd = stripDays[6].format('YYYY-MM-DD');
+
+  useEffect(() => {
+    let alive = true;
+    api('GET', `/api/stats?range=custom&start=${stripStart}&end=${stripEnd}`)
+      .then((d) => {
+        if (!alive) return;
+        const map = {};
+        for (const s of d?.series || []) {
+          const total = (s.entries || 0) + (s.commits || 0) + (s.todos_done || 0);
+          map[s.day] = {
+            total,
+            entries: s.entries || 0,
+            commits: s.commits || 0,
+            todos: s.todos_done || 0,
+          };
+        }
+        setWeekMarks(map);
+      })
+      .catch(() => { /* 非关键 */ });
+    return () => { alive = false; };
+  }, [stripStart, stripEnd, tab]);
+
   const guardRef = useRef(null);
   const setGuard = useCallback((fn) => { guardRef.current = fn; }, []);
   const proceed = useCallback((target) => {
@@ -125,11 +154,10 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
   }, [tab]);
 
   useEffect(() => () => { if (hitTimer.current) clearTimeout(hitTimer.current); }, []);
-  /* 换标签后旧关键词重新按新标签搜一遍，免得结果还停在上一页 */
   useEffect(() => { if (q.trim()) runSearch(q); /* eslint-disable-next-line */ }, [tab]);
 
   const pickHit = (it) => {
-    setHlTerm(q.trim());          // 关键词只用于描色，搜索框本身清空
+    setHlTerm(q.trim());
     setQ(''); setHits(null);
     setFocusId(it.focus);
     request({ tab, day: dayjs(it.day) });
@@ -142,21 +170,51 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
       <PageHead
         icon={<BookOutlined />}
         title="记录"
-        sub="日报 / 开发日志"
+        sub="日报随手记 · 开发日志沉淀"
         tools={(
           <>
             <Segmented className="rec-tabs" options={TABS} value={tab} onChange={pickTab} />
             <div className="rec-nav">
-              <Button size="small" type="text" icon={<LeftOutlined />} onClick={() => step(-1)} aria-label="上一天" />
+              <Tooltip title="上一天">
+                <Button size="small" type="text" icon={<LeftOutlined />} onClick={() => step(-1)} aria-label="上一天" />
+              </Tooltip>
               <DatePicker
                 size="small" variant="borderless" allowClear={false} value={day}
                 picker="date"
                 format="YYYY-MM-DD"
                 onChange={(v) => v && request({ day: v })}
               />
-              <Button size="small" type="text" icon={<RightOutlined />} onClick={() => step(1)} aria-label="下一天" />
-              {!isNow && <Button size="small" type="link" onClick={backToNow}>今天</Button>}
+              <Tooltip title="下一天">
+                <Button size="small" type="text" icon={<RightOutlined />} onClick={() => step(1)} aria-label="下一天" />
+              </Tooltip>
+              {!isNow && <Button size="small" type="link" onClick={backToNow}>回今天</Button>}
             </div>
+
+            <div className="rec-day-strip" role="group" aria-label="近期日期快跳">
+              {stripDays.map((d) => {
+                const k = d.format('YYYY-MM-DD');
+                const active = k === dayKey;
+                const isToday = k === todayKey;
+                const mark = weekMarks[k];
+                const tip = mark?.total
+                  ? `${k} · ${mark.entries} 条记录 / ${mark.commits} 次提交 / ${mark.todos} 项待办`
+                  : `${k}（暂无活动记录）`;
+                return (
+                  <Tooltip key={k} title={tip}>
+                    <button
+                      type="button"
+                      className={`rec-day-pill${active ? ' active' : ''}${isToday ? ' is-today' : ''}${mark?.total ? ' has-data' : ''}`}
+                      onClick={() => !active && request({ day: d })}
+                    >
+                      <span className="rdp-wk">{isToday ? '今' : WEEKDAYS[d.day()]}</span>
+                      <span className="rdp-num">{d.format('DD')}</span>
+                      <i className="rdp-dot" aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                );
+              })}
+            </div>
+
             <TabSearch
               q={q}
               onQ={(v) => { setQ(v); runSearch(v); }}
@@ -183,10 +241,23 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
       />
 
       <div className="rec-body">
-        {tab === 'daily' && <DailyPage embedded day={day} focus={focusId} hl={hlTerm} />}
+        {tab === 'daily' && (
+          <DailyPage
+            embedded
+            day={day}
+            focus={focusId}
+            hl={hlTerm}
+            onGoDevlog={() => pickTab('devlog')}
+          />
+        )}
         {tab === 'devlog' && (
-          <DevlogPage day={day} setGuard={setGuard} onProceed={proceed}
-                      focus={focusId} hl={hlTerm} />
+          <DevlogPage
+            day={day}
+            setGuard={setGuard}
+            onProceed={proceed}
+            focus={focusId}
+            hl={hlTerm}
+          />
         )}
       </div>
     </div>

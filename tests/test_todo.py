@@ -116,6 +116,20 @@ class TodoStorageTest(unittest.TestCase):
         ids = [t["id"] for t in self.st.todos("all", day_end=self.day_end)]
         self.assertEqual(ids, [late, early])
 
+    def test_sort_modes_and_tags_summary(self):
+        low_early = self.st.add_todo("低早", priority=0, due_at=_ms(days=1), tags="工作,日常")
+        high_late = self.st.add_todo("高晚", priority=2, due_at=_ms(days=3), tags="工作")
+        done_item = self.st.add_todo("已完成", priority=1, tags="历史")
+        self.st.toggle_todo(done_item)
+        by_pri = [t["id"] for t in self.st.todos("all", day_end=self.day_end, sort="priority")]
+        self.assertEqual(by_pri, [high_late, low_early])
+        by_due = [t["id"] for t in self.st.todos("all", day_end=self.day_end, sort="due")]
+        self.assertEqual(by_due, [low_early, high_late])
+        tags = {t["tag"]: t["count"] for t in self.st.todo_tags()}
+        self.assertEqual(tags.get("工作"), 2)
+        self.assertEqual(tags.get("日常"), 1)
+        self.assertEqual(tags.get("历史"), 0)
+
     def test_filters(self):
         a = self.st.add_todo("买牛奶", tags="生活,采购", priority=0)
         b = self.st.add_todo("买股票", tags="采购", priority=2)

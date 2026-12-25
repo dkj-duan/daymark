@@ -1,20 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Spin, Tooltip } from 'antd';
 import 'antd/dist/reset.css';
-import '../styles/base.css';      // 设计令牌（--bg/--text/--card…），与 ip-quick 同模式
+import '../styles/scrollbar.css';
+import '../styles/base.css';
+import '../styles/files.css';
+import '../styles/markdown.css';
+import '../features/files/preview-frame.css';
 import '../styles/search-quick.css';
 import ThemeRoot from '../components/ThemeRoot.jsx';
 import SearchInput from '../components/SearchInput.jsx';
+import FmPreview from '../features/files/FmPreview.jsx';
 import { fmtBytes } from '../pages/upload/constants.jsx';
 import { fmIcon, fmKindLabel, fmtStamp, nameTokensOf, tailPath } from '../features/files/fmShared.jsx';
 import { Hi } from '../lib/search.jsx';
-import { FileSearchOutlined, QuestionCircleOutlined, MoreOutlined } from '@ant-design/icons';
+import {
+  CopyOutlined, ExpandOutlined, ExportOutlined, EyeInvisibleOutlined, EyeOutlined,
+  FileSearchOutlined, FolderOpenOutlined, MoreOutlined, QuestionCircleOutlined,
+  ReloadOutlined, ShrinkOutlined,
+} from '@ant-design/icons';
 import PopupHeader from '../components/PopupHeader.jsx';
 import { isComposing } from '../lib/popupWindow.js';
 
 document.title = '日迹 · 文件搜索';
 
 const LAST_KEY = 'vigil_fq_last';
+const allowedPathsCache = new Set();
 
 async function fetchJson(path, opts) {
   const res = await fetch(path, opts);
@@ -62,6 +73,22 @@ async function navToMain(hash) {
   }
 }
 
+async function ensurePathAllowed(filePath, signal) {
+  if (!filePath || allowedPathsCache.has(filePath)) return true;
+  const res = await fetch('/api/paths/allow', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: filePath }),
+    signal,
+  });
+  if (res.ok) {
+    allowedPathsCache.add(filePath);
+    return true;
+  }
+  const d = await res.json().catch(() => ({}));
+  throw new Error(d.error || `无法放行预览路径（HTTP ${res.status}）`);
+}
+
 async function openHit(hit) {
   try {
     await fetchJson('/api/files/open', {
@@ -89,11 +116,7 @@ async function revealHit(hit) {
 /* 「发去工具」：先登记单文件读放行（目标页的媒体流按路径回显），再唤起主窗带 ?in= */
 async function sendToTools(base, hit) {
   try {
-    await fetchJson('/api/paths/allow', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: hit.path }),
-    });
+    await ensurePathAllowed(hit.path);
   } catch { /* 登记失败也让主窗试一次 */ }
   const ok = await navToMain(`${base}?in=${encodeURIComponent(hit.path)}`);
   if (ok) closeWin();
@@ -117,23 +140,147 @@ const isoDaysAgo = (days) => {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 };
 
-/** 只展示索引已有的信息，不为悬停项额外读盘。 */
-function SelectionInfo({ file, actions }) {
-  const ext = file.ext || '';
-  const [icon] = fmIcon(file.kind, ext);
+class SearchPreviewBoundary extends React.Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    return this.state.failed
+      ? <div className="pv-empty">无法预览此文件，可点右上角「打开」用默认程序查看</div>
+      : this.props.children;
+  }
+}
+
+/** 右侧实时文件预览面板：点击即刻预览，方向键快速切换时做轻量防抖，自动放行读取权限。 */
+function SearchPreviewPane({
+  file, instant, expanded, onToggleExpand, onOpen, onReveal, onCopyPath, onMore,
+}) {
+  const [readyPath, setReadyPath] = useState('');
+  const [allowErr, setAllowErr] = useState('');
+  const [rev, setRev] = useState(0);
+
+  useEffect(() => {
+    if (!file) {
+      setReadyPath('');
+      setAllowErr('');
+      return undefined;
+    }
+    if (file.is_dir || file.kind === 'dir') {
+      setReadyPath(file.path);
+      setAllowErr('');
+      return undefined;
+    }
+    let alive = true;
+    const controller = new AbortController();
+    setAllowErr('');
+    const delay = instant ? 0 : 110;
+    const timer = setTimeout(async () => {
+      try {
+        await ensurePathAllowed(file.path, controller.signal);
+        if (alive) setReadyPath(file.path);
+      } catch (e) {
+        if (alive && !controller.signal.aborted) {
+          setAllowErr(e.message || '该文件暂时无法预览');
+          setReadyPath('');
+        }
+      }
+    }, delay);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [file?.path, file?.is_dir, file?.kind, instant, rev]);
+
+  if (!file) {
+    return (
+      <aside className="fq-preview is-empty" aria-label="文件预览">
+        <div className="fq-pv-placeholder">
+          <EyeOutlined />
+          <strong>点击左侧文件即可预览</strong>
+          <span>支持图片、PDF、Word / Excel / PPT、代码文本、音视频与压缩包</span>
+        </div>
+      </aside>
+    );
+  }
+
+  const ext = String(file.ext || '').replace(/^\./, '').toLowerCase();
+  const [icon, tone] = fmIcon(file.kind, ext);
+  const metaBits = [
+    fmKindLabel(file.kind, ext),
+    !file.is_dir && file.size != null ? fmtBytes(file.size) : null,
+    file.mtime != null ? fmtStamp(file.mtime) : null,
+  ].filter(Boolean).join(' · ');
+  const isReady = readyPath === file.path;
+
   return (
-    <aside className="fq-info" aria-label="选中文件">
-      <span className="fq-info-icon">{icon}</span>
-      <strong>{file.name}</strong>
-      <small>{fmKindLabel(file.kind, ext)}{!file.is_dir && file.size != null && ` · ${fmtBytes(file.size)}`}</small>
-      <p title={file.path}>{file.path}</p>
-      {file.mtime != null && <small>修改于 {fmtStamp(file.mtime)}</small>}
-      <div className="fq-commands">
-        {actions.map(action => (
-          <button type="button" key={action.key} onClick={action.run}>
-            {action.label}{action.hint && <kbd>{action.hint}</kbd>}
-          </button>
-        ))}
+    <aside className="fq-preview" aria-label={`预览 ${file.name}`}>
+      <header className="fq-pv-head">
+        <span className={`fq-pv-ico fq-t-${tone}`}>{icon}</span>
+        <div className="fq-pv-meta">
+          <strong title={file.path}>{file.name}</strong>
+          <small title={file.path}>{metaBits || file.path}</small>
+        </div>
+        <div className="fq-pv-acts">
+          <Tooltip title="用默认程序打开（Enter）">
+            <button type="button" className="fq-pv-btn primary" onClick={() => onOpen(file)}>
+              <ExportOutlined /><span>打开</span>
+            </button>
+          </Tooltip>
+          <Tooltip title="在资源管理器中显示（Ctrl+Enter）">
+            <button type="button" className="fq-pv-btn" onClick={() => onReveal(file)}>
+              <FolderOpenOutlined /><span>定位</span>
+            </button>
+          </Tooltip>
+          <Tooltip title="复制完整路径（Ctrl+C）">
+            <button type="button" className="fq-pv-btn icon-only" onClick={() => onCopyPath(file)} aria-label="复制路径">
+              <CopyOutlined />
+            </button>
+          </Tooltip>
+          <Tooltip title="刷新预览">
+            <button
+              type="button"
+              className="fq-pv-btn icon-only"
+              onClick={() => { allowedPathsCache.delete(file.path); setRev((n) => n + 1); }}
+              aria-label="刷新预览"
+            >
+              <ReloadOutlined />
+            </button>
+          </Tooltip>
+          <Tooltip title={expanded ? '还原双栏布局（Esc）' : '全宽预览此文件'}>
+            <button
+              type="button"
+              className={`fq-pv-btn icon-only${expanded ? ' on' : ''}`}
+              onClick={onToggleExpand}
+              aria-label={expanded ? '还原双栏' : '全宽预览'}
+            >
+              {expanded ? <ShrinkOutlined /> : <ExpandOutlined />}
+            </button>
+          </Tooltip>
+          <Tooltip title="更多操作与发去工具（Tab）">
+            <button type="button" className="fq-pv-btn icon-only" onClick={() => onMore(file)} aria-label="更多操作">
+              <MoreOutlined />
+            </button>
+          </Tooltip>
+        </div>
+      </header>
+
+      <div className="fq-pv-path" title={file.path}>
+        <span>{file.path}</span>
+      </div>
+
+      <div className="fq-pv-stage pv-frame">
+        {allowErr ? (
+          <div className="pv-empty">
+            <span>{allowErr}</span>
+            <button type="button" onClick={() => onOpen(file)}>用默认程序打开</button>
+          </div>
+        ) : !isReady ? (
+          <div className="pv-empty"><Spin size="small" /> 准备预览…</div>
+        ) : (
+          <SearchPreviewBoundary key={`${file.path}|${rev}`}>
+            <FmPreview key={`${file.path}|${rev}`} file={file} />
+          </SearchPreviewBoundary>
+        )}
       </div>
     </aside>
   );
@@ -144,15 +291,18 @@ function SearchQuick() {
   const [items, setItems] = useState([]);
   const [recents, setRecents] = useState([]);
   const [sel, setSel] = useState(0);
+  const [instantPv, setInstantPv] = useState(true);
+  const [showPreview, setShowPreview] = useState(true);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
   const [total, setTotal] = useState(0);
-  const [indexed, setIndexed] = useState(null);   // null=未知 / false=未索引 / true=有
+  const [indexed, setIndexed] = useState(null);
   const [count, setCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [lastQuery, setLastQuery] = useState(() => {
     try { return localStorage.getItem(LAST_KEY) || ''; } catch { return ''; }
   });
-  const [acts, setActs] = useState(null);         // 动作面板的目标项
+  const [acts, setActs] = useState(null);
   const [actSel, setActSel] = useState(0);
   const [flash, setFlash] = useState('');
   const inputRef = useRef(null);
@@ -162,7 +312,7 @@ function SearchQuick() {
 
   const searching = q.trim().length > 0;
   const list = searching ? items : recents;
-  const selected = list[sel];
+  const selected = list[sel] || null;
   const nameTokens = useMemo(() => nameTokensOf(q), [q]);
   const quickFilters = [
     ['文档', 'ext:docx,xlsx,pptx'],
@@ -175,7 +325,6 @@ function SearchQuick() {
 
   const focusInput = useCallback(() => inputRef.current?.focus(), []);
 
-  // 同组的预设互斥，但保留手工输入的其他条件，例如大小上限。
   const toggleFilter = chip => {
     const prefix = chip.split(':')[0] + ':';
     const remaining = tokens.filter(token => !quickFilters.some(([, preset]) =>
@@ -185,7 +334,6 @@ function SearchQuick() {
     focusInput();
   };
 
-  /* 点示例 / 预设：空输入时直接填入，已有条件往后追加（空格 = AND） */
   const fillQuery = useCallback((text) => {
     setQ(prev => {
       const existing = prev.trim();
@@ -225,6 +373,8 @@ function SearchQuick() {
     const onReshow = () => {
       setQ('');
       setGuide(false);
+      setPreviewExpanded(false);
+      setInstantPv(true);
       setFlash('');
       if (listRef.current) listRef.current.scrollTop = 0;
       setItems([]);
@@ -240,11 +390,11 @@ function SearchQuick() {
     return () => window.removeEventListener('vigil-reshow', onReshow);
   }, [focusInput, loadRecents, loadStatus]);
 
-  // 输入变化立即使上一批结果失效，防抖期间的 Enter 不会打开旧文件。
   useEffect(() => {
     const key = q.trim();
     setItems([]);
     setSel(0);
+    setInstantPv(false);
     setTotal(0);
     setError('');
     setLoading(!!key);
@@ -270,7 +420,6 @@ function SearchQuick() {
 
   useEffect(() => () => clearTimeout(flashTimer.current), []);
 
-  /* 选中行跟随滚动 */
   useEffect(() => {
     listRef.current?.querySelector('.fq-row.on')?.scrollIntoView({ block: 'nearest' });
   }, [sel, list]);
@@ -317,7 +466,7 @@ function SearchQuick() {
   const openActs = useCallback((hit) => {
     setActs(hit);
     setActSel(0);
-    inputRef.current?.blur();   // 面板期间别让输入框吃掉按键
+    inputRef.current?.blur();
   }, []);
 
   const closeActs = useCallback(() => {
@@ -333,6 +482,22 @@ function SearchQuick() {
 
   const onKey = (e) => {
     if (isComposing(e) || e.defaultPrevented) return;
+    // 焦点在预览区自带输入框（文本搜索、PDF 页码、压缩包筛选）时不劫持输入按键
+    const inPreviewInput = e.target.closest?.('.fq-preview input, .fq-preview textarea, .fq-preview select, .fq-preview [contenteditable="true"]');
+    if (inPreviewInput) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.target.blur?.();
+        focusInput();
+      }
+      return;
+    }
+    if (!acts && e.key === 'Escape' && previewExpanded) {
+      e.preventDefault();
+      setPreviewExpanded(false);
+      focusInput();
+      return;
+    }
     if (!acts && e.key === 'Escape' && guide) {
       e.preventDefault();
       setGuide(false);
@@ -365,16 +530,21 @@ function SearchQuick() {
     }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      if (list.length) setSel((i) => (i + 1) % list.length);
+      if (list.length) {
+        setInstantPv(false);
+        setSel((i) => (i + 1) % list.length);
+      }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (!searching && sel === 0) {
-        // 空输入时 ↑ = 召回上次搜索词（标准手感）
         let last = '';
         try { last = localStorage.getItem(LAST_KEY) || ''; } catch { /* ignore */ }
         if (last) { setQ(last); return; }
       }
-      if (list.length) setSel((i) => (i - 1 + list.length) % list.length);
+      if (list.length) {
+        setInstantPv(false);
+        setSel((i) => (i - 1 + list.length) % list.length);
+      }
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const hit = list[sel];
@@ -382,11 +552,11 @@ function SearchQuick() {
       if (e.ctrlKey) revealHit(hit);
       else openHit(hit);
     } else if ((e.key === 'Tab' && !e.shiftKey && list[sel])
-      || (e.key === 'ArrowRight' && !q && list[sel])) {
+      || (e.key === 'ArrowRight' && !q && list[sel] && !e.target.closest?.('.fq-preview'))) {
       e.preventDefault();
       if (list[sel]) openActs(list[sel]);
     } else if ((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'C')) {
-      if (e.target.selectionStart !== e.target.selectionEnd || window.getSelection()?.toString()) return;   // 选中文本时不抢
+      if (e.target.selectionStart !== e.target.selectionEnd || window.getSelection()?.toString()) return;
       const hit = list[sel];
       if (hit) {
         e.preventDefault();
@@ -394,12 +564,11 @@ function SearchQuick() {
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      if (q) { setQ(''); setSel(0); }  // 两段式：先清空
-      else closeWin();                 // 空输入再按才关闭
+      if (q) { setQ(''); setSel(0); }
+      else closeWin();
     }
   };
 
-  /* 挂在 document 上：动作面板打开时输入框失焦，事件也不再经过 shell 节点 */
   useEffect(() => {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -412,9 +581,14 @@ function SearchQuick() {
         key={hit.path}
         className={`fq-row${i === sel ? ' on' : ''}`}
         title={`${hit.name}\n${hit.path}`}
-        onClick={() => { setSel(i); focusInput(); }}
+        onClick={() => {
+          setInstantPv(true);
+          setSel(i);
+          if (!showPreview) setShowPreview(true);
+          focusInput();
+        }}
         onDoubleClick={() => openHit(hit)}
-        onContextMenu={(e) => { e.preventDefault(); setSel(i); openActs(hit); }}
+        onContextMenu={(e) => { e.preventDefault(); setInstantPv(true); setSel(i); openActs(hit); }}
       >
         <span className={`fq-ico fq-t-${tone}`}>{icon}</span>
         <span className="fq-body">
@@ -427,18 +601,18 @@ function SearchQuick() {
               <span className="fq-badge" title="正文命中">文</span>
             ) : null}
           </span>
-          <span className="fq-dir">{tailPath(hit.dir || hit.path?.slice(0, -hit.name.length) || '')}</span>
+          <span className="fq-dir">
+            {tailPath(hit.dir || hit.path?.slice(0, -hit.name.length) || '')}
+            {!hit.is_dir && hit.size != null ? ` · ${fmtBytes(hit.size)}` : ''}
+          </span>
         </span>
         <span className="fq-actions">
           <button
             type="button"
-            title="在资源管理器中显示"
-            onClick={(ev) => { ev.stopPropagation(); revealHit(hit); }}
+            aria-label={`${hit.name} 的更多操作`}
+            title="更多操作 · Tab"
+            onClick={(event) => { event.stopPropagation(); setInstantPv(true); setSel(i); openActs(hit); }}
           >
-            定位
-          </button>
-          <button type="button" aria-label={`${hit.name} 的更多操作`} title="更多操作 · Tab"
-            onClick={event => { event.stopPropagation(); setSel(i); openActs(hit); }}>
             <MoreOutlined />
           </button>
         </span>
@@ -457,22 +631,43 @@ function SearchQuick() {
     return recents.length ? `最近打开 ${recents.length} 项` : '空格组合多个条件';
   };
 
+  const handleCopyPath = async (hit) => {
+    showFlash((await copyText(hit.path)) ? '已复制路径' : '复制失败');
+  };
+
   return (
     <div className="fq-shell">
       <PopupHeader feature="search" title="文件搜索" icon={<FileSearchOutlined />}
         detail={count ? `已索引 ${count.toLocaleString()} 项` : '本地文件'} onClose={closeWin}>
+        <Tooltip title={showPreview ? '隐藏右侧预览面板' : '显示右侧预览面板'}>
+          <button
+            className="popup-tool"
+            type="button"
+            aria-pressed={showPreview}
+            onClick={() => {
+              setShowPreview((v) => {
+                if (v) setPreviewExpanded(false);
+                return !v;
+              });
+            }}
+          >
+            {showPreview ? <EyeOutlined /> : <EyeInvisibleOutlined />}预览
+          </button>
+        </Tooltip>
         <button className="popup-tool" type="button" aria-expanded={guide}
           onClick={() => { setGuide(value => !value); listRef.current?.scrollTo(0, 0); }}>
           <QuestionCircleOutlined />搜索语法
         </button>
       </PopupHeader>
+
       <div className="fq-head">
         <SearchInput
           ref={inputRef}
           className="fq-input"
           value={q}
           spellCheck={false}
-          aria-label="搜索文件" placeholder="输入文件名、拼音首字母或内容关键词…"
+          aria-label="搜索文件"
+          placeholder="输入文件名、拼音首字母或内容关键词… 点击文件即可在右侧实时预览"
           onChange={(e) => setQ(e.target.value)}
         />
       </div>
@@ -484,7 +679,8 @@ function SearchQuick() {
             onClick={() => toggleFilter(chip)}>{label}</button>
         ))}
       </div>
-      <div className="fq-workspace">
+
+      <div className={`fq-workspace${showPreview ? ' has-preview' : ''}${previewExpanded ? ' is-pv-wide' : ''}`}>
         <div className="fq-list" ref={listRef}>
           {guide && (
             <div className="fq-guide">
@@ -549,21 +745,32 @@ function SearchQuick() {
                   {recents.map(renderRow)}
                 </>
               ) : null}
-
             </div>
           )}
         </div>
 
-        {!guide && selected && <SelectionInfo file={selected} actions={actionsFor(selected)} />}
+        {showPreview && (
+          <SearchPreviewPane
+            file={selected}
+            instant={instantPv}
+            expanded={previewExpanded}
+            onToggleExpand={() => setPreviewExpanded((v) => !v)}
+            onOpen={openHit}
+            onReveal={revealHit}
+            onCopyPath={handleCopyPath}
+            onMore={openActs}
+          />
+        )}
       </div>
+
       <footer className="fq-foot">
         <span className="fq-foot-left">{footLeft()}</span>
         <span className="fq-spacer" />
         <span className="fq-keys">
-          <kbd className="fq-kbd">↑↓</kbd> 选择
+          <kbd className="fq-kbd">点击 / ↑↓</kbd> 预览
           <kbd className="fq-kbd">Enter</kbd> 打开
           <kbd className="fq-kbd">Tab</kbd> 操作
-          <kbd className="fq-kbd">Esc</kbd> {guide ? '收起' : q ? '清空' : '关闭'}
+          <kbd className="fq-kbd">Esc</kbd> {previewExpanded ? '还原' : guide ? '收起' : q ? '清空' : '关闭'}
         </span>
       </footer>
 

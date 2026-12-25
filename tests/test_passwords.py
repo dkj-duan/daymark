@@ -131,6 +131,79 @@ class PasswordVaultTest(unittest.TestCase):
                 pw.setup(self.storage, MASTER)
         self.assertEqual(ctx.exception.status, 503)
 
+    def test_totp_favorite_fields_and_encrypted_restore(self):
+        pw.setup(self.storage, MASTER)
+        # RFC 6238 测试向量（Base32("12345678901234567890") = GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ）
+        totp_rfc = pw._generate_totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", at_time=59)
+        self.assertEqual(totp_rfc["code"], "287082")
+        self.assertEqual(totp_rfc["period"], 30)
+
+        saved = pw.save_entry(self.storage, _entry(
+            favorite=True,
+            totp="otpauth://totp/GitHub:rookie?secret=JBSWY3DPEHPK3PXP&issuer=GitHub",
+            fields=[{"label": "SSH 端口", "value": "2222", "secret": False},
+                    {"label": "恢复码", "value": "ABCD-EFGH", "secret": True}],
+        ))
+        self.assertTrue(saved["favorite"])
+        self.assertTrue(saved["has_totp"])
+        self.assertEqual(saved["field_count"], 2)
+        self.assertIn(saved["strength"], ("weak", "fair", "good", "strong"))
+        # 列表接口绝不回传 totp 种子或 fields 明文
+        listed = pw.list_entries(self.storage)["items"][0]
+        self.assertNotIn("totp", listed)
+        self.assertNotIn("fields", listed)
+
+        # 按需计算 TOTP 6 位动态码
+        otp = pw.totp_entry(self.storage, saved["id"])
+        self.assertEqual(len(otp["code"]), 6)
+        self.assertTrue(otp["code"].isdigit())
+
+        # 切换收藏无需回传密码
+        unfav = pw.toggle_favorite(self.storage, saved["id"], False)
+        self.assertFalse(unfav["favorite"])
+
+        # 导出加密备份并恢复到另一个主密码的库
+        backup = pw.export_encrypted(self.storage)
+        other = Storage(":memory:")
+        try:
+            pw.lock()
+            pw.setup(other, NEW_MASTER)
+            res = pw.import_encrypted(other, backup, MASTER)
+            self.assertEqual(res["imported"], 1)
+            self.assertEqual(res["skipped"], 0)
+            # 重复导入自动去重
+            res2 = pw.import_encrypted(other, backup, MASTER)
+            self.assertEqual(res2["imported"], 0)
+            self.assertEqual(res2["skipped"], 1)
+            restored = pw.list_entries(other)["items"][0]
+            full = pw.get_entry(other, restored["id"])
+            self.assertEqual(full["password"], _entry()["password"])
+            self.assertEqual(len(full["fields"]), 2)
+        finally:
+            other.close()
+
+    def test_secret_clipboard_copy_and_auto_clear(self):
+        from vigil import clipboard as clip_mod
+        pw.setup(self.storage, MASTER)
+        saved = pw.save_entry(self.storage, _entry())
+        cleared_calls = []
+
+        with mock.patch.object(clip_mod, "write_secret_text", return_value=(True, 42)) as m_write, \
+             mock.patch.object(clip_mod, "clear_clipboard", side_effect=lambda expected_seq=0: (cleared_calls.append(expected_seq) or (True, False))):
+            res = pw.copy_secret_to_clipboard(self.storage, entry_id=saved["id"], clear_sec=60)
+            self.assertTrue(res["copied"])
+            self.assertEqual(res["clear_sec"], 60)
+            m_write.assert_called_once_with(_entry()["password"])
+
+            # 立即清空会取消定时器并调用原生清空
+            clr = pw.clear_secret_clipboard(force=True)
+            self.assertTrue(clr["cleared"])
+            self.assertEqual(cleared_calls, [0])
+
+            # 取消定时清空
+            pw.copy_secret_to_clipboard(self.storage, text="temp-secret", clear_sec=60)
+            self.assertTrue(pw.cancel_secret_clipboard_clear()["cancelled"])
+
 
 @unittest.skipUnless(pw.crypto_available(), "缺少 cryptography")
 class PasswordApiTest(unittest.TestCase):

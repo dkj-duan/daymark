@@ -1,15 +1,16 @@
-/* 密码管理（工具箱）：主密码解锁 + 本地加密库。
+/* 密码管理（工具箱）：主密码解锁 + AES-256-GCM 本地加密库。
  *
  * 安全边界：
- * - 列表 API 不返回密码/备注；复制或查看才请求 reveal，明文 20 秒后自动隐藏；
- * - 主密码输入只在本页短暂停留，提交后立即清空；离开页面会主动锁定后端会话；
- * - 后端只允许本机访问（app.py 的 /api/passwords 前缀守卫），局域网也读不到。
+ * - 列表 API 不返回密码/备注/TOTP种子/自定义字段明文；复制或查看才按需解密，明文 20 秒后自动隐藏；
+ * - 复制敏感内容后 30 秒自动清空剪贴板；离开页面自动锁定后端会话；
+ * - 后端仅允许本机回环访问（app.py /api/passwords 守卫）。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Alert, Button, Dropdown, Modal, Select, Spin, Tooltip } from 'antd';
+import { App as AntApp, Alert, Button, Dropdown, Input, Modal, Spin, Tooltip } from 'antd';
 import {
-  CheckCircleOutlined, DownloadOutlined, KeyOutlined, LockOutlined, PlusOutlined,
-  SafetyCertificateOutlined, SecurityScanOutlined, UnlockOutlined, UploadOutlined,
+  CheckCircleOutlined, DownloadOutlined, KeyOutlined, LockOutlined, MoreOutlined,
+  PlusOutlined, SafetyCertificateOutlined, SecurityScanOutlined, StarFilled,
+  ThunderboltOutlined, UnlockOutlined, UploadOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
@@ -18,11 +19,13 @@ import AuthPanel from '../features/passwords/AuthPanel.jsx';
 import ChangeMasterModal from '../features/passwords/ChangeMasterModal.jsx';
 import EntryModal from '../features/passwords/EntryModal.jsx';
 import PasswordDetail from '../features/passwords/PasswordDetail.jsx';
+import PasswordGeneratorModal from '../features/passwords/PasswordGeneratorModal.jsx';
 import PasswordRailItem from '../features/passwords/PasswordRailItem.jsx';
 import { MASTER_MIN, REVEAL_MS } from '../features/passwords/constants.js';
 import { PageEmpty, useSkeleton } from '../lib/ui.jsx';
 import '../styles/passwords.css';
 
+const CLIP_CLEAR_SEC = 30;
 
 async function copyText(text) {
   try {
@@ -46,29 +49,281 @@ async function copyText(text) {
 
 export default function PasswordsPage() {
   const { message, modal } = AntApp.useApp();
-  const [status, setStatus] = useState(null);       // has_vault / locked / crypto / count
+  const [status, setStatus] = useState(null);
   const [items, setItems] = useState(null);
   const [loadingItems, setLoadingItems] = useState(false);
   const [listError, setListError] = useState('');
   const [q, setQ] = useState('');
   const [tag, setTag] = useState(null);
+  const [tagsExpanded, setTagsExpanded] = useState(false);
+  const [railTab, setRailTab] = useState('all'); // 'all' | 'fav'
+
   const [authMaster, setAuthMaster] = useState('');
   const [authConfirm, setAuthConfirm] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
+
   const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState(null);     // 编辑时含 password / notes
+  const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
-  const [revealed, setRevealed] = useState({});     // id -> 明文（20 秒后移除）
+
+  const [revealed, setRevealed] = useState({});     // id -> { text, expireAt }
+  const [secretLeft, setSecretLeft] = useState(0);
   const [selectedId, setSelectedId] = useState(null);
-  const [notes, setNotes] = useState(null);         // { id, text }，只存按需查看的备注
-  const [notesBusy, setNotesBusy] = useState(false);
+  const [extras, setExtras] = useState(null);       // { id, notes, fields }
+  const [extrasBusy, setExtrasBusy] = useState(false);
+  const [totp, setTotp] = useState(null);           // { id, code, period, remaining }
+
+  const [clipLeft, setClipLeft] = useState(0);
+  const clipTimerRef = useRef(null);
+
+  const [genOpen, setGenOpen] = useState(false);
   const [changeOpen, setChangeOpen] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
   const [healthBusy, setHealthBusy] = useState(false);
   const [health, setHealth] = useState(null);
 
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [restoreBackup, setRestoreBackup] = useState(null);
+  const [restoreFileName, setRestoreFileName] = useState('');
+  const [restoreMaster, setRestoreMaster] = useState('');
+  const [restoreBusy, setRestoreBusy] = useState(false);
+
   const csvInputRef = useRef(null);
+  const encInputRef = useRef(null);
+  const revealTimers = useRef({});
+  const extrasReq = useRef(0);
+  const unlockedRef = useRef(false);
+  const showSkeleton = useSkeleton(loadingItems, { delay: 150, minShow: 220 });
+
+  const unlocked = !!status?.has_vault && !status?.locked;
+
+  /* ---------- 剪贴板自动清理（后端原生 Win32 写入与 EmptyClipboard 定时清空） ---------- */
+
+  const stopClipUiTimer = useCallback(() => {
+    if (clipTimerRef.current) {
+      clearInterval(clipTimerRef.current);
+      clipTimerRef.current = null;
+    }
+    setClipLeft(0);
+  }, []);
+
+  const cancelClipboardClear = useCallback(async () => {
+    stopClipUiTimer();
+    try { await api('POST', '/api/passwords/clipboard/cancel', {}); } catch { /* ignore */ }
+  }, [stopClipUiTimer]);
+
+  const clearClipboardNow = useCallback(async (silent = false) => {
+    stopClipUiTimer();
+    try {
+      const res = await api('POST', '/api/passwords/clipboard/clear', { force: true });
+      if (res?.cleared) {
+        if (!silent) message.info('已清空系统剪贴板');
+        return;
+      }
+    } catch { /* 降级到前端写入空串 */ }
+    await copyText('');
+    if (!silent) message.info('已尝试清空剪贴板');
+  }, [stopClipUiTimer, message]);
+
+  const armClipboardUi = useCallback((sec = CLIP_CLEAR_SEC) => {
+    stopClipUiTimer();
+    let left = Math.max(1, Number(sec) || CLIP_CLEAR_SEC);
+    setClipLeft(left);
+    clipTimerRef.current = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        stopClipUiTimer();
+      } else {
+        setClipLeft(left);
+      }
+    }, 1000);
+  }, [stopClipUiTimer]);
+
+  /* ---------- 状态与条目读取 ---------- */
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      const d = await api('GET', '/api/passwords/status');
+      setStatus(d);
+      return d;
+    } catch (e) {
+      setStatus({ has_vault: false, locked: true, crypto: true, error: e.message });
+      return null;
+    }
+  }, []);
+
+  const loadItems = useCallback(async () => {
+    setLoadingItems(true);
+    setListError('');
+    try {
+      const d = await api('GET', '/api/passwords/items');
+      setItems(d.items || []);
+      if (d.corrupt) message.warning(`${d.corrupt} 条密码数据无法解密，已跳过`);
+    } catch (e) {
+      setItems(null);
+      setListError(e.message || '读取密码库失败');
+      if (/锁定/.test(String(e.message))) {
+        setStatus((s) => ({ ...(s || {}), has_vault: true, locked: true }));
+      }
+    } finally {
+      setLoadingItems(false);
+    }
+  }, [message]);
+
+  useEffect(() => {
+    let alive = true;
+    refreshStatus().then(async (d) => {
+      if (!alive || !d?.has_vault) return;
+      if (!d.locked) {
+        try { await api('POST', '/api/passwords/lock', {}); } catch { /* ignore */ }
+        if (alive) setStatus({ ...d, locked: true, idle_left: 0 });
+      }
+    });
+    return () => { alive = false; };
+  }, [refreshStatus]);
+
+  useEffect(() => { unlockedRef.current = unlocked; }, [unlocked]);
+
+  useEffect(() => () => {
+    if (unlockedRef.current) api('POST', '/api/passwords/lock', {}).catch(() => {});
+    Object.values(revealTimers.current).forEach(clearTimeout);
+    if (clipTimerRef.current) clearInterval(clipTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!unlocked) return undefined;
+    const t = setInterval(async () => {
+      try {
+        const d = await api('GET', '/api/passwords/status');
+        setStatus(d);
+        if (d.locked) {
+          setItems(null);
+          setRevealed({});
+          setSelectedId(null);
+          setTotp(null);
+          extrasReq.current += 1;
+          setExtrasBusy(false);
+          setExtras(null);
+          message.info('密码库已自动锁定，请重新解锁');
+        }
+      } catch { /* ignore */ }
+    }, 60_000);
+    return () => clearInterval(t);
+  }, [unlocked, message]);
+
+  const clearReveals = useCallback(() => {
+    Object.values(revealTimers.current).forEach(clearTimeout);
+    revealTimers.current = {};
+    setRevealed({});
+    setSecretLeft(0);
+  }, []);
+
+  const hideReveal = useCallback((id) => {
+    setRevealed((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    if (revealTimers.current[id]) {
+      clearTimeout(revealTimers.current[id]);
+      delete revealTimers.current[id];
+    }
+  }, []);
+
+  /* 明文显示倒计时（每秒更新当前选中条目的剩余秒数） */
+  useEffect(() => {
+    const rec = selectedId ? revealed[selectedId] : null;
+    if (!rec) { setSecretLeft(0); return undefined; }
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((rec.expireAt - Date.now()) / 1000));
+      setSecretLeft(left);
+    };
+    tick();
+    const t = setInterval(tick, 500);
+    return () => clearInterval(t);
+  }, [selectedId, revealed]);
+
+  const selectEntry = useCallback((item) => {
+    if (!item || item.id === selectedId) return;
+    clearReveals();
+    extrasReq.current += 1;
+    setExtrasBusy(false);
+    setExtras(null);
+    setTotp(null);
+    setSelectedId(item.id);
+  }, [selectedId, clearReveals]);
+
+  const openNotes = useCallback(async (item) => {
+    if (!item) return;
+    const req = ++extrasReq.current;
+    setExtrasBusy(true);
+    try {
+      const d = await api('GET', `/api/passwords/items/${item.id}`);
+      if (req === extrasReq.current) {
+        setExtras({
+          id: item.id,
+          notes: d.item?.notes || '',
+          fields: Array.isArray(d.item?.fields) ? d.item.fields : [],
+        });
+      }
+    } catch (e) {
+      if (req === extrasReq.current) message.error(e.message || '解密附加信息失败');
+    } finally {
+      if (req === extrasReq.current) setExtrasBusy(false);
+    }
+  }, [message]);
+
+  /* ---------- 解锁 / 锁定 / 备份导入导出 / 体检 ---------- */
+
+  const submitAuth = async (e) => {
+    e?.preventDefault?.();
+    if (authBusy) return;
+    const setup = !status?.has_vault;
+    setAuthError('');
+    if (setup) {
+      if (authMaster.length < MASTER_MIN) { setAuthError(`主密码至少 ${MASTER_MIN} 位`); return; }
+      if (authMaster !== authConfirm) { setAuthError('两次输入的主密码不一致'); return; }
+    } else if (!authMaster) {
+      setAuthError('请输入主密码');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const d = await api('POST', setup ? '/api/passwords/setup' : '/api/passwords/unlock',
+        { master: authMaster });
+      setStatus(d);
+      setAuthMaster('');
+      setAuthConfirm('');
+      setAuthError('');
+      if (setup) message.success('密码库已建立，请记牢主密码');
+      await loadItems();
+    } catch (err) {
+      setAuthError(err.message || '操作失败');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLock = useCallback(async () => {
+    try { await api('POST', '/api/passwords/lock', {}); }
+    catch { message.warning('锁定请求失败，已退出当前页面'); }
+    clearReveals();
+    stopClipUiTimer();
+    setStatus((s) => ({ ...(s || {}), has_vault: true, locked: true }));
+    setItems(null);
+    setSelectedId(null);
+    setTotp(null);
+    extrasReq.current += 1;
+    setExtrasBusy(false);
+    setExtras(null);
+    setAuthError('');
+    setModalOpen(false);
+    setEditing(null);
+    setChangeOpen(false);
+    setGenOpen(false);
+    message.success('密码库已锁定');
+  }, [clearReveals, stopClipUiTimer, message]);
 
   const exportEncryptedBackup = async () => {
     try {
@@ -103,6 +358,47 @@ export default function PasswordsPage() {
     }
   };
 
+  const handlePickEncryptedFile = async (ev) => {
+    const file = ev.target?.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (parsed?.format !== 'daymark-vault-encrypted-v1') {
+        message.error('不是有效的日迹加密备份文件');
+        return;
+      }
+      setRestoreBackup(parsed);
+      setRestoreFileName(file.name);
+      setRestoreMaster('');
+      setRestoreOpen(true);
+    } catch {
+      message.error('无法解析备份 JSON 文件');
+    }
+  };
+
+  const submitRestoreEncrypted = async () => {
+    if (!restoreBackup || !restoreMaster || restoreBusy) return;
+    setRestoreBusy(true);
+    try {
+      const res = await api('POST', '/api/passwords/import-encrypted', {
+        backup: restoreBackup,
+        master: restoreMaster,
+      });
+      setRestoreOpen(false);
+      setRestoreBackup(null);
+      setRestoreMaster('');
+      message.success(`恢复完成：新增 ${res.imported} 条，跳过重复 ${res.skipped} 条`);
+      await loadItems();
+      await refreshStatus();
+    } catch (e) {
+      message.error(e.message || '恢复加密备份失败');
+    } finally {
+      setRestoreBusy(false);
+    }
+  };
+
   const openHealth = async () => {
     setHealthOpen(true);
     setHealthBusy(true);
@@ -115,211 +411,70 @@ export default function PasswordsPage() {
       setHealthBusy(false);
     }
   };
-  const revealTimers = useRef({});
-  const notesReq = useRef(0);
-  const unlockedRef = useRef(false);
-  const showSkeleton = useSkeleton(loadingItems, { delay: 150, minShow: 220 });
 
-  const unlocked = !!status?.has_vault && !status?.locked;
+  /* ---------- 复制与查看明文 ---------- */
 
-  const refreshStatus = useCallback(async () => {
-    try {
-      const d = await api('GET', '/api/passwords/status');
-      setStatus(d);
-      return d;
-    } catch (e) {
-      setStatus({ has_vault: false, locked: true, crypto: true, error: e.message });
-      return null;
-    }
-  }, []);
-
-  const loadItems = useCallback(async () => {
-    setLoadingItems(true);
-    setListError('');
-    try {
-      const d = await api('GET', '/api/passwords/items');
-      setItems(d.items || []);
-      if (d.corrupt) message.warning(`${d.corrupt} 条密码数据无法解密，已跳过`);
-    } catch (e) {
-      setItems(null);
-      setListError(e.message || '读取密码库失败');
-      if (/锁定/.test(String(e.message))) {
-        setStatus((s) => ({ ...(s || {}), has_vault: true, locked: true }));
-      }
-    } finally {
-      setLoadingItems(false);
-    }
-  }, [message]);
-
-  /* 页面重载 / 从别的页面回来时不继承遗留的解锁会话：先锁掉，强制重新输入主密码。
-     否则刷新一次就绕过了「离开页面要锁定」（后端会话是进程级的）。 */
-  useEffect(() => {
-    let alive = true;
-    refreshStatus().then(async (d) => {
-      if (!alive || !d?.has_vault) return;
-      if (!d.locked) {
-        try {
-          await api('POST', '/api/passwords/lock', {});
-        } catch { /* 收不掉也不影响本地锁定，下一次读取会报锁定 */ }
-        if (alive) setStatus({ ...d, locked: true, idle_left: 0 });
-      }
-    });
-    return () => { alive = false; };
-  }, [refreshStatus]);
-
-  useEffect(() => { unlockedRef.current = unlocked; }, [unlocked]);
-
-  /* 离开页面就锁：后端会话是进程级的，不主动清会让下一次进来仍是解锁态 */
-  useEffect(() => () => {
-    if (unlockedRef.current) api('POST', '/api/passwords/lock', {}).catch(() => {});
-    Object.values(revealTimers.current).forEach(clearTimeout);
-  }, []);
-
-  /* 解锁期间每分钟问一次状态：后端空闲锁定后把界面切回解锁页 */
-  useEffect(() => {
-    if (!unlocked) return undefined;
-    const t = setInterval(async () => {
-      try {
-        const d = await api('GET', '/api/passwords/status');
-        setStatus(d);
-        if (d.locked) {
-          setItems(null);
-          setRevealed({});
-          setSelectedId(null);
-          notesReq.current += 1;
-          setNotesBusy(false);
-          setNotes(null);
-          message.info('密码库已自动锁定，请重新解锁');
-        }
-      } catch { /* 状态轮询失败不打断当前操作 */ }
-    }, 60_000);
-    return () => clearInterval(t);
-  }, [unlocked, message]);
-
-  const clearReveals = useCallback(() => {
-    Object.values(revealTimers.current).forEach(clearTimeout);
-    revealTimers.current = {};
-    setRevealed({});
-  }, []);
-
-  const hideReveal = useCallback((id) => {
-    setRevealed((prev) => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-    if (revealTimers.current[id]) {
-      clearTimeout(revealTimers.current[id]);
-      delete revealTimers.current[id];
-    }
-  }, []);
-
-  const selectEntry = useCallback((item) => {
-    if (!item || item.id === selectedId) return;
-    clearReveals();
-    notesReq.current += 1;
-    setNotesBusy(false);
-    setNotes(null);
-    setSelectedId(item.id);
-  }, [selectedId, clearReveals]);
-
-  const openNotes = useCallback(async (item) => {
-    if (!item) return;
-    const req = ++notesReq.current;
-    setNotesBusy(true);
-    try {
-      const d = await api('GET', `/api/passwords/items/${item.id}`);
-      // 只保留备注：密码仍走 reveal，不在详情状态里留整条明文
-      if (req === notesReq.current) setNotes({ id: item.id, text: d.item?.notes || '' });
-    } catch (e) {
-      if (req === notesReq.current) message.error(e.message || '读取备注失败');
-    } finally {
-      if (req === notesReq.current) setNotesBusy(false);
-    }
-  }, [message]);
-
-  const submitAuth = async (e) => {
-    e?.preventDefault?.();
-    if (authBusy) return;
-    const setup = !status?.has_vault;
-    setAuthError('');
-    if (setup) {
-      if (authMaster.length < MASTER_MIN) {
-        setAuthError(`主密码至少 ${MASTER_MIN} 位`);
-        return;
-      }
-      if (authMaster !== authConfirm) {
-        setAuthError('两次输入的主密码不一致');
-        return;
-      }
-    } else if (!authMaster) {
-      setAuthError('请输入主密码');
-      return;
-    }
-    setAuthBusy(true);
-    try {
-      const d = await api('POST', setup ? '/api/passwords/setup' : '/api/passwords/unlock',
-        { master: authMaster });
-      setStatus(d);
-      setAuthMaster('');
-      setAuthConfirm('');
-      setAuthError('');
-      if (setup) message.success('密码库已建立，请记牢主密码');
-      await loadItems();
-    } catch (err) {
-      setAuthError(err.message || '操作失败');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleLock = useCallback(async () => {
-    try {
-      await api('POST', '/api/passwords/lock', {});
-    } catch {
-      message.warning('锁定请求失败，已退出当前页面');
-    }
-    clearReveals();
-    setStatus((s) => ({ ...(s || {}), has_vault: true, locked: true }));
-    setItems(null);
-    setSelectedId(null);
-    notesReq.current += 1;
-    setNotesBusy(false);
-    setNotes(null);
-    setAuthError('');
-    setModalOpen(false);
-    setEditing(null);
-    setChangeOpen(false);
-    message.success('密码库已锁定');
-  }, [clearReveals, message]);
-
-  const copyValue = useCallback(async (label, value) => {
-    if (!value) {
-      message.info(`没有${label}`);
-      return;
-    }
+  const copyPlain = useCallback(async (label, value) => {
+    if (!value) { message.info(`没有${label}`); return; }
     const ok = await copyText(value);
-    if (ok) message.success(`已复制${label}（用完请清理剪贴板）`);
+    if (ok) message.success(`已复制${label}`);
     else message.error('复制失败');
   }, [message]);
 
+  const copySecret = useCallback(async (label, value) => {
+    if (!value) { message.info(`没有${label}`); return; }
+    try {
+      const res = await api('POST', '/api/passwords/clipboard/copy', {
+        text: value, clear_sec: CLIP_CLEAR_SEC,
+      });
+      if (res?.copied) {
+        armClipboardUi(res.clear_sec || CLIP_CLEAR_SEC);
+        message.success(`已复制${label}，${res.clear_sec || CLIP_CLEAR_SEC} 秒后自动清空剪贴板`);
+        return;
+      }
+    } catch { /* 非 Windows 或后端不可用时降级浏览器剪贴板 */ }
+    const ok = await copyText(value);
+    if (ok) {
+      armClipboardUi(CLIP_CLEAR_SEC);
+      message.success(`已复制${label}（请用完手动清理剪贴板）`);
+    } else {
+      message.error('复制失败');
+    }
+  }, [armClipboardUi, message]);
+
   const copyPassword = useCallback(async (item) => {
     try {
+      const res = await api('POST', '/api/passwords/clipboard/copy', {
+        id: item.id, kind: 'password', clear_sec: CLIP_CLEAR_SEC,
+      });
+      if (res?.copied) {
+        armClipboardUi(res.clear_sec || CLIP_CLEAR_SEC);
+        message.success(`已复制密码，${res.clear_sec || CLIP_CLEAR_SEC} 秒后自动清空剪贴板`);
+        return;
+      }
+      // 兜底：若非 Windows 原生通道不可用，退回 reveal + 浏览器剪贴板
       const d = await api('POST', `/api/passwords/items/${item.id}/reveal`, {});
-      await copyValue('密码', d.password);
+      const ok = await copyText(d.password);
+      if (ok) {
+        armClipboardUi(CLIP_CLEAR_SEC);
+        message.success('已复制密码（请用完手动清理剪贴板）');
+      } else {
+        message.error('复制失败');
+      }
     } catch (e) {
       message.error(e.message || '读取密码失败');
     }
-  }, [copyValue, message]);
+  }, [armClipboardUi, message]);
 
   const toggleReveal = useCallback(async (item) => {
-    if (typeof revealed[item.id] === 'string') {
+    if (revealed[item.id]) {
       hideReveal(item.id);
       return;
     }
     try {
       const d = await api('POST', `/api/passwords/items/${item.id}/reveal`, {});
-      setRevealed((prev) => ({ ...prev, [item.id]: d.password }));
+      const expireAt = Date.now() + REVEAL_MS;
+      setRevealed((prev) => ({ ...prev, [item.id]: { text: d.password, expireAt } }));
       if (revealTimers.current[item.id]) clearTimeout(revealTimers.current[item.id]);
       revealTimers.current[item.id] = setTimeout(() => hideReveal(item.id), REVEAL_MS);
     } catch (e) {
@@ -327,10 +482,24 @@ export default function PasswordsPage() {
     }
   }, [revealed, hideReveal, message]);
 
-  const openCreate = () => {
-    setEditing(null);
-    setModalOpen(true);
-  };
+  const toggleFavorite = useCallback(async (item) => {
+    if (!item) return;
+    try {
+      const res = await api('POST', `/api/passwords/items/${item.id}/favorite`, {
+        favorite: !item.favorite,
+      });
+      if (res?.item) {
+        setItems((prev) => (prev || []).map((x) => (x.id === item.id ? res.item : x)));
+      }
+      message.success(item.favorite ? '已取消收藏' : '已加入常用收藏');
+    } catch (e) {
+      message.error(e.message || '收藏操作失败');
+    }
+  }, [message]);
+
+  /* ---------- 新增 / 编辑 / 删除 / 改主密码 ---------- */
+
+  const openCreate = () => { setEditing(null); setModalOpen(true); };
 
   const openEdit = useCallback(async (item) => {
     try {
@@ -352,18 +521,19 @@ export default function PasswordsPage() {
       setModalOpen(false);
       setEditing(null);
       message.success(isEdit ? '已保存' : '已添加');
-      clearReveals();          // 密码可能改了：旧明文/旧备注不留在详情里
-      notesReq.current += 1;
-      setNotesBusy(false);
-      setNotes(null);
+      clearReveals();
+      extrasReq.current += 1;
+      setExtrasBusy(false);
+      setExtras(null);
+      setTotp(null);
       if (!isEdit) {
         setQ('');
         setTag(null);
+        setRailTab('all');
       }
       await loadItems();
       await refreshStatus();
       if (!isEdit && saved?.item?.id) {
-        setNotes(null);
         setSelectedId(saved.item.id);
       }
     } catch (e) {
@@ -376,7 +546,7 @@ export default function PasswordsPage() {
   const deleteEntry = useCallback((item) => {
     modal.confirm({
       title: `删除「${item.title}」？`,
-      content: '删除后不可恢复；如果只是想暂时隐藏，直接关闭页面即可。',
+      content: '删除后不可恢复；如果只是想暂时隐藏，点击顶部「锁定」即可。',
       okText: '删除',
       okButtonProps: { danger: true },
       onOk: async () => {
@@ -406,21 +576,31 @@ export default function PasswordsPage() {
     }
   };
 
-  const tagOptions = useMemo(() => {
-    const set = new Set();
-    (items || []).forEach((it) => (it.tags || []).forEach((t) => set.add(t)));
-    return [...set].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+  /* ---------- 筛选、分组与 TOTP 自动刷新 ---------- */
+
+  const tagStats = useMemo(() => {
+    const map = new Map();
+    (items || []).forEach((it) => {
+      (it.tags || []).forEach((t) => map.set(t, (map.get(t) || 0) + 1));
+    });
+    return [...map.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-Hans-CN'))
+      .map(([name, count]) => ({ name, count }));
   }, [items]);
+
+  const tagOptions = useMemo(() => tagStats.map((t) => t.name), [tagStats]);
+  const favCount = useMemo(() => (items || []).filter((it) => it.favorite).length, [items]);
 
   const visible = useMemo(() => {
     const term = q.trim().toLowerCase();
     return (items || []).filter((it) => {
+      if (railTab === 'fav' && !it.favorite) return false;
       if (tag && !(it.tags || []).includes(tag)) return false;
       if (!term) return true;
       return [it.title, it.username, it.url, (it.tags || []).join(' ')]
         .some((v) => String(v || '').toLowerCase().includes(term));
     });
-  }, [items, q, tag]);
+  }, [items, q, tag, railTab]);
 
   const groups = useMemo(() => {
     const map = new Map();
@@ -434,7 +614,10 @@ export default function PasswordsPage() {
       if (b === '未分类') return -1;
       return a.localeCompare(b, 'zh-Hans-CN');
     });
-    return names.map((name) => ({ name, items: map.get(name) }));
+    return names.map((name) => {
+      const list = [...map.get(name)].sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite));
+      return { name, items: list };
+    });
   }, [visible]);
 
   const activeId = selectedId != null && visible.some((it) => it.id === selectedId)
@@ -444,22 +627,63 @@ export default function PasswordsPage() {
     () => visible.find((it) => it.id === activeId) || null,
     [visible, activeId],
   );
-  const hasFilter = !!q.trim() || !!tag;
+  const hasFilter = !!q.trim() || !!tag || railTab === 'fav';
 
-  /* 筛选/删除后选中项可能消失：自动落到第一条；换条目时收起明文与备注。
-     只在「原来的选中项不见了」时清，纯滚动/切标签不会误关当前详情。 */
   useEffect(() => {
     if (!unlocked) return;
     const exists = selectedId != null && visible.some((it) => it.id === selectedId);
     if (exists) return;
     if (selectedId != null) {
       clearReveals();
-      notesReq.current += 1;
-      setNotesBusy(false);
-      setNotes(null);
+      extrasReq.current += 1;
+      setExtrasBusy(false);
+      setExtras(null);
+      setTotp(null);
     }
     setSelectedId(visible[0]?.id ?? null);
   }, [unlocked, visible, selectedId, clearReveals]);
+
+  /* 选中含 TOTP 的条目时自动拉取动态码，并按秒倒计时 + 到期自动刷新 */
+  useEffect(() => {
+    if (!unlocked || !selected?.id || !selected.has_totp) {
+      setTotp(null);
+      return undefined;
+    }
+    let alive = true;
+    const targetId = selected.id;
+    let tickTimer = null;
+
+    const fetchCode = async () => {
+      try {
+        const d = await api('POST', `/api/passwords/items/${targetId}/totp`, {});
+        if (!alive) return;
+        let rem = Number(d.remaining || 30);
+        setTotp({ id: targetId, code: d.code, period: d.period || 30, remaining: rem });
+        if (tickTimer) clearInterval(tickTimer);
+        tickTimer = setInterval(() => {
+          if (!alive) return;
+          rem -= 1;
+          if (rem <= 0) {
+            clearInterval(tickTimer);
+            tickTimer = null;
+            fetchCode();
+          } else {
+            setTotp((old) => (old && old.id === targetId ? { ...old, remaining: rem } : old));
+          }
+        }, 1000);
+      } catch {
+        if (alive) setTotp(null);
+      }
+    };
+
+    fetchCode();
+    return () => {
+      alive = false;
+      if (tickTimer) clearInterval(tickTimer);
+    };
+  }, [unlocked, selected?.id, selected?.has_totp]);
+
+  /* ---------- 渲染 ---------- */
 
   const renderVault = () => {
     if (showSkeleton) {
@@ -488,17 +712,89 @@ export default function PasswordsPage() {
     }
     const showGroups = groups.length > 1
       || (groups.length === 1 && groups[0].name !== '未分类');
+
     return (
       <div className="pw-body">
         {listError ? <Alert type="error" showIcon message={listError} /> : null}
         <div className="pw-vault">
           <aside className="pw-rail" aria-label="密码条目">
-            <div className="pw-rail-head">
-              <span className="pw-rail-title">{tag ? `标签 · ${tag}` : '全部密码'}</span>
-              <span className="pw-rail-count">
-                {visible.length}{visible.length !== items.length ? ` / ${items.length}` : ''} 条
-              </span>
+            <div className="pw-rail-top">
+              <SearchInput
+                value={q}
+                onChange={(e) => setQ(typeof e === 'string' ? e : e.target.value)}
+                placeholder="搜索标题 / 账号 / 网址 / 标签…"
+                aria-label="搜索密码"
+              />
+              <div className="pw-rail-tabs-row">
+                <div className="pw-rail-seg" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={railTab === 'all'}
+                    className={`pw-seg-btn${railTab === 'all' ? ' active' : ''}`}
+                    onClick={() => setRailTab('all')}
+                  >
+                    全部 <em>{items.length}</em>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={railTab === 'fav'}
+                    className={`pw-seg-btn${railTab === 'fav' ? ' active' : ''}`}
+                    onClick={() => setRailTab('fav')}
+                  >
+                    <StarFilled className="pw-seg-star" /> 收藏 <em>{favCount}</em>
+                  </button>
+                </div>
+                <span className="pw-rail-count">
+                  {visible.length}{visible.length !== items.length ? ` / ${items.length}` : ''} 条
+                </span>
+              </div>
+
+              {tagStats.length > 0 && (() => {
+                const LIMIT = 6;
+                const overflow = tagStats.length > LIMIT;
+                let shownTags = tagsExpanded || !overflow ? tagStats : tagStats.slice(0, LIMIT);
+                if (tag && !shownTags.some((t) => t.name === tag)) {
+                  const hit = tagStats.find((t) => t.name === tag);
+                  if (hit) shownTags = [...shownTags, hit];
+                }
+                const hiddenCount = tagStats.length - shownTags.length;
+                return (
+                  <div className="pw-tag-strip" role="group" aria-label="标签筛选">
+                    <button
+                      type="button"
+                      className={`pw-tag-chip${!tag ? ' active' : ''}`}
+                      onClick={() => setTag(null)}
+                    >
+                      全部
+                    </button>
+                    {shownTags.map((t) => (
+                      <button
+                        key={t.name}
+                        type="button"
+                        className={`pw-tag-chip${tag === t.name ? ' active' : ''}`}
+                        onClick={() => setTag((old) => (old === t.name ? null : t.name))}
+                        title={`筛选标签「${t.name}」（${t.count} 条）`}
+                      >
+                        <span className="pw-tag-chip-txt">{t.name}</span>
+                        <em>{t.count}</em>
+                      </button>
+                    ))}
+                    {overflow && (
+                      <button
+                        type="button"
+                        className="pw-tag-chip is-more"
+                        onClick={() => setTagsExpanded((v) => !v)}
+                      >
+                        {tagsExpanded ? '收起' : `+${hiddenCount} 更多`}
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
+
             <div className="pw-rail-scroll">
               {groups.length === 0 ? (
                 <div className="pw-rail-empty">
@@ -518,6 +814,7 @@ export default function PasswordsPage() {
                       active={it.id === activeId}
                       onSelect={selectEntry}
                       onEdit={openEdit}
+                      onQuickCopyPassword={copyPassword}
                     />
                   ))}
                 </div>
@@ -527,20 +824,29 @@ export default function PasswordsPage() {
 
           <PasswordDetail
             item={selected}
-            secret={selected ? revealed[selected.id] : undefined}
-            notes={selected && notes?.id === selected.id ? notes.text : null}
-            notesBusy={notesBusy}
+            secret={selected ? revealed[selected.id]?.text : undefined}
+            secretLeft={secretLeft}
+            totp={selected && totp?.id === selected.id ? totp : null}
+            extras={selected && extras?.id === selected.id ? extras : null}
+            extrasBusy={extrasBusy}
             filtered={hasFilter && items.length > 0}
-            onCopyUser={(it) => copyValue('账号', it.username)}
-            onCopyUrl={(it) => copyValue('网址', it.url)}
+            clipLeft={clipLeft}
+            onCopyUser={(it) => copyPlain('账号', it.username)}
+            onCopyUrl={(it) => copyPlain('网址', it.url)}
             onCopyPassword={copyPassword}
+            onCopySecret={copySecret}
+            onCopyPlain={copyPlain}
             onToggleReveal={toggleReveal}
+            onToggleFavorite={toggleFavorite}
             onLoadNotes={openNotes}
-            onHideNotes={() => setNotes(null)}
+            onHideNotes={() => setExtras(null)}
+            onTagClick={(t) => setTag((old) => (old === t ? null : t))}
             onEdit={openEdit}
             onDelete={deleteEntry}
             onCreate={openCreate}
-            onClearFilters={() => { setQ(''); setTag(null); }}
+            onClearFilters={() => { setQ(''); setTag(null); setRailTab('all'); }}
+            onClearClipboardNow={() => clearClipboardNow(false)}
+            onCancelClipboardClear={cancelClipboardClear}
           />
         </div>
       </div>
@@ -568,68 +874,46 @@ export default function PasswordsPage() {
     return renderVault();
   };
 
+  const moreMenu = {
+    items: [
+      { key: 'import-csv', icon: <UploadOutlined />, label: '导入 CSV（Chrome / Edge / Bitwarden）' },
+      { key: 'export-enc', icon: <DownloadOutlined />, label: '导出加密备份 JSON' },
+      { key: 'import-enc', icon: <UploadOutlined />, label: '从加密备份恢复合并' },
+      { type: 'divider' },
+      { key: 'change-master', icon: <SafetyCertificateOutlined />, label: '修改主密码' },
+    ],
+    onClick: ({ key }) => {
+      if (key === 'import-csv') csvInputRef.current?.click();
+      else if (key === 'export-enc') exportEncryptedBackup();
+      else if (key === 'import-enc') encInputRef.current?.click();
+      else if (key === 'change-master') setChangeOpen(true);
+    },
+  };
+
   return (
     <div className="page pw-screen">
       <PageHead
         icon={<KeyOutlined />}
         title="密码管理"
-        sub="主密码解锁 · AES-256-GCM 本地加密 · 不上传 · 忘记主密码无法找回"
-        stats={status?.has_vault ? (<><b>{status.count || 0}</b> 条</>) : null}
-        tools={unlocked ? (
-          <>
-            <SearchInput
-              value={q}
-              onChange={(e) => setQ(typeof e === 'string' ? e : e.target.value)}
-              placeholder="搜索标题 / 账号 / 网址 / 标签…"
-              aria-label="搜索密码"
-              style={{ width: 280, maxWidth: '100%' }}
-            />
-            <Select
-              size="small"
-              allowClear
-              placeholder="标签"
-              value={tag || undefined}
-              onChange={(v) => setTag(v || null)}
-              style={{ minWidth: 130 }}
-              options={tagOptions.map((t) => ({ value: t, label: t }))}
-            />
-          </>
-        ) : null}
+        sub="主密码解锁 · AES-256-GCM 本地加密 · 支持两步验证（2FA）"
         acts={unlocked ? (
           <>
-            <Tooltip title={`最近一次操作后 ${Math.max(1, Math.ceil((status.idle_left || 0) / 60))} 分钟无操作将自动锁定`}>
+            <Tooltip title={`最近操作后 ${Math.max(1, Math.ceil((status.idle_left || 0) / 60))} 分钟无操作将自动锁定`}>
               <span className="pw-state on"><UnlockOutlined /> 已解锁</span>
             </Tooltip>
-            <Dropdown
-              trigger={['click']}
-              menu={{
-                items: [
-                  { key: 'import-csv', icon: <UploadOutlined />, label: '导入 CSV（Chrome / Edge / Bitwarden）' },
-                  { key: 'export-enc', icon: <DownloadOutlined />, label: '导出加密备份 JSON' },
-                ],
-                onClick: ({ key }) => {
-                  if (key === 'import-csv') csvInputRef.current?.click();
-                  else if (key === 'export-enc') exportEncryptedBackup();
-                },
-              }}
-            >
-              <Button icon={<UploadOutlined />}>导入 / 导出</Button>
-            </Dropdown>
-            <input
-              ref={csvInputRef}
-              type="file"
-              accept=".csv,text/csv"
-              style={{ display: 'none' }}
-              onChange={handleImportCsv}
-            />
+            <Button icon={<ThunderboltOutlined />} onClick={() => setGenOpen(true)}>
+              生成器
+            </Button>
             <Button icon={<SecurityScanOutlined />} onClick={openHealth}>
               安全体检
             </Button>
-            <Button icon={<SafetyCertificateOutlined />} onClick={() => setChangeOpen(true)}>
-              修改主密码
-            </Button>
+            <Dropdown trigger={['click']} menu={moreMenu}>
+              <Button icon={<MoreOutlined />}>管理</Button>
+            </Dropdown>
             <Button icon={<LockOutlined />} onClick={handleLock}>锁定</Button>
             <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建</Button>
+            <input ref={csvInputRef} type="file" accept=".csv,text/csv" style={{ display: 'none' }} onChange={handleImportCsv} />
+            <input ref={encInputRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={handlePickEncryptedFile} />
           </>
         ) : status?.has_vault ? (
           <span className="pw-state"><LockOutlined /> 已锁定</span>
@@ -647,6 +931,12 @@ export default function PasswordsPage() {
         onSave={handleSave}
       />
 
+      <PasswordGeneratorModal
+        open={genOpen}
+        onClose={() => setGenOpen(false)}
+        onCopy={(val) => copySecret('生成的密码', val)}
+      />
+
       <ChangeMasterModal
         open={changeOpen}
         onCancel={() => setChangeOpen(false)}
@@ -654,10 +944,37 @@ export default function PasswordsPage() {
       />
 
       <Modal
+        open={restoreOpen}
+        title="从加密备份恢复合并"
+        width={440}
+        okText="解密并合并"
+        cancelText="取消"
+        confirmLoading={restoreBusy}
+        okButtonProps={{ disabled: !restoreMaster }}
+        onOk={submitRestoreEncrypted}
+        onCancel={() => { if (!restoreBusy) { setRestoreOpen(false); setRestoreBackup(null); setRestoreMaster(''); } }}
+      >
+        <div className="pw-form">
+          <p className="pw-muted" style={{ margin: '0 0 6px' }}>
+            备份文件：<b>{restoreFileName}</b>（共 {restoreBackup?.entries?.length || 0} 条，重复条目将自动跳过）
+          </p>
+          <label className="pw-label" htmlFor="pw-restore-master">该备份对应的主密码</label>
+          <Input.Password
+            id="pw-restore-master"
+            autoFocus
+            value={restoreMaster}
+            placeholder="输入导出此备份时的主密码"
+            onChange={(e) => setRestoreMaster(e.target.value)}
+            onPressEnter={submitRestoreEncrypted}
+          />
+        </div>
+      </Modal>
+
+      <Modal
         open={healthOpen}
         onCancel={() => setHealthOpen(false)}
         title="密码库本地安全体检"
-        width={520}
+        width={540}
         footer={<Button type="primary" onClick={() => setHealthOpen(false)}>关闭</Button>}
       >
         {healthBusy || !health ? (
@@ -676,7 +993,7 @@ export default function PasswordsPage() {
               </div>
             </div>
             {!health.weak.length && !health.reused.length && !health.old.length && (
-              <div style={{ padding: '14px 0', color: 'var(--green, #16a34a)', fontSize: 13 }}>
+              <div className="pw-health-allok">
                 <CheckCircleOutlined /> 密码强度良好，未发现弱口令、复用或陈旧密码。
               </div>
             )}
@@ -687,7 +1004,7 @@ export default function PasswordsPage() {
                   <div className="pw-health-row" key={it.id}>
                     <div>
                       <b>{it.title}</b>
-                      <div><span>{it.reasons.join(' · ')}</span></div>
+                      <span>{it.reasons.join(' · ')}</span>
                     </div>
                     <Button size="small" onClick={() => {
                       const hit = (items || []).find((x) => x.id === it.id);
@@ -705,7 +1022,7 @@ export default function PasswordsPage() {
                   <div className="pw-health-row" key={gi}>
                     <div>
                       <b>{group.map((g) => g.title).join('、')}</b>
-                      <div><span>共 {group.length} 条共用相同密码</span></div>
+                      <span>共 {group.length} 条共用相同密码</span>
                     </div>
                     <Button size="small" onClick={() => {
                       const hit = (items || []).find((x) => x.id === group[0]?.id);
@@ -723,7 +1040,7 @@ export default function PasswordsPage() {
                   <div className="pw-health-row" key={it.id}>
                     <div>
                       <b>{it.title}</b>
-                      <div><span>已 {it.days} 天未修改</span></div>
+                      <span>已 {it.days} 天未修改</span>
                     </div>
                     <Button size="small" onClick={() => {
                       const hit = (items || []).find((x) => x.id === it.id);

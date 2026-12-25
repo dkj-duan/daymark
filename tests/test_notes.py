@@ -82,6 +82,18 @@ class NoteStorageTest(unittest.TestCase):
         self.assertEqual(self.s.note_group_list(), [])
         self.assertEqual(self.s.note_ungrouped_count(), 2)
 
+    def test_rename_note_group(self):
+        self.s.create_note_group("旧分组")
+        a = self.s.add_note(title="A", folder="旧分组")
+        rev0 = a["rev"]
+        moved = self.s.rename_note_group("旧分组", "新分组")
+        self.assertEqual(moved, 1)
+        after = self.s.get_note(a["uid"])
+        self.assertEqual(after["folder"], "新分组")
+        self.assertEqual(after["rev"], rev0 + 1)
+        self.assertEqual([(g["name"], g["count"]) for g in self.s.note_group_list()],
+                         [("新分组", 1)])
+
     def test_folder_participates_in_sync_rows(self):
         n = self.s.add_note(title="同步分组", folder="运维")
         row = next(r for r in self.s.snapshot_rows()["notes"] if r["uid"] == n["uid"])
@@ -308,6 +320,25 @@ class NoteApiTest(unittest.TestCase):
 
     def call(self, method, path, body=None, query=None):
         return self.api.handle(method, path, query or {}, body or {})
+
+    def test_group_rename_api(self):
+        self.call("POST", "/api/notes/groups", {"name": "项目A"})
+        self.call("POST", "/api/notes/groups", {"name": "项目B"})
+        _, created = self.call("POST", "/api/notes", {"title": "N1", "folder": "项目A"})
+        uid = created["note"]["uid"]
+
+        with self.assertRaises(ApiError) as dup_ctx:
+            self.call("PUT", "/api/notes/groups", {"old_name": "项目A", "new_name": "项目B"})
+        self.assertEqual(dup_ctx.exception.status, 400)
+
+        code, res = self.call("PUT", "/api/notes/groups", {"old_name": "项目A", "new_name": "归档项目"})
+        self.assertEqual(code, 200)
+        self.assertEqual(res["moved"], 1)
+        names = [g["name"] for g in res["groups"]]
+        self.assertIn("归档项目", names)
+        self.assertNotIn("项目A", names)
+        _, fetched = self.call("GET", f"/api/notes/{uid}")
+        self.assertEqual(fetched["note"]["folder"], "归档项目")
 
     def test_restore_revision_requires_matching_uid(self):
         """恢复版本只认自己笔记的历史：路径里的 uid 与 rev 所属不符要 404。"""

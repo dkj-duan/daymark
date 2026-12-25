@@ -1,20 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Dropdown, Empty, Spin } from 'antd';
+import { App as AntApp, Dropdown, Empty, Tooltip } from 'antd';
 import ClipboardImagePreview from './ClipboardImagePreview.jsx';
 import PopupHeader from './PopupHeader.jsx';
 import SearchInput from './SearchInput.jsx';
 import {
-  CheckOutlined, CheckSquareOutlined, SnippetsOutlined, DownOutlined, FileOutlined, FileTextOutlined, PictureOutlined,
-  UpOutlined, VideoCameraOutlined,
+  CheckOutlined, CheckSquareOutlined, DownOutlined, EyeOutlined, FileOutlined,
+  FileTextOutlined, InboxOutlined, PictureOutlined, PushpinFilled, PushpinOutlined,
+  SnippetsOutlined, UpOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { useInfiniteScroll } from '../hooks/index.js';
 
 const KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
+const CACHE_KEY = 'vigil_cb_cache_v1';
 
-/* 首屏只取一页，滚到列表底部再续拉 */
-const PAGE = 50;
+/* 首屏取 30 条：SQLite + 桥序列化更快，滚到底部自动无缝续拉 */
+const PAGE = 30;
 
-/* 与主页面同一套类型枚举；value 空串表示「全部」 */
 const KIND_FILTERS = [
   { value: '', label: '全部' },
   { value: 'text', label: '文本' },
@@ -23,12 +24,40 @@ const KIND_FILTERS = [
   { value: 'video', label: '视频' },
 ];
 
+function readCache() {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : null;
+  } catch { return null; }
+}
+
+function writeCache(list) {
+  try {
+    // 仅缓存首屏轻量字段，避免大文本占满 localStorage
+    const slim = (list || []).slice(0, 24).map((it) => ({
+      id: it.id,
+      kind: it.kind,
+      file: it.file || '',
+      pinned: !!it.pinned,
+      created_at: it.created_at || 0,
+      text_preview: String(it.text_preview || '').slice(0, 220),
+      content: it.file ? '' : String(it.content || '').slice(0, 220),
+    }));
+    localStorage.setItem(CACHE_KEY, JSON.stringify(slim));
+  } catch { /* ignore */ }
+}
+
 function timeText(ms) {
   const d = new Date(ms || 0);
   const now = new Date();
   const p = (n) => String(n).padStart(2, '0');
   const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
   if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return `昨天 ${hm}`;
   return `${d.getMonth() + 1}-${d.getDate()} ${hm}`;
 }
 
@@ -42,7 +71,6 @@ function closeWin() {
 
 async function loadItems(q, kind, page) {
   const offset = (page - 1) * PAGE;
-  // 桌面小窗优先走 pywebview（免鉴权）；浏览器里降级 fetch
   if (window.pywebview?.api?.list_clipboard) {
     const r = await window.pywebview.api.list_clipboard(q || '', kind || '', PAGE, offset);
     return (r && r.items) || [];
@@ -84,7 +112,6 @@ async function mergeItems(ids, saveAsNote) {
   return reply;
 }
 
-/** 置顶 / 取消置顶（不传 pinned 时后端自动取反） */
 async function pinItem(id, pinned) {
   const bridge = window.pywebview?.api;
   if (bridge?.pin_clipboard_item) {
@@ -102,14 +129,48 @@ async function pinItem(id, pinned) {
   return data;
 }
 
-/** 全局热键呼出的剪贴板历史小窗：点击条目复制后自动关窗 */
+function HighlightSnippet({ text, query }) {
+  const str = String(text || '');
+  const kw = String(query || '').trim();
+  if (!kw) return str;
+  const parts = kw.split(/\s+/).filter(Boolean).slice(0, 4);
+  if (!parts.length) return str;
+  const escaped = parts.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  try {
+    const re = new RegExp(`(${escaped})`, 'ig');
+    return str.split(re).map((seg, i) => (
+      i % 2 === 1 ? <mark key={i} className="cb-hl">{seg}</mark> : seg
+    ));
+  } catch {
+    return str;
+  }
+}
+
+function ClipboardSkeleton() {
+  return (
+    <div className="cb-skel" aria-label="加载剪贴板历史">
+      {[0, 1, 2, 3, 4].map((i) => (
+        <div key={i} className="cb-skel-card">
+          <span className="cb-skel-ico" />
+          <span className="cb-skel-lines">
+            <i className="t" style={{ width: `${54 + (i * 11) % 36}%` }} />
+            <i className="s" style={{ width: `${30 + (i * 9) % 22}%` }} />
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 全局热键呼出的剪贴板历史小窗：SWR 秒开 + 零闪烁复用 + 紧凑横向图文卡片 + Alt+1..9 极速粘贴 */
 export default function ClipboardPopup() {
   const { message } = AntApp.useApp();
   const [q, setQ] = useState('');
   const [kind, setKind] = useState('');
-  const [items, setItems] = useState(null);
+  const [items, setItems] = useState(readCache);
+  const [refreshing, setRefreshing] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
-  const [sel, setSel] = useState(-1);
+  const [sel, setSel] = useState(() => (readCache()?.length ? 0 : -1));
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [multi, setMulti] = useState(false);
@@ -123,52 +184,64 @@ export default function ClipboardPopup() {
   const reqRef = useRef(0);
   const busyRef = useRef(false);
   const shownRef = useRef(0);
+  const qRef = useRef('');
+  const kindRef = useRef('');
+  qRef.current = q;
+  kindRef.current = kind;
 
+  /* 静默刷新：绝不 setItems(null) 清空列表闪白；只有耗时 >150ms 才亮起 2px 顶部细流光条 */
   const load = useCallback(async (kw, k) => {
     const rid = ++reqRef.current;
     pageRef.current = 1;
     setLoadingMore(false);
-    setHasMore(false);
-    setItems(null);
-    setSel(-1);
+    const slowTimer = setTimeout(() => {
+      if (rid === reqRef.current) setRefreshing(true);
+    }, 150);
     try {
       const list = await loadItems(kw, k, 1);
-      if (rid !== reqRef.current) return; // 打字/切筛选产生的过期响应直接丢弃
+      if (rid !== reqRef.current) return;
       setItems(list);
-      setSel(list.length ? 0 : -1);   // 每次搜索/筛选后默认选中最新一条，回车即可复制
+      setSel(list.length ? 0 : -1);
       setHasMore(list.length === PAGE);
+      if (!kw && !k) writeCache(list);
     } catch (e) {
       if (rid !== reqRef.current) return;
-      setItems([]);
-      setSel(-1);
+      setItems((prev) => prev || []);
       setHasMore(false);
       message.error(e.message || '读取剪贴板历史失败');
+    } finally {
+      clearTimeout(slowTimer);
+      if (rid === reqRef.current) setRefreshing(false);
     }
   }, [message]);
 
-  useEffect(() => { load(q.trim(), kind); }, [q, kind, load]);
+  /* 空查询/切分类 0ms 立即拉取；输入搜索词 110ms 防抖避免逐字卡顿 */
+  useEffect(() => {
+    const kw = q.trim();
+    const delay = kw ? 110 : 0;
+    const t = setTimeout(() => load(kw, kind), delay);
+    return () => clearTimeout(t);
+  }, [q, kind, load]);
 
-  // 窗口关闭改成隐藏复用：组件不再重新挂载，呼出时要自己复位状态
   useEffect(() => {
     const onReshow = () => {
       shownRef.current += 1;
-      // copiedId 是"点一下就锁住整列"的闸门，只在失败时清过；复用它不重置
-      // 的话第二次点击全被吞掉——看起来就是"只有第一次能复制"
       setCopiedId(null);
       setMulti(false);
       setChecked([]);
       setPreviewId(null);
       setSavedUid(null);
-      // 搜索框按"新窗口"语义：上次的搜索词不能残留。q 变化会让上面的 [q] 效果
-      // 再载一次列表，空查询才手动刷新
+      const hadQ = !!qRef.current;
+      const hadKind = !!kindRef.current;
       setQ('');
-      if (listRef.current) listRef.current.scrollTop = 0;   // 回到最新一条，别停在上次的位置
-      if (!q) load('', kind);
+      setKind('');
+      if (listRef.current) listRef.current.scrollTop = 0;
+      if (!hadQ && !hadKind) load('', '');
       inputRef.current?.focus();
     };
     window.addEventListener('vigil-reshow', onReshow);
     return () => window.removeEventListener('vigil-reshow', onReshow);
-  }, [load, kind, q]);
+  }, [load]);
 
   const loadMore = useCallback(async () => {
     const rid = ++reqRef.current;
@@ -189,8 +262,6 @@ export default function ClipboardPopup() {
 
   useInfiniteScroll(listRef, { onLoadMore: loadMore, hasMore, loading: loadingMore });
 
-  // 快捷窗失去焦点通常意味着用户点到了别的应用；没有勾选项时收起小窗。
-  // 多选期间允许切去别的应用查看内容，单条点击则仍由 onPick 完成复制并关闭。
   useEffect(() => {
     let timer;
     const dismissWhenBlurred = () => {
@@ -210,12 +281,11 @@ export default function ClipboardPopup() {
 
   useEffect(() => {
     const focus = () => inputRef.current?.focus?.();
-    const onReady = () => setTimeout(focus, 50);
+    const onReady = () => setTimeout(focus, 40);
     window.addEventListener('pywebviewready', onReady);
-    // 窗口被呼出抢到前台时（OS 焦点就绪晚于首次聚焦）重新聚焦搜索框
-    const onFocus = () => setTimeout(focus, 30);
+    const onFocus = () => setTimeout(focus, 20);
     window.addEventListener('focus', onFocus);
-    const t = setTimeout(focus, 200);
+    const t = setTimeout(focus, 140);
     return () => {
       window.removeEventListener('pywebviewready', onReady);
       window.removeEventListener('focus', onFocus);
@@ -223,32 +293,31 @@ export default function ClipboardPopup() {
     };
   }, []);
 
-  const onPick = async (it) => {
-    if (busyRef.current) return;
+  const onPick = useCallback(async (it) => {
+    if (!it || busyRef.current) return;
     busyRef.current = true;
     const shown = shownRef.current;
     setCopiedId(it.id);
     try {
       await copyBack(it.id);
       if (shown !== shownRef.current) return;
-      // 写回已成功，立刻关窗（关窗本身就是反馈），不为动画多等一帧
       closeWin();
-      setCopiedId(null);   // 关不掉窗（浏览器模式）时也不能把点击永久锁死
+      setCopiedId(null);
     } catch (e) {
       message.error(e.message || '复制失败');
       setCopiedId(null);
     } finally {
       busyRef.current = false;
     }
-  };
+  }, [message]);
 
-  const toggleChecked = (id) => {
+  const toggleChecked = useCallback((id) => {
     setMulti(true);
     setSavedUid(null);
-    setChecked((old) => old.includes(id) ? old.filter((value) => value !== id) : [...old, id]);
-  };
+    setChecked((old) => (old.includes(id) ? old.filter((value) => value !== id) : [...old, id]));
+  }, []);
 
-  const onMerge = async (saveAsNote) => {
+  const onMerge = useCallback(async (saveAsNote) => {
     if (!checked.length || busyRef.current) return;
     busyRef.current = true;
     const shown = shownRef.current;
@@ -271,7 +340,7 @@ export default function ClipboardPopup() {
       busyRef.current = false;
       setMerging(false);
     }
-  };
+  }, [checked, message]);
 
   const collect = async (ids) => {
     if (!ids.length || busyRef.current) return;
@@ -291,7 +360,6 @@ export default function ClipboardPopup() {
     finally { busyRef.current = false; setMerging(false); }
   };
 
-  /** 置顶切换：成功后重拉列表（置顶项会排到最前） */
   const togglePin = async (it) => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -355,11 +423,9 @@ export default function ClipboardPopup() {
     const cur = sel < 0 ? (delta > 0 ? -1 : 0) : sel;
     const next = Math.max(0, Math.min(list.length - 1, cur + delta));
     setSel(next);
-    // 选到已加载的最后一条时顺手续一页，别让 ↓ 停在半截
     if (next === list.length - 1 && hasMore) loadMore();
   }, [items, sel, hasMore, loadMore]);
 
-  // 选中项始终保持在列表可视区内
   useEffect(() => {
     if (sel < 0) return;
     listRef.current
@@ -369,21 +435,29 @@ export default function ClipboardPopup() {
 
   useEffect(() => {
     const onKey = (e) => {
-      // 输入法组合中（拼音选词）上下键归候选词、回车是上屏，不能劫持
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || previewId != null) return;
       if (e.ctrlKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         inputRef.current?.select();
         return;
       }
+      if (e.altKey && !e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+        const hit = (items || [])[Number(e.key) - 1];
+        if (hit && !e.repeat) {
+          e.preventDefault();
+          if (multi) toggleChecked(hit.id);
+          else onPick(hit);
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         if (busyRef.current) return;
         if (multi) { setMulti(false); setChecked([]); setSavedUid(null); }
+        else if (q) { setQ(''); }
         else closeWin();
         return;
       }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        // 搜索框里上下键没有光标语义，统一用来选条目
         e.preventDefault();
         moveSel(e.key === 'ArrowDown' ? 1 : -1);
         return;
@@ -394,7 +468,6 @@ export default function ClipboardPopup() {
         return;
       }
       if (e.key !== 'Enter') return;
-      // 焦点在筛选/上下按钮上时让按钮自己响应，避免一次回车触发两个动作
       if (e.target instanceof HTMLElement && e.target.tagName === 'BUTTON') return;
       if (multi) { e.preventDefault(); onMerge(false); return; }
       const it = (items || [])[sel];
@@ -404,29 +477,33 @@ export default function ClipboardPopup() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [items, sel, moveSel, onPick, onMerge, multi, previewId]);
+  }, [items, sel, q, moveSel, onPick, onMerge, toggleChecked, multi, previewId]);
 
   const stepSel = (delta) => {
     moveSel(delta);
-    // 点完上下按钮把焦点还给搜索框：紧接着按回车才是复制，而不是再点一次按钮
     inputRef.current?.focus?.();
   };
+
+  const trimmedQ = q.trim();
 
   return (
     <div className="cb-root">
       <div className="cb-shell">
         <PopupHeader feature="clipboard" icon={<SnippetsOutlined />} title="剪贴板"
-          detail={multi ? '按选择顺序合并' : '历史记录'} onClose={closeWin}>
-          {!multi && <button type="button" className="popup-tool" onClick={() => {
-            setMulti(true);
-            inputRef.current?.focus();
-          }}><CheckSquareOutlined />多选</button>}
+          detail={multi ? `多选模式 · 已选 ${checked.length} 条` : '点击或回车即刻粘贴'} onClose={closeWin}>
+          {!multi && (
+            <button type="button" className="popup-tool" onClick={() => {
+              setMulti(true);
+              inputRef.current?.focus();
+            }}><CheckSquareOutlined />多选</button>
+          )}
         </PopupHeader>
+
         <div className="cb-topline">
           <div className="cb-search">
             <SearchInput
               ref={inputRef}
-              placeholder="搜索剪贴板历史…"
+              placeholder="搜索剪贴板历史…（Alt+1~9 极速粘贴）"
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
@@ -447,59 +524,125 @@ export default function ClipboardPopup() {
           ))}
         </div>
 
+        <div className={`cb-syncbar${refreshing ? ' is-loading' : ''}`} aria-hidden="true" />
+
         <main className="cb-list" ref={listRef}>
           {items === null ? (
-            <Spin style={{ display: 'block', margin: '36px auto' }} size="small" />
+            <ClipboardSkeleton />
           ) : items.length === 0 ? (
             <Empty
-              imageStyle={{ height: 60 }}
-              style={{ padding: '32px 0' }}
+              imageStyle={{ height: 56 }}
+              style={{ padding: '36px 0' }}
               description={q || kind
                 ? '没有匹配的记录'
                 : '还没有记录：复制任意内容都会出现在这里'}
             />
           ) : items.map((it, i) => {
             const isChecked = checked.includes(it.id);
-            const row = <button
-              key={it.id}
-              type="button"
-              data-idx={i}
-              className={`cb-item${sel === i ? ' sel' : ''}${isChecked ? ' checked' : ''}${it.pinned ? ' pinned' : ''}`}
-              aria-pressed={multi ? isChecked : undefined}
-              onClick={(event) => {
-                setSel(i);
-                if (multi || event.ctrlKey || event.metaKey) toggleChecked(it.id);
-                else onPick(it);
-              }}
-              disabled={copiedId != null || merging}
-            >
-              <span className={`cb-kind cb-kind-${it.kind}`}>
-                {isChecked ? <CheckOutlined /> : it.kind === 'image'
-                  ? <PictureOutlined />
-                  : it.kind === 'video' ? <VideoCameraOutlined />
-                    : it.kind === 'files' ? <FileOutlined /> : <FileTextOutlined />}
-              </span>
-              <span className="cb-item-body">
-                {it.file ? (
-                  <img
-                    className="cb-thumb"
-                    src={`/api/clipboard/image/${it.id}.png?size=thumb`}
-                    alt="剪贴板图片缩略图"
-                    loading="lazy"
-                    decoding="async"
-                  />
-                ) : it.kind === 'files' || it.kind === 'video' || it.kind === 'image' ? (
-                  <span className="cb-text">{(it.text_preview || '').split('\n').slice(0, 3).join('；')}</span>
+            const isImg = !!it.file;
+            const textBody = it.kind === 'files' || it.kind === 'video' || it.kind === 'image'
+              ? (it.text_preview || '').split('\n').slice(0, 3).join('；')
+              : String(it.content || '').slice(0, 220);
+
+            const row = (
+              <div
+                key={it.id}
+                role="button"
+                tabIndex={0}
+                data-idx={i}
+                className={`cb-item${isImg ? ' is-img' : ''}${sel === i ? ' sel' : ''}${isChecked ? ' checked' : ''}${it.pinned ? ' pinned' : ''}`}
+                aria-pressed={multi ? isChecked : undefined}
+                onClick={(event) => {
+                  if (copiedId != null || merging) return;
+                  setSel(i);
+                  if (multi || event.ctrlKey || event.metaKey) toggleChecked(it.id);
+                  else onPick(it);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    if (multi) toggleChecked(it.id);
+                    else onPick(it);
+                  }
+                }}
+              >
+                {isImg ? (
+                  <button
+                    type="button"
+                    className="cb-thumb-wrap"
+                    title="点击查看大图"
+                    onClick={(ev) => { ev.stopPropagation(); setPreviewId(it.id); }}
+                  >
+                    <img
+                      className="cb-thumb"
+                      src={`/api/clipboard/image/${it.id}.png?size=thumb`}
+                      alt="剪贴板图片"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                    <span className="cb-thumb-zoom"><EyeOutlined /></span>
+                  </button>
                 ) : (
-                  <span className="cb-text">{String(it.content || '').slice(0, 200)}</span>
+                  <span className={`cb-kind cb-kind-${it.kind}`}>
+                    {isChecked ? <CheckOutlined /> : it.kind === 'video'
+                      ? <VideoCameraOutlined />
+                      : it.kind === 'files' ? <FileOutlined /> : <FileTextOutlined />}
+                  </span>
                 )}
-                <span className="cb-meta">
-                  {KIND_LABEL[it.kind] || it.kind} · {timeText(it.created_at)}
-                  {it.pinned ? ' · 置顶' : ''}
+
+                <span className="cb-item-body">
+                  {isImg ? (
+                    <span className="cb-img-title">
+                      {it.text_preview && !/^image$/i.test(it.text_preview)
+                        ? it.text_preview
+                        : '剪贴板图片（点击粘贴 · 点缩略图查看大图）'}
+                    </span>
+                  ) : (
+                    <span className="cb-text">
+                      <HighlightSnippet text={textBody} query={trimmedQ} />
+                    </span>
+                  )}
+                  <span className="cb-meta">
+                    <em className={`cb-kind-pill cb-kind-${it.kind}`}>{KIND_LABEL[it.kind] || it.kind}</em>
+                    <span>{timeText(it.created_at)}</span>
+                    {it.pinned && <span className="cb-pin-pill"><PushpinFilled /> 置顶</span>}
+                  </span>
                 </span>
-              </span>
-              {multi && <span className="cb-order">{isChecked ? checked.indexOf(it.id) + 1 : ''}</span>}
-            </button>;
+
+                {!multi && (
+                  <span className="cb-row-side">
+                    <span className="cb-row-ops">
+                      <Tooltip title={it.pinned ? '取消置顶' : '置顶'}>
+                        <button
+                          type="button"
+                          className={`cb-op${it.pinned ? ' on' : ''}`}
+                          onClick={(ev) => { ev.stopPropagation(); togglePin(it); }}
+                          aria-label={it.pinned ? '取消置顶' : '置顶'}
+                        >
+                          {it.pinned ? <PushpinFilled /> : <PushpinOutlined />}
+                        </button>
+                      </Tooltip>
+                      <Tooltip title="存入统一收件箱">
+                        <button
+                          type="button"
+                          className="cb-op"
+                          onClick={(ev) => { ev.stopPropagation(); collect([it.id]); }}
+                          aria-label="存入收件箱"
+                        >
+                          <InboxOutlined />
+                        </button>
+                      </Tooltip>
+                    </span>
+                    {i < 9 && <kbd className="cb-kbd">{i === sel ? '↵' : `Alt ${i + 1}`}</kbd>}
+                  </span>
+                )}
+
+                {multi && (
+                  <span className="cb-order">{isChecked ? checked.indexOf(it.id) + 1 : ''}</span>
+                )}
+              </div>
+            );
+
             return (
               <Dropdown key={it.id} trigger={['contextMenu']} menu={{
                 items: [
@@ -515,7 +658,7 @@ export default function ClipboardPopup() {
               }}>{row}</Dropdown>
             );
           })}
-          {loadingMore && <div className="cb-more">加载中…</div>}
+          {loadingMore && <div className="cb-more">加载更多中…</div>}
         </main>
 
         {multi ? (
@@ -540,37 +683,40 @@ export default function ClipboardPopup() {
                 onClick={() => onMerge(false)}>{merging ? '正在处理…' : '合并粘贴'}</button>
             </>}
           </footer>
-        ) : <footer className="cb-footer">
-          <div className="cb-nav" role="group" aria-label="选择条目">
-            <button
-              type="button"
-              className="cb-navbtn"
-              title="上一条（↑）"
-              aria-label="上一条"
-              disabled={!items?.length}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => stepSel(-1)}
-            >
-              <UpOutlined />
-            </button>
-            <button
-              type="button"
-              className="cb-navbtn"
-              title="下一条（↓）"
-              aria-label="下一条"
-              disabled={!items?.length}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => stepSel(1)}
-            >
-              <DownOutlined />
-            </button>
-          </div>
-          <span className="cb-index">{sel < 0 ? 0 : sel + 1} / {items?.length || 0}{hasMore ? '+' : ''}</span>
-          <span className="cb-shortcuts">Ctrl + 单击 多选　Enter 粘贴　Esc 关闭</span>
-        </footer>}
+        ) : (
+          <footer className="cb-footer">
+            <div className="cb-nav" role="group" aria-label="选择条目">
+              <button
+                type="button"
+                className="cb-navbtn"
+                title="上一条（↑）"
+                aria-label="上一条"
+                disabled={!items?.length}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => stepSel(-1)}
+              >
+                <UpOutlined />
+              </button>
+              <button
+                type="button"
+                className="cb-navbtn"
+                title="下一条（↓）"
+                aria-label="下一条"
+                disabled={!items?.length}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => stepSel(1)}
+              >
+                <DownOutlined />
+              </button>
+            </div>
+            <span className="cb-index">{sel < 0 ? 0 : sel + 1} / {items?.length || 0}{hasMore ? '+' : ''}</span>
+            <span className="cb-shortcuts">Alt+1~9 速贴 · Ctrl+单击 多选 · Enter 粘贴 · Esc 关闭</span>
+          </footer>
+        )}
       </div>
-      {previewId != null && <ClipboardImagePreview key={previewId} imageId={previewId}
-        onClose={() => setPreviewId(null)} />}
+      {previewId != null && (
+        <ClipboardImagePreview key={previewId} imageId={previewId} onClose={() => setPreviewId(null)} />
+      )}
     </div>
   );
 }

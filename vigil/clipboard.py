@@ -391,6 +391,74 @@ def write_text(text: str) -> bool:
     return _put_formats((CF_UNICODETEXT, text.encode("utf-16-le") + b"\x00\x00"))
 
 
+def _win_secret_exclude_pairs() -> list:
+    """Windows 剪贴板隐私标记：排除系统 Win+V 历史与云剪贴板同步。"""
+    import ctypes
+    import struct
+    u = ctypes.windll.user32
+    zero = struct.pack("<I", 0)
+    pairs = []
+    for name in (
+        "ExcludeClipboardContentFromMonitorProcessing",
+        "CanIncludeInClipboardHistory",
+        "CanUploadToCloudClipboard",
+    ):
+        fmt = int(u.RegisterClipboardFormatW(name))
+        if fmt:
+            pairs.append((fmt, zero))
+    return pairs
+
+
+def write_secret_text(text: str) -> tuple[bool, int]:
+    """敏感文本（密码/2FA）写入系统剪贴板：
+    - 抑制本应用剪贴板历史监听（不落盘历史库）；
+    - 附带 Windows 隐私格式标记（排除 Win+V 历史与云剪贴板）；
+    - 返回 (ok, clipboard_seq)，用于定时清空时校验用户是否已复制其他内容。
+    """
+    if os.name != "nt" or not text:
+        return False, 0
+    mon = _active_monitor_ref()
+    if mon:
+        mon.suppress_next()
+    pairs = [(CF_UNICODETEXT, text.encode("utf-16-le") + b"\x00\x00"),
+             *_win_secret_exclude_pairs()]
+    ok = _put_formats(*pairs, required=CF_UNICODETEXT)
+    if not ok:
+        if mon:
+            mon.cancel_suppress()
+        return False, 0
+    return True, _clipboard_seq()
+
+
+def clear_clipboard(expected_seq: int = 0) -> tuple[bool, bool]:
+    """真正清空 Windows 系统剪贴板（EmptyClipboard），不依赖浏览器用户手势或窗口焦点。
+
+    若传入 expected_seq > 0 且当前剪贴板序号已变化（说明用户已复制了别的内容），
+    则跳过清空，避免误删用户新复制的内容。返回 (cleared, skipped)。
+    """
+    if os.name != "nt":
+        return False, False
+    if expected_seq and _clipboard_seq() != expected_seq:
+        return False, True
+    mon = _active_monitor_ref()
+    if mon:
+        mon.suppress_next()
+    u, _k = _win()
+    if not _open_clipboard():
+        if mon:
+            mon.cancel_suppress()
+        return False, False
+    try:
+        if expected_seq and _clipboard_seq() != expected_seq:
+            if mon:
+                mon.cancel_suppress()
+            return False, True
+        ok = bool(u.EmptyClipboard())
+        return ok, False
+    finally:
+        u.CloseClipboard()
+
+
 def write_image(img, *, png=None) -> bool:
     """PIL Image -> 系统剪贴板（CF_DIB + 注册 "PNG" 双格式，微信/QQ/Office 兼容）。
 

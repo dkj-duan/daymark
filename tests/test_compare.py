@@ -57,6 +57,16 @@ class DiffTextTest(unittest.TestCase):
         self.assertEqual(r["stats"]["changed"], 1)
         self.assertEqual(r["stats"]["added"], 1)
 
+    def test_ignore_ws_and_case_options(self):
+        r1 = cmp_mod.diff_text("Hello   World\n  foo", "hello world\nfoo",
+                               ignore_ws=True, ignore_case=True)
+        self.assertTrue(r1["same"])
+        self.assertEqual(r1["stats"], {"added": 0, "removed": 0, "changed": 0})
+        r2 = cmp_mod.diff_text("Hello   World", "Hello World", ignore_ws=True)
+        self.assertTrue(r2["same"])
+        r3 = cmp_mod.diff_text("Hello", "hello", ignore_case=False)
+        self.assertFalse(r3["same"])
+
     def test_oversize_rejected(self):
         big = "x" * (cmp_mod.MAX_TEXT_CHARS + 1)
         with self.assertRaises(cmp_mod.CompareError) as ctx:

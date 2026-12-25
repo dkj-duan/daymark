@@ -1,11 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { App as AntApp, Button, Input, Space, Tag } from 'antd';
-import { EditOutlined, SendOutlined } from '@ant-design/icons';
+import {
+  CheckSquareOutlined, EditOutlined, InboxOutlined, ProfileOutlined, SendOutlined,
+} from '@ant-design/icons';
 import PopupHeader from './PopupHeader.jsx';
 import { isComposing } from '../lib/popupWindow.js';
 
 const PRESET_TAGS = ['开发', '需求', 'bug', '优化', '其他'];
 const MAX = 2000;
+
+const TARGETS = [
+  { key: 'daily', label: '工作日报', icon: <ProfileOutlined />, placeholder: '今天做了什么？记下来…' },
+  { key: 'inbox', label: '统一收件箱', icon: <InboxOutlined />, placeholder: '随手收集灵感、链接或待整理事项…' },
+  { key: 'todo', label: '新建待办', icon: <CheckSquareOutlined />, placeholder: '输入待办事项（默认截止今天/明天 18:00）…' },
+];
 
 function closeWin() {
   if (window.pywebview?.api?.close_quick) {
@@ -15,7 +23,23 @@ function closeWin() {
   }
 }
 
-async function persist(title, content, tags) {
+async function execLauncherAction(item) {
+  if (window.pywebview?.api?.launcher_exec) {
+    const r = await window.pywebview.api.launcher_exec(item);
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    return r;
+  }
+  const res = await fetch('/api/launcher/exec', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ item }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok || !d?.ok) throw new Error(d?.error || `HTTP ${res.status}`);
+  return d;
+}
+
+async function persistDaily(title, content, tags) {
   if (window.pywebview?.api?.save_quick) {
     const ok = await window.pywebview.api.save_quick(
       title, content, tags.join(','),
@@ -38,6 +62,7 @@ async function persist(title, content, tags) {
  *  embedded：作为启动器的「速记完整表单」视图嵌入（Esc 返回启动器）。 */
 export default function QuickNote({ embedded = false, onBack = null }) {
   const { message } = AntApp.useApp();
+  const [target, setTarget] = useState('daily');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [tags, setTags] = useState([]);
@@ -49,7 +74,6 @@ export default function QuickNote({ embedded = false, onBack = null }) {
     const focus = () => (contentRef.current || titleRef.current)?.focus?.();
     const onReady = () => setTimeout(focus, 50);
     window.addEventListener('pywebviewready', onReady);
-    // 窗口被呼出抢到前台时（OS 焦点就绪晚于首次聚焦）重新聚焦输入框
     const onFocus = () => setTimeout(focus, 30);
     window.addEventListener('focus', onFocus);
     const t = setTimeout(focus, 200);
@@ -60,9 +84,9 @@ export default function QuickNote({ embedded = false, onBack = null }) {
     };
   }, []);
 
-  // 窗口关闭改成隐藏复用：重新呼出时按"新窗口"的语义清空并聚焦
   useEffect(() => {
     const onReshow = () => {
+      setTarget('daily');
       setTitle('');
       setContent('');
       setTags([]);
@@ -80,18 +104,27 @@ export default function QuickNote({ embedded = false, onBack = null }) {
     if (saving) return;
     const body = content.trim();
     if (!body) {
-      message.warning('请填写工作内容');
+      message.warning('请填写内容');
       contentRef.current?.focus();
       return;
     }
     setSaving(true);
     try {
-      await persist(title.trim(), body, tags);
-      message.success('已记录');
+      if (target === 'daily') {
+        await persistDaily(title.trim(), body, tags);
+        message.success('已记录到今日日报');
+      } else if (target === 'inbox') {
+        const joined = [title.trim(), body].filter(Boolean).join('\n');
+        await execLauncherAction({ kind: 'inbox-capture', text: joined });
+        message.success('已存入统一收件箱');
+      } else {
+        const text = title.trim() ? `${title.trim()}：${body}` : body;
+        const r = await execLauncherAction({ kind: 'todo-add', text });
+        message.success(r.message || '已创建待办');
+      }
       setTitle('');
       setContent('');
       setTags([]);
-      // 存好即关窗；浏览器模式关不掉时表单已清空，可接着记下一条
       closeWin();
     } catch (e) {
       message.error(e.message || '保存失败，请重试');
@@ -109,7 +142,6 @@ export default function QuickNote({ embedded = false, onBack = null }) {
       }
       if (e.key === 'Escape') {
         e.preventDefault();
-        // 嵌在启动器里：Esc 回启动器；独立窗口：Esc 关窗
         if (onBack) onBack();
         else closeWin();
       }
@@ -118,66 +150,88 @@ export default function QuickNote({ embedded = false, onBack = null }) {
     return () => document.removeEventListener('keydown', onKey);
   });
 
+  const activeTarget = TARGETS.find((t) => t.key === target) || TARGETS[0];
+
   return (
     <div className="qn-root">
       <div className="qn-shell">
-        <PopupHeader feature="quick" icon={<EditOutlined />} title="速记" detail="记录工作内容" onClose={closeWin}>
+        <PopupHeader feature="quick" icon={<EditOutlined />} title="速记" detail={activeTarget.label} onClose={closeWin}>
           {embedded && <button type="button" className="popup-tool" onClick={onBack}>返回启动器 · Esc</button>}
         </PopupHeader>
 
         <main className="qn-body">
-          <Input
-            ref={titleRef}
-            allowClear
-            maxLength={100}
-            className="qn-input"
-            prefix={<EditOutlined />}
-            placeholder="今天的工作主题（可留空）"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-          />
+          <div className="qn-targets" role="tablist" aria-label="保存目标">
+            {TARGETS.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                role="tab"
+                aria-selected={target === item.key}
+                className={`qn-target${target === item.key ? ' on' : ''}`}
+                onClick={() => { setTarget(item.key); setTimeout(() => contentRef.current?.focus(), 0); }}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+
+          {target !== 'todo' && (
+            <Input
+              ref={titleRef}
+              allowClear
+              maxLength={100}
+              className="qn-input"
+              prefix={<EditOutlined />}
+              placeholder={target === 'daily' ? '今天的工作主题（可留空）' : '主题或标题（可留空）'}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          )}
 
           <div className="qn-editor">
             <textarea
               ref={contentRef}
               className="qn-textarea"
               maxLength={MAX}
-              placeholder="今天做了什么？记下来…"
+              placeholder={activeTarget.placeholder}
               value={content}
               onChange={(e) => setContent(e.target.value)}
             />
             <span className="qn-count">{content.length}/{MAX}</span>
           </div>
 
-          <div className="qn-tags">
-            <span className="qn-tags-label">标签</span>
-            <Space size={[6, 6]} wrap>
-              {PRESET_TAGS.map((t) => {
-                const on = tags.includes(t);
-                return (
-                  <Tag.CheckableTag
-                    key={t}
-                    checked={on}
-                    onChange={() => toggleTag(t)}
-                    className="qn-chip"
-                  >
-                    #{t}
-                  </Tag.CheckableTag>
-                );
-              })}
-            </Space>
-          </div>
+          {target === 'daily' && (
+            <div className="qn-tags">
+              <span className="qn-tags-label">标签</span>
+              <Space size={[6, 6]} wrap>
+                {PRESET_TAGS.map((t) => {
+                  const on = tags.includes(t);
+                  return (
+                    <Tag.CheckableTag
+                      key={t}
+                      checked={on}
+                      onChange={() => toggleTag(t)}
+                      className="qn-chip"
+                    >
+                      #{t}
+                    </Tag.CheckableTag>
+                  );
+                })}
+              </Space>
+            </div>
+          )}
         </main>
 
         <footer className="qn-footer">
-          <span className="qn-hint">Ctrl+Enter 保存</span>
+          <span className="qn-hint">Ctrl+Enter 保存{embedded ? ' · Esc 返回' : ''}</span>
           <Button
             type="primary"
             icon={<SendOutlined />}
             loading={saving}
             onClick={save}
           >
-            保存
+            {target === 'daily' ? '保存日报' : target === 'inbox' ? '存入收件箱' : '创建待办'}
           </Button>
         </footer>
       </div>

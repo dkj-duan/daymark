@@ -1,14 +1,21 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Button, Checkbox, Dropdown, Tag, Tooltip } from 'antd';
 import {
   ApiOutlined, CloudServerOutlined, CopyOutlined, DeleteOutlined, EditOutlined, GlobalOutlined,
   MoreOutlined, PauseCircleOutlined, PlayCircleOutlined, SafetyCertificateOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
-import { fmtAgo, fmtDay, fmtDuration, fmtLatency, fmtTime, pct, STATE_TEXT } from '../../lib/util.js';
+import { fmtAgo, fmtDay, fmtDuration, fmtLatency, fmtTime, pct, STATE_TEXT, uptimeColor } from '../../lib/util.js';
 import { expiryText } from './model.js';
 
 const states = { ...STATE_TEXT, retrying: '待确认', stale: '探测延迟' };
 const icons = { http: GlobalOutlined, domain: SafetyCertificateOutlined, tcp: ApiOutlined, ping: CloudServerOutlined };
+
+function latTone(ms) {
+  if (ms == null || ms <= 0) return '';
+  if (ms >= 800) return 'sm-lat-bad';
+  if (ms >= 300) return 'sm-lat-warn';
+  return 'sm-lat-ok';
+}
 
 function Identity({ m, open, subtitle, extraTag }) {
   const Icon = m.config?.json_check ? ApiOutlined : icons[m.type] || GlobalOutlined;
@@ -30,15 +37,41 @@ function Identity({ m, open, subtitle, extraTag }) {
   );
 }
 
-function History({ beats = [] }) {
-  if (!beats.length) return <small>暂无样本</small>;
+function History({ beats = [], checking = false }) {
+  const [hover, setHover] = useState(null);
+  if (!beats.length) return <small className="sm-no-sample">暂无样本</small>;
+  const emptyCount = Math.max(0, 30 - beats.length);
+  const lastIdx = beats.length - 1;
   return (
-    <div className="sm-strip" aria-label={`最近 ${beats.length} 次检查`}>
-      {Array.from({ length: 30 - beats.length }, (_, i) => <i key={'empty' + i} />)}
-      {beats.map(({ s, t, l }, i) => (
-        <i key={i} data-status={s}
-          title={`${fmtTime(t)} · ${['失败', '正常', '降级'][s]} · ${fmtLatency(l)}`} />
-      ))}
+    <div
+      className={`sm-strip-wrap${checking ? ' is-checking' : ''}`}
+      onMouseLeave={() => setHover(null)}
+    >
+      <div className="sm-strip" aria-label={`最近 ${beats.length} 次检查`}>
+        {Array.from({ length: emptyCount }, (_, i) => (
+          <i key={'empty' + i} className="is-empty" />
+        ))}
+        {beats.map((b, i) => (
+          <i
+            key={i}
+            data-status={b.s}
+            className={i === lastIdx ? 'is-latest' : undefined}
+            style={{ '--bar-i': emptyCount + i }}
+            onMouseEnter={() => setHover({ b, idx: emptyCount + i })}
+          />
+        ))}
+      </div>
+      {hover && (
+        <div
+          className="sm-strip-tip"
+          style={{ left: `${Math.min(82, Math.max(18, ((hover.idx + 0.5) / 30) * 100))}%` }}
+        >
+          <span className={`sm-tip-dot s-${hover.b.s}`} />
+          <b>{['失败', '正常', '降级'][hover.b.s] || '未知'}</b>
+          <span>{fmtLatency(hover.b.l)}</span>
+          <em>{fmtTime(hover.b.t)}</em>
+        </div>
+      )}
     </div>
   );
 }
@@ -85,8 +118,12 @@ export function HealthRows({ rows, range, open, act, selected = [], onToggleSele
         <span>当前状态</span><span>最近 30 次探测</span>
         <span>可用率 · {range}</span><span>响应时间</span><span>证书 / 域名</span><span>操作</span>
       </div>
-      {rows.map(({ m, state, domain, tls, due, info, label, invalid }) => (
-        <div className={`sm-row${selected.includes(m.id) ? ' is-selected' : ''}`} key={m.id}>
+      {rows.map(({ m, state, domain, tls, due, info, label, invalid }, idx) => (
+        <div
+          className={`sm-row sm-row-enter${selected.includes(m.id) ? ' is-selected' : ''}`}
+          style={{ '--row-i': Math.min(idx, 12) }}
+          key={m.id}
+        >
           <div className="sm-name-cell">
             {onToggleSelect && (
               <Checkbox checked={selected.includes(m.id)} onChange={(e) => onToggleSelect(m.id, e.target.checked)} />
@@ -95,13 +132,21 @@ export function HealthRows({ rows, range, open, act, selected = [], onToggleSele
           </div>
           <div>
             <Status state={state} title={m.message}>{state === 'degraded' && domain ? due ? '临期' : '待核实' : null}</Status>
-            <small title={m.message}>{m.checking ? '检查中' : state === 'retrying' ? `失败 ${m.fails}/${m.config?.retries}` : m.last_check ? fmtAgo(m.last_check) : '尚未检查'}</small>
+            <small title={m.message}>{m.checking ? '检查中…' : state === 'retrying' ? `失败 ${m.fails}/${m.config?.retries}` : m.last_check ? fmtAgo(m.last_check) : '尚未检查'}</small>
           </div>
-          <History beats={m.spark} />
-          <span className="sm-number">{pct(m.uptime?.[range])}</span>
-          <span>{domain || !['up', 'degraded'].includes(state) ? '—' : fmtLatency(m.latency)}</span>
-          <span className={invalid ? 'sm-down' : due ? 'sm-due' : ''} title={invalid ? m.message : info?.stale ? expiryText(info.days) : fmtDay(info?.expire_at)}>
-            {domain || tls ? label : '—'}
+          <History beats={m.spark} checking={!!m.checking} />
+          <span className="sm-number" style={{ color: uptimeColor(m.uptime?.[range]) }}>
+            {pct(m.uptime?.[range])}
+          </span>
+          <span className={`sm-lat ${domain || !['up', 'degraded'].includes(state) ? '' : latTone(m.latency)}`}>
+            {domain || !['up', 'degraded'].includes(state) ? '—' : fmtLatency(m.latency)}
+          </span>
+          <span title={invalid ? m.message : info?.stale ? expiryText(info.days) : fmtDay(info?.expire_at)}>
+            {domain || tls ? (
+              <span className={`sm-exp-pill${invalid ? ' is-err' : due ? ' is-warn' : ' is-ok'}`}>
+                {label}
+              </span>
+            ) : '—'}
           </span>
           <Actions m={m} act={act} tls={tls} />
         </div>

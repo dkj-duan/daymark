@@ -1,6 +1,6 @@
 /* 笔记分组和标签的预览与编辑界面，变更由 NotesTab 的自动保存处理。 */
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { Button, Select } from 'antd';
+import { Button, Select, Tooltip } from 'antd';
 import { CheckOutlined, EditOutlined, FolderAddOutlined, FolderOpenOutlined } from '@ant-design/icons';
 
 export default function NoteMetadata({ value, groups, availableTags, onGroupChange, onTagsChange, onCreateGroup }) {
@@ -20,10 +20,22 @@ export default function NoteMetadata({ value, groups, availableTags, onGroupChan
         {isEditing ? (
           <>
             <div className="nf-meta-group-field">
-              <Select ref={groupInput} size="small" className="nf-group" value={group}
-                onChange={onGroupChange} options={groups} aria-label="笔记分组" virtual={false} />
-              <Button size="small" className="nf-group-add" type="text" icon={<FolderAddOutlined />}
-                title="新建分组并移入当前笔记" aria-label="新建分组" onClick={onCreateGroup} />
+              <Select
+                ref={groupInput}
+                showSearch
+                optionFilterProp="label"
+                size="small"
+                className="nf-group"
+                value={group}
+                onChange={onGroupChange}
+                options={groups}
+                aria-label="笔记分组"
+                virtual={false}
+              />
+              <Tooltip title="新建分组并移入当前笔记">
+                <Button size="small" className="nf-group-add" type="text" icon={<FolderAddOutlined />}
+                  aria-label="新建分组" onClick={onCreateGroup} />
+              </Tooltip>
             </div>
             <Select mode="tags" size="small" className="nf-tags" value={tagNames}
               onChange={onTagsChange} options={availableTags.map(({ tag }) => ({ value: tag, label: tag }))}
@@ -31,9 +43,15 @@ export default function NoteMetadata({ value, groups, availableTags, onGroupChan
           </>
         ) : (
           <>
-            <span className="nf-meta-folder" title={group || '未分组'}>
-              <FolderOpenOutlined /><span>{group || '未分组'}</span>
-            </span>
+            <Tooltip title="点击修改分组或标签">
+              <button
+                type="button"
+                className="nf-meta-folder is-clickable"
+                onClick={() => setEditing(true)}
+              >
+                <FolderOpenOutlined /><span>{group || '未分组'}</span>
+              </button>
+            </Tooltip>
             {tagNames.length > 0 && (
               <ul className="nf-meta-tag-list" aria-label="笔记标签">
                 {tagNames.map((tag) => <li className="nf-meta-tag" key={tag}>{tag}</li>)}

@@ -93,15 +93,20 @@ class TodoApiMixin:
         tag = self._q1(query, "tag").strip()
         pri = self._q1(query, "priority", "").strip()
         priority = _clamp_int(pri, 0, 2, -1) if pri != "" else None
+        sort = self._q1(query, "sort", "smart").strip()
+        if sort not in ("smart", "priority", "due", "created"):
+            sort = "smart"
         day_start, day_end = self._day_bounds()
         items = self.storage.todos(
             view=view, q=q or None, priority=priority, tag=tag or None,
-            limit=page_size, offset=(page - 1) * page_size, day_end=day_end)
+            limit=page_size, offset=(page - 1) * page_size, day_end=day_end,
+            sort=sort)
         total = self.storage.count_todos(
             view=view, q=q or None, priority=priority, tag=tag or None, day_end=day_end)
         return 200, {"items": items, "total": total, "page": page,
                      "page_size": page_size,
-                     "counts": self.storage.todo_counts(day_start, day_end)}
+                     "counts": self.storage.todo_counts(day_start, day_end),
+                     "tags": self.storage.todo_tags()}
 
     def todo_detail(self, match, query, body):
         todo_id = int(match.group(1))

@@ -79,19 +79,65 @@ def _run_git(path: str, args: list[str], timeout: int = 15) -> tuple[int, str, s
 
 # ---------- 工作区实时状态 ----------
 
+def _read_git_config_remotes(path: str) -> list[str] | None:
+    """直接解析 .git/config 中的 remote url/pushurl（免起 git.exe 子进程，耗时 <1ms）。"""
+    dotgit = os.path.join(path, ".git")
+    git_dir = dotgit
+    if os.path.isfile(dotgit):
+        try:
+            with open(dotgit, "r", encoding="utf-8", errors="replace") as f:
+                first = f.readline().strip()
+            if first.lower().startswith("gitdir:"):
+                raw_dir = first.split(":", 1)[1].strip()
+                git_dir = raw_dir if os.path.isabs(raw_dir) else os.path.normpath(os.path.join(path, raw_dir))
+                commondir = os.path.join(git_dir, "commondir")
+                if os.path.isfile(commondir):
+                    with open(commondir, "r", encoding="utf-8", errors="replace") as cf:
+                        rel = cf.readline().strip()
+                    if rel:
+                        git_dir = rel if os.path.isabs(rel) else os.path.normpath(os.path.join(git_dir, rel))
+        except OSError:
+            return None
+    cfg_path = os.path.join(git_dir, "config")
+    if not os.path.isfile(cfg_path):
+        return None
+    try:
+        with open(cfg_path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return None
+    in_remote = False
+    values = []
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_remote = bool(re.match(r'^\[remote\s+"[^"]+"\]$', line, re.I))
+            continue
+        if in_remote and "=" in line:
+            k, _, v = line.partition("=")
+            if k.strip().lower() in ("url", "pushurl"):
+                val = v.strip().strip('"')
+                if val:
+                    values.append(val)
+    return values
+
+
 def github_remotes(path: str) -> set[str]:
     """Return GitHub owner/name pairs for fetch and push remotes of a local project."""
     if not os.path.isdir(path):
         return set()
-    rc, out, err = _run_git(path, ["config", "--get-regexp", r"^remote\..*\.(url|pushurl)$"], timeout=6)
-    if rc != 0:
-        if rc != 1:
-            log.debug("读取本地 Git 远端失败：%s", err[:160])
-        return set()
+    values = _read_git_config_remotes(path)
+    if values is None:
+        rc, out, err = _run_git(path, ["config", "--get-regexp", r"^remote\..*\.(url|pushurl)$"], timeout=6)
+        if rc != 0:
+            if rc != 1:
+                log.debug("读取本地 Git 远端失败：%s", err[:160])
+            return set()
+        values = [line.partition(" ")[2].strip() for line in out.splitlines() if line.strip()]
     slugs = set()
-    for line in out.splitlines():
-        _, _, value = line.partition(" ")
-        value = value.strip()
+    for value in values:
         ssh = re.fullmatch(r"(?:[^@\s]+@)?github\.com:(.+)", value, re.I)
         if ssh:
             slug = ssh[1]

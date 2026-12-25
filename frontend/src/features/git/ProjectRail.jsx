@@ -36,6 +36,7 @@ export default function ProjectRail({
   const [editTarget, setEditTarget] = useState(null);
   const [pq, setPq] = useState('');
 
+  const projectsLoading = projects === null;
   const list = projects ?? [];
   const expandable = list.length > 4;
   const visible = useMemo(() => {
@@ -99,7 +100,7 @@ export default function ProjectRail({
           <button type="button" className="gt-add" onClick={() => setAddOpen(true)}>
             <PlusOutlined />
             <span>添加</span>
-            <span className="proj-n">{list.length}</span>
+            <span className="proj-n">{projectsLoading ? '…' : list.length}</span>
           </button>
           <Tooltip title="扫描父目录批量导入本地 Git 仓库">
             <button type="button" className="gt-scan-btn" onClick={() => setScanOpen(true)}>
@@ -139,14 +140,28 @@ export default function ProjectRail({
         >
           <GithubOutlined className="gt-proj-ico" />
           <span className="gt-proj-name">全部仓库</span>
-          <span className="gt-proj-today">{list.length} 个</span>
+          <span className="gt-proj-today">{projectsLoading ? '加载中' : `${list.length} 个`}</span>
         </button>
 
-        {visible.length === 0 && (
+        {projectsLoading ? (
+          <div className="gt-skel-rail" aria-label="正在加载仓库列表">
+            {[74, 58, 82, 64, 70].map((w, idx) => (
+              <div className="gt-skel-proj" key={idx}>
+                <div className="gt-skel-proj-top">
+                  <span className="gt-skel-dot" />
+                  <span className="gt-skel-bar" style={{ width: `${w}%`, height: 13 }} />
+                  <span className="gt-skel-pill" style={{ width: 26, height: 14, marginLeft: 'auto' }} />
+                </div>
+                <div className="gt-skel-proj-sub">
+                  <span className="gt-skel-pill" style={{ width: 64, height: 16 }} />
+                  <span className="gt-skel-pill" style={{ width: 34, height: 16 }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : visible.length === 0 ? (
           <div className="gt-proj empty">{list.length === 0 ? '还没有监听仓库' : '没有匹配项目'}</div>
-        )}
-
-        {visible.map((p) => {
+        ) : visible.map((p) => {
           const on = activeId === p.id;
           const today = counts[p.id] ?? 0;
           const st = statuses?.[p.id];
@@ -178,7 +193,7 @@ export default function ProjectRail({
                 </span>
               </div>
 
-              {(st?.ok || isMissing) && (
+              {(st?.ok || isMissing) ? (
                 <div className="gt-proj-sub">
                   {isMissing ? (
                     <span className="gt-st-badge err" title={st.error || '目录不存在'}>
@@ -210,7 +225,11 @@ export default function ProjectRail({
                     </>
                   )}
                 </div>
-              )}
+              ) : statusLoading ? (
+                <div className="gt-proj-sub">
+                  <span className="gt-skel-pill" style={{ width: 62, height: 15 }} />
+                </div>
+              ) : null}
             </div>
           );
         })}
@@ -321,7 +340,9 @@ export default function ProjectRail({
             </div>
           </>
         ) : (
-          <div className="gt-rail-panel-hint">选中左侧仓库查看状态、快捷打开或管理 · 共 {list.length} 个</div>
+          <div className="gt-rail-panel-hint">
+            {projectsLoading ? '正在加载本地仓库列表…' : `选中左侧仓库查看状态、快捷打开或管理 · 共 ${list.length} 个`}
+          </div>
         )}
       </div>
 

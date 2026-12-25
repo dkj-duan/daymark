@@ -81,12 +81,15 @@ class CompareApiMixin:
             except compare.CompareError as e:
                 raise ApiError(e.status, e.message) from e
 
+        ignore_ws = bool(body.get("ignore_ws"))
+        ignore_case = bool(body.get("ignore_case"))
         lt = self._compare_content(left)
         rt = self._compare_content(right)
         if not lt.strip() and not rt.strip():
             raise ApiError(400, "两侧内容都为空")
         try:
-            return 200, compare.diff_text(lt, rt)
+            return 200, compare.diff_text(
+                lt, rt, ignore_ws=ignore_ws, ignore_case=ignore_case)
         except compare.CompareError as e:
             raise ApiError(e.status, e.message) from e
 

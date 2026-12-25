@@ -11,11 +11,14 @@
 import base64
 import binascii
 import hashlib
+import hmac
 import json
 import logging
 import os
+import struct
 import threading
 import time
+import urllib.parse
 import uuid
 
 try:
@@ -40,6 +43,10 @@ MAX_NOTES = 20000
 MAX_TAGS = 12
 MAX_TAG_LEN = 24
 MAX_PASSWORD = 4096
+MAX_TOTP = 512
+MAX_FIELDS = 20
+MAX_FIELD_LABEL = 60
+MAX_FIELD_VALUE = 2000
 
 _CHECK_TEXT = b"vigil-password-vault-v1"
 _SALT_BYTES = 16
@@ -47,6 +54,10 @@ _SALT_BYTES = 16
 # 解锁会话：key 只在内存；last 用于空闲锁定。单用户，进程级一把锁。
 _SESSION = {"key": None, "last": 0.0}
 _SESSION_LOCK = threading.Lock()
+
+# 敏感剪贴板定时清空状态（原生 Win32 EmptyClipboard，不受窗口失焦或页面切换影响）
+_CLIP_LOCK = threading.Lock()
+_CLIP_STATE = {"timer": None, "seq": 0}
 
 
 class PasswordError(Exception):
@@ -255,6 +266,110 @@ def _clean_tags(raw) -> list[str]:
     return out[:MAX_TAGS]
 
 
+def _parse_totp_spec(raw: str) -> dict | None:
+    """解析 Base32 密钥或 otpauth://totp/... URI；空串返回 None，非法抛 PasswordError。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    secret = text
+    period = 30
+    digits = 6
+    algo = "sha1"
+    if text.lower().startswith("otpauth://"):
+        parsed = urllib.parse.urlparse(text)
+        qs = urllib.parse.parse_qs(parsed.query)
+        secret = (qs.get("secret") or [""])[0].strip()
+        try:
+            period = max(10, min(120, int((qs.get("period") or ["30"])[0])))
+            digits = int((qs.get("digits") or ["6"])[0])
+            if digits not in (6, 7, 8):
+                digits = 6
+        except (TypeError, ValueError):
+            period, digits = 30, 6
+        a = str((qs.get("algorithm") or ["SHA1"])[0]).strip().lower()
+        if a in ("sha1", "sha256", "sha512"):
+            algo = a
+    cleaned = "".join(secret.replace("-", "").split()).upper()
+    if not cleaned:
+        raise PasswordError(400, "两步验证密钥（TOTP）不能为空", "invalid")
+    pad = (-len(cleaned)) % 8
+    try:
+        key_bytes = base64.b32decode(cleaned + "=" * pad, casefold=True)
+    except (binascii.Error, ValueError) as e:
+        raise PasswordError(
+            400, "两步验证密钥格式不正确，请粘贴 Base32 密钥或 otpauth:// 链接", "invalid"
+        ) from e
+    if len(key_bytes) < 4:
+        raise PasswordError(400, "两步验证密钥长度过短", "invalid")
+    return {"key": key_bytes, "period": period, "digits": digits, "algo": algo}
+
+
+def _generate_totp(raw: str, at_time: float = None) -> dict:
+    """RFC 6238 TOTP 动态验证码（纯标准库实现）。"""
+    spec = _parse_totp_spec(raw)
+    if not spec:
+        raise PasswordError(400, "该条目未配置两步验证密钥", "no_totp")
+    now = time.time() if at_time is None else float(at_time)
+    period = spec["period"]
+    counter = int(now // period)
+    remaining = max(1, period - int(now % period))
+    digest_mod = {"sha1": hashlib.sha1, "sha256": hashlib.sha256, "sha512": hashlib.sha512}[spec["algo"]]
+    mac = hmac.new(spec["key"], struct.pack(">Q", counter), digest_mod).digest()
+    offset = mac[-1] & 0x0F
+    binary = struct.unpack(">I", mac[offset:offset + 4])[0] & 0x7FFFFFFF
+    code = str(binary % (10 ** spec["digits"])).zfill(spec["digits"])
+    return {"code": code, "period": period, "remaining": remaining, "digits": spec["digits"]}
+
+
+def _clean_fields(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw[:MAX_FIELDS]:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()[:MAX_FIELD_LABEL]
+        value = str(item.get("value") or "")[:MAX_FIELD_VALUE]
+        if not label and not value.strip():
+            continue
+        out.append({
+            "label": label or "字段",
+            "value": value,
+            "secret": bool(item.get("secret")),
+        })
+    return out
+
+
+def _password_strength(pw_text: str) -> str:
+    s = str(pw_text or "")
+    if not s:
+        return "weak"
+    reasons = _is_weak_password(s)
+    if "常见弱口令" in reasons or len(s) < 8:
+        return "weak"
+    kinds = sum([
+        any(c.islower() for c in s),
+        any(c.isupper() for c in s),
+        any(c.isdigit() for c in s),
+        any(not c.isalnum() for c in s),
+    ])
+    score = 0
+    if len(s) >= 8:
+        score += 1
+    if len(s) >= 12:
+        score += 1
+    if len(s) >= 16:
+        score += 1
+    score += max(0, kinds - 1)
+    if score <= 2:
+        return "weak"
+    if score == 3:
+        return "fair"
+    if score <= 4:
+        return "good"
+    return "strong"
+
+
 def _clean_entry(data) -> dict:
     if not isinstance(data, dict):
         raise PasswordError(400, "条目格式不正确", "invalid")
@@ -263,6 +378,7 @@ def _clean_entry(data) -> dict:
     username = str(data.get("username") or "").strip()
     url = str(data.get("url") or "").strip()
     notes = str(data.get("notes") or "")
+    totp = str(data.get("totp") or "").strip()
     if not title:
         raise PasswordError(400, "请填写标题", "invalid")
     if not password:
@@ -270,31 +386,43 @@ def _clean_entry(data) -> dict:
     for value, limit, label in (
             (title, MAX_TITLE, "标题"), (username, MAX_USERNAME, "账号"),
             (url, MAX_URL, "网址"), (notes, MAX_NOTES, "备注"),
-            (password, MAX_PASSWORD, "密码")):
+            (password, MAX_PASSWORD, "密码"), (totp, MAX_TOTP, "两步验证密钥")):
         if len(value) > limit:
             raise PasswordError(400, f"{label}过长（最多 {limit} 字）", "invalid")
+    if totp:
+        _parse_totp_spec(totp)
     return {
         "title": title, "username": username, "password": password,
         "url": url, "notes": notes, "tags": _clean_tags(data.get("tags")),
+        "favorite": bool(data.get("favorite")),
+        "totp": totp,
+        "fields": _clean_fields(data.get("fields")),
     }
 
 
 def _public_entry(entry_id: str, payload: dict, created_at: int,
                   updated_at: int, include_secret: bool = False) -> dict:
+    fields = _clean_fields(payload.get("fields"))
     item = {
         "id": entry_id,
         "title": payload.get("title", ""),
         "username": payload.get("username", ""),
         "url": payload.get("url", ""),
         "tags": payload.get("tags", []),
+        "favorite": bool(payload.get("favorite")),
         "has_password": bool(payload.get("password")),
         "has_notes": bool(payload.get("notes")),
+        "has_totp": bool(payload.get("totp")),
+        "field_count": len(fields),
+        "strength": _password_strength(payload.get("password", "")),
         "created_at": created_at,
         "updated_at": updated_at,
     }
     if include_secret:
         item["password"] = payload.get("password", "")
         item["notes"] = payload.get("notes", "")
+        item["totp"] = payload.get("totp", "")
+        item["fields"] = fields
     return item
 
 
@@ -346,6 +474,106 @@ def reveal_entry(storage, entry_id: str) -> dict:
         raise PasswordError(404, "条目不存在", "not_found")
     payload = _read_entry(key, row)
     return {"id": entry_id, "password": payload.get("password", "")}
+
+
+def totp_entry(storage, entry_id: str) -> dict:
+    """按需计算条目的当前 TOTP 动态码，不向前端暴露原始种子。"""
+    key = _session_key()
+    row = storage.password_entry_get(entry_id)
+    if not row:
+        raise PasswordError(404, "条目不存在", "not_found")
+    payload = _read_entry(key, row)
+    return {"id": entry_id, **_generate_totp(payload.get("totp") or "")}
+
+
+def copy_secret_to_clipboard(storage, *, entry_id: str = "", kind: str = "password",
+                             text: str = None, clear_sec: int = 30) -> dict:
+    """将密码 / 动态码 / 敏感字段直接写入系统剪贴板并启动后台定时清空。
+
+    - 排除日迹自身剪贴板历史与 Windows Win+V 历史；
+    - 后台 threading.Timer 到点调用 Win32 EmptyClipboard（不受 WebView2 失焦/无手势限制）；
+    - 若用户在倒计时期间已复制其他内容，通过序号比对自动跳过，不误删新内容。
+    """
+    _session_key()
+    secret = ""
+    if entry_id:
+        if kind == "totp":
+            secret = totp_entry(storage, entry_id).get("code") or ""
+        else:
+            secret = reveal_entry(storage, entry_id).get("password") or ""
+    elif text is not None:
+        secret = str(text)
+    if not secret:
+        raise PasswordError(400, "没有可复制的内容", "empty")
+
+    sec = max(5, min(300, int(clear_sec or 30)))
+    from . import clipboard as clip_mod
+    ok, seq = clip_mod.write_secret_text(secret)
+    if not ok:
+        return {"native": False, "copied": False, "clear_sec": sec}
+
+    def _auto_clear(expected_seq: int):
+        cleared, skipped = clip_mod.clear_clipboard(expected_seq=expected_seq)
+        with _CLIP_LOCK:
+            if _CLIP_STATE["seq"] == expected_seq:
+                _CLIP_STATE["timer"] = None
+                _CLIP_STATE["seq"] = 0
+        if cleared:
+            log.info("敏感剪贴板已到时自动清空")
+        elif skipped:
+            log.debug("剪贴板内容已变更，跳过自动清空")
+
+    with _CLIP_LOCK:
+        old_timer = _CLIP_STATE["timer"]
+        if old_timer is not None:
+            old_timer.cancel()
+        timer = threading.Timer(sec, _auto_clear, args=(seq,))
+        timer.daemon = True
+        _CLIP_STATE["timer"] = timer
+        _CLIP_STATE["seq"] = seq
+        timer.start()
+    return {"native": True, "copied": True, "clear_sec": sec}
+
+
+def clear_secret_clipboard(force: bool = True) -> dict:
+    """立即清空敏感剪贴板并取消挂起的定时任务。"""
+    from . import clipboard as clip_mod
+    with _CLIP_LOCK:
+        old_timer = _CLIP_STATE["timer"]
+        seq = _CLIP_STATE["seq"]
+        if old_timer is not None:
+            old_timer.cancel()
+        _CLIP_STATE["timer"] = None
+        _CLIP_STATE["seq"] = 0
+    cleared, skipped = clip_mod.clear_clipboard(expected_seq=0 if force else seq)
+    return {"cleared": cleared, "skipped": skipped}
+
+
+def cancel_secret_clipboard_clear() -> dict:
+    """取消挂起的定时清空任务（用户选择保留剪贴板内容）。"""
+    with _CLIP_LOCK:
+        old_timer = _CLIP_STATE["timer"]
+        if old_timer is not None:
+            old_timer.cancel()
+        _CLIP_STATE["timer"] = None
+        _CLIP_STATE["seq"] = 0
+    return {"cancelled": True}
+
+
+def toggle_favorite(storage, entry_id: str, favorite=None) -> dict:
+    """切换条目收藏状态（无需前端回传密码明文）。"""
+    key = _session_key()
+    row = storage.password_entry_get(entry_id)
+    if not row:
+        raise PasswordError(404, "条目不存在", "not_found")
+    payload = _read_entry(key, row)
+    payload["favorite"] = (not bool(payload.get("favorite"))) if favorite is None else bool(favorite)
+    created_at = int(row.get("created_at") or _now_ms())
+    now = _now_ms()
+    blob = _encrypt(key, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    b"entry:" + str(row["id"]).encode("utf-8"))
+    storage.password_entry_upsert(str(row["id"]), blob, created_at, now)
+    return _public_entry(str(row["id"]), payload, created_at, now)
 
 
 def save_entry(storage, data, entry_id: str = None) -> dict:
@@ -604,3 +832,59 @@ def export_encrypted(storage) -> dict:
             for r in rows
         ],
     }
+
+
+def import_encrypted(storage, backup, master: str) -> dict:
+    """从加密备份 JSON 解密并用当前会话密钥重加密合并入库（自动去重）。"""
+    cur_key = _session_key()
+    if isinstance(backup, str):
+        try:
+            backup = json.loads(backup)
+        except ValueError as e:
+            raise PasswordError(400, "备份文件不是有效的 JSON", "invalid") from e
+    if not isinstance(backup, dict) or backup.get("format") != "daymark-vault-encrypted-v1":
+        raise PasswordError(400, "不支持的加密备份格式", "invalid")
+    bv = backup.get("vault")
+    entries = backup.get("entries")
+    if not isinstance(bv, dict) or not isinstance(entries, list):
+        raise PasswordError(400, "加密备份内容不完整", "invalid")
+    backup_key = _verify_master(bv, master)
+
+    existing_keys = set()
+    for row in storage.password_entries_all():
+        try:
+            p = _read_entry(cur_key, row)
+            existing_keys.add((
+                str(p.get("title") or "").lower(),
+                str(p.get("username") or "").lower(),
+                str(p.get("url") or "").lower(),
+            ))
+        except PasswordError:
+            continue
+
+    imported = skipped = corrupt = 0
+    for row in entries:
+        if not isinstance(row, dict):
+            corrupt += 1
+            continue
+        try:
+            payload = _read_entry(backup_key, row)
+        except PasswordError:
+            corrupt += 1
+            continue
+        dedupe = (
+            str(payload.get("title") or "").strip().lower(),
+            str(payload.get("username") or "").strip().lower(),
+            str(payload.get("url") or "").strip().lower(),
+        )
+        if dedupe in existing_keys:
+            skipped += 1
+            continue
+        try:
+            save_entry(storage, payload)
+            existing_keys.add(dedupe)
+            imported += 1
+        except PasswordError:
+            skipped += 1
+    log.info("密码库加密备份导入完成：新增 %d 条，跳过 %d 条，损坏 %d 条", imported, skipped, corrupt)
+    return {"imported": imported, "skipped": skipped, "corrupt": corrupt}

@@ -150,8 +150,8 @@ class NotesApiMixin:
         return 200, {"tags": self.storage.note_tags()}
 
     @staticmethod
-    def _note_group_name(body) -> str:
-        name = str(body.get("name") or "").strip()
+    def _note_group_name(body, field: str = "name") -> str:
+        name = str(body.get(field) or "").strip()
         if not name:
             raise ApiError(400, "分组名称不能为空")
         if len(name) > 60:
@@ -164,6 +164,17 @@ class NotesApiMixin:
         name = self._note_group_name(body)
         group = self.storage.create_note_group(name)
         return 200, {"group": group, "groups": self.storage.note_group_list()}
+
+    def note_group_rename(self, match, query, body):
+        old_name = self._note_group_name(body, "old_name")
+        new_name = self._note_group_name(body, "new_name")
+        existing = {g["name"] for g in self.storage.note_group_list()}
+        if old_name != new_name and new_name in existing:
+            raise ApiError(400, f"分组「{new_name}」已存在，请换一个名称")
+        moved = self.storage.rename_note_group(old_name, new_name)
+        return 200, {"ok": True, "moved": moved, "old_name": old_name, "new_name": new_name,
+                     "groups": self.storage.note_group_list(),
+                     "ungrouped": self.storage.note_ungrouped_count()}
 
     def note_group_delete(self, match, query, body):
         name = self._note_group_name(body)

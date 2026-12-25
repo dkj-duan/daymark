@@ -9,7 +9,7 @@ import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
 import SearchInput from '../components/SearchInput.jsx';
-import { PageLoadingDeferred, PageEmpty, PageError, BackToTop } from '../lib/ui.jsx';
+import { PageEmpty, PageError, BackToTop } from '../lib/ui.jsx';
 import { useInfiniteScroll } from '../hooks/index.js';
 import ProjectRail from '../features/git/ProjectRail.jsx';
 import GitHeatmapStrip from '../features/git/GitHeatmapStrip.jsx';
@@ -18,6 +18,34 @@ import AiSummaryModal from '../features/git/AiSummaryModal.jsx';
 import {
   COMMIT_TYPES, QUICK_RANGES, WEEKDAYS, commitTone, defaultTodoDue, matchQuickRangeKey,
 } from '../features/git/gitUtils.js';
+
+function CommitListSkeleton() {
+  return (
+    <div className="gt-commit-skel" aria-label="正在加载提交记录">
+      {[0, 1].map((g) => (
+        <div className="gt-skel-day" key={g}>
+          <div className="gt-skel-day-head">
+            <span className="gt-skel-bar" style={{ width: 112, height: 13 }} />
+            <span className="gt-skel-pill" style={{ width: 38, height: 18 }} />
+          </div>
+          {[68, 52, 78].map((w, idx) => (
+            <div className="gt-skel-commit" key={idx}>
+              <span className="gt-skel-dot" />
+              <div className="gt-skel-commit-main">
+                <span className="gt-skel-bar" style={{ width: `${w}%`, height: 14 }} />
+                <div className="gt-skel-commit-sub">
+                  <span className="gt-skel-pill" style={{ width: 72, height: 16 }} />
+                  <span className="gt-skel-bar" style={{ width: 52, height: 12 }} />
+                  <span className="gt-skel-pill" style={{ width: 54, height: 16 }} />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const PAGE_SIZE = 40;
 
@@ -253,8 +281,8 @@ export default function GitPage({ initialQ, initialProjectId, go }) {
         setStats({
           total: all.total,
           today: today.total,
-          active: (projects ?? []).filter((p) => p.active).length,
-          projects: (projects ?? []).length,
+          active: projects ? projects.filter((p) => p.active).length : null,
+          projects: projects ? projects.length : null,
         });
         setAuthors(auth.authors || []);
         setHeatmap(hm);
@@ -434,7 +462,7 @@ export default function GitPage({ initialQ, initialProjectId, go }) {
             onSelectType={setCommitType}
           />
 
-          <div className="gt-panel commits-card">
+          <div className={`gt-panel commits-card${loading ? ' is-loading' : ''}`}>
             <div className="gt-toolbar-stack">
               <div className="gt-toolbar-row">
                 <div className="gt-seg-pills" role="tablist" aria-label="快捷时间范围">
@@ -537,7 +565,7 @@ export default function GitPage({ initialQ, initialProjectId, go }) {
               {entries.length === 0 && loadErr ? (
                 <PageError onRetry={() => fetchPage(1, { append: false })} />
               ) : entries.length === 0 && loading ? (
-                <PageLoadingDeferred minHeight={120} />
+                <CommitListSkeleton />
               ) : entries.length === 0 ? (
                 <PageEmpty description={hasFilter ? '没有符合条件的提交' : '还没有提交记录'} minHeight={40} />
               ) : (

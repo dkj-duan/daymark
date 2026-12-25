@@ -59,7 +59,7 @@ class TodoStorageMixin:
 
     def todos(self, view: str = "all", q: str = None, priority=None,
               tag: str = None, limit: int = 50, offset: int = 0,
-              day_end: int = 0):
+              day_end: int = 0, sort: str = "smart"):
         """按视图列待办。day_end=明天 0 点的毫秒时间戳（由调用方按本地时区算）。"""
         sql, args = "SELECT * FROM todos WHERE 1=1", []
         if view == "done":
@@ -75,11 +75,38 @@ class TodoStorageMixin:
         sql, args = self._todo_filters(sql, args, q, priority, tag)
         if view == "done":
             sql += " ORDER BY completed_at DESC, id DESC LIMIT ? OFFSET ?"
-        else:  # 置顶 → 有截止在前按时间升序 → 优先级高在前
+        elif sort == "priority":
+            sql += (" ORDER BY pinned DESC, priority DESC, (due_at IS NULL) ASC, "
+                    "due_at ASC, created_at DESC LIMIT ? OFFSET ?")
+        elif sort == "due":
+            sql += (" ORDER BY (due_at IS NULL) ASC, due_at ASC, pinned DESC, "
+                    "priority DESC, created_at DESC LIMIT ? OFFSET ?")
+        elif sort == "created":
+            sql += " ORDER BY pinned DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
+        else:  # smart：置顶 → 有截止在前按时间升序 → 优先级高在前
             sql += (" ORDER BY pinned DESC, (due_at IS NULL) ASC, due_at ASC, "
                     "priority DESC, created_at DESC LIMIT ? OFFSET ?")
         args += [limit, offset]
         return self._fetch_all(sql, args, self._todo_row)
+
+    def todo_tags(self, limit: int = 40) -> list:
+        """汇总所有待办标签：统计未完成数量，按未完成数降序排列。"""
+        rows = self._fetch_all(
+            "SELECT tags, done FROM todos WHERE tags != ''")
+        counts = {}
+        for r in rows:
+            is_open = not r["done"]
+            for t in str(r["tags"] or "").split(","):
+                t = t.strip()
+                if not t:
+                    continue
+                if t not in counts:
+                    counts[t] = 0
+                if is_open:
+                    counts[t] += 1
+        out = [{"tag": k, "count": v} for k, v in counts.items()]
+        out.sort(key=lambda x: (-x["count"], x["tag"]))
+        return out[:limit]
 
     def count_todos(self, view: str = "all", q: str = None, priority=None,
                     tag: str = None, day_end: int = 0) -> int:

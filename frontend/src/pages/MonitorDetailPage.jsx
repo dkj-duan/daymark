@@ -84,9 +84,9 @@ function Panel({ icon, color, title, extra, children, className = '' }) {
   );
 }
 
-function Metric({ k, v, color }) {
+function Metric({ k, v, color, idx = 0, tone = '' }) {
   return (
-    <div className="md-metric">
+    <div className={`md-metric${tone ? ` is-${tone}` : ''}`} style={{ '--m-i': idx }}>
       <div className="md-metric-v" style={color ? { color } : undefined}>{v}</div>
       <div className="md-metric-k">{k}</div>
     </div>
@@ -144,8 +144,8 @@ export default function MonitorDetailPage({ monitorId, go }) {
   }, [go, guideOpen, formOpen, renewResult]);
 
   const chartRef = useRedraw(
-    (el) => Charts.lineChart(el, hb?.points ?? [], { spanMs: RANGES[range].ms }),
-    hb?.points ?? [],
+    (el) => Charts.lineChart(el, hb?.points ?? [], { spanMs: RANGES[range].ms, animate: true }),
+    [range, hb?.points ?? []],
   );
 
   const recheckTimer = useRef(null);
@@ -275,9 +275,19 @@ export default function MonitorDetailPage({ monitorId, go }) {
     p99: okLats[Math.min(okLats.length - 1, Math.floor(okLats.length * 0.99))],
     max: okLats[okLats.length - 1],
   } : null);
-  const latStatsText = latStats
-    ? `平均 ${fmtLatency(latStats.avg)} · P50 ${fmtLatency(latStats.p50)} · P95 ${fmtLatency(latStats.p95)} · P99 ${fmtLatency(latStats.p99)} · 最大 ${fmtLatency(latStats.max)}`
-    : '';
+  const latPillItems = latStats ? [
+    ['平均', fmtLatency(latStats.avg)],
+    ['P50', fmtLatency(latStats.p50)],
+    ['P95', fmtLatency(latStats.p95)],
+    ['P99', fmtLatency(latStats.p99)],
+    ['最大', fmtLatency(latStats.max)],
+  ] : [];
+  const expiryMaxDays = expiry?.days != null ? (expiry.days > 120 ? 365 : 90) : 90;
+  const expiryPct = expiry?.days != null
+    ? Math.max(4, Math.min(100, Math.round((Math.max(0, expiry.days) / expiryMaxDays) * 100)))
+    : 0;
+  const protoLabel = cfg.json_check ? 'JSON API' : cfg.tls ? 'TCP + TLS' : /^https:\/\//i.test(monitor.target) ? 'HTTPS' : monitor.type.toUpperCase();
+  const stateLabel = state === 'retrying' ? '待确认' : state === 'stale' ? '探测延迟' : STATE_TEXT[state] || state;
   const isMuted = Number(cfg.mute_until || 0) > Date.now();
   const toggleMute = async () => {
     try {
@@ -349,7 +359,23 @@ export default function MonitorDetailPage({ monitorId, go }) {
         <button type="button" className="md-back" onClick={() => go('#/sites')}>
           <ArrowLeftOutlined /> 返回列表
         </button>
-        <span className="md-top-tip">Esc 也可返回</span>
+        <span className="md-top-tip">Esc 返回</span>
+        <span className={`md-state-pill is-${state}`} style={{ color: STATE_COLOR[state] }}>
+          <span className={`dot ${state}`} />
+          {stateLabel}
+        </span>
+        <Tag style={{ marginInlineEnd: 0 }}>{protoLabel}</Tag>
+        {isMuted && <Tag color="orange" style={{ marginInlineEnd: 0 }}>静默至 {fmtTime(cfg.mute_until)}</Tag>}
+        <span style={{ flex: 1 }} />
+        {(isMuted || cfg.ssl_renew?.ssh_host_id) && (
+          <Space size={6} wrap>
+            <Button size="small" onClick={toggleMute}>{isMuted ? '取消静默' : '静默告警 1h'}</Button>
+            {cfg.ssl_renew?.ssh_host_id && (
+              <Button size="small" onClick={runFaultDiag}>采集只读故障快照</Button>
+            )}
+          </Space>
+        )}
+        <FreshAt time={freshAt} />
       </div>
 
       <PageHead
@@ -359,27 +385,20 @@ export default function MonitorDetailPage({ monitorId, go }) {
         stats={(
           <div className="md-hero-metrics">
             <Metric
+              idx={0}
+              tone="blue"
               k="当前延迟"
               v={paused || !['up', 'degraded'].includes(state) || monitor.type === 'domain' ? '—' : fmtLatency(monitor.latency)}
               color={monitor.state === 'down' ? 'var(--red)' : undefined}
             />
-            <Metric k="24h 在线率" v={pct(monitor.uptime?.['24h'])} color={uptimeColor(monitor.uptime?.['24h'])} />
-            <Metric k="7 天在线率" v={pct(monitor.uptime?.['7d'])} color={uptimeColor(monitor.uptime?.['7d'])} />
-            <Metric k="30 天在线率" v={pct(monitor.uptime?.['30d'])} color={uptimeColor(monitor.uptime?.['30d'])} />
+            <Metric idx={1} tone="green" k="24h 在线率" v={pct(monitor.uptime?.['24h'])} color={uptimeColor(monitor.uptime?.['24h'])} />
+            <Metric idx={2} tone="green" k="7 天在线率" v={pct(monitor.uptime?.['7d'])} color={uptimeColor(monitor.uptime?.['7d'])} />
+            <Metric idx={3} tone="green" k="30 天在线率" v={pct(monitor.uptime?.['30d'])} color={uptimeColor(monitor.uptime?.['30d'])} />
           </div>
         )}
         acts={(
           <>
-            <FreshAt time={freshAt} />
-            <span
-              className="md-state"
-              style={{ color: STATE_COLOR[state] }}
-            >
-              <span className={`dot ${state}`} />
-              {state === 'retrying' ? '待确认' : state === 'stale' ? '探测延迟' : STATE_TEXT[state] || state}
-            </span>
-            <Tag style={{ marginInlineEnd: 0 }}>{cfg.json_check ? 'JSON API' : cfg.tls ? 'TCP + TLS' : /^https:\/\//i.test(monitor.target) ? 'HTTPS' : monitor.type.toUpperCase()}</Tag>
-            <Button loading={monitor.checking} icon={<ThunderboltOutlined />} onClick={forceCheck}>立即检查</Button>
+            <Button type="primary" ghost loading={monitor.checking} icon={<ThunderboltOutlined />} onClick={forceCheck}>立即检查</Button>
             {isHttpTarget && (
               <Button icon={<RadarChartOutlined />} onClick={openProxyDebug}>抓包调试</Button>
             )}
@@ -473,15 +492,6 @@ export default function MonitorDetailPage({ monitorId, go }) {
       {tls && !cert && <Alert type="info" showIcon style={{ marginBottom: 12 }}
         message={cfg.ignore_tls ? '证书校验已关闭，无法跟踪有效期' : monitor.tls_error_host ? monitor.tls_error_host + ' 证书校验失败' : '尚未获取已验证的证书'}
         action={<Button size="small" onClick={() => setGuideOpen(true)}>SSH 续签</Button>} />}
-      {(isMuted || cfg.ssl_renew?.ssh_host_id) && (
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12, alignItems: 'center' }}>
-          <Button size="small" onClick={toggleMute}>{isMuted ? '取消静默' : '静默告警 1h'}</Button>
-          {cfg.ssl_renew?.ssh_host_id && (
-            <Button size="small" onClick={runFaultDiag}>采集只读故障快照</Button>
-          )}
-          {isMuted && <span style={{ fontSize: 12, color: 'var(--orange)' }}>静默至 {fmtTime(cfg.mute_until)}</span>}
-        </div>
-      )}
       {cfg.last_fault_diag?.text && (
         <Alert
           type="info"
@@ -505,22 +515,29 @@ export default function MonitorDetailPage({ monitorId, go }) {
           color="ico-blue"
           title="延迟趋势"
           extra={(
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              {latStatsText && <span className="md-panel-extra">{latStatsText}</span>}
-              <Segmented
-                size="small"
-                value={range}
-                onChange={setRange}
-                options={Object.entries(RANGES).map(([k, v]) => ({ label: v.label, value: k }))}
-              />
-            </span>
+            <Segmented
+              size="small"
+              value={range}
+              onChange={setRange}
+              options={Object.entries(RANGES).map(([k, v]) => ({ label: v.label, value: k }))}
+            />
           )}
         >
-          <div ref={chartRef} />
+          {latPillItems.length > 0 && (
+            <div className="md-lat-pills">
+              {latPillItems.map(([label, val]) => (
+                <span key={label} className="md-lat-pill">
+                  <em>{label}</em><b>{val}</b>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="md-chart-canvas" ref={chartRef} />
         </Panel>
 
         {expiry && (
           <Panel
+            className="md-expiry-panel"
             icon={<SafetyCertificateOutlined />}
             color="ico-orange"
             title={domain ? '域名到期' : 'TLS 证书'}
@@ -545,6 +562,16 @@ export default function MonitorDetailPage({ monitorId, go }) {
                 <div className="md-metric-k">到期日期</div>
               </div>
             </div>
+            {expiry.days != null && (
+              <div className="md-cert-bar" title={`有效期进度（剩余 ${Math.max(0, Math.floor(expiry.days))} 天）`}>
+                <i
+                  style={{
+                    width: `${expiryPct}%`,
+                    background: expiryColor || 'var(--green)',
+                  }}
+                />
+              </div>
+            )}
             <div className="md-kv">
               {cert?.issuer && <div><span>颁发者</span><b>{cert.issuer}</b></div>}
               {cert?.subject && <div><span>证书主体</span><b>{cert.subject}</b></div>}
@@ -581,7 +608,16 @@ export default function MonitorDetailPage({ monitorId, go }) {
         >
           {beats.length === 0
             ? <Empty imageStyle={{ height: 56 }} description="暂无检查记录" />
-            : <BeatStrip beats={beats} />}
+            : (
+              <>
+                <BeatStrip beats={beats} />
+                <div className="md-beat-foot">
+                  <span>{beats[0]?.time ? fmtTime(beats[0].time) : '较早'}</span>
+                  <span>每格代表一次探测 · 悬停查看延迟与详情</span>
+                  <span>最新 · {beats[beats.length - 1]?.time ? fmtAgo(beats[beats.length - 1].time) : '刚刚'}</span>
+                </div>
+              </>
+            )}
         </Panel>
 
         <Panel icon={<SettingOutlined />} color="ico-purple" title="监控配置">

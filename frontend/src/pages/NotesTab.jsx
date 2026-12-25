@@ -38,9 +38,23 @@ import { markdownHeadings } from '../lib/markdownOutline.js';
 
 const AUTOSAVE_MS = 1500;
 const LIST_HASH = '#/notes';
+const LAST_NOTE_KEY = 'daymark_notes_last_uid';
 const RAIL_MIN = 220;
 const RAIL_MAX = 420;
 const RAIL_DEFAULT = 292;
+
+function readLastNoteUid() {
+  try {
+    return (localStorage.getItem(LAST_NOTE_KEY) || '').trim();
+  } catch { return ''; }
+}
+
+function writeLastNoteUid(uid) {
+  try {
+    if (uid) localStorage.setItem(LAST_NOTE_KEY, String(uid));
+    else localStorage.removeItem(LAST_NOTE_KEY);
+  } catch { /* ignore */ }
+}
 
 function prefBool(key, fallback) {
   try {
@@ -139,8 +153,13 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const [groupName, setGroupName] = useState('');
   const [groupAssignUid, setGroupAssignUid] = useState(null);
   const [groupBusy, setGroupBusy] = useState(false);
+  const [renameGroupTarget, setRenameGroupTarget] = useState(null);
+  const [renameGroupBusy, setRenameGroupBusy] = useState(false);
   const [newNoteDraft, setNewNoteDraft] = useState(null);
   const [newNoteBusy, setNewNoteBusy] = useState(false);
+  const [inlineGroupOpen, setInlineGroupOpen] = useState(false);
+  const [inlineGroupName, setInlineGroupName] = useState('');
+  const [inlineGroupBusy, setInlineGroupBusy] = useState(false);
   const [railOpen, setRailOpen] = useState(() => prefBool('vigil_notes_rail_open', true));
   const [railWidth, setRailWidth] = useState(
     () => prefNum('vigil_notes_rail_width', RAIL_DEFAULT, RAIL_MIN, RAIL_MAX));
@@ -293,6 +312,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
 
   const openSeqRef = useRef(0);
   const autoOpenTriedRef = useRef('');      // 最近一次自动打开尝试的 uid（打开成功即清空）：失败时挡住反复重试
+  const failedAutoUidsRef = useRef(new Set()); // 自动打开失败过的 uid（已删/不存在），避免回退死循环
   const noteCacheRef = useRef(new Map());   // uid -> Promise<note>：悬停预加载，点击秒开
   const savingPromisesRef = useRef(new Map());   // uid -> 保存中的 Promise：快速切回同一篇时先等落盘
   const MAX_NOTE_CACHE = 12;
@@ -390,21 +410,39 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           setRecovery(null);
         } else setRecovery(draft ? { draft, note } : null);
       } catch (e) { setDraftError(`本地草稿读取失败：${e.message}`); }
+      writeLastNoteUid(note.uid);
       api('POST', `/api/notes/${note.uid}/visit`, {}).catch((e) => {
         if (!cancelled) message.warning(`无法记录最近访问：${e.message}`);
       });
       autoOpenTriedRef.current = '';
-    })().catch((e) => { message.error(e.message); onProceedRef.current?.(LIST_HASH); });
+    })().catch((e) => {
+      const wasAuto = autoOpenTriedRef.current === openUid;
+      if (wasAuto) {
+        failedAutoUidsRef.current.add(openUid);
+        autoOpenTriedRef.current = '';
+      }
+      if (readLastNoteUid() === openUid) writeLastNoteUid('');
+      if (!wasAuto) message.error(e.message);
+      onProceedRef.current?.(LIST_HASH);
+    });
     return () => { cancelled = true; };
   }, [openUid, notePromise, message]);
 
-  /* 列表页默认打开第一篇：后端按「置顶优先 + 最近更新」排序，items[0] 就是列表最前，
-     进页即落到有内容的编辑区，不停在空面板上。筛选（搜索/标签）期间不抢焦点；
-     自动打开失败的那篇不再重试——已被别处删掉的笔记会让页面在列表与编辑页间来回弹。 */
+  /* 列表页默认优先打开「上一次点击/查看的笔记」（localStorage 记忆）；
+     若无记忆或该笔记已删除，则回退到列表第一篇（置顶优先 + 最近更新）。
+     筛选（搜索/标签）期间不抢焦点；自动打开失败的 uid 记入 failedAutoUidsRef 不再死循环。 */
   useEffect(() => {
-    if (openUid || isNew || !items?.length) return;
+    if (openUid || isNew) return;
     if (q.trim() || tag) return;
-    const first = items[0];
+    const remembered = readLastNoteUid();
+    if (remembered && !failedAutoUidsRef.current.has(remembered)) {
+      if (autoOpenTriedRef.current === remembered) return;
+      autoOpenTriedRef.current = remembered;
+      onProceedRef.current?.(`#/notes/${remembered}`);
+      return;
+    }
+    if (!items?.length) return;
+    const first = items.find((n) => n?.uid && !failedAutoUidsRef.current.has(n.uid));
     if (!first?.uid || first.uid === autoOpenTriedRef.current) return;
     autoOpenTriedRef.current = first.uid;
     onProceedRef.current?.(`#/notes/${first.uid}`);
@@ -515,12 +553,16 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const openNote = useCallback((uid) => {
     if (!uid) return;
     if (qRef.current.trim()) setFindRequest({ uid, query: qRef.current.trim() });
-    if (uid === openUid) return;
+    if (uid === openUid) {
+      writeLastNoteUid(uid);
+      return;
+    }
     if (dirty || timerRef.current) {
       targetRef.current = `#/notes/${uid}`;
       setLeaving(true);
       return;
     }
+    writeLastNoteUid(uid);
     onProceedRef.current?.(`#/notes/${uid}`);
   }, [dirty, openUid]);
 
@@ -616,6 +658,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         onGroupChange(name);
       } else if (groupAssignUid) {
         await api('PUT', `/api/notes/${groupAssignUid}`, { folder: name });
+        noteCacheRef.current.delete(groupAssignUid);
         await loadList({});
       }
       setGroupModalOpen(false);
@@ -629,6 +672,55 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     }
   }, [groupBusy, groupName, groupAssignUid, message, onGroupChange, loadList, openUid]);
 
+  const quickCreateGroup = useCallback(async (rawName) => {
+    const name = String(rawName || '').trim();
+    if (!name) { message.warning('请输入分组名称'); return false; }
+    try {
+      const d = await api('POST', '/api/notes/groups', { name });
+      setGroups(d.groups || []);
+      message.success(`已创建分组「${name}」`);
+      return true;
+    } catch (e) {
+      message.error(e.message);
+      return false;
+    }
+  }, [message]);
+
+  const openRenameGroup = useCallback((oldName) => {
+    if (!oldName) return;
+    setRenameGroupTarget({ oldName, newName: oldName });
+  }, []);
+
+  const submitRenameGroup = useCallback(async () => {
+    if (!renameGroupTarget || renameGroupBusy) return;
+    const oldName = renameGroupTarget.oldName;
+    const newName = (renameGroupTarget.newName || '').trim();
+    if (!newName) { message.warning('请输入新的分组名称'); return; }
+    if (newName === oldName) { setRenameGroupTarget(null); return; }
+    setRenameGroupBusy(true);
+    try {
+      const d = await api('PUT', '/api/notes/groups', { old_name: oldName, new_name: newName });
+      setGroups(d.groups || []);
+      if (d.ungrouped != null) setUngrouped(d.ungrouped);
+      if (folderFilter === oldName) setFolderFilter(newName);
+      noteCacheRef.current.clear();
+      setItems((old) => (old ? old.map((n) => (
+        (n.folder || '') === oldName ? { ...n, folder: newName } : n)) : old));
+      setCurrent((old) => (old && (old.folder || '') === oldName
+        ? { ...old, folder: newName } : old));
+      if ((group || '') === oldName) {
+        setGroup(newName);
+        snapRef.current = { ...snapRef.current, folder: newName };
+      }
+      setRenameGroupTarget(null);
+      message.success(`已重命名为「${newName}」`);
+    } catch (e) {
+      message.error(e.message);
+    } finally {
+      setRenameGroupBusy(false);
+    }
+  }, [renameGroupTarget, renameGroupBusy, folderFilter, group, message]);
+
   const deleteGroup = useCallback((name) => {
     modal.confirm({
       title: `删除分组「${name}」？`,
@@ -639,14 +731,16 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         try {
           const d = await api('DELETE', '/api/notes/groups', { name });
           setGroups(d.groups || []);
+          if (d.ungrouped != null) setUngrouped(d.ungrouped);
           if (folderFilter === name) setFolderFilter(null);
+          noteCacheRef.current.clear();
           setItems((old) => (old ? old.map((n) => (
             n.folder === name ? { ...n, folder: '' } : n)) : old));
           setCurrent((old) => (old && (old.folder || '') === name
             ? { ...old, folder: '' } : old));
           if ((group || '') === name) {
             setGroup('');
-            markEdit({ folder: '' });
+            snapRef.current = { ...snapRef.current, folder: '' };
           }
           message.success(`已删除分组「${name}」，笔记已移到未分组`);
         } catch (e) {
@@ -654,7 +748,76 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         }
       },
     });
-  }, [modal, message, group, markEdit, folderFilter]);
+  }, [modal, message, group, folderFilter]);
+
+  const togglePinNote = useCallback(async (note) => {
+    if (!note?.uid) return;
+    const nextPinned = !note.pinned;
+    try {
+      await api('PUT', `/api/notes/${note.uid}`, { pinned: nextPinned });
+      noteCacheRef.current.delete(note.uid);
+      if (curUidRef.current === note.uid) {
+        setCurrent((old) => (old ? { ...old, pinned: nextPinned } : old));
+      }
+      await loadList({});
+      message.success(nextPinned ? '已置顶' : '已取消置顶');
+    } catch (e) {
+      message.error(e.message);
+    }
+  }, [loadList, message]);
+
+  const moveNoteToGroup = useCallback(async (note, targetFolder) => {
+    if (!note?.uid) return;
+    const next = targetFolder || '';
+    if ((note.folder || '') === next) return;
+    try {
+      if (note.uid === curUidRef.current && openUid) {
+        onGroupChange(next);
+        message.success(`已移至「${next || '未分组'}」`);
+        return;
+      }
+      await api('PUT', `/api/notes/${note.uid}`, { folder: next });
+      noteCacheRef.current.delete(note.uid);
+      await loadList({});
+      message.success(`已移至「${next || '未分组'}」`);
+    } catch (e) {
+      message.error(e.message);
+    }
+  }, [openUid, onGroupChange, loadList, message]);
+
+  const deleteNoteFromRail = useCallback((note) => {
+    if (!note?.uid) return;
+    modal.confirm({
+      title: '删除这篇笔记？',
+      content: `「${note.title || '无标题'}」将移入回收站，并同步到其他设备。`,
+      okText: '删除',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          if (note.uid === curUidRef.current && (dirtyRef.current || timerRef.current)) {
+            flushTimer();
+            try { clearDraft(localStorage, note.uid); } catch { /* ignore */ }
+            dirtyRef.current = false;
+            setDirty(false);
+          }
+          await api('DELETE', `/api/notes/${note.uid}`);
+          if (readLastNoteUid() === note.uid) writeLastNoteUid('');
+          noteCacheRef.current.delete(note.uid);
+          setItems((old) => (old ? old.filter((n) => n.uid !== note.uid) : old));
+          if (note.uid === curUidRef.current) {
+            setCurrent(null); curUidRef.current = null;
+            setTitle(''); setBody(''); setNoteTags(''); setGroup('');
+            onProceedRef.current?.(LIST_HASH);
+          }
+          loadList({});
+          loadSyncInfo();
+          message.success('已删除');
+        } catch (e) {
+          message.error(e.message);
+        }
+      },
+    });
+  }, [modal, loadList, loadSyncInfo, message]);
 
   /* ---------- TipTap 编辑器（打开即编辑，Markdown 进出） ---------- */
 
@@ -995,12 +1158,35 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
       const ok = await saveNow();
       if (!ok) return;
     }
-    setNewNoteDraft({ title: '', body: '', folder });
+    setInlineGroupOpen(false);
+    setInlineGroupName('');
+    setNewNoteDraft({ title: '', body: '', folder: folder ?? '' });
   };
 
   const cancelNewNote = () => {
     setNewNoteDraft(null);
+    setInlineGroupOpen(false);
+    setInlineGroupName('');
     if (isNew && !openUid) onProceedRef.current?.(LIST_HASH);
+  };
+
+  const submitInlineGroup = async () => {
+    if (inlineGroupBusy) return;
+    const name = inlineGroupName.trim();
+    if (!name) { message.warning('请输入分组名称'); return; }
+    setInlineGroupBusy(true);
+    try {
+      const d = await api('POST', '/api/notes/groups', { name });
+      setGroups(d.groups || []);
+      setNewNoteDraft((old) => (old ? { ...old, folder: name } : old));
+      setInlineGroupOpen(false);
+      setInlineGroupName('');
+      message.success(`已创建并选中分组「${name}」`);
+    } catch (e) {
+      message.error(e.message);
+    } finally {
+      setInlineGroupBusy(false);
+    }
   };
 
   const submitNewNote = async () => {
@@ -1011,9 +1197,18 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     }
     setNewNoteBusy(true);
     try {
+      const targetFolder = newNoteDraft.folder || '';
       const result = await api('POST', '/api/notes', newNoteDraft);
+      writeLastNoteUid(result.note.uid);
       setNewNoteDraft(null);
-      loadList({});
+      setInlineGroupOpen(false);
+      setInlineGroupName('');
+      if (folderFilter !== null && folderFilter !== targetFolder) {
+        setFolderFilter(targetFolder);
+        loadList({ folder: targetFolder });
+      } else {
+        loadList({});
+      }
       onProceedRef.current?.(`#/notes/${result.note.uid}`);
       setTimeout(() => editorRef.current?.focus?.(), 800);
     } catch (e) { message.error(`创建笔记失败：${e.message}`); }
@@ -1040,6 +1235,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         try {
           if ((dirty || timerRef.current || saving) && !await saveNow()) return;
           await api('DELETE', `/api/notes/${current.uid}`);
+          if (readLastNoteUid() === current.uid) writeLastNoteUid('');
           noteCacheRef.current.delete(current.uid);
           flushTimer();
           // 先从列表摘掉再回列表页：否则自动打开会先抓到这篇已删的，弹一次 404 再跳回
@@ -1156,7 +1352,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     document.body.style.userSelect = 'none';
     split.setAttribute('data-rail-resizing', '');
     const onMove = (ev) => {
-      const w = Math.max(RAIL_MIN, Math.min(RAIL_MAX, ev.clientX - left - 152));
+      const w = Math.max(RAIL_MIN, Math.min(RAIL_MAX, ev.clientX - left));
       railWidthRef.current = w;
       split.style.setProperty('--notes-rail-w', `${w}px`);
     };
@@ -1205,9 +1401,12 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   );
 
   /* 列表已回来但自动打开还没落地时先显示加载：空面板一闪而过反而像没打开成功 */
+  const rememberedUid = readLastNoteUid();
+  const hasRemembered = !!rememberedUid && !failedAutoUidsRef.current.has(rememberedUid);
   const autoPending = !openUid && !isNew && !q.trim() && !tag
-    && (items == null
-      || (items.length > 0 && items[0]?.uid !== autoOpenTriedRef.current));
+    && (hasRemembered
+      || items == null
+      || items.some((n) => n?.uid && !failedAutoUidsRef.current.has(n.uid) && n.uid !== autoOpenTriedRef.current));
 
   const openTrash = async () => {
     setTrashBusy(true);
@@ -1444,6 +1643,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
             tags={tags}
             hl={listHl}
             selectedUid={openUid}
+            selectedFolder={current?.uid === openUid ? (current.folder || '') : undefined}
             focusNow={focusNow}
             loading={(listLoading && !moreLoading) || (!items && !listError)}
             moreLoading={moreLoading && listLoading}
@@ -1459,7 +1659,14 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
             onHover={hoverPrefetch}
             onLeave={cancelHover}
             onCreateInGroup={(name) => createNote(name)}
+            onCreateGroup={() => openGroupModal()}
+            onQuickCreateGroup={quickCreateGroup}
+            onRenameGroup={openRenameGroup}
             onDeleteGroup={deleteGroup}
+            onTogglePin={togglePinNote}
+            onMoveNote={moveNoteToGroup}
+            onMoveToNewGroup={(uid) => openGroupModal(uid)}
+            onDeleteNote={deleteNoteFromRail}
           />
         </div>
         {railOpen && (
@@ -1500,12 +1707,70 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         onOk={submitNewNote} okText="创建笔记" cancelText="取消" confirmLoading={newNoteBusy}
         maskClosable={!newNoteBusy} closable={!newNoteBusy} keyboard={!newNoteBusy}
         cancelButtonProps={{ disabled: newNoteBusy }}>
-        <p className="notes-new-hint">先写下标题或正文，创建后可继续编辑和添加图片。</p>
-        <Input value={newNoteDraft?.title || ''} maxLength={200} placeholder="笔记标题（可选）"
-          aria-label="新笔记标题" onChange={(e) => setNewNoteDraft((old) => old && { ...old, title: e.target.value })} />
-        <Input.TextArea className="notes-new-body" value={newNoteDraft?.body || ''} rows={7}
-          placeholder="写点什么…（支持 Markdown）" aria-label="新笔记正文"
-          onChange={(e) => setNewNoteDraft((old) => old && { ...old, body: e.target.value })} />
+        <div className="notes-new-folder-row">
+          <span className="notes-new-folder-lbl">所属分组</span>
+          <Select
+            showSearch
+            optionFilterProp="label"
+            className="notes-new-folder-sel"
+            value={newNoteDraft?.folder ?? ''}
+            onChange={(val) => setNewNoteDraft((old) => old && { ...old, folder: val ?? '' })}
+            options={[
+              { value: '', label: `未分组 (${ungrouped || 0})` },
+              ...(groups || []).map((g) => ({ value: g.name, label: `${g.name} (${g.count || 0})` })),
+            ]}
+            aria-label="选择新笔记所属分组"
+            virtual={false}
+          />
+          <Tooltip title="新建分组并选中">
+            <Button
+              icon={<FolderAddOutlined />}
+              onClick={() => setInlineGroupOpen((v) => !v)}
+              aria-label="新建分组"
+            />
+          </Tooltip>
+        </div>
+        {inlineGroupOpen && (
+          <div className="notes-new-inline-group">
+            <Input
+              size="small"
+              autoFocus
+              maxLength={60}
+              value={inlineGroupName}
+              placeholder="输入新分组名，回车创建"
+              onChange={(e) => setInlineGroupName(e.target.value)}
+              onPressEnter={submitInlineGroup}
+            />
+            <Button size="small" type="primary" loading={inlineGroupBusy} onClick={submitInlineGroup}>
+              创建
+            </Button>
+            <Button size="small" onClick={() => { setInlineGroupOpen(false); setInlineGroupName(''); }}>
+              取消
+            </Button>
+          </div>
+        )}
+        <Input
+          autoFocus={!inlineGroupOpen}
+          value={newNoteDraft?.title || ''}
+          maxLength={200}
+          placeholder="笔记标题（可选）"
+          aria-label="新笔记标题"
+          onChange={(e) => setNewNoteDraft((old) => old && { ...old, title: e.target.value })}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); submitNewNote(); }
+          }}
+        />
+        <Input.TextArea
+          className="notes-new-body"
+          value={newNoteDraft?.body || ''}
+          rows={7}
+          placeholder="写点什么…（支持 Markdown，Ctrl+Enter 快速创建）"
+          aria-label="新笔记正文"
+          onChange={(e) => setNewNoteDraft((old) => old && { ...old, body: e.target.value })}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); submitNewNote(); }
+          }}
+        />
       </Modal>
 
       <Modal open={trash !== null} title="笔记回收站" footer={null}
@@ -1625,6 +1890,25 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           placeholder="例如：运维、项目、学习"
           onChange={(e) => setGroupName(e.target.value)}
           onPressEnter={submitGroup}
+        />
+      </Modal>
+
+      <Modal
+        open={renameGroupTarget !== null}
+        title="重命名分组"
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={renameGroupBusy}
+        onOk={submitRenameGroup}
+        onCancel={() => { if (!renameGroupBusy) setRenameGroupTarget(null); }}
+      >
+        <Input
+          autoFocus
+          maxLength={60}
+          value={renameGroupTarget?.newName || ''}
+          placeholder="输入新的分组名称"
+          onChange={(e) => setRenameGroupTarget((old) => old && { ...old, newName: e.target.value })}
+          onPressEnter={submitRenameGroup}
         />
       </Modal>
     </div>
