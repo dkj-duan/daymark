@@ -2,11 +2,13 @@ import React, { Suspense, useEffect, useState, useCallback, useMemo } from 'reac
 import { App as AntApp, Badge, Dropdown, Spin, Tooltip } from 'antd';
 import {
   BellOutlined, BulbFilled, BulbOutlined, CalendarOutlined, CheckOutlined,
-  HistoryOutlined, KeyOutlined, LoadingOutlined, SearchOutlined, SettingOutlined,
+  CloudDownloadOutlined, HistoryOutlined, KeyOutlined, LoadingOutlined,
+  RocketOutlined, SearchOutlined, SettingOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { fmtTime } from '../lib/util.js';
 import { kindLabel } from '../lib/reportPeriod.js';
+import { openUpdateModal, useUpdater } from '../lib/updaterStore.js';
 import GlobalSync from './GlobalSync.jsx';
 
 /* 日历弹层按需加载：只有点顶栏日期时才拉，不拖慢首屏 */
@@ -56,6 +58,13 @@ export default function TopBar({
   const [calOpen, setCalOpen] = useState(false);
   const [calSeen, setCalSeen] = useState(false);   // 首次打开后保持挂载，关闭动画才在
   const [hasNewRelease, setHasNewRelease] = useState(false);
+  const updater = useUpdater();
+  const updDl = updater.download || {};
+  const updInfo = updater.last_check || null;
+  const updDownloading = updDl.status === 'downloading';
+  const updReady = updDl.status === 'done' && !!updDl.path;
+  const updAvailable = !!updInfo?.has_update && !updInfo?.skipped;
+  const showUpdatePill = updDownloading || updReady || updAvailable;
 
   const now = new Date();
   const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][now.getDay()];
@@ -283,6 +292,39 @@ export default function TopBar({
             ? <BulbFilled style={{ fontSize: 16, color: 'var(--orange)' }} />
             : <BulbOutlined style={{ fontSize: 16 }} />}
         </button>
+        {showUpdatePill ? (
+          <Tooltip
+            title={updReady
+              ? `新版本 v${updDl.version || updInfo?.latest} 已就绪，点击重启并更新`
+              : updDownloading
+                ? `正在后台下载更新（${updDl.percent || 0}%），点击查看进度`
+                : `发现新版本 v${updInfo?.latest}，点击查看更新内容`}
+          >
+            <button
+              type="button"
+              className={`top-update-pill${updReady ? ' is-ready' : updDownloading ? ' is-downloading' : ''}`}
+              onClick={() => openUpdateModal({ check: false })}
+              aria-label="应用更新"
+            >
+              {updDownloading ? (
+                <>
+                  <LoadingOutlined spin style={{ fontSize: 12 }} />
+                  <span>更新 {updDl.percent || 0}%</span>
+                </>
+              ) : updReady ? (
+                <>
+                  <RocketOutlined style={{ fontSize: 12 }} />
+                  <span>重启以更新</span>
+                </>
+              ) : (
+                <>
+                  <CloudDownloadOutlined style={{ fontSize: 12 }} />
+                  <span>新版本 v{updInfo?.latest}</span>
+                </>
+              )}
+            </button>
+          </Tooltip>
+        ) : null}
         <button
           type="button"
           className="top-ico"

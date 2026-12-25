@@ -157,6 +157,137 @@ class LaunchInstallTest(unittest.TestCase):
         text = self._generate(r"C:\Program Files\Daymark\Daymark.exe")
         self.assertIn('del "%~f0"', text)
 
+    def test_bat_silent_mode_includes_inno_silent_flags(self):
+        import unittest.mock as mock
+        installer = os.path.join(self.tmp, "DaymarkSetup-slim-9.9.9.exe")
+        with mock.patch("subprocess.Popen"):
+            updater.launch_install(
+                installer,
+                app_exe=r"C:\Program Files\Daymark\Daymark.exe",
+                silent=True,
+            )
+        with open(installer + "_upgrade.bat", "rb") as f:
+            text = f.read().decode("gbk")
+        self.assertIn("/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP-", text)
+        self.assertNotIn("/VERYSILENT", text)
+
+
+class ChannelAndFallbackTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def test_manifest_urls_for_channel_cover_gitee_and_github(self):
+        slim_urls = updater.manifest_urls_for_channel("slim")
+        self.assertTrue(any("gitee.com" in u and u.endswith("update-slim.json") for u in slim_urls))
+        self.assertTrue(any("githubusercontent.com" in u and u.endswith("update-slim.json") for u in slim_urls))
+        full_urls = updater.manifest_urls_for_channel("full")
+        self.assertTrue(all(u.endswith("update.json") for u in full_urls))
+
+    def test_effective_channel_respects_explicit_and_source_default(self):
+        self.assertEqual(updater.effective_channel("lite"), "lite")
+        self.assertEqual(updater.effective_channel("full"), "full")
+        with patch.object(updater, "detect_pack_mode", return_value="source"):
+            self.assertEqual(updater.effective_channel("auto"), "slim")
+        with patch.object(updater, "detect_pack_mode", return_value="lite"):
+            self.assertEqual(updater.effective_channel("auto"), "lite")
+
+    def test_download_fallback_and_cache_reuse_and_cancel(self):
+        import threading
+        src = os.path.join(self.tmp, "good.exe")
+        payload = b"Daymark-v2.4.5-installer" * 512
+        with open(src, "wb") as f:
+            f.write(payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        dest = os.path.join(self.tmp, "DaymarkSetup-slim-2.4.5.exe")
+
+        # 主源不存在，自动回退到 fallback_urls
+        bad_uri = _file_uri(os.path.join(self.tmp, "missing.exe"))
+        got = updater.download_installer(
+            bad_uri, dest=dest, sha256=digest, fallback_urls=[_file_uri(src)]
+        )
+        self.assertEqual(got, dest)
+        self.assertTrue(os.path.isfile(dest))
+
+        # 缓存复用：即使主源不可用，本地同路径且 sha256 匹配时直接命中缓存
+        calls = []
+        got2 = updater.download_installer(
+            bad_uri, dest=dest, sha256=digest,
+            progress_cb=lambda d, t: calls.append((d, t)),
+        )
+        self.assertEqual(got2, dest)
+        self.assertEqual(calls[-1], (len(payload), len(payload)))
+
+        # 取消下载：预先置位 cancel_event 立即抛 DownloadCancelled
+        cancel_ev = threading.Event()
+        cancel_ev.set()
+        dest3 = os.path.join(self.tmp, "cancelled.exe")
+        with self.assertRaises(updater.DownloadCancelled):
+            updater.download_installer(_file_uri(src), dest=dest3, cancel_event=cancel_ev)
+        self.assertFalse(os.path.isfile(dest3))
+
+
+class UpdateApiTest(unittest.TestCase):
+    def setUp(self):
+        from vigil.storage import Storage
+        from vigil.notify import Notifier
+        from vigil.api import Api
+        self.tmp = tempfile.mkdtemp()
+        self.storage = Storage(os.path.join(self.tmp, "vigil.db"))
+        self.api = Api(self.storage, scheduler=None, notifier=Notifier(self.storage))
+
+    def tearDown(self):
+        self.storage.close()
+
+    def test_state_check_skip_and_settings(self):
+        code, st = self.api.handle("GET", "/api/update/state", {}, {})
+        self.assertEqual(code, 200)
+        self.assertEqual(st["config"]["install_mode"], "silent")
+        self.assertEqual(st["config"]["channel"], "auto")
+
+        installer = os.path.join(self.tmp, "DaymarkSetup-slim-9.9.9.exe")
+        with open(installer, "wb") as f:
+            f.write(b"payload")
+        sha = hashlib.sha256(b"payload").hexdigest()
+        m_url = _manifest_url(self.tmp, {
+            "version": "9.9.9",
+            "channel": "slim",
+            "notes": "测试新版说明",
+            "url": _file_uri(installer),
+            "size": 7,
+            "published_at": "2026-12-25",
+            "sha256": sha,
+        })
+        with patch.object(updater, "current_version", return_value="2.4.4"):
+            code, res = self.api.handle("GET", "/api/update/check", {"url": [m_url], "manual": ["1"]}, {})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["has_update"])
+        self.assertEqual(res["notes"], "测试新版说明")
+
+        # 跳过此版本
+        code, sk = self.api.handle("POST", "/api/update/skip", {}, {"version": "9.9.9"})
+        self.assertEqual(code, 200)
+        self.assertEqual(sk["skipped_version"], "9.9.9")
+        _, st2 = self.api.handle("GET", "/api/update/state", {}, {})
+        self.assertTrue(st2["last_check"]["skipped"])
+
+        # 通过 /api/settings 保存 updater 配置
+        code, _ = self.api.handle("POST", "/api/settings", {}, {
+            "updater": {
+                "auto_check": False,
+                "auto_download": True,
+                "channel": "lite",
+                "install_mode": "wizard",
+                "skipped_version": "",
+            }
+        })
+        self.assertEqual(code, 200)
+        _, st3 = self.api.handle("GET", "/api/update/state", {}, {})
+        self.assertFalse(st3["config"]["auto_check"])
+        self.assertTrue(st3["config"]["auto_download"])
+        self.assertEqual(st3["config"]["channel"], "lite")
+        self.assertEqual(st3["config"]["install_mode"], "wizard")
+
 
 if __name__ == "__main__":
     unittest.main()

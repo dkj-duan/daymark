@@ -4,8 +4,10 @@ import { ArrowLeftOutlined, CloseOutlined, StarFilled } from '@ant-design/icons'
 import { api, setUnauthorizedHandler } from './lib/api.js';
 import CommandPalette from './components/CommandPalette.jsx';
 import ShortcutsModal from './components/ShortcutsModal.jsx';
+import UpdateModal from './components/UpdateModal.jsx';
 import GlobalDropOverlay from './components/GlobalDropOverlay.jsx';
 import UploadProgressOverlay from './pages/upload/UploadProgressOverlay.jsx';
+import { initUpdaterAutoCheck } from './lib/updaterStore.js';
 import './styles/global-enhancements.css';
 import Login from './components/Login.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
@@ -197,6 +199,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   }, []);
 
   useEffect(() => { if (authed) refreshProfile(); }, [authed, refreshProfile]);
+  useEffect(() => { if (authed) initUpdaterAutoCheck(); }, [authed]);
 
   const loadBadges = useCallback(async () => {
     try {
@@ -302,6 +305,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           onOpenShortcuts={() => setShortcutsOpen(true)}
         />
         <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} go={go} />
+        <UpdateModal go={go} />
         <GlobalDropOverlay page={route.page} go={go} />
         <SideNav route={route} profile={profile} badges={badges} go={go} collapsed={collapsed} onToggleSide={toggleSide} />
         <div className="app-main">

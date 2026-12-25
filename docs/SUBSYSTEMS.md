@@ -1,6 +1,6 @@
 # 日迹 Daymark · 子系统技术详解
 
-> 配套：[ARCHITECTURE.md](ARCHITECTURE.md)（架构分层、目录、数据流、落点表）· [README](../README.md)（用户视角）· [AGENTS.md](../AGENTS.md)（开发硬规矩）。
+> 配套：[ARCHITECTURE.md](ARCHITECTURE.md)（架构分层、目录、数据流、落点表）· [WORKFLOWS.md](WORKFLOWS.md)（跨模块联动与工作流）· [README](../README.md)（用户视角）· [AGENTS.md](../AGENTS.md)（开发硬规矩）。
 > 本卷逐个讲清「这个子系统是干什么的、入口在哪、数据落哪张表、依赖什么、有什么坑」。
 > **读法**：架构卷讲「骨架长什么样」，本卷讲「每块肉怎么长的」；改某个子系统前先在 §0 速查表定位，再读对应小节。
 > 路径相对仓库根；行号会漂移，一律以**符号名**为准。
@@ -84,7 +84,7 @@
 | `vigil/vigil_logging.py` | 日志装配 | stderr + `<data>/logs/vigil.log` 轮转；密钥过滤 |
 | `vigil/deps.py` | 可选依赖安装 | pip 镜像链（清华/阿里优先），FFmpeg、PDF 支持共用 |
 | `vigil/autostart.py` | 开机自启 | 读写 `HKCU\...\Run` 键 `Daymark`（兼容迁移旧 `Vigil` 键），与安装器同一键 |
-| `vigil/updater.py` | 应用内更新 | 拉 `update.json` → 下载 → 退出生效导 |
+| `vigil/updater.py` | 应用内自更新 | 按 `pack_mode.txt` 自动感知精简/轻量/完整通道、Gitee/GitHub 双源拉取清单与断点续传下载、SHA-256 校验与缓存复用、支持 `/SILENT` 静默升级与向导兜底 |
 | `vigil/context_budget.py` | 长会话上下文预算 | 三条带记忆的 AI 链共用（SSH AI、自动化编排、报告精修）；按 UTF-8 字节粗估 token，超限折最早几轮成摘要拼 system |
 
 ## A6. 调度与任务模型
@@ -104,6 +104,7 @@
 - 收集节奏：调度器每 300s 全量扫活跃项目；`report_projects.active` 只控**采集**，不控报告范围。
 - 日报构建：`build_daily` 把当天 manual/git/todo 条目拼成「今日工作 / 代码提交 / 完成待办 / 服务运行情况」；**日报固定模板，不进 LLM**。
 - Git 项目分类：`report_projects.category` ∈ `work|personal`，默认 `work`（老库迁移不变）。
+- 前端记录页（`RecordsPage.jsx`）：日报页提供 7 天快跳带、内联快速记一笔、来源筛选与便签/列表双视图；开发日志页右侧集成「当日素材」栏支持一键插入正文，底部提供字数统计与快捷键提示。
 
 ## B2. 开发日志
 
@@ -131,9 +132,9 @@
 
 ## B4. 报告的前端工作台
 
-- `frontend/src/pages/ReportsPage.jsx`（页壳、URL 同步、范围状态）+ `features/reports/ReportLibrary.jsx`（左）/ `ReportWorkbench.jsx`（中）/ `RefinePanel.jsx`（右）/ `ProjectScopePicker.jsx`（范围弹层）。
+- `frontend/src/pages/ReportsPage.jsx`（页壳、URL 同步、范围状态）+ `features/reports/ReportLibrary.jsx`（左：归档快筛与类型状态点）/ `ReportWorkbench.jsx`（中：当期进度条、正文原位 TipTap 编辑 `Ctrl+S` 与统一导出菜单：纯文本 / `.md` / 存笔记 / 发邮件）/ `RefinePanel.jsx`（右：一键开启、双击直跑预设、多轮历史与 `@` 上下文/Prompt 片段接入）/ `ProjectScopePicker.jsx`（范围弹层）。
 - 周期展示口径在前端 `frontend/src/lib/reportPeriod.js`（与后端 `report_period.py` 对齐）。
-- AI 精修用**类型对应的 few-shot**；生成的润色稿先 Diff 确认再落库。
+- AI 精修用**类型对应的 few-shot**；生成的润色稿先 Diff 确认再落库；首次启动与切换归档均配结构化骨架屏。
 
 ---
 
@@ -141,7 +142,7 @@
 
 ## C1. 笔记
 
-- 前端：三段式工作台（`features/notes/`）——左分组列表（可拖宽/收起、分页加载）、中编辑器、右大纲（宽屏常驻，窄屏按需浮层，随正文滚动高亮当前章节）。快速打开复用最近访问及笔记搜索，选中后走现有导航守卫。
+- 前端：三段式工作台（`features/notes/`）——左栏支持「笔记 / 分组目录」双视图切换、智能折叠记忆、分组重命名（`PUT /api/notes/groups`）、分组内直建笔记与分页加载（可拖宽/收起），切出页面再返回自动恢复最后一次打开的笔记；中编辑器；右大纲（宽屏常驻，窄屏按需浮层，随正文滚动高亮当前章节）。快速打开复用最近访问及笔记搜索，选中后走现有导航守卫。
 - 编辑器：TipTap + `NoteCodeBlock`（lowlight 高亮 + Mermaid 渲染）；粘贴纯文本先过 `lib/markdownPaste.js` 判断是否像 Markdown。
 - 附件：`vigil/notes.py` 内容寻址（sha256 即身份），落 `blobs` + `attachments`（附件按笔记计数）。
 - 版本历史：`note_revisions`，恢复前将当前版本写入历史，并在事务中校验预览的 rev/rev_at/device_id；搜索：FTS `search_index`。
@@ -157,6 +158,8 @@
 ## C3. 待办与提醒
 
 - `api/todo.py` + `todos` 表：优先级 / 标签 / 子任务 / 截止 / 重复。
+- 前端双栏工作台（`TodoPage.jsx` + `features/todo/{TodoRow,TodoSidePanel,TodoModal,todoHelpers}`）：支持 `#标签` / `!高` 智能速记语法、右侧面板原位实时编辑与子任务勾选、多选批量操作、多维排序、撤销完成与一键转笔记/日报。
+- 快捷小窗 `TodoQuick.jsx`（`Ctrl+Alt+T`）：引入 `localStorage` SWR 缓存实现秒开首屏、后台静默刷新无闪烁与 0ms 乐观打卡。
 - 重复任务：滚动写入 `report_entries(source='todo')`，月末 31 号有防漂移处理。
 - 到点提醒：调度器 30s 扫一次 → `notify.py` 分发（桌面卡片 / Webhook / 邮件）。
 - 完成项自动进日报/周报的「完成待办」段。
@@ -222,6 +225,7 @@
 - SFTP 文件解读通过 `POST /api/ssh/ai/file-preview` 读取文件头。用户确认后，`POST /api/ssh/ai` 的 `file_excerpt` 字段只接收编辑过的片段，禁止同时提交文件路径、终端输出、快照或对话历史。问题和回复沿用现有存档逻辑，模型回复可能引用片段内容。
 - 远端文件编辑：双击 = 内置编辑器（CodeMirror，Ctrl+S 写回）；右键 = 系统编辑器打开 + 保存自动回传。只接 UTF-8 文本 / 2MB 内，写回带 mtime 冲突检测、临时文件 + posix-rename 原子替换并保留权限；系统编辑器由 `sftp-edit-watch` 线程监听本地副本（稳定一拍再传），前端轮询 `edit/watches` 提示。
 - `vigil/ssh_ai_agent.py`：SSH AI 运维助手实现「顾问 / 安全协作操控」双模式——只读命令自动执行，变更与高危操作走审批卡片、SFTP 写前 Diff 与 `.daymark-bak-*` 自动备份，命令输出经 `redact_secrets` 脱敏并回显到绑定终端窗格，随时可停止接管。
+- 快捷终端小窗 `SshQuick.jsx`（`Ctrl+Alt+S`）：支持多会话标签栏（`Ctrl+1..9` 切换）与 `+` 快速连接、`Ctrl+Shift+F` 终端输出搜索（`TerminalSearchBar`）、侧滑 SFTP 抽屉（`features/ssh/SshQuickSftp.jsx`，浏览/上传/下载/插路径/`cd`）、文件拖放进终端直接 SFTP 上传、带 `AiModelControl`/`AiContextPicker`/`PromptSnippetPicker` 的 AI 诊断条与底部实时遥测条（延迟/CPU/内存/磁盘/OS）。
 - 数据：`ssh_hosts` `ssh_snips` `ssh_ai_sessions` `ssh_ai_messages` `ssh_ai_memory` `ssh_forwards`。
 
 ## E2. 截图 OCR 与桌面钉图
@@ -271,9 +275,9 @@
 
 - `vigil/inbox.py` 统一处理速记、剪贴板与截图识字的主动收件。`inbox_items` 保存来源和转存状态，`inbox_assets` 复用现有内容寻址文件。仅收件箱引用的原件保存在本机，仍受孤儿清理保护。转存业务记录与标记「已转存」放在同一事务中。
 
-- `vigil/clipboard.py`：daemon 轮询 `GetClipboardSequenceNumber`；按「文件 > 图片 > 文本」识别；系统剪贴板为主源，应用内 `clip` 为兜底。
-- 剪贴板小窗按需请求缩略图，右键预览时再读取原图。`vigil/clipboard_merge.py` 按多选顺序处理 `POST /api/clipboard/merge`、`POST /api/clipboard/merge-note` 与桌面桥请求。文本分段，多张位图纵向拼接，文件成组写回系统剪贴板。图文混合同时提供 HTML 和纯文本格式。笔记复用已有附件存储，历史图片过期后仍可查看笔记里的位图。
-- `vigil/launcher.py`：uTools 式聚合搜索（本机应用 + 日迹内容 + 自动化任务匹配）。
+- `vigil/clipboard.py`：daemon 轮询 `GetClipboardSequenceNumber`；按「文件 > 图片 > 文本」识别；系统剪贴板为主源，应用内 `clip` 为兜底。密码库复制敏感字段走原生 Win32 `write_secret_text`（带 `ExcludeClipboardContentFromMonitorProcessing` / `CanIncludeInClipboardHistory` 标记防入历史）并由守护线程按 TTL 调 `clear_clipboard` 自动清空。
+- 剪贴板小窗 `ClipboardPopup.jsx`（`Ctrl+Alt+V`）：`localStorage` SWR 瞬时首屏与静默刷新；紧凑横向图片卡片（点缩略图弹大图缩放预览）、悬停一键置顶/入收件箱、`Alt+1~9` 极速回贴、搜索 110ms 防抖。`vigil/clipboard_merge.py` 按多选顺序处理 `POST /api/clipboard/merge`、`POST /api/clipboard/merge-note` 与桌面桥请求（文本分段、多图纵向拼接、文件成组写回；笔记复用附件存储）。多选 **2 条文本或 2 张图片** 时可直接「一键对比」通过 `?clip_a=&clip_b=` 跳转内容对比页。
+- `vigil/launcher.py` + `Launcher.jsx`（`Ctrl+Alt+D`，`700×600` 可调尺寸）：uTools 式聚合搜索（本机应用 + 日迹内容 + 自动化任务匹配），配合 `lib/launcherInstant.js` 提供 0ms 本地即时工具（算术计算、Unix 时间戳互转、`#HEX`/`rgb()` 色值预览与 `>`/`t `/`i ` 速记前缀）、动态分类筛选胶囊（`Tab` 循环）与内嵌多目标 `QuickNote`（日报/收件箱/待办）。
 - `vigil/launcher_content.py`：剪贴板/拖入内容识别（JSON/JSONL/CSV/图片/代码/URL/文件），暂存到系统 temp 目录并**自动清理**。
 - 启动器内容识别只做工具分流，不猜自动化任务输入（自动化只按任务名/需求/节点标题匹配）。
 
@@ -317,9 +321,10 @@
 
 ## F4. 内容对比引擎
 
-- `vigil/tools/compare.py`：任意内容先解析成规范结构，再进唯一 diff 引擎。
-  - 文本：行级 LCS（difflib，关 autojunk）+ 成对变更行的字符级行内高亮（CJK 无空格，词级即字符级）。
-  - 图片：Pillow 像素差分，差异热区图 + 变更占比。
+- `vigil/tools/compare.py` + `api/compare.py`：任意内容先解析成规范结构，再进唯一 diff 引擎。
+  - 文本：行级 LCS（difflib，关 autojunk）+ 成对变更行的字符级行内高亮（CJK 无空格，词级即字符级），支持 `ignore_ws`（忽略空白）与 `ignore_case`（忽略大小写）参数。
+  - 富文档 / 图片 / 目录：自动抽取 `.docx` / `.xlsx` / `.pptx` / `.pdf` 结构化对比；图片由 Pillow 做像素差分与热区图；目录按相对路径树对比。
+- 前端重构拆分为 `ComparePage.jsx` + `features/compare/{compareUtils,CompareSourceCard,CompareTextResult,CompareRichResults,CompareImageResult,CompareDirResult}`：文本源卡片支持直接编辑/粘贴/JSON 格式化、并排/统一双视图、Diff 内查找、互换/导出/存为笔记；Excel 仅看差异行、PDF 仅看差异页、图片缩放与透明棋盘格、目录路径搜索与一键复制清单；支持 `?clip_a=&clip_b=` 从剪贴板小窗双选直达。
 - 加新格式 = 只写一个解析函数，不动比对逻辑。
 
 ## F5. JSON 工作台与大文件流式
@@ -329,7 +334,7 @@
 
 ## F6. 文件管理与本地搜索索引
 
-- 文件页和空格小窗共用 `features/files/PreviewFrame.jsx` 与 `FmPreview.jsx`。切换时立即更新标题，连续操作停下 80 毫秒后加载目标内容。关闭或换页会取消尚未完成的预览请求。
+- 文件页、空格 Quick Look 小窗与全盘搜索小窗（`search-quick`，`Ctrl+Alt+F`，`1180×760` 可调尺寸双栏布局）共用 `features/files/PreviewFrame.jsx` 与 `FmPreview.jsx`。搜索小窗点击即实时预览全格式（自动调 `/api/paths/allow` 签发单文件只读授权），支持全宽预览切换，`/api/files/recent` 补全 `size`/`mtime`/`is_dir`。切换时立即更新标题，连续操作停下 80 毫秒后加载目标内容，关闭或换页取消未完成请求。
 - `vigil/tools/preview_data.py` 按需读取文本开头或末尾 512 KiB，查找只覆盖当前摘录。CSV、TSV 和 JSON Lines 最多取开头 1 MiB，展示至多 300 行和 40 列。TIFF、TGA 和 PSD 提供静态缩略图。
 - `vigil/peek.py` 优先使用多选列表，单选时按目录修改时间缓存排序结果。目录超过 2 万项时跳过同目录翻阅，仍可多选预览。读取授权只授予实际预览的文件。
 
@@ -341,7 +346,7 @@
 ## F7. 二维码 / 密码库
 
 - `vigil/tools/qr_tools.py`：生成（segno，可选）与识别（OpenCV QRCodeDetector，可选）**各自独立降级**。
-- `vigil/passwords.py`：scrypt 派生 256-bit 密钥（只在进程内存，`IDLE_SEC` 空闲清除）；条目 JSON 整体 AES-256-GCM 加密，AAD 绑定条目 id；支持本地安全体检（弱密码 / 复用 / 超 180 天未更新）及 Chrome/Edge/Bitwarden CSV 导入与加密备份导出；**缺 cryptography 则整功能不可用，绝不退化为明文**；`/api/passwords` 只允许回环访问。
+- `vigil/passwords.py` + `features/passwords/`：scrypt 派生 256-bit 密钥（只在进程内存，`IDLE_SEC` 空闲清除）；条目 JSON 整体 AES-256-GCM 加密，AAD 绑定条目 id；支持常用收藏、TOTP 两步验证（2FA 实时动态码与倒计时）、自定义加密字段、独立强密码/短语生成器（`PasswordGeneratorModal.jsx`）、本地安全体检（弱密码 / 复用 / 超 180 天未更新）、Chrome/Edge/Bitwarden CSV 导入与加密备份导出/恢复，以及通过 `vigil/clipboard.py` 实现原生剪贴板写入与 30 秒自动清空；**缺 cryptography 则整功能不可用，绝不退化为明文**；`/api/passwords` 只允许回环访问。
 
 ## F8. 网络抓包（mitmproxy）
 
@@ -362,8 +367,9 @@
 
 ## G2. LLM 连接注册表与场景配置
 
-- `llm` 域是多厂商多 key 的连接注册表（内置 26 家主流模型厂商预设，每条连接 = 厂商 + 接口 + 密钥 + 默认模型 + 本地持久化缓存的已拉取模型列表）。
-- 场景配置：`ai` 域（ssh / notes / github / files / translate / auto）+ 报告与日志各自域。
+- `llm` 域是多厂商多 key 的连接注册表（内置 26 家主流模型厂商预设，每条连接 = 厂商 + 接口 + 密钥 + 默认模型 + 本地持久化缓存的已拉取模型列表），并在 AI 设置页汇总全站调用次数、成功率、耗时与估算 Token。
+- 场景配置：`ai` 域（ssh / notes / inbox / github / files / translate / auto）+ 报告与日志各自域。
+- 跨模块上下文与片段复用：`vigil/ai_context.py` + `AiContextPicker.jsx` 为笔记、自动化、SSH、报告精修与 GitHub AI 统一提供 10 类只读 `@` 上下文（自动脱敏与字数裁剪）；`PromptSnippetPicker.jsx` 提供跨场景自定义 Prompt 片段库。
 - 取配置的**唯一入口**：`settings_contract.llm_config(storage, scene, scene_cfg=None)`；连接选择、思考开关、全局参数（温度 / 输出上限 / 超时 / 上下文预算）都在这里合并。
 - 思考开关三级：`auto/on/off`（连接默认 → 场景覆盖 → `off` 才显式发 `thinking.type=disabled`）。
 
@@ -378,7 +384,7 @@
 - 前端：`cd frontend && npm run build` = `check-jsx` 门禁 → vite build（路由级代码分割）→ 复制 vditor → 产物写 `vigil/static/`（**进 git**）。
 - 桌面：`build_desktop.bat` / `python tools/release.py` → PyInstaller **onedir**（`vigil_desktop.spec`）+ 内嵌 Python 3.11 + Inno Setup（`installer/vigil.iss`）。
 - 门禁校验前端构建和包内实际入口引用的更新日志，并读取桌面程序与安装包资源中的产品版本。清单缺省说明取本版日志标题。
-- 三个发布通道：离线完整包（`update.json`）、轻量包（`--lite`，`update-lite.json`）与精简包（`--slim`，`update-slim.json`），清单不可混用，应用内自动更新只读 `update.json`。
+- 三个发布通道：离线完整包（`update.json`）、轻量包（`--lite`，`update-lite.json`）与精简包（`--slim`，`update-slim.json`），各安装包通过内置 `pack_mode.txt` 自动匹配同通道清单（并附带 GitHub Release `fallback_urls`），亦可在「设置 → 外观与启动 → 应用更新」切换通道与静默/向导模式。
 
 ## G5. 测试体系与质量门禁
 
@@ -425,7 +431,7 @@
 
 - `frontend/src/App.jsx`：应用壳 —— 会话（未登录进 `Login`）、路由（按 `routes.js` 解析的 hash）、页面级守卫（未保存改动拦截）、页面装配（每页 `React.lazy` 分包）。
 - `frontend/src/lib/routes.js`：**路由唯一真源** —— `PAGES`（hash/标签/图标）、`NAV_GROUPS`（侧栏分组）、`TOOLBOX_GROUPS`（工具箱卡片来源）、`parseHashRoute`（含旧链接重定向）。
-- `components/SideNav.jsx`（分组导航 + 折叠 + 「新建」下拉）、`components/TopBar.jsx`（全局搜索 / 通知 / 日历 / 主题 / 云同步 / 设置）、`components/CommandPalette.jsx`（`Ctrl+K` 命令面板，手写动作清单）。
+- `components/SideNav.jsx`（分组导航 + 折叠 + 实时状态数字角标 + 「新建」下拉）、`components/TopBar.jsx`（统一搜索触发条 / 后台任务进度胶囊 / 通知中心与免打扰 / 日历 / 主题 / 云同步 / 设置）、`components/CommandPalette.jsx`（`Ctrl+K` 增强命令面板，支持 `> ` 速记与无跳转快捷指令）、`components/ShortcutsModal.jsx`（`Shift+?` 动态快捷键速查）与 `components/GlobalDropOverlay.jsx`（全局外部文件拖放流式交棒）。
 - 页面状态不进全局 store：**需要跨页或可分享的状态写进 hash**。
 
 ## H2. 设计令牌与主题
@@ -444,6 +450,8 @@
 | `SearchInput` / `TabSearch` | 搜索输入 / 带结果下拉的页内搜索 |
 | `TiptapEditor` + `NoteCodeBlock` | Markdown 编辑器；代码块 lowlight 高亮 + Mermaid 渲染 |
 | `AiText` / `AiProgress` / `AiTimeline` / `AiChatBubble` | AI 正文渲染（Markdown）、进度、工具轨迹、对话气泡 |
+| `AiContextPicker` / `PromptSnippetPicker` / `AiModelControl` | 全站 `@` 上下文选择、跨场景 Prompt 片段库、模型切换条 |
+| `GlobalDropOverlay` / `ShortcutsModal` / `TimelineDrawer` | 全局文件拖放分流、`Shift+?` 快捷键速查、当日跨模块时间线 |
 | `ReportDiffConfirm` | LLM 润色稿的左右对照确认（确认后才落库） |
 | `BackToTop` / `useSkeleton` / `PageEmpty` | 返回顶部、延迟骨架屏、空态 |
 | `GlobalSync` / `DesktopNotify` / `CommandBar` | 云同步入口、桌面通知卡片、斜杠命令条 |

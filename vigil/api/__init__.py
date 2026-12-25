@@ -362,10 +362,14 @@ class Api(
             ("POST", re.compile(r"^/api/app/restart$"), self.restart_app),
             ("GET", re.compile(r"^/api/app/runtime$"), self.app_runtime),
             ("POST", re.compile(r"^/api/app/theme$"), self.app_theme),
+            ("GET", re.compile(r"^/api/update/state$"), self.update_state),
             ("GET", re.compile(r"^/api/update/check$"), self.update_check),
             ("POST", re.compile(r"^/api/update/download$"), self.update_download),
+            ("POST", re.compile(r"^/api/update/cancel$"), self.update_cancel),
             ("GET", re.compile(r"^/api/update/progress$"), self.update_progress),
             ("POST", re.compile(r"^/api/update/install$"), self.update_install),
+            ("POST", re.compile(r"^/api/update/skip$"), self.update_skip),
+            ("POST", re.compile(r"^/api/update/open-folder$"), self.update_open_folder),
             ("GET", re.compile(r"^/api/ocr/status$"), self.ocr_status),
             ("POST", re.compile(r"^/api/ocr/capture$"), self.ocr_capture),
             ("POST", re.compile(r"^/api/ocr/image$"), self.ocr_image),
@@ -715,11 +719,17 @@ class Api(
         self.todo_hotkey_listener = None
         self.restart_callback = None  # 桌面模式注入，支持自动重启
         self.app_exit_callback = None  # 桌面模式注入，升级时优雅退出
+        self._update_lock = threading.Lock()
+        self._update_cancel = None
+        self._update_last_check = None
         self._update_state = {"status": "idle", "percent": 0,
-                              "downloaded": 0, "total": 0, "error": "", "path": ""}
+                              "downloaded": 0, "total": 0,
+                              "speed_bps": 0, "eta_sec": 0,
+                              "error": "", "path": "", "version": ""}
         # 上一次 /api/update/check 从清单里读到的下载地址与校验和：
         # 下载只认这两个值，客户端传什么都不作数（防被指到别处的 exe）
-        self._update_target = {"url": "", "sha256": ""}
+        self._update_target = {"url": "", "fallback_urls": [], "sha256": "",
+                               "version": "", "size": 0}
         self._route_index = self._build_route_index(self.routes)
 
     @staticmethod

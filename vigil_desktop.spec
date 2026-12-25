@@ -75,7 +75,12 @@ print(f"[spec] 打包模式：{PACK_MODE.upper()}"
          "lite": "（轻量包：带修补/抠图/清晰化，不含上色/人脸增强）",
          "slim": "（精简包：仅人脸检测随包，大模型应用内按需下载）"}[PACK_MODE])
 
+_pack_mode_file = os.path.join(ROOT, "build", "pack_mode.txt")
+with open(_pack_mode_file, "w", encoding="utf-8", newline="\n") as f:
+    f.write(PACK_MODE + "\n")
+
 _datas = [
+    (_pack_mode_file, "."),
     (os.path.join(ROOT, "vigil", "static"), "vigil/static"),
     (os.path.join(ROOT, "assets", "daymark-icon.png"), "assets"),
     (os.path.join(ROOT, "assets", "vigil.ico"), "assets"),

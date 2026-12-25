@@ -34,6 +34,14 @@ DEFAULTS: dict[str, Any] = {
         # （WebView 的 localStorage 在 InPrivate 下不保留，2026-10 真踩过）
         "theme": "light",
     },
+    # 应用自更新策略（多通道感知、启动静默检查、安装模式、已跳过版本）
+    "updater": {
+        "auto_check": True,
+        "auto_download": False,
+        "channel": "auto",          # auto / slim / lite / full
+        "install_mode": "silent",   # silent（/SILENT 极简进度条）/ wizard（完整安装向导）
+        "skipped_version": "",
+    },
     "clipboard": {
         "enabled": True,
         "hotkey_enabled": True,
@@ -644,6 +652,23 @@ def app_view(stored: dict | None) -> dict:
         "snip_hotkey_enabled": bool(raw.get("snip_hotkey_enabled", True)),
         "snip_hotkey": str(raw.get("snip_hotkey") or "ctrl+shift+s"),
         "theme": "dark" if str(raw.get("theme") or "").lower() == "dark" else "light",
+    }
+
+
+def updater_view(stored: dict | None) -> dict:
+    raw = stored or {}
+    ch = str(raw.get("channel") or "auto").strip().lower()
+    if ch not in ("auto", "slim", "lite", "full"):
+        ch = "auto"
+    mode = str(raw.get("install_mode") or "silent").strip().lower()
+    if mode not in ("silent", "wizard"):
+        mode = "silent"
+    return {
+        "auto_check": bool(raw.get("auto_check", True)),
+        "auto_download": bool(raw.get("auto_download", False)),
+        "channel": ch,
+        "install_mode": mode,
+        "skipped_version": str(raw.get("skipped_version") or "").strip()[:40],
     }
 
 

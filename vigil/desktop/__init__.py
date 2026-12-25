@@ -619,6 +619,30 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 _arm_force_exit(4.0)
                 force_close_windows()
 
+            def open_update(icon, item):
+                try:
+                    win.show()
+                    win.evaluate_js(
+                        "window.dispatchEvent(new CustomEvent('vigil-open-update',{detail:{check:true}}));"
+                    )
+                except Exception as e:
+                    log.debug("托盘菜单打开更新窗口失败（忽略）：%s", e)
+
+            def update_menu_label(item):
+                api_obj = api_holder.get("api")
+                if api_obj is None:
+                    return "检查更新…"
+                st = getattr(api_obj, "_update_state", None) or {}
+                last = getattr(api_obj, "_update_last_check", None) or {}
+                ver = str(st.get("version") or last.get("latest") or "").strip()
+                if st.get("status") == "done" and ver:
+                    return f"重启并更新到 v{ver}"
+                if st.get("status") == "downloading":
+                    return f"正在下载更新 ({int(st.get('percent') or 0)}%)…"
+                if last.get("has_update") and not last.get("skipped") and ver:
+                    return f"发现新版本 v{ver}"
+                return "检查更新…"
+
             tray = pystray.Icon("daymark", image, "日迹 Daymark",
                                 menu=pystray.Menu(
                                     pystray.MenuItem("打开面板", open_panel, default=True),
@@ -630,6 +654,8 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                                                      lambda icon, item: feature_popup_show("clipboard")),
                                     pystray.MenuItem("今日待办",
                                                      lambda icon, item: feature_popup_show("todo")),
+                                    pystray.Menu.SEPARATOR,
+                                    pystray.MenuItem(update_menu_label, open_update),
                                     pystray.MenuItem("退出", quit_app)))
             tray_holder["tray"] = tray
             threading.Thread(target=tray.run, name="vigil-tray", daemon=True).start()

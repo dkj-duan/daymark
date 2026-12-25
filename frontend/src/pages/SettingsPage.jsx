@@ -10,6 +10,7 @@ import { SECTION_GROUPS, SECTIONS, SECTION_ALIASES } from './settings/settingsMe
 import { useSettingsAvatar } from './settings/useSettingsAvatar.js';
 import { useSettingsHotkeys } from './settings/useSettingsHotkeys.js';
 import { fmtMb } from './settings/avatarUtils.js';
+import { refreshUpdaterState } from '../lib/updaterStore.js';
 import ProfilePanel from './settings/panels/ProfilePanel.jsx';
 import AppearancePanel from './settings/panels/AppearancePanel.jsx';
 import HotkeysPanel from './settings/panels/HotkeysPanel.jsx';
@@ -431,6 +432,13 @@ export default function SettingsPage({
           palette_hotkey_enabled: appCfg.palette_hotkey_enabled !== false,
           palette_hotkey: appCfg.palette_hotkey || 'ctrl+k',
         },
+        updater: {
+          auto_check: s.updater?.auto_check !== false,
+          auto_download: !!s.updater?.auto_download,
+          channel: s.updater?.channel || 'auto',
+          install_mode: s.updater?.install_mode || 'silent',
+          skipped_version: s.updater?.skipped_version || '',
+        },
         clipboard: {
           enabled: clip.enabled !== false,
           hotkey_enabled: clip.hotkey_enabled !== false,
@@ -541,6 +549,7 @@ export default function SettingsPage({
         name: d.profile?.name || '',
       });
       onSaved?.();
+      refreshUpdaterState();
     } catch (e) { message.error(e.message); }
     setSaving(false);
   };
@@ -652,6 +661,7 @@ export default function SettingsPage({
         themeMode={themeMode}
         onToggleTheme={onToggleTheme}
         autostart={s.autostart}
+        updater={s.updater}
         set={set}
       />
     ),

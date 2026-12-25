@@ -3,7 +3,7 @@
 > 面向：接手这份代码的人、二次开发者、排障值班。
 > 范围：后端（Python 标准库 HTTP 服务 + SQLite）与前端（React 桌面应用）整体结构；
 > 不展开具体业务算法与提示词。
-> 配套阅读：用户视角看 [README](../README.md)，开发约定与硬规矩看 [AGENTS.md](../AGENTS.md)，
+> 配套阅读：用户视角看 [README](../README.md)，跨模块联动与高效工作流看 [WORKFLOWS.md](WORKFLOWS.md)，开发约定与硬规矩看 [AGENTS.md](../AGENTS.md)，
 > **每个子系统怎么做见 [SUBSYSTEMS.md](SUBSYSTEMS.md)**（子系统技术详解）。
 > 约定：本文所有路径相对仓库根；行号会随代码漂移，一律以**符号名**为准。
 
@@ -159,13 +159,16 @@ frontend/
     ├── lib/              与业务无关的前端基础设施
     │   ├── routes.js     路由唯一真源：PAGES / NAV_GROUPS / TOOLBOX_GROUPS / parseHashRoute
     │   ├── reportPeriod.js  周期展示口径（与后端 report_period 对齐）
+    │   ├── launcherInstant.js  启动器本地 0ms 即时工具（算术/时间戳/色值/快捷前缀）
     │   ├── api.js        fetch 封装（含未授权处理）
     │   ├── markdown.jsx  Markdown 渲染（lowlight / mermaid）
     │   ├── search.jsx    搜索高亮组件
     │   └── ui.jsx        通用 UI（骨架屏 / 空态 / 返回顶部 / 加载占位）
     ├── pages/            页面组件（每个页面自持状态，重要状态同步到 hash）
-    ├── features/         域内逻辑与组件：notes / ssh / files / json / life / reports / …
-    ├── components/       跨页复用组件（PageHead / SideNav / TopBar / TiptapEditor / SegTabs …）
+    ├── features/         域内逻辑与组件：notes / ssh / files / json / life / reports /
+    │                     compare / todo / passwords / trending / inbox / media / ai / …
+    ├── components/       跨页复用组件（PageHead / SideNav / TopBar / TiptapEditor / SegTabs /
+    │                     AiContextPicker / PromptSnippetPicker / GlobalDropOverlay / ShortcutsModal / …）
     ├── styles/           样式与设计令牌：base.css（令牌）/ dark.css（暗色）/ 各域 css
     ├── hooks/            自定义 hook
     └── entries/          10 个小窗的独立入口
@@ -195,7 +198,7 @@ frontend/
 | | `#/changelog` | 更新日志 | 版本更新记录（顶栏历史图标进入） |
 | | `#/about` | 关于 | 版本与开源信息 |
 
-小窗与启动器是**独立 HTML 入口**（不在这张表里）：`#/` 之外由 `frontend/src/entries/*.jsx` 各自挂载，后端由 `vigil/web_pages.py` 提供兜底 HTML。
+小窗与启动器是**独立 HTML 入口**（不在这张表里）：`#/` 之外由 `frontend/src/entries/*.jsx` 各自挂载，后端由 `vigil/web_pages.py` 提供兜底 HTML；其中 `quick`（`700×600` 启动器，含即时工具与多目标速记）、`search-quick`（`1180×760` 全盘搜索双栏实时预览）、`ssh-quick`（多标签终端 + SFTP 抽屉 + AI 运维 + 遥测）、`todo-quick` 与 `clipboard`（`localStorage` SWR 瞬时首屏）均通过 `desktop/feature_windows.py` 隐藏复用。
 
 ---
 
@@ -410,6 +413,7 @@ Scheduler._loop（TICK 0.5s）
 | 文档 | 面向 | 内容 |
 | --- | --- | --- |
 | [README.md](../README.md) | 用户 | 项目定位、核心特性、快速开始、快捷键与打包入口 |
+| [WORKFLOWS.md](WORKFLOWS.md) | 用户 / 开发者 | **跨模块联动与高效工作流**：全站联动全景图、7 大闭环链路与底层交棒协议 |
 | [AGENTS.md](../AGENTS.md) | 开发者 | 开发硬规矩、各域落点与踩坑记录（**改代码前必读**） |
 | 本文 | 开发者 | 架构分层、目录、关键数据流、扩展落点 |
 | [SUBSYSTEMS.md](SUBSYSTEMS.md) | 开发者 | **逐个子系统**：入口 / 后端 / 数据表 / 依赖 / 关键实现 / 坑 / 排查手册 |

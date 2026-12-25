@@ -7,10 +7,11 @@ import {
   FolderOpenOutlined, FundProjectionScreenOutlined, GithubOutlined, GlobalOutlined,
   HistoryOutlined, HomeOutlined, HourglassOutlined, InboxOutlined, KeyOutlined, LockOutlined,
   MobileOutlined, PictureOutlined, PlusOutlined, ProfileOutlined, QrcodeOutlined,
-  RadarChartOutlined, RobotOutlined, SearchOutlined, ShareAltOutlined, SnippetsOutlined,
+  RadarChartOutlined, RobotOutlined, RocketOutlined, SearchOutlined, ShareAltOutlined, SnippetsOutlined,
   ThunderboltOutlined, VideoCameraAddOutlined, VideoCameraOutlined, WifiOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { openUpdateModal } from '../lib/updaterStore.js';
 import { Hi, searchSnippet, dueShort } from '../lib/search.jsx';
 import { kindLabel } from '../lib/reportPeriod.js';
 import { fmtBytes, rowType, TYPE_GLYPH } from '../pages/upload/constants.jsx';
@@ -120,6 +121,14 @@ export default function CommandPalette({
       sub: '按 Shift+? 随时查看全局与应用内快捷键',
       icon: <KeyOutlined />,
       run: () => onOpenShortcuts?.(),
+    },
+    {
+      id: 'cmd-check-update',
+      type: 'action',
+      title: '检查应用更新',
+      sub: '拉取最新版本清单、后台下载并一键重启升级',
+      icon: <RocketOutlined />,
+      run: () => openUpdateModal({ check: true }),
     },
   ], [themeMode, onToggleTheme, dnd?.active, onSetDnd, onOpenShortcuts]);
 

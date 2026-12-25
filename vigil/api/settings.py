@@ -45,6 +45,7 @@ from ..settings_contract import (
     memory_view,
     record_view,
     todo_view,
+    updater_view,
     videos_view,
 )
 from ..storage import now_ms
@@ -90,6 +91,7 @@ class SettingsApiMixin(SettingsAvatarMixin, SettingsDomainsMixin):
             },
             "sync": self._sync_settings_masked(),
             "app": app_view(self.storage.get_setting("app", {})),
+            "updater": updater_view(self.storage.get_setting("updater", {})),
             "images": images_view(self.storage.get_setting("images", {})),
             "videos": videos_view(self.storage.get_setting("videos", {})),
             "record": record_view(self.storage.get_setting("record", {})),
@@ -187,6 +189,7 @@ class SettingsApiMixin(SettingsAvatarMixin, SettingsDomainsMixin):
         self._save_todo_settings(body.get("todo"))
         self._save_devlog_settings(body.get("devlog"))
         self._save_app_settings(body.get("app"))
+        self._save_updater_settings(body.get("updater"))
         self._save_sync_settings(body.get("sync"))
         self._save_memory_settings(body.get("memory"))
         self._save_github_settings(body.get("github"))
@@ -411,6 +414,30 @@ class SettingsApiMixin(SettingsAvatarMixin, SettingsDomainsMixin):
                 raise ApiError(400, "主题只能是 dark 或 light")
             new["theme"] = theme
         self.storage.set_setting("app", new)
+
+    def _save_updater_settings(self, u_in):
+        """应用自更新偏好（自动检查/自动下载/更新通道/安装模式/已跳过版本）。"""
+        if not isinstance(u_in, dict):
+            return
+        old = updater_view(self.storage.get_setting("updater", {}))
+        new = dict(old)
+        if "auto_check" in u_in:
+            new["auto_check"] = bool(u_in["auto_check"])
+        if "auto_download" in u_in:
+            new["auto_download"] = bool(u_in["auto_download"])
+        if "channel" in u_in:
+            ch = str(u_in["channel"] or "auto").strip().lower()
+            if ch not in ("auto", "slim", "lite", "full"):
+                raise ApiError(400, f"无效更新通道：{ch}")
+            new["channel"] = ch
+        if "install_mode" in u_in:
+            mode = str(u_in["install_mode"] or "silent").strip().lower()
+            if mode not in ("silent", "wizard"):
+                raise ApiError(400, f"无效安装模式：{mode}")
+            new["install_mode"] = mode
+        if "skipped_version" in u_in:
+            new["skipped_version"] = str(u_in["skipped_version"] or "").strip()[:40]
+        self.storage.set_setting("updater", new)
 
     def _reload_hotkey_listeners(self):
         seen = set()

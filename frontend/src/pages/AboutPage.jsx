@@ -1,6 +1,26 @@
-import React from 'react';
-import { InfoCircleOutlined } from '@ant-design/icons';
+import React, { useEffect } from 'react';
+import { App as AntApp, Button, Progress, Tag } from 'antd';
+import {
+  CloudDownloadOutlined, InfoCircleOutlined, PauseCircleOutlined,
+  ReloadOutlined, RocketOutlined,
+} from '@ant-design/icons';
 import PageHead from '../components/PageHead.jsx';
+import {
+  CHANNEL_LABEL,
+  PACK_MODE_LABEL,
+  cancelUpdateDownload,
+  checkAppUpdate,
+  fmtBytesShort,
+  fmtEta,
+  fmtSpeed,
+  installAppUpdate,
+  openUpdateModal,
+  refreshUpdaterState,
+  skipUpdateVersion,
+  startUpdateDownload,
+  useUpdater,
+} from '../lib/updaterStore.js';
+import '../styles/updater.css';
 
 /* 功能全景：按域分组，直接展开（不再折叠藏起来）。
    描述与 README「功能总览」同口径；新增功能要同时补这里、README 与
@@ -48,13 +68,72 @@ const FEATURE_GROUPS = [
     ['后台任务中心', '查看音频、视频和 PDF 的处理进度，重试任务、下载结果、一键「下一步」发往图片/音频/视频/PDF/对比/收件箱流水线或清理历史记录'],
     ['启动器 / 命令面板', 'uTools 式聚合启动器（Ctrl+Alt+D，内置即时计算/时间戳/色值预览、> / t / i 快捷前缀、动态分类筛选、剪贴板识别预览与多目标速记）、顶栏统一搜索与增强命令面板（Ctrl+K）、Shift+? 快捷键速查、侧栏实时角标与顶栏运行中任务胶囊、全局文件拖放真实带文件分流与通知中心专注免打扰（录屏自动静默）'],
     ['存储与本地模型中心', '在「设置 → 存储与备份」全景查看数据库、附件、屏幕记忆、录屏、备份与模型占用占比，支持一键清缓存与数据库压缩（VACUUM），并集中下载或回收清理全部本地视觉与音频 ONNX 模型'],
-    ['更新日志', '右上角历史图标随时打开：从 1.0 到当前版本的功能与修复按版本归档，发版后有新版本会亮红点提醒'],
+    ['更新日志', '右上角历史图标随时打开：从 1.0 到当前版本的功能与修复按版本归档，发版后有新版本会亮红点提醒；支持多通道（精简/轻量/完整）自动感知检查更新、Gitee/GitHub 双源断点续传下载、SHA-256 校验与一键静默重启更新'],
     ['通知渠道', '桌面提醒弹窗、钉钉 / 飞书 / 企业微信 / Discord / Slack Webhook、SMTP 邮件'],
   ]],
 ];
 
-/* 关于：版本与定位 / 功能全景，两块分开展示（更新检查与仓库链接暂下线） */
+/* 关于：版本与更新中心 / 功能全景 */
 export default function AboutPage({ version }) {
+  const { message } = AntApp.useApp();
+  const st = useUpdater();
+
+  useEffect(() => {
+    refreshUpdaterState();
+  }, []);
+
+  const info = st.last_check;
+  const dl = st.download || {};
+  const hasUpdate = !!info?.has_update;
+  const isDownloading = dl.status === 'downloading';
+  const isReady = dl.status === 'done' && !!dl.path;
+  const isCancelled = dl.status === 'cancelled';
+  const isError = dl.status === 'error';
+  const defaultMode = st.config?.install_mode === 'wizard' ? 'wizard' : 'silent';
+  const packLabel = PACK_MODE_LABEL[st.pack_mode] || st.pack_mode_label || '源码运行';
+  const chLabel = CHANNEL_LABEL[st.channel] || st.channel || '精简版';
+
+  const onCheck = async () => {
+    const res = await checkAppUpdate({ manual: true });
+    if (res?.ok && !res.has_update) {
+      message.success(`当前已是 ${chLabel} 最新版本 v${res.current || version}`);
+    } else if (res && !res.ok) {
+      message.error(res.error || '检查更新失败');
+    }
+  };
+
+  const onDownload = async () => {
+    try {
+      await startUpdateDownload();
+    } catch (e) {
+      message.error(e.message || '启动下载失败');
+    }
+  };
+
+  const onCancel = async () => {
+    try {
+      await cancelUpdateDownload();
+      message.info('已暂停下载');
+    } catch (e) {
+      message.error(e.message || '取消失败');
+    }
+  };
+
+  const onInstall = async (mode) => {
+    const useMode = mode || defaultMode;
+    try {
+      await installAppUpdate(useMode);
+      message.loading({
+        content: useMode === 'silent'
+          ? '正在退出并静默安装更新，完成后将自动重启日迹…'
+          : '正在退出并打开安装向导…',
+        duration: 0,
+      });
+    } catch (e) {
+      message.error(e.message || '启动安装失败');
+    }
+  };
+
   return (
     <div className="about-page page-enter">
       <PageHead
@@ -66,8 +145,118 @@ export default function AboutPage({ version }) {
       <div className="card">
         <div className="kv-row">
           <span className="k">当前版本</span>
-          <span>v{version || '…'}</span>
+          <div className="about-ver-row">
+            <div className="about-ver-tags">
+              <span className="about-ver-num">v{version || st.current || '…'}</span>
+              <Tag>{packLabel}</Tag>
+              <Tag color="blue">更新通道：{chLabel}</Tag>
+              {info && !hasUpdate && !st.checking ? (
+                <Tag color="green">已是最新</Tag>
+              ) : null}
+            </div>
+            <div className="about-ver-actions">
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={st.checking}
+                onClick={onCheck}
+              >
+                检查更新
+              </Button>
+              <Button
+                size="small"
+                type="text"
+                onClick={() => openUpdateModal({ check: false })}
+              >
+                更新详情
+              </Button>
+            </div>
+          </div>
         </div>
+
+        {(hasUpdate || isDownloading || isReady || st.checkError) ? (
+          <div className={`about-upd-banner${isReady ? ' is-ready' : st.checkError || isError ? ' is-err' : ''}`}>
+            <div className="about-upd-top">
+              <span className="about-upd-title">
+                <RocketOutlined />
+                {st.checkError
+                  ? st.checkError
+                  : isReady
+                    ? `新版本 v${dl.version || info?.latest} 已下载并校验通过`
+                    : isDownloading
+                      ? `正在下载 v${dl.version || info?.latest}（${dl.percent || 0}%）`
+                      : `发现新版本 v${info?.latest}${info?.size > 0 ? ` · ${fmtBytesShort(info.size)}` : ''}`}
+              </span>
+              <div className="about-upd-btns">
+                {isDownloading ? (
+                  <Button size="small" icon={<PauseCircleOutlined />} onClick={onCancel}>暂停</Button>
+                ) : isReady ? (
+                  <>
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<RocketOutlined />}
+                      loading={st.installing || dl.status === 'installing'}
+                      onClick={() => onInstall(st.is_frozen ? defaultMode : 'wizard')}
+                    >
+                      {st.is_frozen && defaultMode === 'silent' ? '重启并更新' : '运行安装向导'}
+                    </Button>
+                    {st.is_frozen ? (
+                      <Button size="small" onClick={() => onInstall(defaultMode === 'silent' ? 'wizard' : 'silent')}>
+                        {defaultMode === 'silent' ? '安装向导' : '静默升级'}
+                      </Button>
+                    ) : null}
+                  </>
+                ) : hasUpdate && info?.url && info?.sha256 ? (
+                  <>
+                    <Button size="small" type="primary" icon={<CloudDownloadOutlined />} onClick={onDownload}>
+                      {isCancelled && (dl.downloaded || 0) > 0 ? '继续下载' : '下载更新'}
+                    </Button>
+                    {!info.skipped ? (
+                      <Button
+                        size="small"
+                        type="text"
+                        onClick={async () => {
+                          await skipUpdateVersion(info.latest);
+                          message.success(`已跳过 v${info.latest} 提醒`);
+                        }}
+                      >
+                        跳过此版
+                      </Button>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            </div>
+
+            {hasUpdate && info?.notes && !st.checkError ? (
+              <div className="about-upd-notes">{info.notes}</div>
+            ) : null}
+
+            {(isDownloading || isCancelled || isError) ? (
+              <div>
+                <Progress
+                  percent={dl.percent || 0}
+                  showInfo={false}
+                  size="small"
+                  status={isError ? 'exception' : isDownloading ? 'active' : 'normal'}
+                />
+                <div className="upd-progress-meta">
+                  <span>
+                    {dl.total > 0
+                      ? `${fmtBytesShort(dl.downloaded)} / ${fmtBytesShort(dl.total)}`
+                      : dl.downloaded > 0 ? fmtBytesShort(dl.downloaded) : ''}
+                  </span>
+                  <span>
+                    {[fmtSpeed(dl.speed_bps), fmtEta(dl.eta_sec)].filter(Boolean).join(' · ')}
+                  </span>
+                </div>
+                {isError && dl.error ? <div className="upd-progress-err">{dl.error}</div> : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="kv-row">
           <span className="k">更新记录</span>
           <span><a className="about-link" href="#/changelog">查看完整更新日志 →</a></span>
@@ -81,7 +270,7 @@ export default function AboutPage({ version }) {
           <span>全部数据保存在本机（SQLite），不上传任何服务器</span>
         </div>
         <div className="kv-row stack">
-          <div className="about-sub">不采集任何使用数据；云同步仅经你自己的 OSS 桶，密钥只存本机。</div>
+          <div className="about-sub">不采集任何使用数据；云同步仅经你自己的 OSS / WebDAV 存储，密钥只存本机。</div>
         </div>
       </div>
 
