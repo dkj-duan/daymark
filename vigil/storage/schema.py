@@ -94,6 +94,13 @@ CREATE TABLE IF NOT EXISTS reports (
     UNIQUE(kind, period)
 );
 
+CREATE TABLE IF NOT EXISTS daily_report_drafts (
+    day        TEXT PRIMARY KEY,
+    content_md TEXT NOT NULL,
+    base_md    TEXT,
+    revision   TEXT NOT NULL
+);
+
 -- 自动化任务：一条任务一行。
 --   goal     用户最初那句自然语言需求（编译的输入，留档便于重新编排）
 --   graph    节点图 JSON {nodes:[{id,type,title,x,y,params}],edges:[{id,from,to}]}
@@ -199,6 +206,36 @@ CREATE TABLE IF NOT EXISTS notes (
     deleted_at INTEGER                            -- 非空即墓碑；参与 LWW 且永不清理
 );
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes (updated_at);
+
+-- 本地 Git 项目与现有待办、笔记的多对多关联。笔记放入回收站后保留关联，恢复后重新显示。
+CREATE TABLE IF NOT EXISTS project_todo_links (
+    project_id INTEGER NOT NULL,
+    todo_id    INTEGER NOT NULL,
+    PRIMARY KEY (project_id, todo_id)
+);
+CREATE INDEX IF NOT EXISTS idx_project_todo_target ON project_todo_links (todo_id);
+
+CREATE TABLE IF NOT EXISTS project_note_links (
+    project_id INTEGER NOT NULL,
+    note_uid   TEXT NOT NULL,
+    PRIMARY KEY (project_id, note_uid)
+);
+CREATE INDEX IF NOT EXISTS idx_project_note_target ON project_note_links (note_uid);
+
+CREATE TRIGGER IF NOT EXISTS trg_project_links_delete AFTER DELETE ON report_projects BEGIN
+    DELETE FROM project_todo_links WHERE project_id = old.id;
+    DELETE FROM project_note_links WHERE project_id = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_project_todo_delete AFTER DELETE ON todos BEGIN
+    DELETE FROM project_todo_links WHERE todo_id = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_project_note_delete AFTER DELETE ON notes BEGIN
+    DELETE FROM project_note_links WHERE note_uid = old.uid;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_project_note_purge AFTER UPDATE OF deleted_at ON notes
+WHEN new.deleted_at < 0 BEGIN
+    DELETE FROM project_note_links WHERE note_uid = new.uid;
+END;
 
 -- 最近访问属于当前设备的使用记录，不参与笔记同步和版本号。
 CREATE TABLE IF NOT EXISTS note_visits (

@@ -1,5 +1,5 @@
 import React from 'react';
-import { CalendarOutlined, ClockCircleOutlined, FileTextOutlined, FundProjectionScreenOutlined } from '@ant-design/icons';
+import { CalendarOutlined, ClockCircleOutlined, FileTextOutlined, FundProjectionScreenOutlined, CheckSquareOutlined } from '@ant-design/icons';
 import FlipClock from '../../components/FlipClock.jsx';
 
 const WEEKDAY_CN = ['日', '一', '二', '三', '四', '五', '六'];
@@ -25,6 +25,7 @@ export default function HomeHeader({
   week,
   onOpenCalendar,
   onOpenTimeline,
+  onOpenCloseout,
   go,
 }) {
   return (
@@ -92,9 +93,13 @@ export default function HomeHeader({
           <FundProjectionScreenOutlined />
           <span>报告</span>
         </button>
-        <button type="button" className="hm-btn primary" onClick={() => go('#/records?tab=daily')}>
+        <button type="button" className="hm-btn ghost" onClick={() => go('#/records?tab=daily')}>
           <FileTextOutlined />
           <span>日报</span>
+        </button>
+        <button type="button" className="hm-btn primary" onClick={onOpenCloseout}>
+          <CheckSquareOutlined />
+          <span>今日收尾</span>
         </button>
       </div>
     </header>

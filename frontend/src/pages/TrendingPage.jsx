@@ -133,7 +133,7 @@ function AiSearchEmpty({ onPick, recent, onClearRecent }) {
   );
 }
 
-export default function TrendingPage({ initialTab = null, initialRepo = null, go }) {
+export default function TrendingPage({ initialTab = null, initialRepo = null, initialRepoSection = null, go }) {
   const { message } = AntApp.useApp();
   const today = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
 
@@ -947,6 +947,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, go
           onAuth={() => setAuthOpen(true)}
           authRevision={authRevision}
           initialRepo={initialRepo}
+          initialRepoSection={initialRepoSection}
           go={go}
         />
       )}

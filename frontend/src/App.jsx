@@ -30,6 +30,7 @@ const InboxPage = lazy(() => import('./pages/InboxPage.jsx'));
 const MediaTasksPage = lazy(() => import('./pages/MediaTasksPage.jsx'));
 const TodoPage = lazy(() => import('./pages/TodoPage.jsx'));
 const GitPage = lazy(() => import('./pages/GitPage.jsx'));
+const ProjectWorkspacePage = lazy(() => import('./pages/ProjectWorkspacePage.jsx'));
 const SitesPage = lazy(() => import('./pages/SitesPage.jsx'));
 const PortsPage = lazy(() => import('./pages/PortsPage.jsx'));
 const ProxyPage = lazy(() => import('./pages/ProxyPage.jsx'));
@@ -341,10 +342,10 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
                 </div>
               )}
               <Suspense fallback={<PageLoadingDeferred minHeight={160} />}>
-              {page === 'home' && <HomePage profile={profile} go={go} onEditProfile={refreshProfile} />}
+              {page === 'home' && <HomePage profile={profile} go={go} closeout={route.closeout} onEditProfile={refreshProfile} />}
               {page === 'records' && (
                 <RecordsPage tab={route.tab} day={route.day}
-                             focus={route.focus} hl={route.hl} />
+                             focus={route.focus} hl={route.hl} go={go} />
               )}
               {page === 'reports' && (
                 <ReportsPage kind={route.kind} period={route.period}
@@ -358,7 +359,9 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
               {page === 'todo' && <TodoPage initialQ={route.q} openNew={route.openNew} focusId={route.focus} go={go} />}
               {page === 'inbox' && <InboxPage itemId={route.id} go={go} />}
               {page === 'mediaTasks' && <MediaTasksPage taskId={route.id} go={go} />}
-              {page === 'git' && <GitPage initialQ={route.q} initialProjectId={route.projectId} go={go} />}
+              {page === 'git' && (route.projectView
+                ? <ProjectWorkspacePage projectId={route.projectId} section={route.projectSection} go={go} />
+                : <GitPage initialQ={route.q} initialProjectId={route.projectId} go={go} />)}
             {page === 'sites' && <SitesPage go={go} />}
             {page === 'ports' && (
               <PortsPage initialQ={route.q || ''} selectedPid={route.pid ?? null} />
@@ -396,6 +399,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
                 initialLang={route.lang}
                 initialTab={route.tab}
                 initialRepo={route.repo}
+                initialRepoSection={route.repoSection}
                 go={go}
               />
             )}

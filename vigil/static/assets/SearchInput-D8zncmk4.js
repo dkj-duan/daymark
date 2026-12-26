@@ -1,0 +1,1 @@
+import{R as s,j as t}from"./util-B4OQ4K1a.js";import{I as n}from"./index-DTuGc7HU.js";import{R as p}from"./SearchOutlined-Cnfk1zxk.js";const i=s.forwardRef(function({prefix:o=t.jsx(p,{}),className:r="",...a},e){return t.jsx(n,{ref:e,allowClear:!0,prefix:o,...a,className:`search-input${r?` ${r}`:""}`})});export{i as S};

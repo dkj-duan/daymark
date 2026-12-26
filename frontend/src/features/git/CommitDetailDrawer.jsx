@@ -189,20 +189,20 @@ export default function CommitDetailDrawer({
             </div>
 
             <div className="gt-drawer-actions">
-              <Button
+              {onCreateTodo && <Button
                 size="small"
                 icon={<CheckSquareOutlined />}
-                onClick={() => onCreateTodo?.(commit, detail)}
+                onClick={() => onCreateTodo(commit, detail)}
               >
                 转为待办
-              </Button>
-              <Button
+              </Button>}
+              {onSaveNote && <Button
                 size="small"
                 icon={<FileTextOutlined />}
-                onClick={() => onSaveNote?.(commit, detail)}
+                onClick={() => onSaveNote(commit, detail)}
               >
                 存入笔记
-              </Button>
+              </Button>}
               {(detail?.project_id || commit.project_id) && !detail?.missing && (
                 <Button size="small" icon={<FolderOpenOutlined />} onClick={openDir}>
                   打开仓库目录

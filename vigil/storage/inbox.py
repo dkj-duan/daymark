@@ -35,9 +35,12 @@ class InboxStorageMixin:
             self._execute('DELETE FROM inbox_assets WHERE item_id = ?', (item_id,))
             self._execute('DELETE FROM inbox_items WHERE id = ?', (item_id,))
 
-    def list_inbox_items(self, state: str, query: str, limit: int, offset: int) -> dict:
+    def list_inbox_items(self, state: str, query: str, limit: int, offset: int, *, created_between=None) -> dict:
         where = ' WHERE state = ?'
         args = [state]
+        if created_between is not None:
+            where += ' AND created_at >= ? AND created_at < ?'
+            args.extend(created_between)
         if query:
             condition, search_args = like_all(('title', 'body'), query)
             if condition:

@@ -196,25 +196,30 @@ def _relocate_output_settings(conn, source, target):
                          (json.dumps(config, ensure_ascii=False), key))
 
 
-def _check_database(staging: Path, source: Path, relocate_to: Path | None, *, file_source=None) -> dict:
+def _check_database(staging: Path, source: Path, relocate_to: Path | None, *,
+                    file_source=None, check_files: bool = True) -> dict:
     missing = []
     file_source = file_source or source
     with closing(sqlite3.connect(staging / DATABASE)) as conn, conn:
         if conn.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
             raise SnapshotError('SQLite 快照完整性检查失败')
         tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        refs = "(refs > 0 OR EXISTS (SELECT 1 FROM inbox_assets i WHERE i.sha256 = blobs.sha256))"
-        blob_query = _BLOB_FILES + (refs if 'inbox_assets' in tables else "refs > 0")
-        for prefix, query in (*_FILE_COLUMNS, ('', blob_query)):
-            for (value,) in conn.execute(query):
-                relative = _safe_relative(value)
+        if check_files:
+            refs = "(refs > 0 OR EXISTS (SELECT 1 FROM inbox_assets i WHERE i.sha256 = blobs.sha256))"
+            blob_query = _BLOB_FILES + (refs if 'inbox_assets' in tables else "refs > 0")
+            for prefix, query in (*_FILE_COLUMNS, ('', blob_query)):
+                for (value,) in conn.execute(query):
+                    relative = _safe_relative(value)
+                    if relative is None:
+                        raise SnapshotError('数据库包含无效的本地文件引用')
+                    _check_reference(Path(prefix) / relative, staging, file_source, missing)
+        if check_files or relocate_to is not None:
+            for record_id, value in conn.execute("SELECT id, path FROM captures WHERE deleted_at = 0 AND path <> ''"):
+                relative = _managed_record_path(value, source)
                 if relative is None:
-                    raise SnapshotError('数据库包含无效的本地文件引用')
-                _check_reference(Path(prefix) / relative, staging, file_source, missing)
-        for record_id, value in conn.execute("SELECT id, path FROM captures WHERE deleted_at = 0 AND path <> ''"):
-            relative = _managed_record_path(value, source)
-            if relative is not None:
-                _check_reference(relative, staging, file_source, missing)
+                    continue
+                if check_files:
+                    _check_reference(relative, staging, file_source, missing)
                 if relocate_to is not None:
                     conn.execute('UPDATE captures SET path = ? WHERE id = ?',
                                  (str(relocate_to / relative), record_id))
@@ -238,19 +243,22 @@ def _publish(staging: Path, target: Path, *, keep_empty: bool = False):
         raise
 
 
-def _write_snapshot(storage, target: Path, *, is_move: bool) -> dict:
+def _write_snapshot(storage, target: Path, *, is_move: bool, database_only: bool = False) -> dict:
     source_db = Path(storage.path).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.daymark-snapshot-', dir=target.parent) as temp:
         staging = Path(temp) / 'payload'
         staging.mkdir()
-        copied, inventory = _copy_payload(source_db, staging, include_backups=is_move)
+        copied, inventory = {}, {}
+        if not database_only:
+            copied, inventory = _copy_payload(source_db, staging, include_backups=is_move)
         storage.backup_to(str(staging / DATABASE))
-        summary = _check_database(staging, source_db.parent, target if is_move else None)
+        summary = _check_database(staging, source_db.parent, target if is_move else None,
+                                  check_files=not database_only)
         with (staging / DATABASE).open('rb') as db_file:
             inventory[DATABASE] = {'size': (staging / DATABASE).stat().st_size,
                                    'sha256': _digest(db_file)}
-        manifest = {'format': 1, 'created_at': int(time.time() * 1000),
+        manifest = {'format': 1, 'database_only': database_only, 'created_at': int(time.time() * 1000),
                     'source': str(source_db.parent), 'copied': copied, 'files': inventory, **summary}
         (staging / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
         _publish(staging, target, keep_empty=is_move)
@@ -303,8 +311,9 @@ def _scheduled_backup(storage) -> Path | None:
     if snapshots and time.time() - snapshots[-1].stat().st_mtime < 7 * 86400:
         return None
     target = root / f'vigil-{datetime.now():%Y%m%d-%H%M%S}'
-    _write_snapshot(storage, target, is_move=False)
-    for expired in snapshots[:-3]:
+    _write_snapshot(storage, target, is_move=False, database_only=True)
+    # Publish the replacement first so a failed backup leaves the previous copy usable.
+    for expired in snapshots:
         try:
             if expired.is_dir():
                 if expired.resolve().parent == root.resolve() and not _is_link(expired):
@@ -348,6 +357,8 @@ def _read_backup(storage, backup_id: str) -> tuple[Path, dict]:
                 or not isinstance(metadata.get('source'), str)
                 or not Path(metadata['source']).is_absolute()):
             raise SnapshotError('无法识别备份清单')
+        if metadata.get('database_only') is True and metadata['files'].keys() != {DATABASE}:
+            raise SnapshotError('仅数据库备份的清单不符合预期')
         return backup, metadata
     except (OSError, json.JSONDecodeError) as exc:
         raise SnapshotError('备份清单无法读取') from exc
@@ -388,7 +399,8 @@ def preview_backup(storage, backup_id: str) -> dict:
             healthy = conn.execute('PRAGMA quick_check').fetchall() == [('ok',)]
         return {'legacy': True, 'can_restore': False, 'database_ok': healthy, 'problems': []}
     problems = _check_backup_files(backup, metadata['files'])
-    return {'legacy': False, 'can_restore': not problems, 'problems': problems,
+    return {'legacy': False, 'database_only': metadata.get('database_only') is True,
+            'can_restore': not problems, 'problems': problems,
             'copied': metadata.get('copied', {}), 'missing': metadata.get('missing', []),
             'created_at': metadata.get('created_at')}
 
@@ -407,6 +419,7 @@ def restore_backup(storage, backup_id: str, destination: str) -> dict:
 
 
 def _restore_to_directory(backup: Path, metadata: dict, target: Path) -> dict:
+    database_only = metadata.get('database_only') is True
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.daymark-restore-', dir=target.parent) as directory:
         staging = Path(directory) / 'payload'
@@ -414,6 +427,7 @@ def _restore_to_directory(backup: Path, metadata: dict, target: Path) -> dict:
         problems = _check_backup_files(backup, metadata['files'], staging)
         if problems:
             raise SnapshotError(f'备份含缺失或已损坏的文件：{problems[0]}')
-        summary = _check_database(staging, Path(metadata['source']), target, file_source=backup)
+        summary = _check_database(staging, Path(metadata['source']), target,
+                                  file_source=backup, check_files=not database_only)
         _publish(staging, target, keep_empty=True)
-    return {'target': str(target), **summary}
+    return {'target': str(target), 'database_only': database_only, **summary}

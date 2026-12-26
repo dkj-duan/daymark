@@ -78,7 +78,10 @@ export default function BackupSettings() {
               message={preview.database_ok ? '旧版备份只含数据库，校验通过' : '数据库校验失败'} />}
             {preview && !preview.legacy && !preview.can_restore && <Alert type="error" message="备份校验失败"
               description={preview.problems.slice(0, 4).join('、')} />}
-            {preview?.can_restore && <Alert type={preview.missing?.length ? 'warning' : 'success'}
+            {preview?.can_restore && preview.database_only && <Alert type="warning"
+              message="数据库备份校验通过"
+              description="恢复后可读取数据库里的内容。附件、图片和录屏需要单独找回。" />}
+            {preview?.can_restore && !preview.database_only && <Alert type={preview.missing?.length ? 'warning' : 'success'}
               message={preview.missing?.length ? `备份校验通过，制作备份时有 ${preview.missing.length} 个源文件已缺失` : '备份校验通过'} />}
             {preview?.can_restore && !result && <Space direction="vertical" style={{ width: '100%' }}>
               <Space.Compact style={{ width: '100%' }}>

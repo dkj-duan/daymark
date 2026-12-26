@@ -1,4 +1,6 @@
 """数据迁移与备份的行为测试，标记始终留在测试替身里。"""
+from datetime import datetime
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -56,32 +58,68 @@ class DataMoveTest(unittest.TestCase):
         marker.assert_not_called()
         self.assertEqual(list(self.target.iterdir()), [])
 
-    def test_weekly_backup_includes_images_and_ignores_runtime_data(self):
-        from vigil.data_snapshots import MANIFEST, scheduled_backup
+    def test_weekly_backup_restores_database_without_copying_files(self):
+        from vigil.data_snapshots import DATABASE, MANIFEST, preview_backup, restore_backup, scheduled_backup
 
         clip = self.source / 'clipboard' / 'fixture.png'
         clip.parent.mkdir()
         clip.write_bytes(b'clipboard')
         self.storage.add_clipboard_item('image', '', 'clipboard/fixture.png')
+        note = self.storage.add_note(title='测试笔记', body='恢复正文')
+        recording = self.source / 'records' / 'clip.mp4'
+        recording.parent.mkdir()
+        recording.write_bytes(b'video')
+        self.storage.add_capture(recording.name, str(recording), 5, 1000)
         tmp = self.source / 'tmp'
         tmp.mkdir()
         (tmp / 'unfinished.part').write_bytes(b'partial')
         backup = scheduled_backup(self.storage)
-        self.assertEqual((backup / 'clipboard' / clip.name).read_bytes(), b'clipboard')
-        self.assertTrue((backup / MANIFEST).is_file())
-        self.assertFalse((backup / 'tmp').exists())
-        self.assertFalse((backup / 'backups').exists())
+        self.assertEqual({p.name for p in backup.iterdir()}, {DATABASE, MANIFEST})
         self.assertIsNone(scheduled_backup(self.storage))
 
+        preview = preview_backup(self.storage, backup.name)
+        self.assertTrue(preview['can_restore'])
+        self.assertTrue(preview['database_only'])
+        result = restore_backup(self.storage, backup.name, str(self.target))
+        self.assertTrue(result['database_only'])
+        self.assertEqual({p.name for p in self.target.iterdir()}, {DATABASE})
+        copied = Storage(str(self.target / DATABASE))
+        try:
+            self.assertEqual(copied.get_note(note['uid'])['body'], '恢复正文')
+            self.assertEqual(Path(copied.get_capture(recording.name)['path']), self.target / 'records' / recording.name)
+        finally:
+            copied.close()
+
+    def test_weekly_backup_replaces_history_only_after_success(self):
+        from vigil.data_snapshots import list_backups, scheduled_backup
+
+        with patch('vigil.data_snapshots.datetime') as clock:
+            clock.now.return_value = datetime(2026, 1, 1)
+            old_backup = scheduled_backup(self.storage)
+            clock.now.return_value = datetime(2026, 1, 8)
+            os.utime(old_backup, (1, 1))
+            with patch.object(self.storage, 'backup_to', side_effect=OSError('写入失败')):
+                with self.assertRaises(OSError):
+                    scheduled_backup(self.storage)
+            self.assertEqual([row['id'] for row in list_backups(self.storage)], [old_backup.name])
+
+            new_backup = scheduled_backup(self.storage)
+
+        self.assertEqual([row['id'] for row in list_backups(self.storage)], [new_backup.name])
+        self.assertFalse(old_backup.exists())
+
     def test_backup_preview_and_restore_rejects_corrupt_file(self):
-        from vigil.data_snapshots import SnapshotError, preview_backup, restore_backup, scheduled_backup
+        from vigil.data_snapshots import SnapshotError, _write_snapshot, preview_backup, restore_backup
 
         recording = self.source / 'records' / 'clip.mp4'
         recording.parent.mkdir()
         recording.write_bytes(b'video')
         self.storage.add_capture(recording.name, str(recording), 5, 1000)
-        backup = scheduled_backup(self.storage)
-        self.assertTrue(preview_backup(self.storage, backup.name)['can_restore'])
+        backup = self.source / 'backups' / 'vigil-20260101-000000'
+        _write_snapshot(self.storage, backup, is_move=False)
+        preview = preview_backup(self.storage, backup.name)
+        self.assertTrue(preview['can_restore'])
+        self.assertFalse(preview['database_only'])
 
         restore_backup(self.storage, backup.name, str(self.target))
         copied = Storage(str(self.target / 'vigil.db'))
@@ -101,7 +139,7 @@ class DataMoveTest(unittest.TestCase):
         self.assertFalse((self.root / 'invalid').exists())
 
     def test_restore_relocates_media_results_and_managed_settings(self):
-        from vigil.data_snapshots import restore_backup, scheduled_backup
+        from vigil.data_snapshots import _write_snapshot, restore_backup
 
         video_dir = self.source / 'videos'
         video_dir.mkdir()
@@ -114,7 +152,8 @@ class DataMoveTest(unittest.TestCase):
                                     str(video_dir))
         self.storage.claim_media_task('sample')
         self.storage.finish_media_task('sample', result={'results': [{'path': str(result)}]})
-        backup = scheduled_backup(self.storage)
+        backup = self.source / 'backups' / 'vigil-20260101-000000'
+        _write_snapshot(self.storage, backup, is_move=False)
         restore_backup(self.storage, backup.name, str(self.target))
         copied = Storage(str(self.target / 'vigil.db'))
         try:

@@ -27,6 +27,7 @@ const CLIP_KIND_LABEL = { text: '文本', image: '图片', files: '文件', vide
 
 const ACTIONS = [
   { id: 'go-home', title: '打开首页', sub: '工作台', icon: <HomeOutlined />, href: '#/' },
+  { id: 'go-closeout', title: '今日收尾', sub: '整理今天的素材并保存日报', icon: <CheckSquareOutlined />, href: '#/?closeout=1' },
   { id: 'go-daily', title: '打开日报', sub: '随手记与 Git', icon: <EditOutlined />, href: '#/daily' },
   { id: 'go-notes', title: '打开笔记', sub: '图文记录 · 跨设备同步', icon: <FileTextOutlined />, href: '#/notes' },
   { id: 'go-inbox', title: '打开统一收件箱', sub: '整理截图、剪贴板与速记', icon: <InboxOutlined />, href: '#/inbox' },
@@ -52,6 +53,7 @@ const ACTIONS = [
   { id: 'go-files', title: '打开文件管理', sub: '浏览 · 预览 · 整理本地文件', icon: <FolderOpenOutlined />, href: '#/files' },
   { id: 'go-upload', title: '打开文件上传', sub: '大文件直传 OSS · 分享链接', icon: <CloudUploadOutlined />, href: '#/upload' },
   { id: 'go-git', title: '打开 Git 项目', sub: '提交记录与项目看板', icon: <GithubOutlined />, href: '#/git' },
+  { id: 'go-project-workspace', title: '打开项目视图', sub: '项目提交、关联待办和笔记', icon: <GithubOutlined />, href: '#/git?view=project' },
   { id: 'go-trending', title: '打开 GitHub 热榜', sub: '新贵榜 / 总榜 · AI 解读', icon: <GithubOutlined />, href: '#/trending' },
   { id: 'go-auto', title: '打开自动化任务', sub: '定时取数 · AI 生成报告并提交', icon: <ThunderboltOutlined />, href: '#/auto' },
   { id: 'go-ip', title: '打开 IP 工具', sub: '内网 / 公网 / 延迟 / DNS 出口', icon: <WifiOutlined />, href: '#/ip' },
@@ -80,6 +82,7 @@ export default function CommandPalette({
   const [active, setActive] = useState(0);
   const inputRef = useRef(null);
   const listRef = useRef(null);
+  const searchRequest = useRef(null);
 
   const instantActions = useMemo(() => [
     {
@@ -180,19 +183,26 @@ export default function CommandPalette({
   useEffect(() => {
     if (open) {
       setQ('');
+      setItems([]);
+      setLoading(false);
       setActive(0);
-      setTimeout(() => inputRef.current?.focus(), 30);
+      const timer = setTimeout(() => inputRef.current?.focus(), 30);
+      return () => clearTimeout(timer);
     }
+    return undefined;
   }, [open]);
 
-  const runSearch = useCallback(async (text) => {
+  const runSearch = useCallback(async (text, signal) => {
+    if (signal.aborted) return;
     const key = text.trim();
     if (!key) {
+      setLoading(false);
       setItems([...instantActions, ...ACTIONS.slice(0, 10).map((a) => ({ ...a, type: 'action' }))]);
       setActive(0);
       return;
     }
     if (key.startsWith('>') || key.startsWith('》')) {
+      setLoading(false);
       const cap = key.slice(1).trim();
       setItems(cap ? buildCaptureItems(cap) : instantActions);
       setActive(0);
@@ -200,7 +210,8 @@ export default function CommandPalette({
     }
     setLoading(true);
     try {
-      const d = await api('GET', `/api/search?q=${encodeURIComponent(key)}`);
+      const d = await api('GET', `/api/search?q=${encodeURIComponent(key)}`, undefined, { signal });
+      if (signal.aborted) return;
       const out = [];
       const hit = (s) => String(s || '').toLowerCase().includes(key.toLowerCase());
       for (const a of instantActions) {
@@ -213,7 +224,7 @@ export default function CommandPalette({
             ? `已完成${t.due_at ? ` · ${dueShort(t.due_at, true)}` : ''}`
             : t.due_at ? `待办 · ${dueShort(t.due_at)}` : '待办 · 未设截止',
           detail: t.notes ? searchSnippet(t.notes, key, 90) : '',
-          href: `#/todo?q=${encodeURIComponent(t.title)}`,
+          href: `#/todo?focus=${t.id}`,
         });
       }
       for (const e of (d.entries || []).slice(0, 4)) {
@@ -248,7 +259,8 @@ export default function CommandPalette({
           id: `report-${r.kind}-${r.period}`, type: 'report', icon: <ProfileOutlined />,
           title: `${kindLabel(r.kind)} · ${r.period}`,
           sub: '报告归档', detail: searchSnippet(r.excerpt, key, 110),
-          href: `#/reports?kind=${r.kind}&period=${encodeURIComponent(r.period)}`,
+          href: r.kind === 'daily' ? `#/?closeout=${encodeURIComponent(r.period)}`
+            : `#/reports?kind=${r.kind}&period=${encodeURIComponent(r.period)}`,
         });
       }
       for (const p of (d.projects || []).slice(0, 3)) {
@@ -391,19 +403,39 @@ export default function CommandPalette({
       setItems(out.slice(0, 24));
       setActive(0);
     } catch {
+      if (signal.aborted) return;
       setItems([
         ...instantActions.filter((a) => a.title.includes(key) || a.sub.includes(key)),
         ...ACTIONS.filter((a) => a.title.includes(key) || a.sub.includes(key)).map((a) => ({ ...a, type: 'action' })),
       ]);
+      setActive(0);
+    } finally {
+      if (!signal.aborted) setLoading(false);
     }
-    setLoading(false);
   }, [instantActions, buildCaptureItems]);
 
   useEffect(() => {
     if (!open) return;
-    const t = setTimeout(() => runSearch(q), 160);
-    return () => clearTimeout(t);
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    const key = q.trim();
+    const localOnly = !key || key.startsWith('>') || key.startsWith('》');
+    const t = setTimeout(() => runSearch(q, controller.signal), localOnly ? 0 : 160);
+    return () => {
+      clearTimeout(t);
+      controller.abort();
+    };
   }, [q, open, runSearch]);
+
+  const changeQuery = (event) => {
+    const next = event.target.value;
+    if (next === q) return;
+    searchRequest.current?.abort();
+    setQ(next);
+    setItems([]);
+    setActive(0);
+    setLoading(true);
+  };
 
   const commit = useCallback(async (item) => {
     if (!item) return;
@@ -423,12 +455,13 @@ export default function CommandPalette({
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setActive((i) => Math.min(items.length - 1, i + 1));
+        if (items.length) setActive((i) => Math.min(items.length - 1, i + 1));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setActive((i) => Math.max(0, i - 1));
@@ -464,7 +497,7 @@ export default function CommandPalette({
           <input
             ref={inputRef}
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={changeQuery}
             placeholder="全站搜索笔记/待办/收件/端口/抓包/SSH… 或输入「> 内容」直接速记"
             aria-label="命令面板搜索"
           />

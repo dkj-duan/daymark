@@ -4,7 +4,7 @@ import SearchInput from './SearchInput.jsx';
 
 /* 标签页内搜索：输入即搜（防抖交给调用方），结果跨天时由用户点一条决定看哪天 */
 export default function TabSearch({
-  q, onQ, onSearch, items, busy, renderItem, onPick,
+  q, onQ, onSearch, items, busy, error, renderItem, onPick,
   placeholder = '搜索', hint, emptyText = '没有匹配的记录',
   align = 'left',
 }) {
@@ -24,7 +24,7 @@ export default function TabSearch({
         <div className="tab-search-panel">
           <div className="tsp-head">
             <span>
-              {busy ? '搜索中…' : `${(items || []).length} 条匹配`}
+              {busy ? '搜索中…' : error ? '搜索失败' : `${(items || []).length} 条匹配`}
               {hint ? <span className="tsp-hint">{hint}</span> : null}
             </span>
             <button type="button" className="tsp-exit" onClick={() => { onQ(''); onSearch(''); }}>
@@ -32,7 +32,7 @@ export default function TabSearch({
             </button>
           </div>
           {busy && !items && <div className="tsp-loading"><Spin size="small" /></div>}
-          {!busy && (items || []).length === 0 && <div className="tsp-empty">{emptyText}</div>}
+          {!busy && (items || []).length === 0 && <div className="tsp-empty">{error || emptyText}</div>}
           <div className="tsp-list">
             {(items || []).map((it, i) => (
               <button type="button" key={it.key || i} className="tsp-row" onClick={() => onPick(it)}>

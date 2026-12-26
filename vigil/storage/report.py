@@ -1,6 +1,7 @@
 """日报项目/条目、报告存档与开发日志的存取 Mixin，由 storage_core.Storage 组合。"""
 import re
 import sqlite3
+from uuid import uuid4
 
 from .util import bool_int, normalize_author_filter, now_ms
 
@@ -343,6 +344,21 @@ class ReportStorageMixin:
         self._execute("DELETE FROM report_entries WHERE id = ?", (eid,))
 
     # ---------- 报告（生成结果） ----------
+
+    def get_daily_report_draft(self, day: str):
+        return self._fetch_one("SELECT content_md, base_md, revision FROM daily_report_drafts WHERE day = ?", (day,))
+
+    def save_daily_report_draft(self, day: str, content_md: str, base_md: str | None):
+        revision = uuid4().hex
+        self._execute(
+            "INSERT INTO daily_report_drafts (day, content_md, base_md, revision) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(day) DO UPDATE SET content_md = excluded.content_md, "
+            "base_md = excluded.base_md, revision = excluded.revision",
+            (day, content_md, base_md, revision))
+        return {"content_md": content_md, "base_md": base_md, "revision": revision}
+
+    def delete_daily_report_draft(self, day: str):
+        self._execute("DELETE FROM daily_report_drafts WHERE day = ?", (day,))
 
     def save_report(self, kind: str, period: str, content_md: str,
                     meta: str = None) -> int:

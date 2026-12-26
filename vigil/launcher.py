@@ -199,6 +199,10 @@ def safe_open_app(path: str) -> dict:
 ACTIONS = [
     {"id": "act-home", "kind": "page", "title": "打开首页", "sub": "工作台",
      "href": "#/"},
+    {"id": "act-project-workspace", "kind": "page", "title": "打开项目视图", "sub": "项目提交、关联待办和笔记",
+     "href": "#/git?view=project"},
+    {"id": "act-closeout", "kind": "page", "title": "今日收尾", "sub": "整理今天的素材并保存日报",
+     "href": "#/?closeout=1"},
     {"id": "act-records", "kind": "page", "title": "打开记录", "sub": "日报 / 开发日志",
      "href": "#/records"},
     {"id": "act-reports", "kind": "page", "title": "打开报告", "sub": "周报 / 月报 / 季报 / 年报 · 生成与归档",
@@ -525,7 +529,7 @@ def build_results(storage, q: str, limit: int = 18) -> list:
         for t in storage.search_todos(q, limit=5):
             out.append({"id": f"todo-{t['id']}", "kind": "todo", "title": t["title"],
                         "sub": "待办" + (" · 已完成" if t.get("done") else ""),
-                        "href": f"#/todo?q={q}"})
+                        "href": f"#/todo?focus={t['id']}"})
         for n in storage.search_notes(q, limit=4):
             out.append({"id": f"note-{n['uid']}", "kind": "note",
                         "title": n.get("title") or _clip1(n.get("body"), 40) or "笔记",
@@ -551,7 +555,8 @@ def build_results(storage, q: str, limit: int = 18) -> list:
             out.append({"id": f"report-{kind}-{r['period']}", "kind": "report",
                         "title": f"{report_period.kind_label(kind)} · {label}",
                         "sub": "报告归档",
-                        "href": f"#/reports?kind={kind}&period={r['period']}"})
+                        "href": (f"#/?closeout={r['period']}" if kind == "daily"
+                                 else f"#/reports?kind={kind}&period={r['period']}")})
         for p in storage.list_report_projects():
             if k in p["name"].lower() or k in p["path"].lower():
                 out.append({"id": f"proj-{p['id']}", "kind": "project", "title": p["name"],

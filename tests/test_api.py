@@ -1,4 +1,5 @@
 """API 层单元测试 + 一条真实的调度集成链路。"""
+from datetime import date, timedelta
 import os
 import sys
 import threading
@@ -37,6 +38,155 @@ class ApiTest(unittest.TestCase):
 
     def call(self, method, path, body=None, query=None):
         return self.api.handle(method, path, query or {}, body or {})
+
+    def test_closeout_draft_restores_and_only_publish_changes_the_report(self):
+        day = date.today().isoformat()
+        url = "/api/home/closeout"
+        self.storage.save_report("daily", day, "正式日报")
+        payload = {"day": day, "md": "编辑中的草稿", "base_md": "正式日报", "draft_revision": None}
+        _, result = self.call("PUT", f"{url}/draft", payload)
+        revision = result["draft"]["revision"]
+        _, retry = self.call("PUT", f"{url}/draft", payload)
+        self.assertEqual(retry["draft"]["revision"], revision)
+        _, opened = self.call("GET", url, query={"day": [day]})
+        self.assertEqual(opened["saved"], "正式日报")
+        self.assertEqual(opened["draft"]["content_md"], "编辑中的草稿")
+
+        with self.assertRaises(ApiError) as caught:
+            self.call("PUT", f"{url}/draft", {**payload, "md": "另一窗口的草稿"})
+        self.assertEqual(caught.exception.status, 409)
+        self.storage.save_report("daily", day, "另一窗口已保存")
+        with self.assertRaises(ApiError) as caught:
+            self.call("PUT", url, {"day": day, "md": "编辑中的草稿", "expected": "正式日报", "draft_revision": revision})
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(self.storage.get_daily_report_draft(day)["revision"], revision)
+
+        self.call("PUT", url, {"day": day, "md": "编辑中的草稿", "expected": "另一窗口已保存", "draft_revision": revision})
+        self.assertEqual(self.storage.get_report("daily", day)["content_md"], "编辑中的草稿")
+        self.assertIsNone(self.storage.get_daily_report_draft(day))
+
+    def test_closeout_restores_empty_draft_and_clears_it_when_reverted(self):
+        day = date.today().isoformat()
+        url = "/api/home/closeout/draft"
+        self.storage.save_report("daily", day, "已有日报")
+        payload = {"day": day, "base_md": "已有日报", "draft_revision": None}
+        _, emptied = self.call("PUT", url, {**payload, "md": ""})
+        self.assertEqual(self.storage.get_daily_report_draft(day)["content_md"], "")
+        _, reverted = self.call("PUT", url, {**payload, "md": "已有日报", "draft_revision": emptied["draft"]["revision"]})
+        self.assertIsNone(reverted["draft"])
+        self.assertIsNone(self.storage.get_daily_report_draft(day))
+
+    def test_project_workspace_creates_and_links_todos_and_notes_atomically(self):
+        project = self.storage.add_report_project("新建测试", "/project")
+        url = f"/api/git/projects/{project}/workspace"
+        _, todo = self.call("POST", f"{url}/items", {"kind": "todo", "title": "新待办", "priority": 0, "notes": "备注"})
+        _, note = self.call("POST", f"{url}/items", {"kind": "note", "title": "新笔记", "body": "笔记内容"})
+        _, workspace = self.call("GET", url)
+        self.assertEqual([row["id"] for row in workspace["todos"]], [todo["item"]["id"]])
+        self.assertEqual(todo["item"]["priority"], 0)
+        self.assertEqual([row["uid"] for row in workspace["notes"]], [note["item"]["uid"]])
+        self.assertEqual(self.storage.get_note(note["item"]["uid"])["body"], "笔记内容")
+
+        with mock.patch.object(self.storage, "link_project_workspace_items", side_effect=LookupError("项目不存在")):
+            for kind in ("todo", "note"):
+                with self.assertRaises(ApiError) as caught:
+                    self.call("POST", f"{url}/items", {"kind": kind, "title": "失败回滚"})
+                self.assertEqual(caught.exception.status, 404)
+        self.assertEqual(self.storage._fetch_all("SELECT id FROM todos WHERE title = ?", ("失败回滚",)), [])
+        self.assertEqual(self.storage._fetch_all("SELECT uid FROM notes WHERE title = ?", ("失败回滚",)), [])
+
+    def test_project_workspace_keeps_links_scoped_and_filters_candidates(self):
+        first = self.storage.add_report_project("第一个项目", "/project/one")
+        second = self.storage.add_report_project("第二个项目", "/project/two")
+        todo = self.storage.add_todo("发版准备")
+        other = self.storage.add_todo("发布文档")
+        note = self.storage.add_note(title="发版笔记")["uid"]
+        url = f"/api/git/projects/{first}/workspace"
+        for _ in range(2):
+            self.call("POST", f"{url}/links", {"kind": "todo", "ids": [todo, todo]})
+        self.call("POST", f"{url}/links", {"kind": "note", "ids": [note]})
+        self.call("POST", f"/api/git/projects/{second}/workspace/links", {"kind": "todo", "ids": [todo]})
+
+        _, result = self.call("GET", url)
+        self.assertEqual([row["id"] for row in result["todos"]], [todo])
+        self.assertEqual([row["uid"] for row in result["notes"]], [note])
+        self.assertEqual(result["open_todos"], 1)
+
+        _, candidates = self.call("GET", f"{url}/candidates", query={"kind": ["todo"], "q": ["发布"]})
+        self.assertEqual([row["id"] for row in candidates["items"]], [other])
+        with self.assertRaises(ApiError) as caught:
+            self.call("POST", f"{url}/links", {"kind": "todo", "ids": [other, 987654]})
+        self.assertEqual(caught.exception.status, 404)
+        _, result = self.call("GET", url)
+        self.assertEqual([row["id"] for row in result["todos"]], [todo])
+
+        self.call("DELETE", f"{url}/links", {"kind": "todo", "id": todo})
+        self.assertTrue(self.storage.get_todo(todo))
+        _, other_workspace = self.call("GET", f"/api/git/projects/{second}/workspace")
+        self.assertEqual([row["id"] for row in other_workspace["todos"]], [todo])
+
+    def test_project_workspace_paginates_commits_and_respects_note_trash(self):
+        project = self.storage.add_report_project("仓库", "/project")
+        other = self.storage.add_report_project("无关仓库", "/other")
+        day = date.today().isoformat()
+        older = self.storage.add_report_entry(day, "旧提交", source="git", project_id=project, committed_at=1)
+        newer = self.storage.add_report_entry(day, "新提交", source="git", project_id=project, committed_at=2)
+        self.storage.add_report_entry(day, "无关提交", source="git", project_id=other)
+        uid = self.storage.add_note(title="关联笔记")["uid"]
+        url = f"/api/git/projects/{project}/workspace"
+        self.call("POST", f"{url}/links", {"kind": "note", "ids": [uid]})
+        first_query = {"section": ["commits"], "size": ["1"]}
+        _, first = self.call("GET", url, query=first_query)
+        _, second = self.call("GET", url, query={**first_query, "page": ["2"]})
+        self.assertEqual([row["id"] for row in first["items"]], [newer])
+        self.assertTrue(first["has_more"])
+        self.assertEqual([row["id"] for row in second["items"]], [older])
+        self.assertFalse(second["has_more"])
+
+        self.storage.delete_note(uid)
+        _, trashed = self.call("GET", url)
+        self.assertEqual(trashed["notes"], [])
+        self.storage.restore_deleted_note(uid)
+        _, restored = self.call("GET", url)
+        self.assertEqual([row["uid"] for row in restored["notes"]], [uid])
+        self.storage.delete_report_project(project)
+        self.assertTrue(self.storage.get_note(uid))
+        self.assertFalse(self.storage._fetch_all("SELECT * FROM project_note_links"))
+
+    def test_home_closeout_collects_sources_and_checks_draft_conflict(self):
+        day = date.today().isoformat()
+        note = self.storage.add_report_entry(day, "随手记")
+        commit = self.storage.add_report_entry(day, "修复搜索", source="git")
+        repeat = self.storage.add_report_entry(day, "例行检查", source="todo")
+        todo = self.storage.add_todo("整理素材")
+        self.storage.toggle_todo(todo)
+        inbox = self.storage.add_inbox_item("quick", "收件", "今天的收件", "", [])
+        _, materials = self.call("GET", "/api/home/closeout", query={"day": [day]})
+        for key, expected in (("manual", note), ("git", commit), ("repeat_done", repeat),
+                              ("done", todo), ("inbox", inbox["id"])):
+            self.assertEqual([row["id"] for row in materials[key]], [expected])
+        self.assertIsNone(materials["saved"])
+
+        self.call("PUT", "/api/home/closeout", {"day": day, "md": "# 日报", "expected": None})
+        with self.assertRaises(ApiError) as caught:
+            self.call("PUT", "/api/home/closeout", {"day": day, "md": "旧草稿", "expected": None})
+        self.assertEqual(caught.exception.status, 409)
+        _, report = self.call("GET", "/api/report/view", query={"kind": ["daily"], "period": [day]})
+        self.assertEqual(report["md"], "# 日报")
+
+    def test_home_closeout_defers_only_an_unchanged_pending_todo(self):
+        today = date.today()
+        start, end = self.storage.todo_day_bounds(today.isoformat())
+        due = start + 16 * 3600 * 1000
+        tid = self.storage.add_todo("未完成任务", due_at=due)
+        url = f"/api/home/closeout/defer/{tid}"
+        _, result = self.call("POST", url, {"day": today.isoformat(), "due_at": due})
+        _, tomorrow_end = self.storage.todo_day_bounds((today + timedelta(days=1)).isoformat())
+        self.assertTrue(end <= result["item"]["due_at"] < tomorrow_end)
+        self.assertIsNone(result["item"]["remind_at"])
+        with self.assertRaises(ApiError) as caught:
+            self.call("POST", url, {"day": today.isoformat(), "due_at": due})
+        self.assertEqual(caught.exception.status, 409)
 
     def test_create_and_list(self):
         status, data = self.call("POST", "/api/monitors", {

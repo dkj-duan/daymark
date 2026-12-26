@@ -1,0 +1,119 @@
+.pw-page { min-width: 0; container-type: inline-size; }
+.pw-page .page-head { margin-bottom: 14px; }
+.pw-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: clamp(188px, 21%, 240px) minmax(0, 1fr);
+  gap: 12px;
+}
+.pw-picker, .pw-workspace, .pw-card, .pw-collaboration {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+}
+.pw-picker, .pw-workspace { min-height: 0; display: flex; flex-direction: column; }
+.pw-picker { padding: 12px; gap: 10px; }
+.pw-picker h2, .pw-card h3, .pw-collaboration h3 { margin: 0; font-size: 14px; color: var(--text); font-weight: 650; }
+.pw-picker-list { display: flex; flex-direction: column; gap: 3px; min-height: 0; overflow-y: auto; }
+.pw-picker-item {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--text);
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+}
+.pw-picker-item:hover, .pw-commit:hover, .pw-choice-list .ant-checkbox-wrapper:hover { background: var(--hover); }
+.pw-picker-item.is-active { background: var(--primary-weak); border-color: color-mix(in srgb, var(--primary) 20%, transparent); }
+.pw-picker-item:focus-visible, .pw-commit:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.pw-picker-dot { flex: none; width: 6px; height: 6px; margin-top: 6px; border-radius: 50%; background: var(--muted, var(--text3)); }
+.pw-picker-item.is-active .pw-picker-dot { background: var(--primary); }
+.pw-picker-label { display: grid; min-width: 0; gap: 3px; }
+.pw-picker-label strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
+.pw-picker-label small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text3); }
+.pw-workspace { overflow: hidden; }
+.pw-placeholder { padding: 16px; }
+.pw-project-head { display: flex; align-items: start; justify-content: space-between; flex: none; gap: 12px; padding: 16px 16px 11px; }
+.pw-identity { min-width: 0; }
+.pw-identity h2 { margin: 0 0 7px; font-size: clamp(19px, 2.2cqw, 25px); color: var(--text); line-height: 1.28; overflow-wrap: anywhere; }
+.pw-project-meta, .pw-project-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.pw-project-meta { color: var(--text2); font-size: 12px; }
+.pw-branch, .pw-commit code { padding: 2px 6px; border-radius: 5px; background: var(--surface-2); color: var(--text2); }
+.pw-status-alert { color: var(--orange); }
+.pw-dirty-count { padding: 2px 6px; border-radius: 5px; background: color-mix(in srgb, var(--orange) 10%, var(--card)); }
+.pw-open-count { font-variant-numeric: tabular-nums; }
+.pw-tabs { flex: none; border-bottom: 1px solid var(--border); margin: 0 16px; }
+.pw-tabs .seg-tabs { background: transparent; border: 0; padding: 0; gap: 4px; }
+.pw-tabs .seg-tab { min-height: 34px; border-radius: 0; border-bottom: 2px solid transparent; }
+.pw-tabs .seg-tab.on { color: var(--primary); border-bottom-color: var(--primary); }
+.pw-tabs .seg-ind { display: none; }
+.pw-pane { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 14px 16px 16px; }
+.pw-pane.is-list { display: flex; flex-direction: column; overflow: hidden; scrollbar-gutter: auto; }
+.pw-overview { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; align-items: start; }
+.pw-overview-side { display: grid; align-content: start; gap: 10px; min-width: 0; }
+.pw-card { padding: 0 12px 8px; }
+.pw-card-head { display: flex; justify-content: space-between; align-items: center; gap: 7px; min-height: 44px; border-bottom: 1px solid var(--border); }
+.pw-card-head h3 { overflow-wrap: anywhere; }
+.pw-card-head .ant-btn-link { padding-inline: 2px; }
+.pw-card-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.pw-entry-project { margin: 0 0 10px; color: var(--text2); }
+.pw-entry-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(80px, 1fr); gap: 10px; }
+.pw-entry-fields .ant-picker { width: 100%; }
+.pw-card .ant-skeleton, .pw-card .ant-alert { margin: 10px 0; }
+.pw-card.pw-full-list { display: flex; flex: 1; min-height: 0; flex-direction: column; padding: 0; overflow: hidden; }
+.pw-full-list .pw-card-top { flex: none; padding-inline: 12px; }
+.pw-list-body { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; padding: 0 12px 8px; }
+.pw-list-body:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.pw-list-tools { padding: 8px 0; border-bottom: 1px solid var(--soft-border); }
+.pw-list-tools .ant-input-affix-wrapper { max-width: 275px; }
+.pw-commits { padding: 8px 0 1px; }
+.pw-commit-group + .pw-commit-group { margin-top: 10px; }
+.pw-commit-group > time { display: block; margin-bottom: 4px; color: var(--text2); font-size: 12px; font-weight: 600; }
+.pw-commit-group ul, .pw-items { list-style: none; margin: 0; padding: 0; }
+.pw-commit-group ul { border-inline-start: 1px solid var(--border); margin-inline-start: 5px; }
+.pw-commit-group li { position: relative; padding-inline-start: 10px; }
+.pw-commit-group li::before { content: ''; position: absolute; top: 13px; inset-inline-start: -4px; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+.pw-commit { width: 100%; padding: 5px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.pw-commit strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.pw-commit small { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 3px; color: var(--text3); font-size: 11px; }
+.pw-commit code { font-size: 11px; }
+.pw-items li { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 5px 0; }
+.pw-items li + li { border-top: 1px solid var(--soft-border); }
+.pw-item-name { flex: 1; min-width: 0; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+.pw-item-name:hover, .pw-item-name:focus-visible { color: var(--primary); text-decoration: underline; }
+.pw-items .is-done .pw-item-name { color: var(--text3); text-decoration: line-through; }
+.pw-item-meta { max-width: 30%; font-size: 11px; color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pw-note-icon { color: var(--text3); }
+.pw-empty-line { display: flex; align-items: center; gap: 7px; margin: 0; padding: 12px 1px; color: var(--text3); font-size: 12px; }
+.pw-collaboration { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 8px 12px; }
+.pw-collaboration h3 { margin-inline-end: auto; }
+.pw-list-tail {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 34px;
+  padding: 6px 4px; color: var(--text3); font-size: 12px; text-align: center; overflow-anchor: none;
+}
+.pw-association { display: grid; gap: 8px; }
+.pw-association-scroll { min-height: 96px; max-height: min(360px, 48vh); overflow-y: auto; scrollbar-gutter: stable; }
+.pw-choice-list { display: grid; }
+.pw-choice-list .ant-checkbox-wrapper { padding: 7px 5px; border-radius: 6px; }
+.pw-choice-list .ant-checkbox-wrapper > span:last-child { display: flex; min-width: 0; align-items: baseline; gap: 8px; }
+.pw-choice-title { min-width: 0; overflow-wrap: anywhere; }
+.pw-choice-list small { color: var(--text3); flex: none; max-width: 92px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@container (max-width: 850px) {
+  .pw-overview { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 610px) {
+  .pw-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .pw-picker { padding: 9px; gap: 6px; }
+  .pw-picker-list { flex-direction: row; overflow-y: hidden; overflow-x: auto; }
+  .pw-picker-item { flex: none; max-width: 155px; padding: 6px; }
+  .pw-project-head { flex-wrap: wrap; padding: 12px; }
+  .pw-tabs { margin-inline: 12px; }
+  .pw-pane { padding: 10px; }
+}

@@ -20,7 +20,7 @@ class TodoStorageMixin:
             "INSERT INTO todos (title, notes, subtasks, priority, tags, due_at, "
             "remind_at, repeat, pinned, source, source_note_uid, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (title, notes or "", subtasks or "[]", int(priority or 1), tags or "",
+            (title, notes or "", subtasks or "[]", int(1 if priority is None else priority), tags or "",
              due_at, remind_at, repeat or "", 1 if pinned else 0, source,
              source_note_uid or "", t, t))
         return cur.lastrowid
@@ -160,9 +160,7 @@ class TodoStorageMixin:
         sets.append("updated_at = ?")
         args.append(now_ms())
         args.append(tid)
-        with self._lock:
-            self._db.execute(f"UPDATE todos SET {', '.join(sets)} WHERE id = ?", args)
-            self._db.commit()
+        self._execute(f"UPDATE todos SET {', '.join(sets)} WHERE id = ?", args)
         return self.get_todo(tid)
 
     def toggle_todo(self, tid: int):

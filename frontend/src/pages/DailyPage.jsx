@@ -62,7 +62,7 @@ function DailySkeleton({ layout }) {
 }
 
 export default function DailyPage({
-  initialDay, embedded = false, day: dayProp, focus = null, hl = '', onGoDevlog,
+  initialDay, embedded = false, day: dayProp, focus = null, hl = '', onGoDevlog, onOpenCloseout,
 }) {
   const { message } = AntApp.useApp();
   const [ownDay, setOwnDay] = useState(initialDay ? dayjs(initialDay) : dayjs());
@@ -344,6 +344,7 @@ export default function DailyPage({
           <Tooltip title="打开完整表单（支持标题、关联项目与多行详情）">
             <Button icon={<EditOutlined />} onClick={() => setModal({})}>详细录入</Button>
           </Tooltip>
+          {onOpenCloseout && <Button onClick={onOpenCloseout}>日报草稿</Button>}
           {onGoDevlog && (
             <Tooltip title="带着当天记录去写开发日志">
               <Button icon={<FormOutlined />} onClick={onGoDevlog}>写开发日志</Button>

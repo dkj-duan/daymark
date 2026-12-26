@@ -238,6 +238,8 @@ export function parseHash() {
 
 export function parseHashRoute() {
   const h = location.hash;
+  const closeout = h.match(/^#\/\?closeout=(1|\d{4}-\d{2}-\d{2})$/);
+  if (closeout) return { page: 'home', closeout: closeout[1] };
   const inbox = h.match(/^#\/inbox(?:\/([a-f0-9]{32}))?$/);
   if (inbox) return { page: 'inbox', id: inbox[1] || null };
   const mediaTask = h.match(/^#\/media-tasks(?:\/([a-f0-9]{32}))?$/);
@@ -348,6 +350,7 @@ export function parseHashRoute() {
       lang: sp ? sp.get('lang') : null,
       tab: sp ? sp.get('tab') : null,
       repo: sp ? sp.get('repo') : null,
+      repoSection: sp ? sp.get('repo_section') : null,
     };
   }
   if (h.startsWith('#/auto')) {
@@ -370,7 +373,8 @@ export function parseHashRoute() {
   if (gm) {
     const sp = new URLSearchParams(gm[1] || '');
     const projectId = sp.get('project_id') || '';
-    return { page: 'git', q: sp.get('q'), projectId: /^\d{1,15}$/.test(projectId) ? Number(projectId) : null };
+    return { page: 'git', q: sp.get('q'), projectId: /^\d{1,15}$/.test(projectId) ? Number(projectId) : null,
+             projectView: sp.get('view') === 'project', projectSection: sp.get('section') };
   }
   /* 报告独立菜单：kind/period 由左侧报告库与周期导航共同决定 */
   const rp = h.match(/^#\/reports(?:\?(.*))?$/);

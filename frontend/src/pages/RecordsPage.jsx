@@ -5,6 +5,7 @@ import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
 import TabSearch, { useFocusScroll } from '../components/TabSearch.jsx';
+import CloseoutDialog from '../features/home/CloseoutDialog.jsx';
 import { Hi, searchSnippet } from '../lib/search.jsx';
 import DailyPage from './DailyPage.jsx';
 import DevlogPage from './DevlogPage.jsx';
@@ -42,23 +43,28 @@ const SEARCH_SOURCE = {
   },
 };
 
-export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusProp, hl: hlProp }) {
+export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusProp, hl: hlProp, go }) {
   const [tab, setTab] = useState(() => {
     const saved = tabProp || sessionStorage.getItem(TAB_KEY) || 'daily';
     return TABS.some((t) => t.value === saved) ? saved : 'daily';
   });
   const [day, setDay] = useState(() => (dayProp ? dayjs(dayProp) : dayjs()));
   const [q, setQ] = useState('');
-  const [hits, setHits] = useState(null);
-  const [hitBusy, setHitBusy] = useState(false);
+  const [searchResult, setSearchResult] = useState(null);
+  const [searchAttempt, setSearchAttempt] = useState(0);
   const [focusId, setFocusId] = useState(focusProp || null);
   const [hlTerm, setHlTerm] = useState(hlProp || '');
   const [weekMarks, setWeekMarks] = useState({});
-  const hitTimer = useRef(null);
+  const [closeoutDay, setCloseoutDay] = useState(null);
+  const searchRequest = useRef(null);
 
   const dayKey = day.format('YYYY-MM-DD');
   const todayKey = dayjs().format('YYYY-MM-DD');
-  const searching = !!q.trim();
+  const searchTerm = q.trim();
+  const searching = !!searchTerm;
+  const searchKey = JSON.stringify([tab, searchTerm, searchAttempt]);
+  const currentSearch = searching && searchResult?.key === searchKey ? searchResult : null;
+  const hits = currentSearch?.items ?? null;
 
   useEffect(() => { sessionStorage.setItem(TAB_KEY, tab); }, [tab]);
 
@@ -84,15 +90,13 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
     return () => clearTimeout(t);
   }, [focusId, hits]);
 
-  /* 7 天快跳带：展示当前选中日所在窗口（含今天时以今天为右端），并标记有活动的日期点 */
+  /* 以今天为右端划分连续的七天窗口，同一组内切换日期时不移动日期格。 */
   const stripDays = useMemo(() => {
-    const today = dayjs().startOf('day');
-    const cur = day.startOf('day');
-    const anchor = cur.isAfter(today.subtract(6, 'day')) && !cur.isAfter(today)
-      ? today
-      : cur.add(3, 'day').isAfter(today) ? today : cur.add(3, 'day');
+    const today = dayjs(todayKey);
+    const daysBack = today.diff(dayjs(dayKey), 'day');
+    const anchor = today.subtract(7 * Math.floor(daysBack / 7), 'day');
     return Array.from({ length: 7 }, (_, i) => anchor.subtract(6 - i, 'day'));
-  }, [day]);
+  }, [dayKey, todayKey]);
 
   const stripStart = stripDays[0].format('YYYY-MM-DD');
   const stripEnd = stripDays[6].format('YYYY-MM-DD');
@@ -121,9 +125,22 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
   const guardRef = useRef(null);
   const setGuard = useCallback((fn) => { guardRef.current = fn; }, []);
   const proceed = useCallback((target) => {
-    if (target.tab) setTab(target.tab);
+    if (target.tab && target.tab !== tab) {
+      searchRequest.current?.abort();
+      setQ('');
+      setHlTerm('');
+      setSearchResult(null);
+      setTab(target.tab);
+    }
+    if (target.hit) {
+      searchRequest.current?.abort();
+      setQ('');
+      setSearchResult(null);
+      setFocusId(target.hit.focus);
+      setHlTerm(target.hit.term);
+    }
     if (target.day) setDay(target.day);
-  }, []);
+  }, [tab]);
   const request = useCallback((target) => {
     const guard = guardRef.current;
     if (!guard || guard(target) !== false) proceed(target);
@@ -131,54 +148,53 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
 
   const pickTab = (next) => {
     if (next === tab) return;
-    setQ(''); setHits(null); setHlTerm('');
     request({ tab: next });
   };
   const step = (dir) => request({ day: day.add(dir, 'day') });
   const backToNow = () => request({ day: dayjs() });
 
-  const runSearch = useCallback((term) => {
-    const t = String(term || '').trim();
-    if (hitTimer.current) clearTimeout(hitTimer.current);
-    if (!t) { setHits(null); setHitBusy(false); return; }
+  useEffect(() => {
+    if (!searchTerm) return undefined;
     const src = SEARCH_SOURCE[tab];
-    setHitBusy(true);
-    hitTimer.current = setTimeout(async () => {
-      hitTimer.current = null;
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    const timer = setTimeout(async () => {
       try {
-        const d = await api('GET', src.url(encodeURIComponent(t)));
-        setHits((src.rows(d) || []).map(src.row));
-      } catch (e) { console.warn('页内搜索失败', e); setHits([]); }
-      setHitBusy(false);
+        const d = await api('GET', src.url(encodeURIComponent(searchTerm)), undefined, { signal: controller.signal });
+        if (!controller.signal.aborted) setSearchResult({ key: searchKey, items: (src.rows(d) || []).map(src.row) });
+      } catch (e) {
+        if (!controller.signal.aborted) setSearchResult({ key: searchKey, items: [], error: e.message || '搜索失败' });
+      }
     }, 300);
-  }, [tab]);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [searchKey, searchTerm, tab]);
 
-  useEffect(() => () => { if (hitTimer.current) clearTimeout(hitTimer.current); }, []);
-  useEffect(() => { if (q.trim()) runSearch(q); /* eslint-disable-next-line */ }, [tab]);
-
-  const pickHit = (it) => {
-    setHlTerm(q.trim());
-    setQ(''); setHits(null);
-    setFocusId(it.focus);
-    request({ tab, day: dayjs(it.day) });
+  const runSearch = () => {
+    searchRequest.current?.abort();
+    setSearchAttempt((value) => value + 1);
   };
 
-  const isNow = day.isSame(dayjs(), 'day');
+  const pickHit = (it) => request({ day: dayjs(it.day), hit: { focus: it.focus, term: searchTerm } });
+
+  const isNow = dayKey === todayKey;
 
   return (
     <div className="page-screen records-page">
       <PageHead
+        className="rec-page-head"
         icon={<BookOutlined />}
         title="记录"
         sub="日报随手记 · 开发日志沉淀"
         tools={(
           <>
             <Segmented className="rec-tabs" options={TABS} value={tab} onChange={pickTab} />
-            <div className="rec-nav">
+            <div className="rec-nav" role="group" aria-label="日期导航">
               <Tooltip title="上一天">
                 <Button size="small" type="text" icon={<LeftOutlined />} onClick={() => step(-1)} aria-label="上一天" />
               </Tooltip>
               <DatePicker
+                className="rec-date-picker"
+                aria-label="选择日期"
                 size="small" variant="borderless" allowClear={false} value={day}
                 picker="date"
                 format="YYYY-MM-DD"
@@ -187,7 +203,7 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
               <Tooltip title="下一天">
                 <Button size="small" type="text" icon={<RightOutlined />} onClick={() => step(1)} aria-label="下一天" />
               </Tooltip>
-              {!isNow && <Button size="small" type="link" onClick={backToNow}>回今天</Button>}
+              <Button className="rec-back-today" size="small" type="text" disabled={isNow} onClick={backToNow}>回到今天</Button>
             </div>
 
             <div className="rec-day-strip" role="group" aria-label="近期日期快跳">
@@ -203,6 +219,9 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
                   <Tooltip key={k} title={tip}>
                     <button
                       type="button"
+                      aria-label={isToday ? `${k}，今天` : k}
+                      aria-pressed={active}
+                      aria-current={isToday ? 'date' : undefined}
                       className={`rec-day-pill${active ? ' active' : ''}${isToday ? ' is-today' : ''}${mark?.total ? ' has-data' : ''}`}
                       onClick={() => !active && request({ day: d })}
                     >
@@ -217,10 +236,11 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
 
             <TabSearch
               q={q}
-              onQ={(v) => { setQ(v); runSearch(v); }}
+              onQ={setQ}
               onSearch={runSearch}
               items={hits}
-              busy={hitBusy}
+              busy={searching && !currentSearch}
+              error={currentSearch?.error}
               align="right"
               placeholder={`${SEARCH_LABEL[tab]}（空格分词）`}
               hint={searching ? ' · 点一条跳到那天' : ''}
@@ -248,6 +268,7 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
             focus={focusId}
             hl={hlTerm}
             onGoDevlog={() => pickTab('devlog')}
+            onOpenCloseout={() => setCloseoutDay(dayKey)}
           />
         )}
         {tab === 'devlog' && (
@@ -260,6 +281,10 @@ export default function RecordsPage({ tab: tabProp, day: dayProp, focus: focusPr
           />
         )}
       </div>
+      {closeoutDay && <CloseoutDialog key={closeoutDay} day={closeoutDay} isToday={closeoutDay === todayKey}
+        onClose={() => setCloseoutDay(null)}
+        go={(href) => { setCloseoutDay(null); go(href); }}
+        onChanged={() => window.dispatchEvent(new Event('vigil-badges-refresh'))} />}
     </div>
   );
 }

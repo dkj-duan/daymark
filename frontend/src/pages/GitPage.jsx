@@ -15,6 +15,7 @@ import ProjectRail from '../features/git/ProjectRail.jsx';
 import GitHeatmapStrip from '../features/git/GitHeatmapStrip.jsx';
 import CommitDetailDrawer from '../features/git/CommitDetailDrawer.jsx';
 import AiSummaryModal from '../features/git/AiSummaryModal.jsx';
+import { projectWorkspaceHref } from '../features/git/projectWorkspace.js';
 import {
   COMMIT_TYPES, QUICK_RANGES, WEEKDAYS, commitTone, defaultTodoDue, matchQuickRangeKey,
 } from '../features/git/gitUtils.js';
@@ -407,6 +408,8 @@ export default function GitPage({ initialQ, initialProjectId, go }) {
         )}
         acts={(
           <>
+            <Button icon={<GithubOutlined />} disabled={!projects?.length}
+              onClick={() => go(projectWorkspaceHref(activeProject?.id))}>项目视图</Button>
             {activeGithubSlug && (
               <Tooltip title={`在 GitHub 工作台打开 ${activeGithubSlug}`}>
                 <Button

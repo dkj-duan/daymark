@@ -143,7 +143,7 @@ class Scheduler:
     AUTO_CHECK_EVERY = 30      # 自动化任务到点检查周期（秒）
     SYNC_CHECK_EVERY = 30      # 云同步收尾检查周期（秒）：补标 missing 小图、跑下载队列；
                                # 开了自动同步时也在这里静默提交 push/pull（_auto_sync_kinds）
-    BACKUP_CHECK_EVERY = 3600  # 每周全库备份的检查周期（小时级任务每小时看一眼）
+    BACKUP_CHECK_EVERY = 3600  # 每小时检查是否需要创建每周数据库备份
     MEMORY_CLEAN_EVERY = 3600  # 屏幕记忆/时间追踪的保留期清理（小时级任务每小时看一眼）
     CAL_WARM_EVERY = 6 * 3600   # 日历节假日预热周期：库里没有的年份后台拉取
                                 # （已缓存年份零网络；失败走 cal_tools 的 30 分钟退避）
@@ -779,7 +779,7 @@ class Scheduler:
             log.exception("屏幕记忆清理失败")
 
     def _weekly_backup(self):
-        """每周一次全库备份到 <data_dir>/backups/，保留最近 4 份。
+        """每周将主数据库备份到 <data_dir>/backups/，保留最新 1 份。
         同步冲突/误删的最后一道兜底——一行几十字节的墓碑换不来这个安心。"""
         try:
             from .data_snapshots import scheduled_backup

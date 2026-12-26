@@ -57,7 +57,7 @@ export default function DataPanel({ dataDir, changeFolder, moving, exporting, do
         </SettingTile>
       </SettingsSection>
       <SettingsSection title="备份与导出" description="备份可校验并恢复到新目录；导出文件会覆盖同名文件">
-        <SettingTile label="本地备份" description="校验备份中的数据库和文件，可恢复到新目录">
+        <SettingTile label="本地备份" description="每周备份主数据库，只保留最新一份，可校验并恢复到新目录">
           <BackupSettings />
         </SettingTile>
         <SettingTile label="导出归档" description="JSON 含完整数据（密钥已脱敏）；Markdown 为按日摘要">

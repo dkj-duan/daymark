@@ -25,6 +25,7 @@ from .media_tasks import MediaTaskStorageMixin
 from .monitor import MonitorStorageMixin
 from .notes import NotesStorageMixin
 from .passwords import PasswordsStorageMixin
+from .project_workspace import ProjectWorkspaceStorageMixin
 from .proxy import ProxyStorageMixin
 from .report import ReportStorageMixin
 from .stats import StatsStorageMixin
@@ -50,6 +51,7 @@ class Storage(
     AutoStorageMixin,
     MonitorStorageMixin,
     ReportStorageMixin,
+    ProjectWorkspaceStorageMixin,
     ClipboardStorageMixin,
     TodoStorageMixin,
     StatsStorageMixin,

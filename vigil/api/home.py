@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import datetime as dt
 import os
 from .common import (
     ApiError,
@@ -138,6 +139,96 @@ class HomeApiMixin:
                 "end_day": week_stats["end_day"],
             },
         }
+
+    def _closeout_day(self, query=None, body=None):
+        try:
+            return dt.date.fromisoformat(self._day_of(query, body))
+        except ValueError as exc:
+            raise ApiError(400, "日期无效") from exc
+
+    def home_closeout(self, match, query, body):
+        day = self._closeout_day(query)
+        day_key = day.isoformat()
+        start, end = self.storage.todo_day_bounds(day_key)
+        limit = 100
+        entries = {source: self.storage.report_entries(day=day_key, source=source, limit=limit + 1)
+                   for source in ("manual", "git", "todo")}
+        done = self.storage.completed_todos_between(start, end, limit=limit + 1)
+        pending = self.storage.todos(view="today", day_end=end, limit=limit + 1)
+        inbox = self.storage.list_inbox_items("pending", "", limit + 1, 0, created_between=(start, end))["items"]
+        with self.storage.transaction():
+            saved = self.storage.get_report("daily", day_key)
+            draft = self.storage.get_daily_report_draft(day_key)
+        return 200, {"day": day_key, "manual": entries["manual"][:limit], "git": entries["git"][:limit],
+                     "repeat_done": entries["todo"][:limit], "done": done[:limit],
+                     "pending": pending[:limit], "inbox": inbox[:limit],
+                     "limited": any(len(rows) > limit for rows in (*entries.values(), done, pending, inbox)),
+                     "saved": saved["content_md"] if saved else None,
+                     "draft": draft}
+
+    def home_closeout_draft(self, match, query, body):
+        if not isinstance(body, dict):
+            raise ApiError(400, "草稿请求格式无效")
+        day = self._closeout_day(body=body).isoformat()
+        md = body.get("md")
+        base = body.get("base_md")
+        if (not isinstance(md, str) or len(md) > 64000 or "draft_revision" not in body
+                or "base_md" not in body or (base is not None and not isinstance(base, str))):
+            raise ApiError(400, "草稿格式无效或正文超过 64000 字")
+        with self.storage.transaction():
+            current = self.storage.get_daily_report_draft(day)
+            # 已完成的请求可能没收到响应；相同内容可以安全重试。
+            if current and current["content_md"] == md and current["base_md"] == base:
+                return 200, {"draft": current}
+            if not current and md == (base or ""):
+                return 200, {"draft": None}
+            if body["draft_revision"] != (current["revision"] if current else None):
+                raise ApiError(409, "草稿已在别处更新，请复制当前内容后重新打开")
+            if md == (base or ""):
+                self.storage.delete_daily_report_draft(day)
+                return 200, {"draft": None}
+            return 200, {"draft": self.storage.save_daily_report_draft(day, md, base)}
+
+    def home_closeout_save(self, match, query, body):
+        day = self._closeout_day(body=body).isoformat()
+        md = str(body.get("md") or "").strip()
+        if not md or len(md) > 64000:
+            raise ApiError(400, "日报正文须在 1 到 64000 字之间")
+        if "expected" not in body:
+            raise ApiError(400, "请先读取当天的日报")
+        with self.storage.transaction():
+            saved = self.storage.get_report("daily", day)
+            if body["expected"] != (saved["content_md"] if saved else None):
+                raise ApiError(409, "当天日报已在别处更新，请重新打开并核对已保存的日报")
+            if "draft_revision" in body:
+                current = self.storage.get_daily_report_draft(day)
+                if body["draft_revision"] != (current["revision"] if current else None):
+                    raise ApiError(409, "草稿已在别处更新，请重新打开今日收尾")
+                self.storage.delete_daily_report_draft(day)
+            self.storage.save_report("daily", day, md)
+        return 200, {"md": md}
+
+    def home_closeout_defer(self, match, query, body):
+        tid = int(match.group(1))
+        if tid > (1 << 63) - 1:
+            raise ApiError(404, "待办不存在")
+        today = dt.date.today()
+        if self._closeout_day(body=body) != today:
+            raise ApiError(409, "日期已变更，请重新打开今日收尾")
+        _, end = self.storage.todo_day_bounds(today.isoformat())
+        with self.storage.transaction():
+            item = self.storage.get_todo(tid)
+            if not item:
+                raise ApiError(404, "待办不存在")
+            due = item["due_at"]
+            if item["done"] or due is None or due >= end or due != body.get("due_at"):
+                raise ApiError(409, "待办状态已变更，请重新打开今日收尾")
+            due_time = dt.datetime.fromtimestamp(due / 1000).time()
+            new_due = int(dt.datetime.combine(today + dt.timedelta(days=1), due_time).timestamp() * 1000)
+            remind = item["remind_at"]
+            new_remind = max(end, new_due - max(0, due - remind)) if remind is not None else None
+            item = self.storage.update_todo(tid, due_at=new_due, remind_at=new_remind)
+        return 200, {"item": item}
 
     def search(self, match, query, body):
         q = str((query.get("q") or [""])[0]).strip()

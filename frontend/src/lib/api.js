@@ -26,6 +26,7 @@ export async function api(method, path, body, opts = {}) {
     headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
     body: body !== undefined ? JSON.stringify(body) : undefined,
     signal: opts.signal,   // 长轮询可被 abort（如新会话加入时踢醒立即重发）
+    keepalive: opts.keepalive,
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && path !== '/api/login') {

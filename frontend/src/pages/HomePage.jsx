@@ -17,6 +17,7 @@ import CountdownCard from '../features/home/CountdownCard.jsx';
 import LifeProgressCard from '../features/home/LifeProgressCard.jsx';
 import StatusToolsCard from '../features/home/StatusToolsCard.jsx';
 import HomeSkeleton from '../features/home/HomeSkeleton.jsx';
+import CloseoutDialog from '../features/home/CloseoutDialog.jsx';
 
 dayjs.extend(isoWeek);
 
@@ -30,7 +31,7 @@ function defaultDue() {
   return t.isAfter(dayjs()) ? t : atHour(1, 18);
 }
 
-export default function HomePage({ profile, go }) {
+export default function HomePage({ profile, go, closeout }) {
   const { message } = AntApp.useApp();
   const [home, setHome] = useState(null);
   const [stats, setStats] = useState(null);
@@ -66,6 +67,7 @@ export default function HomePage({ profile, go }) {
 
   const now = dayjs();
   const todayStr = now.format('YYYY-MM-DD');
+  const closeoutDay = useMemo(() => closeout === '1' ? dayjs().format('YYYY-MM-DD') : closeout, [closeout]);
   const monday = now.startOf('isoWeek');
   const mondayKey = monday.format('YYYY-MM-DD');
   const weekOfDay = Math.min(7, Math.max(1, now.diff(monday, 'day') + 1));
@@ -338,11 +340,17 @@ export default function HomePage({ profile, go }) {
         week={week}
         onOpenCalendar={() => setCalOpen(true)}
         onOpenTimeline={() => setTimelineOpen(true)}
+        onOpenCloseout={() => go(`#/?closeout=${todayStr}`)}
         go={go}
       />
 
       <CalendarPanel open={calOpen} onClose={() => setCalOpen(false)} />
       <TimelineDrawer open={timelineOpen} onClose={() => setTimelineOpen(false)} initialDay={selectedDay} go={go} />
+      {closeoutDay && <CloseoutDialog key={closeoutDay} day={closeoutDay} isToday={closeoutDay === todayStr}
+        go={go} onClose={() => go('#/')} onChanged={() => {
+          loadAll({ silent: true });
+          window.dispatchEvent(new Event('vigil-badges-refresh'));
+        }} />}
 
       <CaptureBar
         mode={captureMode}

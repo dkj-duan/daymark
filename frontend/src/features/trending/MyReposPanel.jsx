@@ -186,7 +186,7 @@ function RepositoryRail({
   );
 }
 
-export default function MyReposPanel({ onAuth, authRevision, initialRepo = null, go }) {
+export default function MyReposPanel({ onAuth, authRevision, initialRepo = null, initialRepoSection = null, go }) {
   const { message, modal } = AntApp.useApp();
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState(null);
@@ -210,6 +210,14 @@ export default function MyReposPanel({ onAuth, authRevision, initialRepo = null,
   const requestKey = `${revision}:${authRevision}:${affiliation}`;
   const current = result?.key === requestKey ? result : null;
   const data = current?.data;
+  const linkedRepo = String(initialRepo || '').trim().toLowerCase();
+  const linkedSection = ['issues', 'pulls'].includes(initialRepoSection) ? initialRepoSection : null;
+  const linkedKey = linkedRepo ? `${linkedRepo}:${linkedSection || ''}` : '';
+  const resolvingLink = Boolean(linkedKey && consumedRepo !== linkedKey);
+  const linkedMissing = resolvingLink && affiliation === 'all' && data && !current?.loading && !current?.error
+    && !data.items.some((it) => (it.full_name || `${it.owner || data.login}/${it.name}`).toLowerCase() === linkedRepo);
+  const externalRepo = /^[\w.-]+\/[\w.-]+$/.test(linkedRepo)
+    ? `https://github.com/${linkedRepo}${linkedSection ? `/${linkedSection === 'pulls' ? 'pulls' : 'issues'}` : ''}` : null;
   const canWrite = Boolean(data && data.repo_access !== 'read_only');
   const publicOnly = data?.repo_access === 'public';
   const pinned = data ? (pins?.login === data.login ? pins.ids : storedPins(data.login)) : [];
@@ -268,25 +276,28 @@ export default function MyReposPanel({ onAuth, authRevision, initialRepo = null,
     return () => controller.abort();
   }, [requestKey, affiliation]);
 
-  const select = (repo, login) => {
+  const select = (repo, login, nav = null) => {
     const id = String(repo.id);
     localStorage.setItem(preferenceKey(login, 'last'), id);
     setDashboardMode(false);
-    setInitialNav(null);
+    setInitialNav(nav);
     setSelected({ login, id });
   };
 
   useEffect(() => {
-    const target = String(initialRepo || '').trim().toLowerCase();
-    if (!target || consumedRepo === target || !data?.items?.length) return;
-    const hit = data.items.find((it) => (it.full_name || `${it.owner || data.login}/${it.name}`).toLowerCase() === target);
+    if (!linkedKey) {
+      if (consumedRepo) setConsumedRepo('');
+      return;
+    }
+    if (!resolvingLink || !data) return;
+    const hit = data.items.find((it) => (it.full_name || `${it.owner || data.login}/${it.name}`).toLowerCase() === linkedRepo);
     if (hit) {
-      setConsumedRepo(target);
-      select(hit, data.login);
-    } else if (!current?.loading && affiliation === 'owner') {
+      setConsumedRepo(linkedKey);
+      select(hit, data.login, linkedSection ? { tab: linkedSection, nonce: linkedKey } : null);
+    } else if (!current?.loading && !current?.error && affiliation === 'owner') {
       setAffiliation('all');
     }
-  }, [initialRepo, consumedRepo, data, current?.loading, affiliation]);
+  }, [linkedKey, linkedRepo, linkedSection, consumedRepo, resolvingLink, data, current?.loading, current?.error, affiliation]);
 
   const openFromDashboard = (owner, repoName, tab, number, fallbackUrl) => {
     const target = (data?.items || []).find(
@@ -470,14 +481,21 @@ export default function MyReposPanel({ onAuth, authRevision, initialRepo = null,
       )}
       {data && (
         <div className="repo-work-layout">
-          <RepositoryRail login={data.login} count={data.items.length} items={listed} active={active}
-            dashboardActive={dashboardMode} onOpenDashboard={() => setDashboardMode(true)}
+          <RepositoryRail login={data.login} count={data.items.length} items={listed} active={resolvingLink ? null : active}
+            dashboardActive={!resolvingLink && dashboardMode} onOpenDashboard={() => { setConsumedRepo(linkedKey); setDashboardMode(true); }}
             pinned={pinned} filter={filter} setFilter={setFilter} visFilter={visFilter} setVisFilter={setVisFilter}
             sortBy={sortBy} setSortBy={setSortBy} affiliation={affiliation} setAffiliation={setAffiliation}
             rateLimit={rateLimit} onRefreshRate={refreshRateLimit}
-            select={select} create={() => openDialog('create')}
+            select={(repo, login) => { setConsumedRepo(linkedKey); select(repo, login); }} create={() => openDialog('create')}
             refresh={refresh} canWrite={canWrite} loading={current.loading} />
-          {dashboardMode ? (
+          {resolvingLink ? (
+            linkedMissing ? <div className="repo-work-placeholder card">
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`当前授权未找到 ${linkedRepo}`}>
+                {externalRepo && <Button href={externalRepo} target="_blank" rel="noreferrer">在 GitHub 查看</Button>}
+                <Button type="link" onClick={onAuth}>授权设置</Button>
+              </Empty>
+            </div> : <RepoWorkspaceShellSkeleton />
+          ) : dashboardMode ? (
             <RepoDashboard repoCount={data.items.length} onOpenRepo={openFromDashboard} />
           ) : active ? (
             <RepoWorkspace key={`${data.login}:${active.id}`} repo={active} login={data.login}

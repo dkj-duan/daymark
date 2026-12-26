@@ -49,6 +49,7 @@ from .passwords import PasswordsApiMixin
 from .pdf2cad import Pdf2CadApiMixin
 from .pdfs import PdfsApiMixin
 from .proxy import ProxyApiMixin
+from .project_workspace import ProjectWorkspaceApiMixin
 from .qr import QrApiMixin
 from .record import RecordApiMixin
 from .report import ReportApiMixin
@@ -79,6 +80,7 @@ class Api(
     ImagesApiMixin,
     SettingsApiMixin,
     ReportApiMixin,
+    ProjectWorkspaceApiMixin,
     DevlogApiMixin,
     HomeApiMixin,
     CalendarApiMixin,
@@ -223,6 +225,11 @@ class Api(
             ("DELETE", re.compile(r"^/api/report/projects/(\d+)$"), self.report_del_project),
             ("POST", re.compile(r"^/api/report/projects/(\d+)/sync$"), self.report_sync_project),
             ("GET", re.compile(r"^/api/git/status$"), self.git_status),
+            ("GET", re.compile(r"^/api/git/projects/(\d{1,19})/workspace$"), self.git_project_workspace),
+            ("GET", re.compile(r"^/api/git/projects/(\d{1,19})/workspace/candidates$"), self.git_project_workspace_candidates),
+            ("POST", re.compile(r"^/api/git/projects/(\d{1,19})/workspace/links$"), self.git_project_workspace_link),
+            ("POST", re.compile(r"^/api/git/projects/(\d{1,19})/workspace/items$"), self.git_project_workspace_create),
+            ("DELETE", re.compile(r"^/api/git/projects/(\d{1,19})/workspace/links$"), self.git_project_workspace_unlink),
             ("GET", re.compile(r"^/api/git/commit$"), self.git_commit_detail),
             ("POST", re.compile(r"^/api/git/scan$"), self.git_scan_repos),
             ("POST", re.compile(r"^/api/git/projects/batch$"), self.git_batch_add_projects),
@@ -267,6 +274,10 @@ class Api(
             ("POST", re.compile(r"^/api/devlog/auto$"), self.devlog_auto),
             ("DELETE", re.compile(r"^/api/devlog/(\d+)$"), self.devlog_delete),
             ("GET", re.compile(r"^/api/home$"), self.home),
+            ("GET", re.compile(r"^/api/home/closeout$"), self.home_closeout),
+            ("PUT", re.compile(r"^/api/home/closeout$"), self.home_closeout_save),
+            ("PUT", re.compile(r"^/api/home/closeout/draft$"), self.home_closeout_draft),
+            ("POST", re.compile(r"^/api/home/closeout/defer/(\d{1,19})$"), self.home_closeout_defer),
             ("GET", re.compile(r"^/api/nav-badges$"), self.nav_badges),
             ("GET", re.compile(r"^/api/calendar/month$"), self.calendar_month),
             ("GET", re.compile(r"^/api/calendar/day$"), self.calendar_day),
