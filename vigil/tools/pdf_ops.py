@@ -3,6 +3,8 @@
 全部基于 PyMuPDF 原生能力 + Pillow，零额外依赖。
 """
 from __future__ import annotations
+import logging
+_log = logging.getLogger("vigil.pdf_ops")
 
 import io
 import os
@@ -99,8 +101,8 @@ def do_metadata(fitz, doc, options: dict, out_path: str, progress=None) -> dict:
                 try:
                     page.delete_annot(annot)
                     removed_annots += 1
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _log.debug("忽略非致命异常（%s）", _exc)
                 annot = nxt
 
     if progress:

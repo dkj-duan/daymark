@@ -96,8 +96,8 @@ def _round_corners(hwnd: int) -> None:
         ctypes.windll.dwmapi.DwmSetWindowAttribute(
             wintypes.HWND(int(hwnd)), ctypes.c_uint(33),
             ctypes.byref(pref), ctypes.sizeof(pref))
-    except Exception:
-        pass
+    except Exception as _exc:
+        log.debug("忽略非致命异常（%s）", _exc)
 
 
 class _PinApi:
@@ -161,8 +161,8 @@ class _PinApi:
                 rect = wintypes.RECT()
                 if ctypes.windll.user32.GetWindowRect(wintypes.HWND(self._hwnd), ctypes.byref(rect)):
                     self._box = (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
         return {"ok": True, "box": list(self._box or (0, 0, self._nat_w, self._nat_h))}
 
     def move_to(self, x, y):
@@ -201,8 +201,8 @@ class _PinApi:
                 pt = wintypes.POINT()
                 if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
                     mx, my = float(pt.x), float(pt.y)
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
         prev = self._zoom_anchor
         if prev is None or abs(mx - prev[0]) > 4 or abs(my - prev[1]) > 4:
             rx = (mx - bx) / max(1.0, float(bw))
@@ -348,8 +348,8 @@ def open_pin_window(base_url: str, theme_getter=None):
                     # 初始放在鼠标附近居中（物理像素）
                     x = max(vx + 20, min(pt.x - nat_w // 2, vx + vw - min(nat_w, vw) - 20))
                     y = max(vy + 20, min(pt.y - nat_h // 2, vy + vh - min(nat_h, vh) - 20))
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
 
         win = webview.create_window(
             title, f"{base}/static/pin.html?theme={theme}",

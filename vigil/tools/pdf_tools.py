@@ -13,6 +13,8 @@ save 端点复制进数据目录。绝不把产物 base64 塞进 JSON——单�
 进度统一口径：progress(frac) frac ∈ 0..1。
 """
 from __future__ import annotations
+import logging
+_log = logging.getLogger("vigil.pdf_tools")
 
 import io
 import os
@@ -509,13 +511,13 @@ def _do_compress(src: str, out_path: str, options: dict | None = None,
         if strip_metadata:
             try:
                 doc.set_metadata({})
-            except Exception:
-                pass
+            except Exception as _exc:
+                _log.debug("忽略非致命异常（%s）", _exc)
         if subset_fonts:
             try:
                 doc.subset_fonts()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _log.debug("忽略非致命异常（%s）", _exc)
         if progress:
             progress(0.45)
         if do_rewrite and hasattr(doc, "rewrite_images"):
@@ -531,9 +533,9 @@ def _do_compress(src: str, out_path: str, options: dict | None = None,
                     gray=True,
                     set_to_gray=grayscale,
                 )
-            except Exception:
+            except Exception as _exc:
                 # 若个别 PDF 内部图像结构特殊，退回结构压缩不中断任务
-                pass
+                _log.debug("忽略非致命异常（%s）", _exc)
         if progress:
             progress(0.8)
         doc.save(out_path, garbage=4, deflate=True, clean=True)
@@ -618,8 +620,8 @@ def _do_text(src: str, options: dict, out_dir: str, progress=None) -> dict:
                         text = ocr_text
                         used_ocr = True
                         ocr_pages += 1
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _log.debug("忽略非致命异常（%s）", _exc)
             total += len(text)
             if total > MAX_TEXT_CHARS:
                 raise PdfToolsError(400,

@@ -163,6 +163,22 @@ class TodoStorageMixin:
         self._execute(f"UPDATE todos SET {', '.join(sets)} WHERE id = ?", args)
         return self.get_todo(tid)
 
+    def apply_remote_todo_patch(self, tid: int, *, notes: str = "", subtasks: str = "[]",
+                                priority: int = 1, tags: str = "", due_at=None,
+                                remind_at=None, repeat: str = "", pinned: bool = False,
+                                done: bool = False, completed_at=None, updated_at: int = 0):
+        """云同步 LWW 专用落库：同步包含 done / completed_at / updated_at 在内的完整状态。"""
+        ts = int(updated_at or now_ms())
+        self._execute(
+            "UPDATE todos SET notes=?, subtasks=?, priority=?, tags=?, due_at=?, "
+            "remind_at=?, repeat=?, pinned=?, done=?, completed_at=?, updated_at=? "
+            "WHERE id=?",
+            (notes or "", subtasks or "[]", int(priority), tags or "",
+             due_at, remind_at, repeat or "", 1 if pinned else 0,
+             1 if done else 0, completed_at if done else None, ts, int(tid)),
+        )
+        return self.get_todo(tid)
+
     def toggle_todo(self, tid: int):
         """切换完成状态。重复任务完成时不落定，而是滚动到下一次截止。
 
@@ -240,7 +256,7 @@ class TodoStorageMixin:
                 "reminded = 1, updated_at = ? WHERE id = ?",
                 (t, t, tid))
             # done=1 + completed_at 已进「完成待办」，不写 manual 条目
-            self._db.commit()
+            self._commit()
         return self.get_todo(tid)
 
     def set_todo_pinned(self, tid: int, pinned: bool):

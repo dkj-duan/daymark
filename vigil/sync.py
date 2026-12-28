@@ -178,15 +178,27 @@ def build_snapshot(storage, device: str, space_id: str) -> dict:
     snap.update(storage.snapshot_rows())
     # v4 可选扩展域（不含任何明文密码/私钥/API Key）
     if "todos" in mods and hasattr(storage, "todos"):
+        open_todos = storage.todos(view="all", limit=350) or []
+        done_todos = storage.todos(view="done", limit=150) or []
         snap["todos"] = [
             {
                 "title": t.get("title", ""),
                 "notes": t.get("notes", ""),
-                "due_at": t.get("due_at"),
+                "subtasks": t.get("subtasks", "[]"),
                 "done": bool(t.get("done")),
-                "priority": t.get("priority", "normal"),
+                "priority": int(t.get("priority", 1) if isinstance(t.get("priority"), int) else 1),
+                "tags": t.get("tags", ""),
+                "due_at": t.get("due_at"),
+                "remind_at": t.get("remind_at"),
+                "repeat": t.get("repeat", ""),
+                "pinned": bool(t.get("pinned")),
+                "source": t.get("source", "manual"),
+                "source_note_uid": t.get("source_note_uid", ""),
+                "created_at": int(t.get("created_at") or 0),
+                "updated_at": int(t.get("updated_at") or 0),
+                "completed_at": t.get("completed_at"),
             }
-            for t in (storage.todos(view="all", limit=300) or [])
+            for t in (*open_todos, *done_todos)
         ]
     if "proxy_rules" in mods and hasattr(storage, "list_proxy_rules"):
         snap["proxy_rules"] = [
@@ -441,22 +453,93 @@ def _merge_v4_extras(storage, snap: dict):
     cfg = settings(storage)
     mods = set(cfg.get("modules") or ALL_SYNC_MODULES)
     if "todos" in mods and snap.get("todos") and hasattr(storage, "todos"):
-        existing = {(t.get("title"), str(t.get("due_at") or ""))
-                    for t in (storage.todos(view="all", limit=500) or [])}
+        local_all = [
+            *(storage.todos(view="all", limit=500) or []),
+            *(storage.todos(view="done", limit=300) or []),
+        ]
+        by_created = {}
+        by_due = {}
+        for lt in local_all:
+            tt = str(lt.get("title") or "").strip()
+            if not tt:
+                continue
+            ca = int(lt.get("created_at") or 0)
+            if ca:
+                by_created[(tt, ca)] = lt
+            by_due[(tt, str(lt.get("due_at") or ""))] = lt
+
         for t in snap["todos"]:
             title = str(t.get("title") or "").strip()
-            key = (title, str(t.get("due_at") or ""))
-            if title and key not in existing:
-                storage.add_todo(title, notes=t.get("notes") or "",
-                                 due_at=t.get("due_at"), source="sync")
-                existing.add(key)
+            if not title:
+                continue
+            r_created = int(t.get("created_at") or 0)
+            r_updated = int(t.get("updated_at") or 0)
+            r_due = t.get("due_at")
+            r_pri = t.get("priority", 1)
+            if not isinstance(r_pri, int):
+                r_pri = {"low": 0, "normal": 1, "high": 2}.get(str(r_pri).lower(), 1)
+            local = (by_created.get((title, r_created)) if r_created else None) or by_due.get((title, str(r_due or "")))
+            if local is None:
+                tid = storage.add_todo(
+                    title,
+                    notes=t.get("notes") or "",
+                    subtasks=t.get("subtasks") or "[]",
+                    priority=r_pri,
+                    tags=t.get("tags") or "",
+                    due_at=r_due,
+                    remind_at=t.get("remind_at"),
+                    repeat=t.get("repeat") or "",
+                    pinned=bool(t.get("pinned")),
+                    source=t.get("source") or "sync",
+                    source_note_uid=t.get("source_note_uid") or "",
+                )
+                if t.get("done") and hasattr(storage, "apply_remote_todo_patch"):
+                    storage.apply_remote_todo_patch(
+                        tid,
+                        notes=t.get("notes") or "",
+                        subtasks=t.get("subtasks") or "[]",
+                        priority=r_pri,
+                        tags=t.get("tags") or "",
+                        due_at=r_due,
+                        remind_at=t.get("remind_at"),
+                        repeat=t.get("repeat") or "",
+                        pinned=bool(t.get("pinned")),
+                        done=True,
+                        completed_at=t.get("completed_at") or r_updated or now_ms(),
+                        updated_at=r_updated or now_ms(),
+                    )
+                stub = {"id": tid, "title": title, "created_at": r_created, "updated_at": r_updated, "due_at": r_due}
+                if r_created:
+                    by_created[(title, r_created)] = stub
+                by_due[(title, str(r_due or ""))] = stub
+            elif r_updated > int(local.get("updated_at") or 0) and hasattr(storage, "apply_remote_todo_patch"):
+                # LWW 合并：远端更新更晚时同步完成态、子任务、优先级、标签、截止与置顶
+                storage.apply_remote_todo_patch(
+                    int(local["id"]),
+                    notes=t.get("notes") or "",
+                    subtasks=t.get("subtasks") or "[]",
+                    priority=r_pri,
+                    tags=t.get("tags") or "",
+                    due_at=r_due,
+                    remind_at=t.get("remind_at"),
+                    repeat=t.get("repeat") or "",
+                    pinned=bool(t.get("pinned")),
+                    done=bool(t.get("done")),
+                    completed_at=(t.get("completed_at") or r_updated) if t.get("done") else None,
+                    updated_at=r_updated,
+                )
+                local["updated_at"] = r_updated
     if "proxy_rules" in mods and snap.get("proxy_rules") and hasattr(storage, "list_proxy_rules"):
-        existing = {(r.get("name"), r.get("kind"), r.get("pattern"))
+        existing = {(r.get("name"), r.get("rule_type") or r.get("kind"), r.get("pattern"))
                     for r in (storage.list_proxy_rules() or [])}
         for r in snap["proxy_rules"]:
-            key = (r.get("name"), r.get("kind"), r.get("pattern"))
+            rtype = r.get("rule_type") or r.get("kind")
+            key = (r.get("name"), rtype, r.get("pattern"))
             if key not in existing:
-                storage.add_proxy_rule(r)
+                rule_in = dict(r)
+                if rtype and not rule_in.get("rule_type"):
+                    rule_in["rule_type"] = rtype
+                storage.add_proxy_rule(rule_in)
                 existing.add(key)
     if "ssh_snips" in mods and snap.get("ssh_snips") and hasattr(storage, "list_ssh_snips"):
         existing = {(s.get("name"), s.get("command"))

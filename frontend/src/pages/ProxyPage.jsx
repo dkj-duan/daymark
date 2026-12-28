@@ -180,7 +180,12 @@ export default function ProxyPage({ go }) {
         setFlows(arr);
       }
       const bps = res.breakpoints || [];
-      setBreakpoints(bps);
+      setBreakpoints((prev) => {
+        if (prev.length === bps.length && prev.every((x, i) => x.id === bps[i]?.id && x.phase === bps[i]?.phase)) {
+          return prev;
+        }
+        return bps;
+      });
       if (bps.length > prevBpCountRef.current) {
         message.warning(`命中断点：当前有 ${bps.length} 条请求已暂停等待处理`, 3);
       }
@@ -219,14 +224,19 @@ export default function ProxyPage({ go }) {
     pullFlows(true);
   }, [loadStatus, loadMeta, pullFlows]);
 
-  // 增量轮询定时器（运行中 600ms，空闲 2500ms）
+  // 增量轮询定时器（运行中 600ms，空闲 2500ms；窗口隐藏时暂停，恢复可见立即补拉）
   useEffect(() => {
     if (!status?.available) return undefined;
     const interval = status.running ? 600 : 2500;
     const timer = setInterval(() => {
-      pullFlows(false);
+      if (!document.hidden) pullFlows(false);
     }, interval);
-    return () => clearInterval(timer);
+    const onVis = () => { if (!document.hidden) pullFlows(false); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [status?.available, status?.running, pullFlows]);
 
   // 安装 mitmproxy 时的进度轮询

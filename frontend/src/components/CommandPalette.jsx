@@ -19,6 +19,7 @@ import { fmtBytes, rowType, TYPE_GLYPH } from '../pages/upload/constants.jsx';
 const TYPE_LABEL = {
   action: '操作', quick: '速记', todo: '待办', entry: '日报', devlog: '开发日志', report: '报告归档',
   project: '项目', monitor: '站点', clip: '剪贴板', note: '笔记', file: '文件',
+  local_file: '本机文件', auto_task: '自动化',
   frame: '屏幕记忆', port: '本机端口',
   trending: '热榜', inbox: '收件箱', ssh: 'SSH', countdown: '倒数日',
   proxy_rule: '抓包规则', proxy_session: '抓包归档', password: '密码库',
@@ -392,6 +393,26 @@ export default function CommandPalette({
           icon: <LockOutlined />,
           detail: '',
           href: '#/passwords',
+        });
+      }
+      for (const at of (d.auto_tasks || []).slice(0, 3)) {
+        out.push({
+          id: `auto-${at.task_id || at.id}`, type: 'auto_task',
+          title: at.title,
+          sub: at.sub || '自动化任务',
+          icon: <ThunderboltOutlined />,
+          detail: '',
+          href: `#/auto?task=${at.task_id || ''}`,
+        });
+      }
+      for (const lf of (d.local_files || []).slice(0, 4)) {
+        out.push({
+          id: `lf-${lf.path}`, type: 'local_file',
+          title: lf.name || lf.path,
+          sub: `${lf.is_dir ? '文件夹' : fmtBytes(lf.size)} · 本机索引`,
+          icon: <FolderOpenOutlined />,
+          detail: lf.dir || '',
+          href: `#/files?q=${encodeURIComponent(key)}`,
         });
       }
       for (const a of ACTIONS) {

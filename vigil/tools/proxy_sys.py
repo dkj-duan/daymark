@@ -591,8 +591,8 @@ class ProcessResolver:
                             name = os.path.basename(full_path)
                     finally:
                         kernel32.CloseHandle(h)
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
         if not name:
             name = f"PID {pid}"
         with self._lock:

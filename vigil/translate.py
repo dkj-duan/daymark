@@ -479,6 +479,6 @@ def translate_segments(storage, texts: list[str]) -> tuple:
                 for i, val in zip(active_idx, translated):
                     results[i] = val
                 return json.dumps([{"id": i, "text": t} for i, t in enumerate(results)], ensure_ascii=False), None
-    except Exception:
-        pass
+    except Exception as _exc:
+        log.debug("忽略非致命异常（%s）", _exc)
     return out.strip(), None

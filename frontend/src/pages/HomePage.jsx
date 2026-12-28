@@ -4,6 +4,7 @@ import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { leftNumber, nextDayText } from '../features/countdown/dates.js';
 import { api } from '../lib/api.js';
+import { onDomainChange } from '../lib/bus.js';
 import CalendarPanel from '../components/CalendarPanel.jsx';
 import TimelineDrawer from '../components/TimelineDrawer.jsx';
 import { PageError } from '../lib/ui.jsx';
@@ -127,7 +128,7 @@ export default function HomePage({ profile, go, closeout }) {
     }
   }, []);
 
-  const loadLists = useCallback(() => {
+  const loadLists = useCallback((includeSlow = true) => {
     listRequest.current?.abort();
     const controller = new AbortController();
     listRequest.current = controller;
@@ -144,42 +145,46 @@ export default function HomePage({ profile, go, closeout }) {
       setTodoCounts(td.counts || null);
       setTodoTotal(td.total ?? 0);
     });
-    read('/api/stats?range=week', setStats);
-    read('/api/countdowns', (countdowns) => setCDays(countdowns.items || []));
-    read('/api/life', setLifeData);
     read('/api/inbox?state=pending&page=1', (ib) => {
       setInboxItems(ib.items || []);
       setInboxTotal(ib.total ?? 0);
     });
+    if (includeSlow) {
+      read('/api/stats?range=week', setStats);
+      read('/api/countdowns', (countdowns) => setCDays(countdowns.items || []));
+      read('/api/life', setLifeData);
+    }
   }, []);
 
   const loadAll = useCallback((opts) => {
     lastLiveRefreshRef.current = Date.now();
     loadHome();
-    loadLists();
+    loadLists(true);
     loadFeed(selectedDayRef.current, opts);
   }, [loadHome, loadLists, loadFeed]);
 
-  const refreshQuietly = useCallback((force = false) => {
+  const refreshQuietly = useCallback((force = false, includeSlow = false) => {
     if (document.hidden) return;
     const nowMs = Date.now();
     if (!force && nowMs - lastLiveRefreshRef.current < 1500) return;
     lastLiveRefreshRef.current = nowMs;
     loadHome();
-    loadLists();
+    loadLists(includeSlow);
     loadFeed(selectedDayRef.current, { silent: true });
   }, [loadHome, loadLists, loadFeed]);
 
   useEffect(() => {
     loadHome();
-    loadLists();
-    const timer = setInterval(() => { refreshQuietly(true); }, 15000);
-    const onFocus = () => refreshQuietly();
-    const onVis = () => { if (document.visibilityState === 'visible') refreshQuietly(); };
+    loadLists(true);
+    const timer = setInterval(() => { refreshQuietly(true, false); }, 15000);
+    const onFocus = () => refreshQuietly(false, false);
+    const onVis = () => { if (document.visibilityState === 'visible') refreshQuietly(false, false); };
+    const offBus = onDomainChange(['todo', 'inbox', 'records', 'note'], () => refreshQuietly(true, false));
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVis);
     return () => {
       clearInterval(timer);
+      offBus();
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVis);
       clearTimeout(refreshAfterToggle.current);

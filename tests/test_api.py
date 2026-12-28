@@ -173,6 +173,13 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(caught.exception.status, 409)
         _, report = self.call("GET", "/api/report/view", query={"kind": ["daily"], "period": [day]})
         self.assertEqual(report["md"], "# 日报")
+        # 方案 A：今日收尾保存自动落盘至当日开发日志，且在开发日志页修改后两边保持同一真源
+        dev = self.storage.get_devlog(day)
+        self.assertIsNotNone(dev)
+        self.assertEqual(dev["content"], "# 日报")
+        self.call("POST", "/api/devlog", {"day": day, "content": "# 开发日志更新版"})
+        _, reopened = self.call("GET", "/api/home/closeout", query={"day": [day]})
+        self.assertEqual(reopened["saved"], "# 开发日志更新版")
 
     def test_home_closeout_defers_only_an_unchanged_pending_todo(self):
         today = date.today()

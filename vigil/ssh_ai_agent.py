@@ -484,8 +484,8 @@ def _exec_out_of_band(session, command: str, timeout: int,
         stdin, stdout, stderr = session.client.exec_command(command, timeout=timeout)
         try:
             stdin.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            log.debug("忽略非致命异常（%s）", _exc)
         chan = stdout.channel
         deadline = time.time() + timeout
         out_chunks: list[bytes] = []
@@ -528,8 +528,8 @@ def _exec_out_of_band(session, command: str, timeout: int,
         if chan is not None:
             try:
                 chan.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
 
 
 def _wait_approval(job: dict, payload: dict) -> str:

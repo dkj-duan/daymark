@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
+import { emitDomainChange, onDomainChange } from '../lib/bus.js';
 import { PageError, FreshAt, BackToTop } from '../lib/ui.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import SearchInput from '../components/SearchInput.jsx';
@@ -201,6 +202,21 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
 
   useEffect(() => { loadRecentDone(); loadWeek(); }, [loadRecentDone, loadWeek]);
 
+  // 跨窗口同步（待办小窗 / 速记小窗 / 云同步完成时自动静默刷新主窗待办）
+  useEffect(() => {
+    const syncRefresh = () => {
+      load();
+      loadRecentDone();
+      loadWeek();
+    };
+    const offBus = onDomainChange('todo', syncRefresh);
+    window.addEventListener('vigil-sync-done', syncRefresh);
+    return () => {
+      offBus();
+      window.removeEventListener('vigil-sync-done', syncRefresh);
+    };
+  }, [load, loadRecentDone, loadWeek]);
+
   const hasMore = useMemo(() => (items?.length || 0) < total, [items, total]);
   useInfiniteScroll(listRef, { onLoadMore: loadMore, hasMore, loading: loadingMore });
 
@@ -237,13 +253,23 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
   }, []);
 
   const toggleItem = useCallback(async (it, { silentUndo = false } = {}) => {
+    const prevDone = Boolean(it.done);
+    const optimisticDone = !prevDone;
+    const showsDone = view === 'done';
+    const optimisticLeave = optimisticDone !== showsDone && !it.repeat;
+
+    // 0ms 即时乐观反馈（失败自动回滚）
+    patchItem(it, { done: optimisticDone });
+    if (optimisticLeave) {
+      setRemoving((prev) => new Set(prev).add(it.id));
+    }
     try {
       const d = await api('POST', `/api/todos/${it.id}/toggle`, {});
       const next = d.item;
       if (!next) return;
-      const showsDone = view === 'done';
       const leave = next.done !== showsDone;
-      setRemoving((prev) => new Set(prev).add(it.id));
+      window.dispatchEvent(new Event('vigil-badges-refresh'));
+      emitDomainChange('todo', { id: it.id, action: 'toggle' });
       setTimeout(() => {
         setRemoving((prev) => {
           const n = new Set(prev);
@@ -261,7 +287,7 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
         refreshCounts();
         loadRecentDone();
         loadWeek();
-      }, 340);
+      }, leave ? 220 : 0);
 
       if (!it.done && it.repeat) {
         message.success('已完成，该条已滚动到下一次');
@@ -281,6 +307,8 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
                   message.destroy(key);
                   try {
                     await api('POST', `/api/todos/${it.id}/toggle`, {});
+                    window.dispatchEvent(new Event('vigil-badges-refresh'));
+                    emitDomainChange('todo', { id: it.id, action: 'undo' });
                     load();
                     loadRecentDone();
                     loadWeek();
@@ -297,6 +325,13 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
         });
       }
     } catch (e) {
+      // 失败回滚乐观状态
+      patchItem(it, { done: prevDone });
+      setRemoving((prev) => {
+        const n = new Set(prev);
+        n.delete(it.id);
+        return n;
+      });
       message.error(e.message || '操作失败');
     }
   }, [view, detailId, patchItem, refreshCounts, loadRecentDone, loadWeek, load, message]);

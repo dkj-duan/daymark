@@ -62,7 +62,7 @@ def hash_target(link: str) -> str:
 
 
 class NotifyPopupApi:
-    """每张弹窗窗口各自的 js_api：前端点击/关闭时经 window.pywebview.api 调到这里。"""
+    """每张弹窗窗口各自的 js_api：前端点击/关闭/快捷动作时经 window.pywebview.api 调到这里。"""
 
     def __init__(self, manager, popup_id):
         self._manager = manager
@@ -73,6 +73,9 @@ class NotifyPopupApi:
 
     def activate(self):
         self._manager.activate(self._popup_id)
+
+    def run_action(self, action_id):
+        return self._manager.run_action(self._popup_id, str(action_id or ""))
 
 
 class DesktopPopupManager:
@@ -86,11 +89,15 @@ class DesktopPopupManager:
 
     # ---------- 对外入口 ----------
 
-    def notify(self, title, body, link="", event="remind"):
+    def notify(self, title, body, link="", event="remind", actions=None):
         """给 Notifier 的回调。event: down/up/todo/remind/test，决定卡片配色。
+        actions 可选传入 [{"id": "...", "label": "..."}]（最多 2 个轻量就地动作）。
         返回 True=弹窗已弹出；False=失败（调用方回退 Toast）。"""
         try:
-            self._spawn(title, body, link, event)
+            if actions is None:
+                self._spawn(title, body, link, event)
+            else:
+                self._spawn(title, body, link, event, actions=actions)
             return True
         except Exception:
             log.exception("弹出桌面提醒失败")
@@ -136,24 +143,92 @@ class DesktopPopupManager:
                 except Exception:
                     log.exception("弹窗跳转 %s 失败", target)
 
+    def run_action(self, popup_id, action_id: str) -> bool:
+        """执行提醒卡片上的轻量就地动作，无需强行切换当前全屏工作窗。"""
+        act = str(action_id or "").strip()
+        self.close(popup_id)
+        if not act:
+            return False
+        if act.startswith("goto:"):
+            target = hash_target(act[5:])
+            win = (self._win_holder or {}).get("win")
+            if win is not None:
+                if self._focus_main:
+                    try:
+                        self._focus_main()
+                    except Exception:
+                        log.exception("唤回主面板失败")
+                if target:
+                    try:
+                        win.evaluate_js(f"window.location.hash = {json.dumps(target)}")
+                    except Exception:
+                        log.exception("弹窗动作跳转 %s 失败", target)
+            return True
+        if act.startswith("todo_done:") or act.startswith("todo_snooze:"):
+            import urllib.request
+            tid = act.split(":", 1)[1].strip()
+            if not tid.isdigit():
+                return False
+            try:
+                if act.startswith("todo_done:"):
+                    req = urllib.request.Request(
+                        f"{self._base_url}/api/todos/{tid}/toggle",
+                        data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+                else:
+                    import time as _t
+                    next_ms = int((_t.time() + 3600) * 1000)
+                    body = json.dumps({"remind_at": next_ms}).encode("utf-8")
+                    req = urllib.request.Request(
+                        f"{self._base_url}/api/todos/{tid}",
+                        data=body, headers={"Content-Type": "application/json"}, method="PUT")
+                with urllib.request.urlopen(req, timeout=4):
+                    pass
+                return True
+            except Exception as exc:
+                log.warning("桌面提醒快捷动作失败（%s）：%s", act, exc)
+                return False
+        return False
+
+    @staticmethod
+    def _default_actions(event: str, link: str) -> list[dict]:
+        """按事件与链接推导最多 2 个轻量动作按钮。"""
+        import re as _re
+        ev = str(event or "").strip().lower()
+        target = hash_target(link)
+        if ev == "todo":
+            m = _re.search(r"[?&]focus=(\d+)", target)
+            if m:
+                tid = m.group(1)
+                return [
+                    {"id": f"todo_done:{tid}", "label": "✓ 完成"},
+                    {"id": f"todo_snooze:{tid}", "label": "推迟 1h"},
+                ]
+        if ev == "down":
+            return [{"id": "goto:#/ssh", "label": "SSH 排障"}]
+        return []
+
     # ---------- 内部 ----------
 
-    def _spawn(self, title, body, link, event="remind"):
+    def _spawn(self, title, body, link, event="remind", actions=None):
         import inspect
         import webview
 
+        eff_actions = list(actions)[:2] if isinstance(actions, list) else self._default_actions(event, link)
         with self._lock:
             while len(self._popups) >= MAX_STACK:  # 超出上限：关最旧
                 self._close_locked(self._popups[0]["id"])
             self._seq += 1
             popup_id = f"notify-{self._seq}"
-            params = urllib.parse.urlencode({
+            qs_obj = {
                 "title": (title or "提醒")[:120],
                 "body": (body or "")[:400],
                 "link": link or "",
                 "event": str(event or "remind")[:32],
                 "theme": self._main_theme(),
-            })
+            }
+            if eff_actions:
+                qs_obj["actions"] = json.dumps(eff_actions, ensure_ascii=False)
+            params = urllib.parse.urlencode(qs_obj)
             # 提醒弹窗绝不抢键盘焦点：focus=False 让 WebView2 在创建/显示时
             # 不激活窗口（剪贴板/速记/待办等功能小窗保持原行为，会抢焦点）。
             # 旧版 pywebview 没有该参数——签名里没有就不传，交给 _place 的

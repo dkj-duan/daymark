@@ -155,11 +155,33 @@ html, body, #root {
   white-space: pre-wrap;
 }
 
-/* ---------- 查看详情（仅当通知带跳转链接） ---------- */
+/* ---------- 查看详情与快捷动作 ---------- */
 .nc-foot {
   display: flex;
-  justify-content: flex-end;
-  margin-top: -1px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+.nc-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.nc-act-btn {
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--nc-color) 32%, var(--border));
+  background: var(--nc-bg);
+  color: var(--nc-color);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.nc-act-btn:hover {
+  filter: brightness(1.06);
+  background: color-mix(in srgb, var(--nc-color) 18%, transparent);
 }
 .nc-go {
   padding: 0; border: none; background: transparent; cursor: pointer;

@@ -1128,11 +1128,19 @@ def _translate_engine_val(raw) -> str:
     return s if s in ("ai", "youdao", "baidu", "tencent", "google") else "ai"
 
 
-def _translate_providers_val(raw) -> dict:
+_TRANSLATE_SECRET_FIELDS = {
+    "youdao": ("app_secret",),
+    "baidu": ("secret_key",),
+    "tencent": ("secret_id", "secret_key"),
+    "google": ("api_key",),
+}
+
+
+def _translate_providers_val(raw, *, mask_secrets: bool = False) -> dict:
     src = raw if isinstance(raw, dict) else {}
     def _d(name):
         return src.get(name) if isinstance(src.get(name), dict) else {}
-    return {
+    out = {
         "youdao": {
             "app_key": str(_d("youdao").get("app_key") or "").strip(),
             "app_secret": str(_d("youdao").get("app_secret") or "").strip(),
@@ -1149,6 +1157,20 @@ def _translate_providers_val(raw) -> dict:
             "api_key": str(_d("google").get("api_key") or "").strip(),
         },
     }
+    if not mask_secrets:
+        return out
+    masked = {}
+    for pname, fields in out.items():
+        sec_keys = _TRANSLATE_SECRET_FIELDS.get(pname, ())
+        row = {}
+        for k, v in fields.items():
+            if k in sec_keys:
+                row[k] = ""
+                row[f"has_{k}"] = bool(v)
+            else:
+                row[k] = v
+        masked[pname] = row
+    return masked
 
 
 def _translate_thinking_val(raw) -> str:
@@ -1158,7 +1180,7 @@ def _translate_thinking_val(raw) -> str:
         else DEFAULTS["ai"]["translate"]["thinking"]
 
 
-def ai_view(stored: dict | None) -> dict:
+def ai_view(stored: dict | None, *, mask_secrets: bool = True) -> dict:
     """ai 域（SSH / 笔记 / GitHub 热榜 / 翻译 / 自动化场景）
     输出形状：类型归一 + 区间钳制。
 
@@ -1214,7 +1236,8 @@ def ai_view(stored: dict | None) -> dict:
                               engine=_translate_engine_val(
                                   (raw.get("translate") or {}).get("engine")),
                               providers=_translate_providers_val(
-                                  (raw.get("translate") or {}).get("providers"))),
+                                  (raw.get("translate") or {}).get("providers"),
+                                  mask_secrets=mask_secrets)),
             "auto": auto}
 
 
@@ -1251,7 +1274,7 @@ def ai_scene_settings(storage, scene: str) -> dict:
     （否则用户设了 131072 仍会被场景默认 4000/16000 顶掉）。
     全局调用参数在 llm 域（连接注册表），旧 report.llm 值只作回落。
     """
-    out = ai_view(storage.get_setting("ai", {})).get(scene) or {}
+    out = ai_view(storage.get_setting("ai", {}), mask_secrets=False).get(scene) or {}
     # 只跟「用户显式设过的」全局 Max Tokens 抬高：全局默认 4096 不参与，
     # 否则场景设的 1500/2048 会被默认值反向顶掉（旧语义：未设 = 不抬）。
     raw = storage.get_setting("llm", {}) or {}

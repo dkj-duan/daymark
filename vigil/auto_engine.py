@@ -1679,7 +1679,8 @@ def check_graph(storage, graph):
 
 def execute_graph(storage, graph, *, on_step=None, should_stop=None,
                   stop_at=None, cached_outputs=None, memories=None,
-                  allow_repair=False, dry_run=False, notifier=None) -> dict:
+                  allow_repair=False, dry_run=False, notifier=None,
+                  event_payload=None) -> dict:
     """按拓扑序执行一张已规范化的图，**不落库**。
 
     正式留痕（run_task）与节点单步调试（/api/auto/run-node）共用这一份：
@@ -1733,6 +1734,15 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
 
     steps: list = []
     outputs: dict = {}
+    if event_payload is not None:
+        try:
+            outputs["event"] = (
+                json.dumps(event_payload, ensure_ascii=False)
+                if not isinstance(event_payload, str)
+                else event_payload
+            )[:8000]
+        except (TypeError, ValueError):
+            outputs["event"] = str(event_payload)[:8000]
     error = ""
     cfg = None
     scene = None
@@ -2364,7 +2374,8 @@ def _resolve_memory_source(storage, name: str) -> str:
 
 def run_task(storage, task: dict, *, trigger: str = "schedule", run_id=None,
              on_step=None, should_stop=None, resume_run_id=None,
-             allow_repair: bool = True, notifier=None) -> dict:
+             allow_repair: bool = True, notifier=None,
+             event_payload=None) -> dict:
     """按任务的节点图执行一次，逐节点留痕（执行核心在 execute_graph）。
 
     返回 {run_id, status, output_md, error, deliver_ok, deliver_msg}。
@@ -2460,7 +2471,7 @@ def run_task(storage, task: dict, *, trigger: str = "schedule", run_id=None,
     outcome = execute_graph(storage, graph, on_step=persist,
                             should_stop=should_stop, cached_outputs=cached,
                             memories=memories, allow_repair=allow_repair,
-                            notifier=notifier)
+                            notifier=notifier, event_payload=event_payload)
     steps[:] = outcome["steps"]
     status = outcome["status"]
     error = outcome["error"]

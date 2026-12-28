@@ -75,11 +75,11 @@ function q(name) {
   return new URLSearchParams(window.location.search).get(name) || '';
 }
 
-function callApi(name) {
+function callApi(name, ...args) {
   const api = window.pywebview?.api;
   if (api && typeof api[name] === 'function') {
     try {
-      api[name]();
+      api[name](...args);
       return true;
     } catch {
       return false;
@@ -88,14 +88,27 @@ function callApi(name) {
   return false;
 }
 
+function parseActions() {
+  const raw = q('actions');
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x) => x && x.id && x.label).slice(0, 2) : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function DesktopNotify() {
   const event = q('event') || 'remind';
   const kind = EVENTS[event] ? event : 'remind';
   const style = EVENTS[kind];
   const link = q('link');
+  const actions = parseActions();
 
   const activate = () => { if (!callApi('activate')) window.close(); };
   const dismiss = () => { if (!callApi('dismiss')) window.close(); };
+  const runAction = (id) => { if (!callApi('run_action', id)) dismiss(); };
 
   useEffect(() => {
     const onKey = e => {
@@ -142,16 +155,30 @@ export default function DesktopNotify() {
         </div>
       </div>
 
-      {link && (
+      {(link || actions.length > 0) && (
         <div className="nc-foot">
-          <button type="button" className="nc-go" title="查看详情 · Enter">
-            查看详情
-            <svg viewBox="0 0 24 24" width="12" height="12" fill="none"
-              stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"
-              strokeLinejoin="round" aria-hidden>
-              <polyline points="9 18 15 12 9 6" />
-            </svg>
-          </button>
+          <div className="nc-actions">
+            {actions.map((act) => (
+              <button
+                key={act.id}
+                type="button"
+                className="nc-act-btn"
+                onClick={(e) => { e.stopPropagation(); runAction(act.id); }}
+              >
+                {act.label}
+              </button>
+            ))}
+          </div>
+          {link && (
+            <button type="button" className="nc-go" title="查看详情 · Enter">
+              查看详情
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none"
+                stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"
+                strokeLinejoin="round" aria-hidden>
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            </button>
+          )}
         </div>
       )}
 

@@ -239,13 +239,14 @@ class AppApiMixin:
                 tot = total_size or expected_size
                 pct = int(done * 100 / tot) if tot else 0
                 eta = int((tot - done) / ema_speed) if (tot > done and ema_speed > 1024) else 0
-                st.update(
-                    downloaded=done,
-                    total=tot,
-                    percent=min(99, pct) if tot else 0,
-                    speed_bps=int(ema_speed),
-                    eta_sec=eta,
-                )
+                with self._update_lock:
+                    st.update(
+                        downloaded=done,
+                        total=tot,
+                        percent=min(99, pct) if tot else 0,
+                        speed_bps=int(ema_speed),
+                        eta_sec=eta,
+                    )
 
             try:
                 path = updater.download_installer(
@@ -254,23 +255,27 @@ class AppApiMixin:
                     progress_cb=on_progress,
                     fallback_urls=fallbacks,
                     cancel_event=cancel_ev,
+                    require_sha256=True,
                 )
                 sz = os.path.getsize(path) if os.path.isfile(path) else st.get("total", 0)
-                st.update(
-                    status="done",
-                    percent=100,
-                    downloaded=sz,
-                    total=sz,
-                    speed_bps=0,
-                    eta_sec=0,
-                    error="",
-                    path=path,
-                    version=version,
-                )
+                with self._update_lock:
+                    st.update(
+                        status="done",
+                        percent=100,
+                        downloaded=sz,
+                        total=sz,
+                        speed_bps=0,
+                        eta_sec=0,
+                        error="",
+                        path=path,
+                        version=version,
+                    )
             except updater.DownloadCancelled:
-                st.update(status="cancelled", speed_bps=0, eta_sec=0, error="")
+                with self._update_lock:
+                    st.update(status="cancelled", speed_bps=0, eta_sec=0, error="")
             except Exception as e:
-                st.update(status="error", error=str(e), speed_bps=0, eta_sec=0)
+                with self._update_lock:
+                    st.update(status="error", error=str(e), speed_bps=0, eta_sec=0)
 
         threading.Thread(target=_job, name="vigil-updater-dl", daemon=True).start()
 
@@ -280,7 +285,9 @@ class AppApiMixin:
         cfg = self._updater_cfg()
         pack_mode = updater.detect_pack_mode()
         channel = updater.effective_channel(cfg.get("channel"))
-        last = dict(self._update_last_check) if self._update_last_check else None
+        with self._update_lock:
+            last = dict(self._update_last_check) if self._update_last_check else None
+            dl_snap = dict(self._update_state)
         if last is not None:
             last["skipped"] = bool(
                 last.get("has_update")
@@ -295,7 +302,7 @@ class AppApiMixin:
             "channel": channel,
             "config": cfg,
             "last_check": last,
-            "download": dict(self._update_state),
+            "download": dl_snap,
         }
 
     def update_check(self, match, query, body):
@@ -390,7 +397,8 @@ class AppApiMixin:
         return 200, {"ok": True, "download": dict(self._update_state)}
 
     def update_progress(self, match, query, body):
-        return 200, {**self._update_state}
+        with self._update_lock:
+            return 200, dict(self._update_state)
 
     def update_skip(self, match, query, body):
         """跳过或恢复某个版本的更新提醒。"""
@@ -420,9 +428,12 @@ class AppApiMixin:
         """启动升级：本应用退出 → 升级脚本执行静默安装或弹出向导 → 完成后自动重启。"""
         import sys
         import threading
-        st = self._update_state
-        if st["status"] != "done" or not st["path"] or not os.path.isfile(st["path"]):
-            raise ApiError(400, "安装包尚未下载完成")
+        with self._update_lock:
+            st = self._update_state
+            if st["status"] != "done" or not st["path"] or not os.path.isfile(st["path"]):
+                raise ApiError(400, "安装包尚未下载完成")
+            inst_path = st["path"]
+            st["status"] = "installing"
         from .. import updater
         cfg = self._updater_cfg()
         req_mode = str((body or {}).get("mode") or cfg.get("install_mode") or "silent").strip().lower()
@@ -431,8 +442,12 @@ class AppApiMixin:
         silent = (req_mode == "silent")
         # 打包环境 sys.argv[0] 即 Daymark.exe 的绝对路径；升级脚本等进程消失后执行安装
         app_exe = os.path.abspath(sys.argv[0]) if getattr(sys, "frozen", False) else None
-        updater.launch_install(st["path"], app_exe=app_exe, silent=silent)
-        st["status"] = "installing"
+        try:
+            updater.launch_install(inst_path, app_exe=app_exe, silent=silent)
+        except Exception:
+            with self._update_lock:
+                self._update_state["status"] = "done"
+            raise
 
         def _shutdown():
             # 先走优雅退出（销毁窗口、收尾资源）；再兜底强制结束——即使优雅

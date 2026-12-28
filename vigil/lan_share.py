@@ -135,7 +135,10 @@ class _Handler(BaseHTTPRequestHandler):
                        "text/html; charset=utf-8")
         elif re.search(r"^/m/[^/]+/list$", path):
             self._json({"ok": True, "files": share.shared_public(),
-                        "app": "日迹 · 手机传文件"})
+                        "app": "日迹 · 手机伴侣"})
+        elif re.search(r"^/m/[^/]+/clips$", path):
+            clips = share.recent_clips()
+            self._json({"ok": True, "items": clips})
         elif (m := re.search(r"^/m/[^/]+/dl/(\d+)$", path)):
             self._send_shared(share, int(m.group(1)))
         else:
@@ -145,10 +148,42 @@ class _Handler(BaseHTTPRequestHandler):
         share = self._session()
         if share is None:
             return
-        if not re.search(r"^/m/[^/]+/up$", unquote(self.path)):
-            self._send(404, b"not found", "text/plain")
+        path = unquote(self.path)
+        if re.search(r"^/m/[^/]+/up$", path):
+            self._recv_upload(share)
             return
-        self._recv_upload(share)
+        if re.search(r"^/m/[^/]+/text$", path):
+            self._recv_text(share)
+            return
+        self._send(404, b"not found", "text/plain")
+
+    def _recv_text(self, share) -> None:
+        import json as _json
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 64 * 1024:
+            self._json({"ok": False, "error": "文本长度无效（需 1~64KB）"}, 400)
+            return
+        try:
+            raw = self.rfile.read(length).decode("utf-8")
+            body = _json.loads(raw)
+        except (UnicodeDecodeError, ValueError):
+            self._json({"ok": False, "error": "请求格式错误"}, 400)
+            return
+        text = str((body or {}).get("text") or "").strip()
+        target = str((body or {}).get("target") or "clipboard").strip().lower()
+        if not text:
+            self._json({"ok": False, "error": "请先输入要发送的文字或链接"}, 400)
+            return
+        if target not in ("clipboard", "inbox", "todo"):
+            target = "clipboard"
+        try:
+            res = share.handle_text(text, target)
+            self._json({"ok": True, **res})
+        except Exception as exc:
+            self._json({"ok": False, "error": f"发送失败：{exc}"}, 400)
 
     def _send_shared(self, share, index: int) -> None:
         items = share.shared_snapshot()
@@ -213,6 +248,8 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as e:   # noqa: BLE001 - 手机端只看得到一句错误
             self._json({"ok": False, "error": f"上传失败：{e}"}, 400)
             return
+        if saved:
+            share.notify_uploaded(saved)
         self._json({"ok": True, "saved": saved})
 
 
@@ -452,11 +489,27 @@ a.dl:active { background:var(--pri-weak); }
 </div>
 
 <div class="card">
+  <h2>快发文字 / 链接到电脑</h2>
+  <textarea id="txt" rows="3" placeholder="粘贴链接、灵感、验证码或待办，一键直达电脑…" style="width:100%;box-sizing:border-box;border:1px solid var(--bd);border-radius:10px;padding:10px;background:var(--bg);color:var(--fg);font:inherit;resize:vertical"></textarea>
+  <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+    <button type="button" class="dl" style="border:none;cursor:pointer;flex:1" onclick="sendText('clipboard')">发到电脑剪贴板</button>
+    <button type="button" class="dl" style="border:none;cursor:pointer;flex:1;opacity:.92" onclick="sendText('inbox')">存入收件箱</button>
+    <button type="button" class="dl" style="border:none;cursor:pointer;flex:1;opacity:.85" onclick="sendText('todo')">新建待办</button>
+  </div>
+  <div id="txtmsg" class="sz" style="margin-top:6px"></div>
+</div>
+
+<div class="card">
+  <h2>电脑最近剪贴板 <span class="cnt" id="clipcnt" hidden>0</span></h2>
+  <div id="clips"><div class="empty">暂无可复制文本</div></div>
+</div>
+
+<div class="card">
   <h2>从电脑接收 <span class="cnt" id="dlcnt" hidden>0</span></h2>
   <div id="dls"><div class="empty">电脑端还没有共享文件</div></div>
 </div>
 
-<div class="foot">日迹 Daymark · 局域网直传<br>传输不经任何云端 · 关闭电脑端会话即失效</div>
+<div class="foot">日迹 Daymark · 局域网伴侣<br>传输不经任何云端 · 关闭电脑端会话即失效</div>
 <script>
 function fmt(n){ if(n<1024)return n+' B'; if(n<1048576)return (n/1024).toFixed(1)+' KB';
   if(n<1073741824)return (n/1048576).toFixed(1)+' MB'; return (n/1073741824).toFixed(2)+' GB'; }
@@ -465,6 +518,41 @@ function tile(name){ var e=name.toLowerCase().replace(/^.*(?=\\.[^.]+$)/,'');
   if(['.mp4','.mov','.m4v','.webm','.mkv','.avi'].indexOf(e)>=0) return '🎬';
   if(['.mp3','.wav','.m4a','.flac','.aac','.ogg'].indexOf(e)>=0) return '🎵';
   return '📄'; }
+function sendText(target){
+  var el=document.getElementById('txt'), msg=document.getElementById('txtmsg');
+  var val=(el.value||'').trim();
+  if(!val){ msg.textContent='请先输入文字或链接'; msg.className='sz err'; return; }
+  msg.textContent='发送中…'; msg.className='sz';
+  fetch('text',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:val,target:target})})
+    .then(function(r){return r.json()}).then(function(d){
+      if(d&&d.ok){ el.value=''; msg.textContent='✓ '+(d.message||'已送达电脑'); msg.className='sz done'; refreshClips(); }
+      else{ msg.textContent=(d&&d.error)||'发送失败'; msg.className='sz err'; }
+    }).catch(function(){ msg.textContent='网络错误'; msg.className='sz err'; });
+}
+function copyClip(text, btn){
+  function done(){ var old=btn.textContent; btn.textContent='已复制'; setTimeout(function(){btn.textContent=old;},1400); }
+  if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(text).then(done).catch(fallback); }
+  else fallback();
+  function fallback(){ var ta=document.createElement('textarea'); ta.value=text; document.body.appendChild(ta); ta.select();
+    try{ document.execCommand('copy'); done(); }catch(e){} ta.remove(); }
+}
+function refreshClips(){
+  fetch('clips').then(function(r){return r.json()}).then(function(d){
+    var box=document.getElementById('clips'); box.innerHTML='';
+    var cnt=document.getElementById('clipcnt');
+    if(!d.items||!d.items.length){ if(cnt) cnt.hidden=true; box.innerHTML='<div class="empty">暂无可复制文本</div>'; return; }
+    if(cnt){ cnt.textContent=d.items.length; cnt.hidden=false; }
+    d.items.forEach(function(x){
+      var row=document.createElement('div'); row.className='item';
+      var main=document.createElement('div'); main.className='main';
+      var nm=document.createElement('div'); nm.className='nm'; nm.textContent=x.preview||x.text;
+      main.appendChild(nm);
+      var btn=document.createElement('button'); btn.type='button'; btn.className='dl'; btn.style.border='none'; btn.style.cursor='pointer';
+      btn.textContent='复制'; btn.onclick=function(){ copyClip(x.text, btn); };
+      row.appendChild(main); row.appendChild(btn); box.appendChild(row);
+    });
+  }).catch(function(){});
+}
 var f=document.getElementById('f');
 f.onchange=function(){ for (var i=0;i<f.files.length;i++) up(f.files[i]); f.value=''; };
 function up(file){
@@ -515,16 +603,16 @@ function refresh(){
     });
   }).catch(function(){});
 }
-refresh(); setInterval(refresh, 5000);
+refresh(); refreshClips(); setInterval(function(){ refresh(); refreshClips(); }, 5000);
 </script>
 </body></html>
 """
 
 
 class LanShare:
-    """一个「手机传文件」会话：启停服务、共享清单、收件目录。"""
+    """一个「手机传文件 / 局域网伴侣」会话：启停服务、共享清单、收件目录与文本互传。"""
 
-    def __init__(self, inbox_root: str):
+    def __init__(self, inbox_root: str, *, on_text=None, on_uploaded=None, get_clips=None):
         self.inbox_root = inbox_root            # 收件根目录（数据目录/mobile-inbox）
         self.token = ""
         self.port = 0
@@ -533,6 +621,29 @@ class LanShare:
         self._server: ThreadingHTTPServer | None = None
         self._lock = threading.RLock()   # 可重入：add/remove 内部会调 shared_public
         self._shared: list[dict] = []           # [{path, name, size}]
+        self._on_text = on_text
+        self._on_uploaded = on_uploaded
+        self._get_clips = get_clips
+
+    def handle_text(self, text: str, target: str) -> dict:
+        if callable(self._on_text):
+            return self._on_text(text, target) or {"message": "已送达电脑"}
+        return {"message": "已接收文本"}
+
+    def notify_uploaded(self, saved: list[dict]) -> None:
+        if callable(self._on_uploaded):
+            try:
+                self._on_uploaded(saved)
+            except Exception as exc:
+                log.warning("手机上传后处理回调失败：%s", exc)
+
+    def recent_clips(self) -> list[dict]:
+        if callable(self._get_clips):
+            try:
+                return list(self._get_clips() or [])
+            except Exception as exc:
+                log.debug("读取电脑剪贴板摘要失败：%s", exc)
+        return []
 
     # -- 生命周期 --
 

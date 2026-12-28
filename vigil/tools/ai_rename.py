@@ -165,8 +165,8 @@ def _extract_jpeg_exif_date(path: str) -> str:
         m = re.search(rb"(20\d{2}|19\d{2}):(0[1-9]|1[0-2]):([0-2]\d|3[01]) [0-2]\d:[0-5]\d", data)
         if m:
             return f"{m.group(1).decode()}-{m.group(2).decode()}-{m.group(3).decode()}"
-    except Exception:
-        pass
+    except Exception as _exc:
+        log.debug("忽略非致命异常（%s）", _exc)
     return ""
 
 
@@ -309,8 +309,8 @@ def _gather_context(path: str, read_content: bool, read_image_ocr: bool,
                     snippet = _MULTI_SPACE_RE.sub(" ", str(prev.get("text") or "")).strip()[:SNIPPET_CHARS]
                     if snippet:
                         source = "content"
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    log.debug("忽略非致命异常（%s）", _exc)
             elif read_content and ext_l == ".pptx":
                 snippet = _extract_pptx_snippet(path)
                 if snippet:

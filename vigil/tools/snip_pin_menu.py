@@ -8,6 +8,8 @@
 - 外角使用色键透传时不做外圈半透明阴影，避免 Windows 下出现黑边毛刺。
 """
 from __future__ import annotations
+import logging
+_log = logging.getLogger("vigil.snip_pin_menu")
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -140,8 +142,8 @@ def apply_native_rounded_window(hwnd) -> bool:
                 wintypes.HWND(target), ctypes.c_uint(34),
                 ctypes.byref(bcol), ctypes.sizeof(bcol))
             return True
-    except Exception:
-        pass
+    except Exception as _exc:
+        _log.debug("忽略非致命异常（%s）", _exc)
     return False
 
 

@@ -146,6 +146,14 @@ class HomeApiMixin:
         except ValueError as exc:
             raise ApiError(400, "日期无效") from exc
 
+    def _current_daily_md(self, day_key: str):
+        """当日正式总结唯一读取口径：优先开发日志非空正文，兼容历史仅存于 reports(daily) 的记录。"""
+        dev = self.storage.get_devlog(day_key)
+        if dev and str(dev.get("content") or "").strip():
+            return dev["content"]
+        rep = self.storage.get_report("daily", day_key)
+        return rep["content_md"] if rep else None
+
     def home_closeout(self, match, query, body):
         day = self._closeout_day(query)
         day_key = day.isoformat()
@@ -157,13 +165,46 @@ class HomeApiMixin:
         pending = self.storage.todos(view="today", day_end=end, limit=limit + 1)
         inbox = self.storage.list_inbox_items("pending", "", limit + 1, 0, created_between=(start, end))["items"]
         with self.storage.transaction():
-            saved = self.storage.get_report("daily", day_key)
+            saved_md = self._current_daily_md(day_key)
             draft = self.storage.get_daily_report_draft(day_key)
+        # 补齐当日屏幕活动时长 Top 应用与站点监控异常，免得写日报时来回切页
+        activity_top = []
+        try:
+            act_rows = self.storage.activity_day(day_key) or []
+            totals: dict[str, int] = {}
+            for r in act_rows:
+                app_name = str(r.get("app") or r.get("process") or "").strip()
+                if not app_name:
+                    continue
+                totals[app_name] = totals.get(app_name, 0) + int(r.get("duration_sec") or r.get("seconds") or 0)
+            activity_top = [
+                {"app": k, "minutes": max(1, round(v / 60)), "seconds": v}
+                for k, v in sorted(totals.items(), key=lambda x: -x[1])[:8]
+                if v >= 60
+            ]
+        except Exception as exc:
+            log.debug("今日收尾聚合屏幕活动失败（忽略）：%s", exc)
+        day_incidents = []
+        try:
+            for inc in (self.storage.incidents(limit=40) or []):
+                st_ms = int(inc.get("start_time") or 0)
+                if start <= st_ms < end:
+                    day_incidents.append({
+                        "id": inc.get("id"),
+                        "monitor_id": inc.get("monitor_id"),
+                        "message": str(inc.get("message") or "")[:120],
+                        "start_time": st_ms,
+                        "end_time": inc.get("end_time"),
+                    })
+        except Exception as exc:
+            log.debug("今日收尾聚合监控异常失败（忽略）：%s", exc)
         return 200, {"day": day_key, "manual": entries["manual"][:limit], "git": entries["git"][:limit],
                      "repeat_done": entries["todo"][:limit], "done": done[:limit],
                      "pending": pending[:limit], "inbox": inbox[:limit],
+                     "activity_top": activity_top,
+                     "incidents": day_incidents[:12],
                      "limited": any(len(rows) > limit for rows in (*entries.values(), done, pending, inbox)),
-                     "saved": saved["content_md"] if saved else None,
+                     "saved": saved_md,
                      "draft": draft}
 
     def home_closeout_draft(self, match, query, body):
@@ -190,23 +231,38 @@ class HomeApiMixin:
             return 200, {"draft": self.storage.save_daily_report_draft(day, md, base)}
 
     def home_closeout_save(self, match, query, body):
+        from .. import devlog as devlog_mod
         day = self._closeout_day(body=body).isoformat()
         md = str(body.get("md") or "").strip()
         if not md or len(md) > 64000:
-            raise ApiError(400, "日报正文须在 1 到 64000 字之间")
+            raise ApiError(400, "日志正文须在 1 到 64000 字之间")
         if "expected" not in body:
-            raise ApiError(400, "请先读取当天的日报")
+            raise ApiError(400, "请先读取当天的开发日志")
         with self.storage.transaction():
-            saved = self.storage.get_report("daily", day)
-            if body["expected"] != (saved["content_md"] if saved else None):
-                raise ApiError(409, "当天日报已在别处更新，请重新打开并核对已保存的日报")
+            cur_saved = self._current_daily_md(day)
+            if body["expected"] != cur_saved:
+                raise ApiError(409, "当天开发日志已在别处更新，请重新打开并核对已保存的内容")
             if "draft_revision" in body:
                 current = self.storage.get_daily_report_draft(day)
                 if body["draft_revision"] != (current["revision"] if current else None):
                     raise ApiError(409, "草稿已在别处更新，请重新打开今日收尾")
                 self.storage.delete_daily_report_draft(day)
+            # 主落盘进入开发日志（devlogs），同时双写 reports(daily) 保持搜索/导出兼容
+            existing_dev = self.storage.get_devlog(day)
+            first_line = md.splitlines()[0].strip() if md else ""
+            derived_title = (
+                first_line.lstrip("#").strip()[:120]
+                if first_line.startswith("#")
+                else ""
+            )
+            title = (
+                (existing_dev.get("title") or "").strip()
+                if existing_dev and (existing_dev.get("title") or "").strip()
+                else (derived_title or devlog_mod.day_title(day))
+            )
+            dev_row = self.storage.save_devlog(day, title=title, content=md, source="manual")
             self.storage.save_report("daily", day, md)
-        return 200, {"md": md}
+        return 200, {"md": md, "devlog": dev_row}
 
     def home_closeout_defer(self, match, query, body):
         tid = int(match.group(1))
@@ -236,8 +292,8 @@ class HomeApiMixin:
             # 空查询也要回齐所有分组，前端按固定键渲染，少一个就会整块崩
             return 200, {"entries": [], "projects": [], "monitors": [], "ports": [],
                          "todos": [], "clips": [], "devlogs": [], "notes": [],
-                         "reports": [], "files": [], "frames": [],
-                         "trending": [], "inbox": [], "ssh": [],
+                         "reports": [], "files": [], "local_files": [], "auto_tasks": [],
+                         "frames": [], "trending": [], "inbox": [], "ssh": [],
                          "countdowns": [], "proxy_rules": [], "proxy_sessions": [], "passwords": []}
         ql = q.lower()
         entries = self.storage.report_entries(q=q, order="desc", limit=6)
@@ -266,11 +322,15 @@ class HomeApiMixin:
         proxy_rule_hits = self._search_proxy_rules(ql)
         proxy_session_hits = self._search_proxy_sessions(ql)
         password_hits = self._search_passwords(q)
+        local_files = self._search_local_files(q)
+        auto_tasks = self._search_auto_tasks(q)
         return 200, {"entries": entries, "projects": projects,
                      "monitors": monitors, "ports": ports,
                      "todos": todos, "clips": clips,
                      "devlogs": devlogs, "notes": notes, "reports": reports,
                      "files": files,
+                     "local_files": local_files,
+                     "auto_tasks": auto_tasks,
                      "frames": self._search_frames(q),
                      "trending": self._search_trending(q),
                      "inbox": inbox_hits,
@@ -279,6 +339,32 @@ class HomeApiMixin:
                      "proxy_rules": proxy_rule_hits,
                      "proxy_sessions": proxy_session_hits,
                      "passwords": password_hits}
+
+    def _search_local_files(self, q: str) -> list:
+        try:
+            from .. import file_index
+            res = file_index.search(self.storage, q, limit=5) or {}
+            out = []
+            for it in (res.get("items") or [])[:5]:
+                out.append({
+                    "path": it.get("path") or "",
+                    "name": it.get("name") or "",
+                    "dir": it.get("dir") or "",
+                    "size": int(it.get("size") or 0),
+                    "is_dir": bool(it.get("is_dir")),
+                })
+            return out
+        except Exception as exc:
+            log.debug("全局搜索本机文件索引跳过：%s", exc)
+            return []
+
+    def _search_auto_tasks(self, q: str) -> list:
+        try:
+            from .. import launcher
+            return launcher.search_auto_tasks(self.storage, q, limit=4)
+        except Exception as exc:
+            log.debug("全局搜索自动化任务跳过：%s", exc)
+            return []
 
     def _search_inbox(self, q: str) -> list:
         out = []

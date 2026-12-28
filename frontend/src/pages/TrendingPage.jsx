@@ -5,12 +5,12 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import {
-  AppstoreOutlined, BarsOutlined, BellOutlined, CheckSquareOutlined,
-  CloudServerOutlined, CopyOutlined, DiffOutlined, DownloadOutlined,
-  EyeInvisibleOutlined, FileTextOutlined, GithubOutlined, HistoryOutlined, KeyOutlined,
+  BarsOutlined, BellOutlined, CheckSquareOutlined, CompassOutlined,
+  CopyOutlined, DiffOutlined, DownloadOutlined,
+  EyeInvisibleOutlined, FileTextOutlined, GithubOutlined, KeyOutlined,
   LinkOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, SearchOutlined,
   StarFilled, StarOutlined, StopOutlined, SyncOutlined, TagOutlined,
-  ToolOutlined, UnorderedListOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
@@ -24,6 +24,7 @@ import PrefsModal from '../features/trending/PrefsModal.jsx';
 import DigestModal from '../features/trending/DigestModal.jsx';
 import GithubAuthDrawer from '../features/trending/GithubAuthDrawer.jsx';
 import MyReposPanel from '../features/trending/MyReposPanel.jsx';
+import AiSearchPanel from '../features/trending/AiSearchPanel.jsx';
 import {
   cloneCmd, FAV_STATUS_OPTIONS, favStatusMeta, fmtDelta, fmtStars,
   langColor, matchBlockedReason, matchSubKeywords,
@@ -32,12 +33,6 @@ import '../styles/trending.css';
 
 let metaCache = null;
 
-const AI_IDEAS = [
-  { key: 'self', icon: <CloudServerOutlined />, title: '自托管', items: ['自托管网盘', '个人相册管理'] },
-  { key: 'agent', icon: <RobotOutlined />, title: 'AI & Agent', items: ['AI 代码审查', '本地大模型客户端'] },
-  { key: 'dev', icon: <ToolOutlined />, title: '开发工具', items: ['TypeScript 终端工具', '浏览器自动化'] },
-  { key: 'app', icon: <AppstoreOutlined />, title: '效率应用', items: ['开源笔记', 'RSS 阅读器'] },
-];
 const AI_RECENT_KEY = 'vigil_trend_ai_q';
 const AI_RECENT_MAX = 6;
 
@@ -95,42 +90,16 @@ function TrendSkeleton({ compact = false }) {
   );
 }
 
-function AiSearchEmpty({ onPick, recent, onClearRecent }) {
-  return (
-    <div className="trend-ai-empty">
-      <div className="trend-ai-lead">
-        <span className="trend-ai-lead-ico"><RobotOutlined /></span>
-        <div>
-          <h3>不用先想关键词</h3>
-          <p>说清楚用途、语言或场景，AI 会翻译成 GitHub 检索条件（主题 / 语言 / 星标），再挑出值得看的项目。</p>
-        </div>
-      </div>
-      <div className="trend-ai-ideas">
-        {AI_IDEAS.map((g) => (
-          <div className="trend-ai-idea" key={g.key}>
-            <span className="trend-ai-idea-t">{g.icon}{g.title}</span>
-            {g.items.map((q) => (
-              <button type="button" key={q} className="trend-ai-pick" onClick={() => onPick(q)}>{q}</button>
-            ))}
-          </div>
-        ))}
-      </div>
-      {recent.length > 0 && (
-        <div className="trend-ai-recent">
-          <span className="trend-ai-recent-t"><HistoryOutlined /> 最近搜索</span>
-          <div className="trend-ai-recent-list">
-            {recent.map((q) => (
-              <button type="button" key={q} className="trend-ai-pick recent" onClick={() => onPick(q)}>{q}</button>
-            ))}
-          </div>
-          <Button type="text" size="small" onClick={onClearRecent}>清空</Button>
-        </div>
-      )}
-      <p className="trend-ai-foot">
-        AI 会结合语言、主题、星标与活跃度筛选；没配 AI 时按原文关键词直搜，入口始终可用。
-      </p>
-    </div>
-  );
+function fmtRelativePush(dateStr) {
+  if (!dateStr) return '';
+  const d = dayjs(dateStr);
+  if (!d.isValid()) return '';
+  const days = dayjs().diff(d, 'day');
+  if (days <= 0) return '今日活跃';
+  if (days <= 7) return `${days}天前活跃`;
+  if (days <= 30) return `${Math.max(1, Math.floor(days / 7))}周前活跃`;
+  if (days <= 365) return `${Math.max(1, Math.floor(days / 30))}个月前活跃`;
+  return `${d.format('YYYY-MM')} 推送`;
 }
 
 export default function TrendingPage({ initialTab = null, initialRepo = null, initialRepoSection = null, go }) {
@@ -187,6 +156,12 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
 
   // AI 找项目
   const [aiQuery, setAiQuery] = useState('');
+  const [aiMode, setAiMode] = useState('balanced');
+  const [aiRerank, setAiRerank] = useState(true);
+  const [aiExclArchived, setAiExclArchived] = useState(true);
+  const [aiExclAwesome, setAiExclAwesome] = useState(true);
+  const [aiExclStarred, setAiExclStarred] = useState(false);
+  const [aiLimit, setAiLimit] = useState(20);
   const [aiRes, setAiRes] = useState(null);
   const [aiSearching, setAiSearching] = useState(false);
   const [recent, setRecent] = useState(() => {
@@ -603,23 +578,62 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
     try { localStorage.setItem(AI_RECENT_KEY, JSON.stringify(next)); } catch { /* ignore */ }
   };
 
-  const runAiSearch = async (arg) => {
+  const runAiSearch = async (arg, opts = {}) => {
     const q = (typeof arg === 'string' ? arg : aiQuery).trim();
-    if (!q) { message.info('先描述一下想找什么，比如「自托管网盘」'); return; }
-    if (q !== aiQuery) setAiQuery(q);
-    rememberQuery(q);
+    const overrides = opts.overrides || null;
+    if (!q && !overrides?.q) {
+      message.info('先描述一下想找什么，比如「自托管网盘」');
+      return;
+    }
+    const nextMode = opts.mode ?? aiMode;
+    const nextRerank = opts.rerank ?? aiRerank;
+    const nextArchived = opts.excludeArchived ?? aiExclArchived;
+    const nextAwesome = opts.excludeAwesome ?? aiExclAwesome;
+    const nextStarred = opts.excludeStarred ?? aiExclStarred;
+    const nextLimit = opts.limit ?? aiLimit;
+
+    if (q && q !== aiQuery) setAiQuery(q);
+    if (nextMode !== aiMode) setAiMode(nextMode);
+    if (q && !overrides) rememberQuery(q);
+
     setAiSearching(true);
     setAiRes(null);
     try {
-      const d = await api('POST', '/api/trending/ai-search', { q, limit: 20 });
+      const payload = {
+        q,
+        limit: nextLimit,
+        mode: nextMode,
+        rerank: nextRerank,
+        exclude_archived: nextArchived,
+        exclude_awesome: nextAwesome,
+        exclude_starred: nextStarred,
+      };
+      if (overrides) payload.overrides = overrides;
+      const d = await api('POST', '/api/trending/ai-search', payload);
       setAiRes(d);
-      if (d.llm === 'no_key') message.info('还没配置 AI，本次按原文关键词直搜');
-      else if (d.ok && d.items?.length) message.success(`命中 ${d.total} 个项目，展示前 ${d.items.length} 个`);
+      if (d.llm === 'no_key') {
+        message.info('还没配置 AI，本次按原文关键词直搜');
+      } else if (d.ok && d.items?.length) {
+        const engineTag = d.engine === 'graphql' ? 'GraphQL 增强' : 'REST';
+        const rerankTag = d.reranked ? ' · 已 AI 精排' : '';
+        message.success(`命中 ${Number(d.total || d.items.length).toLocaleString()} 个项目，展示前 ${d.items.length} 个（${engineTag}${rerankTag}）`);
+      } else if (d.ok && !(d.items || []).length) {
+        message.info('当前条件下暂无命中，可尝试微调关键词或放宽筛选');
+      }
     } catch (e) {
       setAiRes({ ok: false, items: [], error: e.message, plan: null });
       message.error(e.message || '搜索失败');
     }
     setAiSearching(false);
+  };
+
+  const findSimilarRepo = (it) => {
+    const repo = it.full_name || it.repo || '';
+    if (!repo) return;
+    const descHint = it.desc ? `（${String(it.desc).slice(0, 48)}）` : '';
+    const prompt = `类似 ${repo} 的开源替代项目${descHint}`;
+    setMainTab('__ai__');
+    runAiSearch(prompt, { mode: 'alternative' });
   };
 
   const renderDesc = (repo, origDesc) => {
@@ -637,7 +651,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
     return <span className="trend-desc">{origDesc}</span>;
   };
 
-  const renderCard = (it, { showRank = false, isFavView = false } = {}) => {
+  const renderCard = (it, { showRank = false, isFavView = false, isAiView = false } = {}) => {
     const repo = it.full_name || it.repo || '';
     const isFav = favs.has(repo);
     const isRead = readSet.has(repo);
@@ -649,6 +663,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
     const streak = Number(it.streak_days || 0);
     const subHits = matchSubKeywords(it, prefs);
     const statusInfo = isFavView ? favStatusMeta(it.status) : null;
+    const pushLabel = isAiView ? fmtRelativePush(it.pushed_at || it.updated_at) : '';
 
     if (viewMode === 'compact' && !isFavView) {
       return (
@@ -668,13 +683,17 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
           <div className="trend-crow-main">
             <div className="trend-crow-name-row">
               <span className="trend-name">{repo}</span>
+              {it.ai_tag && <Tag color={it.ai_fit === 'high' ? 'geekblue' : 'default'} className="trend-mini-tag">{it.ai_tag}</Tag>}
               {isStarred && <Tag color="gold" className="trend-mini-tag">已 Star</Tag>}
+              {it.archived && <Tag color="default" className="trend-mini-tag">已归档</Tag>}
               {subHits.length > 0 && <Tag color="blue" className="trend-mini-tag">订阅:{subHits[0]}</Tag>}
               {it.suspect && <Tooltip title={`疑似刷星：${it.suspect}`}><Tag className="trend-tag-suspect">存疑</Tag></Tooltip>}
               {it._blockedReason && <Tag className="trend-mini-tag">{it._blockedReason}</Tag>}
             </div>
             <div className="trend-crow-desc">
-              {transMode === 'both' && transMap[repo] && transMap[repo] !== it.desc ? (
+              {it.ai_reason ? (
+                <span className="trend-crow-reason">{it.ai_reason}</span>
+              ) : transMode === 'both' && transMap[repo] && transMap[repo] !== it.desc ? (
                 <span className="trend-crow-both">
                   <span className="trend-crow-zh">{transMap[repo]}</span>
                   <span className="trend-crow-orig">{it.desc || ''}</span>
@@ -735,13 +754,24 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
               <span className="trend-name-line">
                 <GithubOutlined className="trend-gh" />
                 <span className="trend-name">{repo}</span>
+                {it.ai_tag && (
+                  <Tag color={it.ai_fit === 'high' ? 'geekblue' : 'processing'} className="trend-mini-tag">
+                    {it.ai_tag}
+                  </Tag>
+                )}
                 {isStarred && <Tag color="gold" className="trend-mini-tag">已 Star</Tag>}
+                {it.archived && <Tag className="trend-mini-tag">已归档</Tag>}
                 {subHits.length > 0 && <Tag color="blue" className="trend-mini-tag">订阅: {subHits[0]}</Tag>}
                 {isFavView && statusInfo?.value && (
                   <Tag color={statusInfo.color} className="trend-mini-tag">{statusInfo.label}</Tag>
                 )}
-                {isFavView && it.latest_release && (
+                {it.latest_release && (
                   <Tag color="cyan" className="trend-mini-tag"><TagOutlined /> {it.latest_release}</Tag>
+                )}
+                {it.hit_count > 1 && (
+                  <Tooltip title={`多路检索交叉命中：${(it.hit_labels || []).join(' + ')}`}>
+                    <Tag color="green" className="trend-mini-tag">{it.hit_count} 路命中</Tag>
+                  </Tooltip>
                 )}
                 {it.suspect && (
                   <Tooltip title={`疑似刷星：${it.suspect}`}>
@@ -750,6 +780,12 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
                 )}
                 {it._blockedReason && <Tag className="trend-mini-tag">{it._blockedReason}</Tag>}
               </span>
+              {it.ai_reason && (
+                <div className="trend-ai-reason">
+                  <RobotOutlined />
+                  <span>{it.ai_reason}</span>
+                </div>
+              )}
               {renderDesc(repo, it.desc)}
               {isFavView && it.note && (
                 <div className="trend-fav-note">备注：{it.note}</div>
@@ -761,6 +797,8 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
                     <span>{it.lang}</span>
                   </span>
                 )}
+                {it.license && <span className="trend-meta-chip">{it.license}</span>}
+                {pushLabel && <span className="trend-meta-chip">{pushLabel}</span>}
                 {isFavView && (it.tags || []).map((t) => (
                   <Tag key={t} color="processing" className="trend-mini-tag">{t}</Tag>
                 ))}
@@ -802,6 +840,9 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
                   <Button size="small" type="text"
                     style={inCmp ? { color: 'var(--primary)' } : undefined}
                     icon={<DiffOutlined />} onClick={() => toggleCompare(repo)} />
+                </Tooltip>
+                <Tooltip title="找类似 / 开源替代">
+                  <Button size="small" type="text" icon={<CompassOutlined />} onClick={() => findSimilarRepo(it)} />
                 </Tooltip>
                 <Tooltip title="加入待办试用">
                   <Button size="small" type="text" icon={<CheckSquareOutlined />} onClick={() => sendToTodo(it)} />
@@ -1042,39 +1083,59 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
 
       {/* AI 找项目 */}
       {mainTab === '__ai__' && (
-        <>
-          <div className="trend-ai-bar card">
-            <SearchOutlined className="trend-ai-ico" />
-            <Input
-              className="trend-ai-input"
-              value={aiQuery}
-              placeholder="用一句话找项目：如「自托管网盘」「AI 代码审查 TypeScript」"
-              maxLength={120}
-              onChange={(e) => setAiQuery(e.target.value)}
-              onPressEnter={runAiSearch}
-              allowClear
-            />
-            <Button type="primary" icon={<RobotOutlined />} loading={aiSearching} onClick={runAiSearch}>
-              AI 找项目
-            </Button>
-          </div>
-          {aiSearching ? <TrendSkeleton compact={viewMode === 'compact'} /> : (
-            <div className="trend-body switch-enter" ref={bodyRef}>
-              {aiRes?.plan?.note && <div className="trend-note">检索理解：{aiRes.plan.note}</div>}
-              {!!aiRes?.error && <div className="trend-note">搜索失败：{aiRes.error}</div>}
-              {(aiRes?.items || []).length ? (
-                <section className={`trend-list${viewMode === 'compact' ? ' is-compact card' : ''}`}>
-                  {aiRes.items.map((it) => renderCard(it, { showRank: false }))}
-                </section>
-              ) : (
-                <AiSearchEmpty onPick={runAiSearch} recent={recent} onClearRecent={() => {
-                  setRecent([]);
-                  try { localStorage.removeItem(AI_RECENT_KEY); } catch { /* ignore */ }
-                }} />
-              )}
-            </div>
-          )}
-        </>
+        <AiSearchPanel
+          query={aiQuery}
+          onQueryChange={setAiQuery}
+          mode={aiMode}
+          onModeChange={(nextMode) => {
+            setAiMode(nextMode);
+            if (aiQuery.trim() && aiRes) runAiSearch(aiQuery, { mode: nextMode });
+          }}
+          rerank={aiRerank}
+          onToggleRerank={() => {
+            const next = !aiRerank;
+            setAiRerank(next);
+            if (aiQuery.trim() && aiRes) runAiSearch(aiQuery, { rerank: next });
+          }}
+          excludeArchived={aiExclArchived}
+          onToggleArchived={() => {
+            const next = !aiExclArchived;
+            setAiExclArchived(next);
+            if (aiQuery.trim() && aiRes) runAiSearch(aiQuery, { excludeArchived: next });
+          }}
+          excludeAwesome={aiExclAwesome}
+          onToggleAwesome={() => {
+            const next = !aiExclAwesome;
+            setAiExclAwesome(next);
+            if (aiQuery.trim() && aiRes) runAiSearch(aiQuery, { excludeAwesome: next });
+          }}
+          excludeStarred={aiExclStarred}
+          onToggleStarred={() => {
+            const next = !aiExclStarred;
+            setAiExclStarred(next);
+            if (aiQuery.trim() && aiRes) runAiSearch(aiQuery, { excludeStarred: next });
+          }}
+          starredCount={starredSet.size}
+          limit={aiLimit}
+          onLimitChange={(nextLim) => {
+            setAiLimit(nextLim);
+            if (aiQuery.trim() && aiRes) runAiSearch(aiQuery, { limit: nextLim });
+          }}
+          hasToken={Boolean(prefs?.has_token)}
+          searching={aiSearching}
+          res={aiRes}
+          recent={recent}
+          onClearRecent={() => {
+            setRecent([]);
+            try { localStorage.removeItem(AI_RECENT_KEY); } catch { /* ignore */ }
+          }}
+          onSearch={runAiSearch}
+          onApplyOverrides={(overrides) => runAiSearch(aiQuery, { overrides })}
+          bodyRef={bodyRef}
+          viewMode={viewMode}
+          skeleton={<TrendSkeleton compact={viewMode === 'compact'} />}
+          renderCard={renderCard}
+        />
       )}
 
       {/* 进阶收藏夹 */}

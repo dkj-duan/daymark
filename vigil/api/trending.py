@@ -1,5 +1,7 @@
 """GitHub 热榜 API（浏览器与桌面桥共用 JSON 路由）。"""
 from __future__ import annotations
+import logging
+_log = logging.getLogger("vigil.trending")
 
 from .common import ApiError
 
@@ -167,9 +169,10 @@ class TrendingApiMixin:
         return 200, out
 
     def trending_ai_search(self, match, query, body):
-        """POST /api/trending/ai-search {q, limit?}：自然语言找 GitHub 项目。
+        """POST /api/trending/ai-search {q, limit?, mode?, rerank?, exclude_archived?,
+        exclude_awesome?, exclude_starred?, overrides?}：自然语言找 GitHub 项目。
 
-        AI 把一句话翻译成检索条件（github 场景 LLM，与榜单解读共用连接），
+        支持多路召回、GraphQL 富信息检索（需 Token）、自动放宽与 AI 语义精排；
         没配 Key 自动降级为原文直搜——功能永远可用。错误放 body 内由页面展示，
         与榜单接口「永远 200」的口径一致。"""
         from .. import trending_search
@@ -179,8 +182,18 @@ class TrendingApiMixin:
             limit = int(limit) if limit is not None else 20
         except (TypeError, ValueError):
             limit = 20
-        return 200, trending_search.ai_search(self.storage, str(b.get("q") or ""),
-                                              limit=limit)
+        overrides = b.get("overrides") if isinstance(b.get("overrides"), dict) else None
+        return 200, trending_search.ai_search(
+            self.storage,
+            str(b.get("q") or ""),
+            limit=limit,
+            mode=str(b.get("mode") or "balanced"),
+            rerank=bool(b.get("rerank", True)),
+            exclude_archived=bool(b.get("exclude_archived", True)),
+            exclude_awesome=bool(b.get("exclude_awesome", True)),
+            exclude_starred=bool(b.get("exclude_starred", False)),
+            overrides=overrides,
+        )
 
     def trending_search_summarize(self, match, query, body):
         """POST /api/trending/search-summarize {repo, regen?}：
@@ -372,8 +385,8 @@ class TrendingApiMixin:
                     self.storage.gh_trending_set(f"search:{repo}", {"ai": out_text})
                     if self.storage.gh_fav_get(repo) is not None:
                         self.storage.gh_fav_update_meta(repo, ai=out_text)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _log.debug("忽略非致命异常（%s）", _exc)
 
         job["thread"] = threading.Thread(target=_work, name=f"gh-ai-{job_id[:6]}", daemon=True)
         job["thread"].start()

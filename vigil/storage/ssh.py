@@ -154,7 +154,7 @@ class SshStorageMixin:
                     (r["id"],))
                 self._db.execute(
                     "DELETE FROM ssh_ai_sessions WHERE id = ?", (r["id"],))
-            self._db.commit()
+            self._commit()
         return sid
 
     def append_ssh_ai_message(self, session_id: int, role: str, content: str,
@@ -186,7 +186,7 @@ class SshStorageMixin:
                 "IN (SELECT id FROM ssh_ai_messages WHERE session_id = ? "
                 "ORDER BY id DESC LIMIT ?)",
                 (sid, sid, self.AI_MESSAGE_LIMIT))
-            self._db.commit()
+            self._commit()
         return int(cur.lastrowid)
 
     def get_ssh_ai_session(self, session_id: int) -> dict | None:
@@ -218,7 +218,7 @@ class SshStorageMixin:
             self._db.execute(
                 "DELETE FROM ssh_ai_messages WHERE session_id = ?",
                 (int(session_id),))
-            self._db.commit()
+            self._commit()
         return cur.rowcount > 0
 
     def set_ssh_host_os(self, hid: int, os_name: str) -> None:
@@ -241,7 +241,7 @@ class SshStorageMixin:
                 "UPDATE ssh_ai_memory SET content = ?, updated_at = ? "
                 "WHERE id = ?",
                 (str(content or "").strip()[:2000], _now_ms(), int(mid)))
-            self._db.commit()
+            self._commit()
         return cur.rowcount > 0
 
     def list_ssh_ai_memory(self, scope: str) -> list[dict]:
@@ -262,7 +262,7 @@ class SshStorageMixin:
         with self._lock:
             cur = self._db.execute(
                 "DELETE FROM ssh_ai_memory WHERE id = ?", (int(mid),))
-            self._db.commit()
+            self._commit()
         return cur.rowcount > 0
 
     # ---------- 端口转发配置 ----------

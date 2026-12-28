@@ -8,6 +8,7 @@ import {
   ReloadOutlined, StopOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { takePendingDrop } from '../lib/dropHandoff.js';
 import PageHead from '../components/PageHead.jsx';
 import SearchInput from '../components/SearchInput.jsx';
 import { fmtBytes, rowType, TYPE_LABEL } from './upload/constants.jsx';
@@ -399,11 +400,20 @@ export default function UploadPage({ go, focus }) {
 
   const busy = upl.phase !== 'idle';
 
-  const openPickModal = (list) => {
+  const openPickModal = useCallback((list) => {
     const arr = Array.isArray(list) ? list.filter(Boolean) : (list ? [list] : []);
     setInitFiles(arr);
     setPickOpen(true);
-  };
+  }, []);
+
+  // 接收全局拖放分流带来的文件：配置就绪后立刻打开上传弹窗并预填文件
+  useEffect(() => {
+    if (!cfg?.configured) return;
+    const handed = takePendingDrop('upload');
+    if (Array.isArray(handed) && handed.length) {
+      openPickModal(handed);
+    }
+  }, [cfg?.configured, openPickModal]);
 
   const handleStartEntries = (entries) => {
     if (!entries?.length) return;

@@ -6,6 +6,8 @@
 
 输入输出均为 RGB uint8 ndarray；上色只改色度，尽量保留亮度与修复结果。
 """
+import logging
+_log = logging.getLogger("vigil.colorizer")
 import os
 
 from ..paths import model_dirs, models_dir
@@ -184,9 +186,9 @@ def colorize(arr_rgb, data_dir: str = "", progress_cb=None):
             if progress_cb:
                 progress_cb(3, 3)
             return np.clip(out, 0, 255).astype("uint8")
-        except Exception:
+        except Exception as _exc:
             # 模型异常不让整条修复失败，回落启发式
-            pass
+            _log.debug("忽略非致命异常（%s）", _exc)
     if progress_cb:
         progress_cb(2, 3)
     out = _colorize_heuristic(arr_rgb)

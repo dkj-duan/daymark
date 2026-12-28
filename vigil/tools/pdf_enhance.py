@@ -5,6 +5,8 @@ rapidocr_onnxruntime（复用 ocr_tools._rapidocr_rows）、openpyxl。
 独立拆分以保持 pdf_tools.py 清晰可读。
 """
 from __future__ import annotations
+import logging
+_log = logging.getLogger("vigil.pdf_enhance")
 
 import io
 import os
@@ -535,8 +537,8 @@ def do_to_markdown(fitz, doc, options: dict, out_path: str, parse_pages,
                     table_bboxes.append(bbox)
                     table_blocks.append((bbox.y0, _rows_to_md(cleaned)))
                     table_count += 1
-        except Exception:
-            pass
+        except Exception as _exc:
+            _log.debug("忽略非致命异常（%s）", _exc)
 
         items: list[tuple[float, str]] = list(table_blocks)
         raw_text_len = 0

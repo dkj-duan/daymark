@@ -1,10 +1,10 @@
 {
-  "version": "2.4.6",
+  "version": "2.5.0",
   "channel": "slim",
-  "notes": "SSH 终端全区拖放直传与全局分流豁免 · 精简版发布",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.4.6/DaymarkSetup-slim-2.4.6.exe",
+  "notes": "AI 找项目 GraphQL 多路精排、自动化事件触发、手机伴侣、今日收尾合入开发日志与全站安全性能大升级",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.5.0/DaymarkSetup-slim-2.5.0.exe",
   "fallback_urls": [],
-  "size": 148399670,
+  "size": 160842591,
   "published_at": "2026-12-28",
-  "sha256": "9c367eff51a76a6e36322d345f39455656b848d869a966a61ecf709968c5dee9"
+  "sha256": "51e531a084acbb97f8b8aaab1d0aa581fb20fe8bbeb6e41931c5f312535c7e96"
 }

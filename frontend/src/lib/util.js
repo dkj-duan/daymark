@@ -88,6 +88,16 @@ export function watchTheme(onChange) {
   };
 }
 
+export function fmtBytes(n, { fallback = '—' } = {}) {
+  if (n == null || Number.isNaN(Number(n))) return fallback;
+  const v = Number(n);
+  if (v < 0) return fallback;
+  if (v < 1024) return `${Math.round(v)} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+  if (v < 1024 * 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`;
+  return `${(v / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
 export function fmtLatency(l) {
   if (l == null) return '—';
   return l >= 10000 ? (l / 1000).toFixed(1) + ' s' : Math.round(l) + ' ms';

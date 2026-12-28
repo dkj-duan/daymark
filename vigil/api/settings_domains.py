@@ -233,12 +233,23 @@ class SettingsDomainsMixin:
                 if "engine" in s_in:
                     cur["engine"] = _translate_engine_val(s_in.get("engine"))
                 if isinstance(s_in.get("providers"), dict):
+                    from ..settings_contract import _TRANSLATE_SECRET_FIELDS
                     merged = _translate_providers_val(cur.get("providers"))
                     for pname, pval in s_in["providers"].items():
                         if pname in merged and isinstance(pval, dict):
+                            sec_keys = _TRANSLATE_SECRET_FIELDS.get(pname, ())
                             for k in list(merged[pname].keys()):
-                                if k in pval:
-                                    merged[pname][k] = str(pval.get(k) or "").strip()
+                                if k not in pval:
+                                    continue
+                                raw_v = pval.get(k)
+                                if k in sec_keys:
+                                    # 敏感字段：None 显式清除，空串保留原密文，非空则更新
+                                    if raw_v is None:
+                                        merged[pname][k] = ""
+                                    elif str(raw_v).strip():
+                                        merged[pname][k] = str(raw_v).strip()
+                                else:
+                                    merged[pname][k] = str(raw_v or "").strip()
                     cur["providers"] = merged
             if scene == "auto":
                 if "timeout_sec" in s_in and s_in["timeout_sec"] is not None:

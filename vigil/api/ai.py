@@ -309,6 +309,11 @@ class AiApiMixin:
         log.info("AI job %s 收到停止请求", job_id[:8])
         return 200, {"ok": True, "done": job.get("done")}
 
+    def ai_context_sources(self, match, query, body):
+        """GET /api/ai/context：返回服务端权威的 @ 上下文源列表。"""
+        from .. import ai_context
+        return 200, {"sources": ai_context.list_sources()}
+
     def ai_context(self, match, query, body):
         """统一 AI @ 上下文引用接口：返回预算裁剪且已脱敏的只读本机摘要。"""
         from .. import ai_context
@@ -317,7 +322,9 @@ class AiApiMixin:
         if not isinstance(keys, list):
             keys = []
         budget = body.get("budget_chars", 6000)
-        return 200, ai_context.build_context(self.storage, keys, budget_chars=budget)
+        q = str(body.get("query") or "").strip()
+        return 200, ai_context.build_context(
+            self.storage, keys, budget_chars=budget, query=q)
 
     # ---------- 全站 AI 用量看板 & 跨场景 Prompt 片段库 ----------
 

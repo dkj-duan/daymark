@@ -70,7 +70,7 @@ class ReportStorageMixin:
             if delete_entries:
                 self._db.execute("DELETE FROM report_entries WHERE project_id = ?", (pid,))
             self._db.execute("DELETE FROM report_projects WHERE id = ?", (pid,))
-            self._db.commit()
+            self._commit()
 
     def adopt_orphan_git_entry(self, new_project_id: int, ref: str, title: str, tag: str = "开发") -> bool:
         """删除项目后重加同仓库时，把遗留的同 hash 提交条目认领到新项目下，
@@ -86,7 +86,7 @@ class ReportStorageMixin:
                 "UPDATE report_entries SET project_id = ?, "
                 "title = ?, tags = CASE WHEN tags = '' THEN ? ELSE tags END WHERE id = ?",
                 (new_project_id, title[:100], tag, row["id"]))
-            self._db.commit()
+            self._commit()
             return True
 
     # ---------- 日报：条目 ----------
@@ -274,7 +274,7 @@ class ReportStorageMixin:
                     to_del.append((r["id"],))
             if to_del:
                 self._db.executemany("DELETE FROM report_entries WHERE id = ?", to_del)
-                self._db.commit()
+                self._commit()
             return len(to_del)
 
     def git_heatmap_and_types(self, project_id=None, author: str = None,
@@ -429,7 +429,7 @@ class ReportStorageMixin:
                 (day, new_title, new_content, new_source,
                  len(re.sub(r"\s", "", new_content)),
                  old.get("created_at") or t, t))
-            self._db.commit()
+            self._commit()
             row = self._db.execute(
                 "SELECT * FROM devlogs WHERE day = ?", (day,)).fetchone()
         return dict(row)

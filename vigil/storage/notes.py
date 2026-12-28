@@ -266,7 +266,7 @@ class NotesStorageMixin:
             self._db.execute(
                 "INSERT OR IGNORE INTO note_groups (name, created_at) VALUES (?, ?)",
                 (name, now_ms()))
-            self._db.commit()
+            self._commit()
             row = self._db.execute(
                 "SELECT COUNT(*) AS n FROM notes "
                 "WHERE deleted_at IS NULL AND folder = ?", (name,)).fetchone()

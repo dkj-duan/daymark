@@ -24,9 +24,74 @@ class LanApiMixin:
         share = getattr(self, "_lan_share", None)
         if share is None:
             from ..lan_share import LanShare
-            share = LanShare(os.path.join(self.images_data_base_dir(), "mobile-inbox"))
+            share = LanShare(
+                os.path.join(self.images_data_base_dir(), "mobile-inbox"),
+                on_text=self._mshare_on_text,
+                on_uploaded=self._mshare_on_uploaded,
+                get_clips=self._mshare_recent_clips,
+            )
             self._lan_share = share
         return share
+
+    def _mshare_on_text(self, text: str, target: str) -> dict:
+        if target == "todo":
+            self.storage.add_todo(text[:200], notes=text if len(text) > 200 else "", source="mshare")
+            return {"message": "已创建为电脑待办"}
+        if target == "inbox":
+            from .. import inbox
+            item = inbox.capture_external(self.storage, source="mshare", title=text[:60], text=text)
+            sched = getattr(self, "scheduler", None)
+            if sched is not None and hasattr(sched, "fire_event"):
+                sched.fire_event("inbox.created", {"id": item.get("id"), "source": "mshare", "title": item.get("title")})
+            return {"message": "已存入电脑统一收件箱"}
+        # 默认直达电脑系统剪贴板
+        from .. import clipboard as clip_mod
+        clip_mod.write_text(text)
+        return {"message": "已复制到电脑剪贴板"}
+
+    def _mshare_on_uploaded(self, saved: list[dict]) -> None:
+        if not saved:
+            return
+        names = "、".join(str(x.get("name") or "") for x in saved[:3])
+        if len(saved) > 3:
+            names += f" 等 {len(saved)} 个文件"
+        paths_text = "\n".join(str(x.get("path") or "") for x in saved[:10])
+        try:
+            from .. import inbox
+            item = inbox.capture_external(
+                self.storage, source="mshare",
+                title=f"手机传来：{names}"[:100],
+                text=paths_text,
+                source_ref=str(saved[0].get("path") or ""),
+            )
+            sched = getattr(self, "scheduler", None)
+            if sched is not None and hasattr(sched, "fire_event"):
+                sched.fire_event("inbox.created", {"id": item.get("id"), "source": "mshare", "title": item.get("title")})
+        except Exception as exc:
+            log.debug("手机传文件写入收件箱失败（忽略）：%s", exc)
+        notifier = getattr(self, "notifier", None)
+        if notifier is not None and hasattr(notifier, "send_state"):
+            try:
+                notifier.send_state({"name": "手机传文件", "id": None}, "remind", f"已收到：{names}")
+            except Exception as exc:
+                log.debug("手机传文件桌面提醒失败（忽略）：%s", exc)
+
+    def _mshare_recent_clips(self) -> list[dict]:
+        rows = self.storage.clipboard_items(limit=12) or []
+        out = []
+        for r in rows:
+            if r.get("kind") != "text":
+                continue
+            txt = str(r.get("content") or r.get("text_preview") or "").strip()
+            if not txt:
+                continue
+            low = txt.lower()
+            if any(k in low for k in ("password", "secret", "token=", "bearer ", "-----begin ")):
+                continue
+            out.append({"text": txt[:2000], "preview": txt.replace("\n", " ")[:120]})
+            if len(out) >= 6:
+                break
+        return out
 
     def _lan_qr(self, url: str) -> str:
         """URL → base64 PNG；segno 缺失返回空串（前端降级只显示链接）。"""

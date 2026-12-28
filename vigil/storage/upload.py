@@ -149,7 +149,7 @@ class UploadStorageMixin:
                         "INSERT INTO sync_state (key, value) VALUES ('hlc_last', ?) "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (str(max_remote),))
-            self._db.commit()
+            self._commit()
         return applied
 
 
@@ -174,7 +174,7 @@ class UploadStorageMixin:
             self._db.execute(
                 "UPDATE share_links SET visits = visits + 1 WHERE token = ?",
                 (token,)).fetchone()
-            self._db.commit()
+            self._commit()
             r = self._db.execute(
                 "SELECT * FROM share_links WHERE token = ?", (token,)).fetchone()
             return None if r is None else self._share_row(r)

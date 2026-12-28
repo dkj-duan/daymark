@@ -669,6 +669,7 @@ def search_meta(storage, q: str, limit: int = 5) -> list[dict]:
                 "username": payload.get("username", ""),
                 "url": payload.get("url", ""),
                 "tags": payload.get("tags", []),
+                "has_totp": bool(payload.get("totp")),
             })
             if len(hits) >= max(1, int(limit)):
                 break

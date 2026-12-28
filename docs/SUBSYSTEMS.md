@@ -186,7 +186,7 @@
 - `vigil/trending.py`：口径注册表 `_SCOPE_SPECS`（今日 / 本周 / 本月 / 新贵 / AI 主题）+ `LANGS`；缓存按「日期 | scope | 语言」落 `gh_trending`。
 - 官方 Trending 页无 API，只能解析 `article.Box-row`；解析条数不足则**降级让 AI 读页面**，且 AI 抽出的仓库必须在原始 HTML 里出现过，否则丢弃（防编造）。
 - 「数据存疑」标注：只标注不排除（疑似刷星、官方增量与本地快照对不上等）。
-- `vigil/trending_search.py`：自然语言 → 检索条件 → Search API；无 AI Key 时降级为原文直搜。
+- `vigil/trending_search.py`：自然语言 → 多路互补检索规划（综合 / 新锐潜力 / 近期活跃 / 找替代品四模式，支持用户微调 `overrides` 直通）→ 已授权 Token 时优先并发走 GraphQL `search(type: REPOSITORY)` 拿全 `pushedAt / latestRelease / licenseInfo / isArchived / watchers`（失败或无 Token 自动降级 REST Search）→ 422 逐级回退 & 命中过少自动放宽 → 排除归档 / Awesome / 已 Star + 融合粗排 + 防刷星标注 → 可选 AI 语义精排与一句中文推荐理由；无 AI Key 自动降级为原文直搜。
 - 收藏：`gh_favs`（repo 跨设备身份、墓碑删除、LWW 合并），随云同步。
 - 「我的仓库」：`vigil/github_repos.py`、`vigil/github_workspace.py` 与 `vigil/github_workspace_ext.py` 使用日迹保存的 GitHub `repo` 权限 Token 访问个人及协作/组织仓库，提供跨仓库待办总览（`/dashboard`）、API 配额状态（`/rate-limit`）、Fork 同步上游（`fork-sync`）、创建/设置增强、文件浏览器（递归 `tree` 模糊快搜/图片内联预览/提交前 Diff/笔记导入）、提交历史/Diff/分支管理、Issues & PR 全生命周期（全库 Search API、里程碑/指派人/标签筛选、真实 Compare 驱动 AI 起草 PR、待办互推、评论编辑删除、表情回应、行内评论/合并删分支）、Release 桌面流式大附件上传（≤2GB）与自动说明、Actions 查看/失败日志读取（`workflow-job-logs`）/重跑/触发、仓库洞察与流量（`insights`），以及全场景流式 AI 助手；热榜侧补齐真实 Star/Unstar、Fork 与 Watch 联动；`scheduler.py` 提供可选 30 分钟动态巡检（游标存 `sync_state` 表 `gh_watch_seen_at`，写入收件箱并弹提醒）。
 

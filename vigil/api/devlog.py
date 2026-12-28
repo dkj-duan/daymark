@@ -57,9 +57,12 @@ class DevlogApiMixin:
         if title is not None:
             title = str(title).strip()[:120] or devlog_mod.day_title(day)
         source = body.get("source")
-        row = self.storage.save_devlog(
-            day, title=title, content=content,
-            source=source if source in ("manual", "auto") else None)
+        with self.storage.transaction():
+            row = self.storage.save_devlog(
+                day, title=title, content=content,
+                source=source if source in ("manual", "auto") else None)
+            if content is not None and content.strip():
+                self.storage.save_report("daily", day, content.strip())
         return 200, {"entry": row}
 
     def devlog_auto(self, match, query, body):

@@ -22,7 +22,7 @@ const env = {
   PATH: [path.join(root, 'node_modules', '.bin'), process.env.PATH]
     .filter(Boolean).join(path.delimiter),
 };
-const r = spawnSync('npm run check && vite build && node scripts/copy-vditor.mjs', {
+const r = spawnSync('npm run check && vite build', {
   cwd: root,
   env,
   stdio: 'inherit',

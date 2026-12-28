@@ -752,6 +752,18 @@ CREATE TABLE IF NOT EXISTS ai_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_ai_usage_ts
     ON ai_usage (ts DESC);
+
+-- 高频查询覆盖索引（仪表盘在线率、回顾统计、剪贴板去重、屏幕记忆 OCR 队列、附件下载队列）
+CREATE INDEX IF NOT EXISTS idx_hb_time_mon_status
+    ON heartbeats (time, monitor_id, status);
+CREATE INDEX IF NOT EXISTS idx_todos_completed
+    ON todos (done, completed_at);
+CREATE INDEX IF NOT EXISTS idx_clip_hash
+    ON clipboard_items (hash, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_frames_ocr_state
+    ON screen_frames (ocr_state, id DESC);
+CREATE INDEX IF NOT EXISTS idx_blobs_dl_state
+    ON blobs (download_state, next_at);
 """
 
 # FTS5 全文索引与同步触发器。单独成段：SQLite 没编入 FTS5 模块时主 SCHEMA
@@ -862,6 +874,20 @@ AFTER UPDATE OF title, body, tags ON notes BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS trg_sidx_note_ad AFTER DELETE ON notes BEGIN
     DELETE FROM search_index WHERE kind = 'note' AND ref = old.uid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sidx_inbox_ai AFTER INSERT ON inbox_items BEGIN
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'inbox', new.id, fts_seg(new.title), fts_seg(new.body));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_inbox_au
+AFTER UPDATE OF title, body ON inbox_items BEGIN
+    DELETE FROM search_index WHERE kind = 'inbox' AND ref = old.id;
+    INSERT INTO search_index (kind, ref, title, body) VALUES (
+        'inbox', new.id, fts_seg(new.title), fts_seg(new.body));
+END;
+CREATE TRIGGER IF NOT EXISTS trg_sidx_inbox_ad AFTER DELETE ON inbox_items BEGIN
+    DELETE FROM search_index WHERE kind = 'inbox' AND ref = old.id;
 END;
 
 -- 屏幕记忆全文索引（独立于 search_index，见 screen_frames 表注释）。

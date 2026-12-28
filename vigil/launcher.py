@@ -292,7 +292,10 @@ ACTIONS = [
 _KIND_LABEL = {
     "page": "页面", "app": "应用", "todo": "待办", "note": "笔记",
     "entry": "日报", "devlog": "开发日志", "report": "报告", "project": "Git 项目",
-    "clip": "剪贴板", "file": "文件库", "quick-save": "速记", "todo-new": "待办",
+    "clip": "剪贴板", "file": "文件库", "local-file": "本机文件",
+    "inbox": "收件箱", "ssh": "SSH", "countdown": "倒数日",
+    "password": "密码库", "password-copy": "复制密码", "password-totp": "复制动态码",
+    "quick-save": "速记", "todo-new": "待办",
     "form": "速记", "memory-toggle": "屏幕记忆",
     "monitor": "监听", "port": "端口", "app-rescan": "扫描", "trending": "热榜",
     "auto-run": "自动化",
@@ -377,9 +380,22 @@ def _auto_int(value, default: int = 0) -> int:
         return default
 
 
+_EVENT_LABELS = {
+    "monitor.down": "站点故障",
+    "monitor.up": "站点恢复",
+    "monitor.expiry": "证书/域名临期",
+    "inbox.created": "收件箱新条目",
+    "git.commit": "Git 新提交",
+    "github.watch": "GitHub 新动态",
+}
+
+
 def _auto_schedule_text(schedule) -> str:
     src = schedule if isinstance(schedule, dict) else {}
     kind = str(src.get("kind") or "daily")
+    if kind == "event":
+        ev = str(src.get("event") or "")
+        return f"事件：{_EVENT_LABELS.get(ev, ev or '未知')}"
     if kind == "chain":
         return "链式触发"
     if kind == "interval":
@@ -582,6 +598,75 @@ def build_results(storage, q: str, limit: int = 18) -> list:
         for f in storage.search_uploads(q, limit=4):
             out.append({"id": f"file-{f['id']}", "kind": "file", "title": f.get("name") or "文件",
                         "sub": "文件库", "href": f"#/upload?focus={f['id']}"})
+        # 统一收件箱命中
+        try:
+            ib_res = storage.list_inbox_items("pending", q, 3, 0) or {}
+            for ib in (ib_res.get("items") or []):
+                out.append({"id": f"inbox-{ib['id']}", "kind": "inbox",
+                            "title": ib.get("title") or _clip1(ib.get("body"), 40) or "收件箱条目",
+                            "sub": f"收件箱 · {ib.get('source', '')}",
+                            "href": f"#/inbox/{ib['id']}"})
+        except Exception as exc:
+            log.debug("启动器收件箱搜索跳过：%s", exc)
+        # SSH 主机命中
+        try:
+            ssh_n = 0
+            for h in (storage.list_ssh_hosts() or []):
+                hay = f"{h.get('name', '')} {h.get('host', '')} {h.get('username', '')} {h.get('group_name', '')}".lower()
+                if k in hay:
+                    out.append({"id": f"ssh-{h['id']}", "kind": "ssh",
+                                "title": h.get("name") or h.get("host"),
+                                "sub": f"SSH · {h.get('username', '')}@{h.get('host', '')}:{h.get('port', 22)}",
+                                "href": "#/ssh"})
+                    ssh_n += 1
+                    if ssh_n >= 3:
+                        break
+        except Exception as exc:
+            log.debug("启动器 SSH 搜索跳过：%s", exc)
+        # 倒数日命中
+        try:
+            cd_n = 0
+            for cd in (storage.list_countdowns() or []):
+                if k in str(cd.get("title") or "").lower() or k in str(cd.get("note") or "").lower():
+                    out.append({"id": f"cd-{cd.get('uid') or cd.get('id')}", "kind": "countdown",
+                                "title": cd.get("title") or "倒数日",
+                                "sub": f"倒数日 · {cd.get('day', '')}",
+                                "href": "#/countdown"})
+                    cd_n += 1
+                    if cd_n >= 2:
+                        break
+        except Exception as exc:
+            log.debug("启动器倒数日搜索跳过：%s", exc)
+        # 本机已索引文件秒搜
+        try:
+            from . import file_index
+            lf = file_index.search(storage, q, limit=3) or {}
+            for it in (lf.get("items") or [])[:3]:
+                p = str(it.get("path") or "")
+                if not p:
+                    continue
+                out.append({"id": f"lf-{p}", "kind": "local-file",
+                            "title": it.get("name") or os.path.basename(p),
+                            "sub": f"本机文件 · {_clip1(it.get('dir') or os.path.dirname(p), 46)}",
+                            "href": f"#/files?q={urllib.parse.quote(q)}"})
+        except Exception as exc:
+            log.debug("启动器本机文件索引搜索跳过：%s", exc)
+        # 密码库秒取码（仅已解锁时匹配脱敏元信息，回车直接安全复制密码 / 2FA 动态码，30s 自动清空）
+        try:
+            from . import passwords as pw_mod
+            for pw in pw_mod.search_meta(storage, q, limit=3):
+                sub_acct = pw.get("username") or pw.get("url") or "已加密条目"
+                out.append({"id": f"pw-copy-{pw['id']}", "kind": "password-copy",
+                            "title": f"复制密码：{pw['title']}",
+                            "sub": f"密码库 · {sub_acct} · 30 秒后自动清空",
+                            "entry_id": pw["id"], "href": ""})
+                if pw.get("has_totp"):
+                    out.append({"id": f"pw-totp-{pw['id']}", "kind": "password-totp",
+                                "title": f"复制 2FA 动态码：{pw['title']}",
+                                "sub": f"密码库 · {sub_acct} · 30 秒后自动清空",
+                                "entry_id": pw["id"], "href": ""})
+        except Exception as exc:
+            log.debug("启动器密码库搜索跳过：%s", exc)
         # GitHub 热榜命中：跳到项目所在日期/语言的那份榜（近期缓存子串匹配）
         # lang 必须 URL 编码——"C++" 不编码的话，前端 URLSearchParams 会把 + 当空格
         try:
@@ -762,8 +847,25 @@ def execute(storage, item: dict, scheduler=None, lan_send=None) -> dict:
                          str(item.get("title") or ""))
         return r
 
+    if kind in ("password-copy", "password-totp"):
+        from . import passwords as pw_mod
+        entry_id = str(item.get("entry_id") or "").strip()
+        if not entry_id:
+            return {"ok": False, "error": "缺少密码条目 ID"}
+        want = "totp" if kind == "password-totp" else "password"
+        try:
+            r = pw_mod.copy_secret_to_clipboard(storage, entry_id=entry_id, kind=want, clear_sec=30)
+            if not r.get("copied"):
+                return {"ok": False, "error": "写入系统剪贴板失败，请打开密码管理页面手动复制",
+                        "navigate": "#/passwords"}
+            label = "2FA 动态码" if want == "totp" else "密码"
+            return {"ok": True, "message": f"已安全复制{label}（{r.get('clear_sec', 30)} 秒后自动清空剪贴板）"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc) or "密码库已锁定，请先解锁", "navigate": "#/passwords"}
+
     if kind in ("page", "todo-new", "todo", "note", "entry", "devlog", "report",
-                "project", "clip", "file", "monitor", "port", "trending"):
+                "project", "clip", "file", "local-file", "inbox", "ssh",
+                "countdown", "password", "monitor", "port", "trending"):
         href = str(item.get("href") or "").strip()
         if not href.startswith("#/"):
             return {"ok": False, "error": "无效的跳转目标"}

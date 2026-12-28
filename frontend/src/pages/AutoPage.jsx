@@ -66,8 +66,30 @@ const STATUS_DOT = {
   skipped: 'var(--text3)',
 };
 
+const EVENT_OPTIONS = [
+  { value: 'monitor.down', label: '站点故障 (monitor.down)' },
+  { value: 'monitor.up', label: '站点恢复 (monitor.up)' },
+  { value: 'monitor.expiry', label: '证书/域名临期 (monitor.expiry)' },
+  { value: 'inbox.created', label: '收件箱新条目 (inbox.created)' },
+  { value: 'git.commit', label: 'Git 新提交 (git.commit)' },
+  { value: 'github.watch', label: 'GitHub 新动态 (github.watch)' },
+];
+const EVENT_SHORT = {
+  'monitor.down': '站点故障',
+  'monitor.up': '站点恢复',
+  'monitor.expiry': '证书/域名临期',
+  'inbox.created': '收件箱入库',
+  'git.commit': 'Git 新提交',
+  'github.watch': 'GitHub 新动态',
+};
+
 function scheduleText(schedule, tasks) {
   const kind = schedule?.kind || 'daily';
+  if (kind === 'event') {
+    const ev = schedule?.event || 'monitor.down';
+    const kw = schedule?.match ? ` · 含「${schedule.match}」` : '';
+    return `事件：${EVENT_SHORT[ev] || ev}${kw}`;
+  }
   if (kind === 'chain') {
     const ref = (tasks || []).find((t) => t.id === schedule?.task_id);
     return `接在「${ref?.name || `#${schedule?.task_id ?? '?'}`}」之后`;
@@ -946,14 +968,44 @@ export default function AutoPage({ route }) {
             { label: '周一至周五', value: 'weekdays' },
             { label: '每周', value: 'weekly' },
             { label: '间隔', value: 'interval' },
-            { label: '链式', value: 'chain' }]}
+            { label: '链式', value: 'chain' },
+            { label: '事件', value: 'event' }]}
           onChange={(kind) => patchCurrent({
             schedule: kind === 'interval'
               ? { kind, hours: current?.schedule?.hours ?? 24 }
               : kind === 'chain'
                 ? { kind, task_id: current?.schedule?.task_id ?? null }
-                : { ...(current?.schedule || DAILY_SCHEDULE), kind },
+                : kind === 'event'
+                  ? {
+                    kind: 'event',
+                    event: current?.schedule?.event || 'monitor.down',
+                    match: current?.schedule?.match || '',
+                    cooldown_sec: current?.schedule?.cooldown_sec ?? 60,
+                  }
+                  : { ...(current?.schedule || DAILY_SCHEDULE), kind },
           })} />
+        {current?.schedule?.kind === 'event' && (
+          <>
+            <Select size="small" className="auto-sched-field"
+              value={current?.schedule?.event || 'monitor.down'}
+              options={EVENT_OPTIONS}
+              onChange={(event) => patchCurrent({
+                schedule: { ...(current?.schedule || {}), kind: 'event', event },
+              })} />
+            <Input size="small" className="auto-sched-field"
+              placeholder="可选关键字过滤（留空全部匹配）"
+              value={current?.schedule?.match || ''}
+              onChange={(e) => patchCurrent({
+                schedule: { ...(current?.schedule || {}), kind: 'event', match: e.target.value },
+              })} />
+            <InputNumber size="small" className="auto-sched-hours" min={0} max={86400}
+              addonBefore="冷却" addonAfter="秒"
+              value={current?.schedule?.cooldown_sec ?? 60}
+              onChange={(cooldown_sec) => patchCurrent({
+                schedule: { ...(current?.schedule || {}), kind: 'event', cooldown_sec: cooldown_sec ?? 60 },
+              })} />
+          </>
+        )}
         {current?.schedule?.kind === 'chain' && (
           <Select size="small" className="auto-sched-field"
             placeholder="选择上游任务"
@@ -979,7 +1031,7 @@ export default function AutoPage({ route }) {
             onChange={(hours) => patchCurrent({
               schedule: { kind: 'interval', hours: hours || 24 },
             })} />
-        ) : current?.schedule?.kind === 'chain' ? null : (
+        ) : (current?.schedule?.kind === 'chain' || current?.schedule?.kind === 'event') ? null : (
           /* 时刻用选择器，别让人手敲「09:00」——手写框能存进任何字符串，
              还得靠后端 _valid_schedule 兜底报错 */
           <TimePicker size="small" className="auto-sched-time" format="HH:mm"

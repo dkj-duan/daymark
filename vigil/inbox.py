@@ -249,3 +249,90 @@ def ai_classify(storage, item_id: str) -> dict:
         'reason': str(parsed.get('reason') or '').strip()[:160],
         'model': str(cfg.get('model') or '').strip(),
     }
+
+
+def batch_ai_classify(storage, ids: list[str] | None = None, limit: int = 15) -> dict:
+    """批量 AI 预审多条待整理收件：一次 LLM 调用返回每条的建议目标、标题与归类理由。"""
+    import json
+    import logging
+    from . import reports, settings_contract
+    log = logging.getLogger('vigil.inbox')
+
+    rows = []
+    if isinstance(ids, list) and ids:
+        for item_id in list(dict.fromkeys(str(i).strip() for i in ids if str(i).strip()))[:max(1, min(int(limit), 20))]:
+            r = storage.get_inbox_item(item_id)
+            if r and r.get('state') == 'pending':
+                rows.append(r)
+    else:
+        res = storage.list_inbox_items('pending', '', max(1, min(int(limit), 20)), 0) or {}
+        rows = list(res.get('items') or [])
+    if not rows:
+        return {'ok': True, 'items': [], 'model': ''}
+
+    cfg = settings_contract.llm_config(storage, 'inbox')
+    if not reports._has_key_or_local(cfg):
+        cfg = settings_contract.llm_config(storage, 'report')
+    if not reports._has_key_or_local(cfg):
+        raise ValueError('尚未配置可用的 AI 模型连接，请先到「设置 → AI 设置」配置')
+
+    brief = [
+        {
+            'id': r['id'],
+            'source': r.get('source', ''),
+            'title': str(r.get('title') or '')[:80],
+            'body': str(r.get('body') or '')[:260],
+            'assets': len(r.get('assets') or []),
+        }
+        for r in rows
+    ]
+    system = (
+        '你是本地效率工具的收件箱批量整理助手。对以下多条收件记录逐条给出最合适的落点，'
+        '只输出合法 JSON：{"items": [{"id": "原id", "target": "note|todo|report|countdown|archive", '
+        '"suggested_title": "清晰短标题", "reason": "不超过30字推荐理由"}]}\n'
+        '规则：必须逐字保留原 id；待办事项选 todo，资料/灵感/代码选 note，工作进展选 report，日期节点选 countdown，无价值碎片选 archive。'
+    )
+    temp, max_tok = settings_contract.scene_llm_params(
+        storage, 'inbox', temp_fallback=0.2, tokens_fallback=1600,
+    )
+    out, err = reports.llm_call(
+        [{'role': 'system', 'content': system},
+         {'role': 'user', 'content': json.dumps(brief, ensure_ascii=False)}],
+        cfg, temperature=temp, max_tokens=max(int(max_tok or 1600), 1200), json_mode=True,
+    )
+    if err:
+        log.warning('收件箱批量 AI 预审失败：%s', err)
+        raise RuntimeError(f'批量 AI 预审失败：{err}')
+
+    raw = reports.strip_code_fence(str(out or '').strip())
+    parsed = None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        s_idx, e_idx = raw.find('{'), raw.rfind('}')
+        if s_idx >= 0 and e_idx > s_idx:
+            try:
+                parsed = json.loads(raw[s_idx:e_idx + 1])
+            except ValueError:
+                parsed = None
+    by_id = {r['id']: r for r in rows}
+    valid_targets = set(DESTINATIONS) | {'archive'}
+    out_items = []
+    seen = set()
+    for it in ((parsed or {}).get('items') if isinstance(parsed, dict) else []) or []:
+        if not isinstance(it, dict):
+            continue
+        iid = str(it.get('id') or '').strip()
+        if not iid or iid in seen or iid not in by_id:
+            continue
+        seen.add(iid)
+        tgt = str(it.get('target') or 'note').strip().lower()
+        if tgt not in valid_targets:
+            tgt = 'note'
+        out_items.append({
+            'id': iid,
+            'target': tgt,
+            'suggested_title': str(it.get('suggested_title') or by_id[iid].get('title', '')).strip()[:100],
+            'reason': str(it.get('reason') or '').strip()[:120],
+        })
+    return {'ok': True, 'items': out_items, 'model': str(cfg.get('model') or '').strip()}

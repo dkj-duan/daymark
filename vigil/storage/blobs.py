@@ -67,7 +67,7 @@ class BlobStorageMixin:
                 "UPDATE blobs SET upload_state = 'error', last_error = ?, attempts = ?, "
                 "next_at = ? WHERE sha256 = ?", (error[:500], attempts, now_ms() + delay,
                                                  sha256))
-            self._db.commit()
+            self._commit()
 
     def pending_upload_blobs(self) -> list:
         return self._fetch_all(
@@ -121,7 +121,7 @@ class BlobStorageMixin:
                 "UPDATE blobs SET download_state = 'error', last_error = ?, attempts = ?, "
                 "next_at = ? WHERE sha256 = ?", (error[:500], attempts, now_ms() + delay,
                                                  sha256))
-            self._db.commit()
+            self._commit()
 
     def pending_download_blobs(self, limit: int = 10) -> list:
         """自动补拉队列：pending（图片小文件，也包含用户点了「拉取」的大图/视频）
@@ -188,7 +188,7 @@ class BlobStorageMixin:
         with self._lock:
             self._db.executemany("DELETE FROM blobs WHERE sha256 = ?",
                                  [(s,) for s in shas])
-            self._db.commit()
+            self._commit()
         return len(shas)
 
     def note_attachments(self, uid: str, include_deleted: bool = False) -> list:
@@ -266,7 +266,7 @@ class BlobStorageMixin:
                 args.insert(0, int(position))
             self._db.execute(f"UPDATE attachments SET {', '.join(sets)} WHERE id = ?",
                              (*args, aid))
-            self._db.commit()
+            self._commit()
         return self.get_attachment(aid)
 
     def delete_attachment(self, aid: str):
@@ -280,6 +280,6 @@ class BlobStorageMixin:
                 "UPDATE attachments SET deleted_at = ?, rev_at = ?, device_id = ? "
                 "WHERE id = ?", (now_ms(), self._hlc_next(), self.sync_device_id(), aid))
             self._blob_ref(row["sha256"], -1)
-            self._db.commit()
+            self._commit()
             return self.get_attachment(aid)
 

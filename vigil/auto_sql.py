@@ -43,14 +43,20 @@ _PROGRESS_EVERY = 10_000  # 每 N 条 VM 指令回调一次，用于超时判定
 
 # 含凭据/敏感数据的表：AI 一律不可见（见模块 docstring 第 4 条）。
 # 整表拒而不是按列拒：列名掩码会被 `SELECT deliver AS d` 这类取别名绕过，
-# 表名出现在语句里则绕不开。
-DENY_TABLES = ("settings", "ssh_hosts", "share_links",
-               # 自动化自己的表：deliver.headers 通常放鉴权 token
-               # （api/auto.py 的安全约定），graph 里 http_fetch headers /
-               # shell_run 命令可内嵌凭据，node_outputs 是各节点原始产出
-               "auto_tasks", "auto_runs",
-               # sql 列吐出全部表 DDL，掩码列同样会被取别名绕过
-               "sqlite_master")
+# 表名出现在语句里则绕不开，并辅以 SQLite C 层 set_authorizer 强拦截。
+DENY_TABLES = (
+    "settings", "ssh_hosts", "share_links",
+    # 自动化自己的表：deliver.headers 通常放鉴权 token，graph / node_outputs 可含凭据
+    "auto_tasks", "auto_runs",
+    # 密码库 / 局域网配对密钥 / 监控凭据与回调 / 抓包完整请求体与规则
+    "password_vault", "password_entries",
+    "lan_peers",
+    "monitors",
+    "proxy_sessions", "proxy_rules",
+    # 系统目录表（含 SQLite 3.33+ 别名）：sql 列吐出全部表 DDL
+    "sqlite_master", "sqlite_schema", "sqlite_temp_master", "sqlite_temp_schema",
+)
+_DENY_TABLES_SET = frozenset(DENY_TABLES)
 # 结果列名命中即抹值（表屏蔽挡不住 `SELECT *` 或别名 JOIN 出来的敏感列）
 _DENY_COL = re.compile(
     r"(api_key|apikey|password|passwd|token|secret|passphrase|private)", re.I)
@@ -94,6 +100,8 @@ def validate_readonly(sql: str) -> str:
             raise SqlRejected(
                 f"表 {table} 含凭据或敏感数据，不可查询。"
                 "可查业务数据表（日报/待办/笔记等）")
+    if re.search(r"\bsqlite_[a-z0-9_]+\b", body, re.I):
+        raise SqlRejected("SQLite 系统表不可查询。可查业务数据表（日报/待办/笔记等）")
     return text
 
 
@@ -120,10 +128,35 @@ def connect_readonly(db_path: str) -> sqlite3.Connection:
     return conn
 
 
-def _run(db_path: str, sql: str, args=(), max_rows: int = MAX_ROWS) -> dict:
+def _install_authorizer(conn: sqlite3.Connection) -> None:
+    """在 SQLite C 层注册强只读 + 敏感表拦截器，免疫引号/视图/别名/系统表绕过。"""
+    allowed_actions = {
+        sqlite3.SQLITE_SELECT,
+        sqlite3.SQLITE_READ,
+        sqlite3.SQLITE_FUNCTION,
+    }
+    if hasattr(sqlite3, "SQLITE_RECURSIVE"):
+        allowed_actions.add(sqlite3.SQLITE_RECURSIVE)
+
+    def _auth(action, arg1, arg2, dbname, source):
+        if action not in allowed_actions:
+            return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_READ:
+            tbl = str(arg1 or "").lower()
+            if tbl in _DENY_TABLES_SET or tbl.startswith("sqlite_"):
+                return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(_auth)
+
+
+def _run(db_path: str, sql: str, args=(), max_rows: int = MAX_ROWS,
+         *, enforce_authorizer: bool = True) -> dict:
     """内部执行器：调用方已确保 sql 合法（要么过了 validate，要么是本模块写死的）。"""
     conn = connect_readonly(db_path)
     try:
+        if enforce_authorizer:
+            _install_authorizer(conn)
         deadline = time.monotonic() + TIMEOUT_S
         conn.set_progress_handler(
             lambda: 1 if time.monotonic() > deadline else 0, _PROGRESS_EVERY)
@@ -142,10 +175,13 @@ def _run(db_path: str, sql: str, args=(), max_rows: int = MAX_ROWS) -> dict:
             chars += size
         return {"columns": columns, "rows": rows, "row_count": len(rows),
                 "truncated": truncated or cut}
-    except sqlite3.OperationalError as exc:
-        if "interrupt" in str(exc).lower():
+    except (sqlite3.OperationalError, sqlite3.DatabaseError) as exc:
+        msg = str(exc)
+        if "interrupt" in msg.lower():
             raise SqlRejected(f"查询超过 {TIMEOUT_S:g} 秒被中断，请缩小范围"
                               "（加 WHERE 条件或 LIMIT）") from exc
+        if "not authorized" in msg.lower():
+            raise SqlRejected("查询触及受保护的表或操作，已被安全策略拒绝") from exc
         raise SqlRejected(f"SQL 执行失败：{exc}") from exc
     finally:
         conn.close()
@@ -155,7 +191,7 @@ def query(db_path: str, sql: str, max_rows: int = MAX_ROWS) -> dict:
     """执行一条只读查询。返回 {columns, rows, row_count, truncated}。"""
     text = validate_readonly(sql)
     limit = max(1, min(int(max_rows or MAX_ROWS), 1000))
-    return _run(db_path, text, max_rows=limit)
+    return _run(db_path, text, max_rows=limit, enforce_authorizer=True)
 
 
 def list_tables(db_path: str) -> list:
@@ -163,9 +199,10 @@ def list_tables(db_path: str) -> list:
     result = _run(db_path,
                   "SELECT name FROM sqlite_master WHERE type = 'table'"
                   " AND name NOT LIKE 'sqlite_%' ORDER BY name",
-                  max_rows=500)
+                  max_rows=500,
+                  enforce_authorizer=False)
     return [r["name"] for r in result["rows"]
-            if r["name"] not in DENY_TABLES]
+            if r["name"] not in _DENY_TABLES_SET]
 
 
 def describe_table(db_path: str, table: str) -> dict:
@@ -173,7 +210,7 @@ def describe_table(db_path: str, table: str) -> dict:
     name = str(table or "").strip()
     if not _IDENT.match(name):
         raise SqlRejected(f"表名不合法：{name!r}")
-    if name in DENY_TABLES:
+    if name.lower() in _DENY_TABLES_SET or name.lower().startswith("sqlite_"):
         raise SqlRejected(f"表 {name} 含凭据或敏感数据，不可查询")
     conn = connect_readonly(db_path)
     try:

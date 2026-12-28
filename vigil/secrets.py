@@ -34,10 +34,12 @@ PREFIX = "dpapi:v1:"
 # 这些域里的敏感键才加密：整域递归，但**只认精确键名**。
 # 不能做子串匹配——`llm.max_tokens` / `app.hotkey` 都含关键词，误伤就是把数字和
 # 快捷键加密了，启动配置直接坏掉。
-SECRET_DOMAINS = frozenset(("llm", "github", "notify", "sync"))
+SECRET_DOMAINS = frozenset(("llm", "github", "notify", "sync", "ai"))
 SECRET_KEYS = frozenset((
     "api_key", "password", "token", "secret", "client_secret",
     "access_token", "refresh_token", "key_passphrase", "passphrase",
+    # 翻译第三方引擎凭据（有道 / 百度 / 腾讯 / Google）
+    "app_secret", "secret_key", "secret_id",
     # 云同步（阿里云 OSS）：字段名不带 password/token，单独列出
     "access_key_id", "access_key_secret", "webdav_password",
 ))

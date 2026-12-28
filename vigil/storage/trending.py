@@ -109,7 +109,7 @@ class TrendingStorageMixin:
                  str(meta.get("lang") or ""),
                  json.dumps([str(x) for x in topics], ensure_ascii=False),
                  str(meta.get("ai") or ""), t, device, rev_at, t))
-            self._db.commit()
+            self._commit()
 
     def gh_fav_remove(self, repo: str) -> bool:
         """取消收藏 = 写墓碑（参与 LWW，离线设备不会把它推回来）。"""
@@ -128,7 +128,7 @@ class TrendingStorageMixin:
                 "UPDATE gh_favs SET deleted_at = ?, rev = rev + 1, rev_at = ?, "
                 "updated_at = ?, device_id = ? WHERE repo = ?",
                 (t, self._hlc_next(), t, device, repo))
-            self._db.commit()
+            self._commit()
         return True
 
     def gh_fav_get(self, repo: str) -> dict | None:
@@ -198,7 +198,7 @@ class TrendingStorageMixin:
             self._db.execute(
                 f"UPDATE gh_favs SET {', '.join(sets)} WHERE repo = ? AND deleted_at IS NULL",
                 tuple(params))
-            self._db.commit()
+            self._commit()
         return self.gh_fav_get(repo)
 
     # ---------- 历史曲线 / 已读 / 译文缓存 / 账号 Star ----------
@@ -237,7 +237,7 @@ class TrendingStorageMixin:
                 self._db.executemany(
                     "DELETE FROM gh_read_repos WHERE repo = ?",
                     [(r,) for r in clean])
-            self._db.commit()
+            self._commit()
 
     def gh_i18n_get_many(self, keys: list[str]) -> dict[str, dict]:
         clean = [str(k) for k in (keys or []) if k]
@@ -267,7 +267,7 @@ class TrendingStorageMixin:
                 "ON CONFLICT(key) DO UPDATE SET translated = excluded.translated, "
                 "engine = excluded.engine, updated_at = excluded.updated_at",
                 [(k, o, tr, eng, t) for (k, o, tr, eng) in items])
-            self._db.commit()
+            self._commit()
 
     def gh_starred_set(self) -> set[str]:
         rows = self._fetch_all("SELECT repo FROM gh_starred_cache")
@@ -282,7 +282,7 @@ class TrendingStorageMixin:
                 self._db.executemany(
                     "INSERT INTO gh_starred_cache (repo, synced_at) VALUES (?, ?)",
                     [(r, t) for r in clean])
-            self._db.commit()
+            self._commit()
         return len(clean)
 
     def apply_remote_fav(self, row: dict) -> str:

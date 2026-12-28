@@ -6,30 +6,15 @@ import {
   RadarChartOutlined, ShareAltOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { setPendingDrop, stageDroppedFile } from '../lib/dropHandoff.js';
 
 const IMG_EXT = /\.(png|jpe?g|webp|gif|bmp|svg)$/i;
 const PDF_EXT = /\.pdf$/i;
 const VID_EXT = /\.(mp4|mov|mkv|avi|webm|flv)$/i;
 const AUD_EXT = /\.(mp3|wav|flac|m4a|ogg|aac|ncm)$/i;
 const JSON_EXT = /\.(json|jsonl|ndjson)$/i;
-const TEXT_EXT = /\.(md|markdown|txt|json|jsonl|csv|log|yml|yaml|xml|ini|toml)$/i;
+const TEXT_EXT = /\.(md|markdown|txt|json|jsonl|csv|log|yml|yaml|xml|ini|toml|py|js|jsx|ts|tsx|go|rs|java|c|cpp|h|hpp|cs|php|rb|sh|ps1|bat|sql|css|scss|html?)$/i;
 const HAR_EXT = /\.har$/i;
-
-/* 通过 /api/launcher/import 把拖放文件流式落到暂存目录，换回目标页 ?in= 可读的真实路径 */
-async function stageDroppedFile(file) {
-  const qs = new URLSearchParams({ name: file.name || 'dropped.bin' }).toString();
-  const resp = await fetch(`/api/launcher/import?${qs}`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    body: file,
-  });
-  let data = {};
-  try { data = await resp.json(); } catch { /* ignore */ }
-  if (!resp.ok || !data.path) {
-    throw new Error(data.error || `暂存文件失败（HTTP ${resp.status}）`);
-  }
-  return data.path;
-}
 
 function actionsForFiles(files) {
   const first = files[0];
@@ -64,9 +49,9 @@ function actionsForFiles(files) {
   }
 
   list.push({ key: 'inbox', label: '存入统一收件箱', icon: <InboxOutlined />, direct: 'inbox' });
-  list.push({ key: 'upload', label: '上传到文件库（OSS）', icon: <CloudUploadOutlined />, href: '#/upload', handoff: false });
+  list.push({ key: 'upload', label: '上传到文件库（OSS）', icon: <CloudUploadOutlined />, href: '#/upload', memoryTarget: 'upload' });
   if (!IMG_EXT.test(name) && !PDF_EXT.test(name)) {
-    list.push({ key: 'lan', label: '局域网直传', icon: <ShareAltOutlined />, href: '#/lan', handoff: false });
+    list.push({ key: 'lan', label: '局域网直传', icon: <ShareAltOutlined />, href: '#/lan', stageTarget: 'lan' });
   }
   return list;
 }
@@ -171,6 +156,22 @@ export default function GlobalDropOverlay({ page, go }) {
         window.dispatchEvent(new Event('vigil-badges-refresh'));
         message.success('文件已暂存并记录到统一收件箱');
         go?.(res?.item?.id ? `#/inbox/${res.item.id}` : '#/inbox');
+        return;
+      }
+      if (act.memoryTarget) {
+        setPendingDrop(act.memoryTarget, files);
+        setPicked(null);
+        go?.(act.href);
+        return;
+      }
+      if (act.stageTarget) {
+        const staged = [];
+        for (const f of files.slice(0, 12)) {
+          staged.push(await stageDroppedFile(f));
+        }
+        setPendingDrop(act.stageTarget, staged);
+        setPicked(null);
+        go?.(act.href);
         return;
       }
       if (act.handoff) {

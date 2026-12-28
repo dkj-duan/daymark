@@ -30,7 +30,7 @@ _RUNTIME_ROOTS = frozenset({'.git', 'tmp', 'logs', 'file_index.db', 'file_index.
                             'file_index.db-shm', 'desktop.lock', 'port.txt', MANIFEST,
                             'webview'})
 _TRANSIENT_NOTES = frozenset({'tmp', '.oss-store', 'exports'})
-_BACKUP_NAME = re.compile(r'vigil-\d{8}-\d{6}(?:\.db)?\Z')
+_BACKUP_NAME = re.compile(r'vigil-\d{8}-\d{6}(?:-\d{3})?(?:\.db)?\Z')
 _SNAPSHOT_LOCK = threading.Lock()
 _COPY_BLOCK = 1024 * 1024
 _FILE_COLUMNS = (
@@ -304,16 +304,14 @@ def _backup_paths(root: Path) -> list[Path]:
     return sorted(snapshots, key=lambda path: path.stat().st_mtime)
 
 
-def _scheduled_backup(storage) -> Path | None:
-    root = _backup_root(storage)
-    root.mkdir(exist_ok=True)
-    snapshots = _backup_paths(root)
-    if snapshots and time.time() - snapshots[-1].stat().st_mtime < 7 * 86400:
-        return None
-    target = root / f'vigil-{datetime.now():%Y%m%d-%H%M%S}'
-    _write_snapshot(storage, target, is_move=False, database_only=True)
-    # Publish the replacement first so a failed backup leaves the previous copy usable.
-    for expired in snapshots:
+DEFAULT_BACKUP_KEEP = 4
+
+
+def _prune_old_backups(root: Path, existing: list[Path], keep_previous: int) -> None:
+    """保留最近 keep_previous 份旧快照（加上刚写入的新快照，总共保留 keep_previous + 1 份）。"""
+    keep_n = max(0, int(keep_previous))
+    to_remove = existing[:-keep_n] if keep_n > 0 else list(existing)
+    for expired in to_remove:
         try:
             if expired.is_dir():
                 if expired.resolve().parent == root.resolve() and not _is_link(expired):
@@ -322,14 +320,53 @@ def _scheduled_backup(storage) -> Path | None:
                 expired.unlink()
         except OSError:
             log.warning('清理历史备份失败：%s', expired, exc_info=True)
+
+
+def _scheduled_backup(storage, *, keep: int | None = None) -> Path | None:
+    root = _backup_root(storage)
+    root.mkdir(exist_ok=True)
+    snapshots = _backup_paths(root)
+    if snapshots and time.time() - snapshots[-1].stat().st_mtime < 7 * 86400:
+        return None
+    if keep is None:
+        app_cfg = storage.get_setting('app', {}) or {}
+        try:
+            keep = max(1, min(20, int(app_cfg.get('backup_keep', DEFAULT_BACKUP_KEEP))))
+        except (TypeError, ValueError):
+            keep = DEFAULT_BACKUP_KEEP
+    target = root / f'vigil-{datetime.now():%Y%m%d-%H%M%S}'
+    _write_snapshot(storage, target, is_move=False, database_only=True)
+    # 先发布新快照再滚动清理超出保留份数的更早快照，保证写失败时旧副本完好。
+    _prune_old_backups(root, snapshots, keep_previous=max(0, keep - 1))
     return target
 
 
-def scheduled_backup(storage) -> Path | None:
+def scheduled_backup(storage, *, keep: int | None = None) -> Path | None:
     if not _SNAPSHOT_LOCK.acquire(blocking=False):
         return None  # 当前快照完成后，下次调度检查会再确认是否需要备份。
     try:
-        return _scheduled_backup(storage)
+        return _scheduled_backup(storage, keep=keep)
+    finally:
+        _SNAPSHOT_LOCK.release()
+
+
+def create_manual_backup(storage, *, database_only: bool = False, keep: int = 6) -> dict:
+    """立即创建一份本地备份（可选含笔记/收件箱附件），并按 keep 份滚动保留。"""
+    if not _SNAPSHOT_LOCK.acquire(blocking=False):
+        raise SnapshotError('已有备份或迁移正在进行')
+    try:
+        root = _backup_root(storage)
+        root.mkdir(exist_ok=True)
+        snapshots = _backup_paths(root)
+        base_name = f'vigil-{datetime.now():%Y%m%d-%H%M%S}'
+        target = root / base_name
+        seq = 1
+        while target.exists():
+            target = root / f'{base_name}-{seq:03d}'
+            seq += 1
+        meta = _write_snapshot(storage, target, is_move=False, database_only=database_only)
+        _prune_old_backups(root, snapshots, keep_previous=max(0, int(keep) - 1))
+        return {'id': target.name, 'path': str(target), **meta}
     finally:
         _SNAPSHOT_LOCK.release()
 

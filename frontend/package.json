@@ -11,7 +11,6 @@
   },
   "dependencies": {
     "@ant-design/icons": "^5.4.0",
-    "@chatui/core": "^3.8.0",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/language-data": "^6.5.2",
     "@codemirror/lint": "^6.9.7",
@@ -46,7 +45,6 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tiptap-markdown": "^0.8.10",
-    "vditor": "^4.0.0",
     "wavesurfer.js": "^7.12.12"
   },
   "devDependencies": {

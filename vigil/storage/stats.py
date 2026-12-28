@@ -59,30 +59,46 @@ class StatsStorageMixin:
         }
 
     def stats_series(self, start_day: str, end_day: str) -> list:
-        """按天序列：manual/git/记录数 + 当日完成待办，用于回顾曲线。"""
+        """按天序列：manual/git/记录数 + 当日完成待办，用 2 条聚合 SQL 替代按天 N+1 查询。"""
         import datetime as _dt
         s = _dt.datetime.strptime(start_day, "%Y-%m-%d").date()
         e = _dt.datetime.strptime(end_day, "%Y-%m-%d").date()
+        if e < s:
+            return []
+        s_ms, _ = self.todo_day_bounds(start_day)
+        _, e_ms = self.todo_day_bounds(end_day)
+        with self._lock:
+            ent_rows = self._db.execute(
+                "SELECT day,"
+                " SUM(CASE WHEN source='manual' THEN 1 ELSE 0 END) AS manual,"
+                " SUM(CASE WHEN source!='manual' THEN 1 ELSE 0 END) AS git"
+                " FROM report_entries WHERE day >= ? AND day <= ? GROUP BY day",
+                (start_day, end_day),
+            ).fetchall()
+            td_rows = self._db.execute(
+                "SELECT completed_at FROM todos "
+                "WHERE done=1 AND completed_at >= ? AND completed_at < ?",
+                (s_ms, e_ms),
+            ).fetchall()
+        ent_map = {r["day"]: (r["manual"] or 0, r["git"] or 0) for r in ent_rows}
+        todo_map: dict[str, int] = {}
+        for r in td_rows:
+            ts = r["completed_at"]
+            if ts is None:
+                continue
+            ds = _dt.datetime.fromtimestamp(ts / 1000.0).strftime("%Y-%m-%d")
+            todo_map[ds] = todo_map.get(ds, 0) + 1
         days = []
         d = s
         while d <= e:
             ds = d.strftime("%Y-%m-%d")
-            d0, d1 = self.todo_day_bounds(ds)
-            with self._lock:
-                ent = self._db.execute(
-                    "SELECT "
-                    " SUM(CASE WHEN source='manual' THEN 1 ELSE 0 END) AS manual, "
-                    " SUM(CASE WHEN source!='manual' THEN 1 ELSE 0 END) AS git "
-                    "FROM report_entries WHERE day = ?", (ds,)).fetchone()
-                td = self._db.execute(
-                    "SELECT COUNT(*) AS n FROM todos WHERE done=1 "
-                    "AND completed_at >= ? AND completed_at < ?", (d0, d1)).fetchone()
+            m_cnt, g_cnt = ent_map.get(ds, (0, 0))
             days.append({
                 "day": ds,
-                "manual": ent["manual"] or 0,
-                "git": ent["git"] or 0,
-                "entries": (ent["manual"] or 0) + (ent["git"] or 0),
-                "todos_done": td["n"] or 0,
+                "manual": m_cnt,
+                "git": g_cnt,
+                "entries": m_cnt + g_cnt,
+                "todos_done": todo_map.get(ds, 0),
             })
             d += _dt.timedelta(days=1)
         return days
@@ -150,6 +166,44 @@ class StatsStorageMixin:
         items.sort(key=lambda x: x["time"] or 0, reverse=True)
         return items[:limit]
 
+    @staticmethod
+    def _mask_export_obj(obj):
+        """递归脱敏导出对象中的密钥、鉴权头、Webhook 与回调凭据。"""
+        _secret_keys = {
+            "api_key", "password", "passwd", "token", "secret", "secret_key",
+            "secret_id", "app_secret", "passphrase", "key_passphrase",
+            "access_key_id", "access_key_secret", "webdav_password",
+            "callback_token", "callback_token_enc", "authorization", "cookie",
+            "webhook", "webhook_url", "renew_cmd",
+        }
+        if isinstance(obj, dict):
+            out = {}
+            for k, v in obj.items():
+                kl = str(k).lower()
+                if kl == "headers" and isinstance(v, dict):
+                    out[k] = {
+                        hk: ("***" if any(s in str(hk).lower() for s in ("auth", "token", "key", "cookie", "secret")) else hv)
+                        for hk, hv in v.items()
+                    }
+                elif kl == "webhooks" and isinstance(v, list):
+                    out[k] = [
+                        {
+                            **(w if isinstance(w, dict) else {}),
+                            **({"url": "***"} if isinstance(w, dict) and w.get("url") else {}),
+                            **({"secret": "***"} if isinstance(w, dict) and w.get("secret") else {}),
+                        }
+                        if isinstance(w, dict) else "***"
+                        for w in v
+                    ]
+                elif kl in _secret_keys and v:
+                    out[k] = "***"
+                else:
+                    out[k] = StatsStorageMixin._mask_export_obj(v)
+            return out
+        if isinstance(obj, list):
+            return [StatsStorageMixin._mask_export_obj(x) for x in obj]
+        return obj
+
     def export_bundle(self) -> dict:
         """导出业务数据（不含剪贴板图片二进制与密钥）。"""
         with self._lock:
@@ -157,7 +211,7 @@ class StatsStorageMixin:
                 "SELECT * FROM monitors ORDER BY id").fetchall()]
             for m in monitors:
                 try:
-                    m["config"] = json.loads(m["config"] or "{}")
+                    m["config"] = self._mask_export_obj(json.loads(m["config"] or "{}"))
                 except ValueError:
                     m["config"] = {}
                 m["notify"] = bool(m["notify"])
@@ -185,29 +239,9 @@ class StatsStorageMixin:
                 "SELECT id, note_uid, sha256, kind, name, caption, position, "
                 "created_at FROM attachments WHERE deleted_at IS NULL "
                 "ORDER BY note_uid, position").fetchall()]
-            notify = self.get_setting("notify", {}) or {}
-            if isinstance(notify, dict):
-                mail = dict(notify.get("email") or {})
-                if mail.get("password"):
-                    mail["password"] = "***"
-                if mail.get("api_key"):
-                    mail["api_key"] = "***"
-                notify = {**notify, "email": mail}
-            report_cfg = self.get_setting("report", {}) or {}
-            if isinstance(report_cfg, dict):
-                llm = dict(report_cfg.get("llm") or {})
-                if llm.get("api_key"):
-                    llm["api_key"] = "***"
-                report_cfg = {**report_cfg, "llm": llm}
-            llm_cfg = self.get_setting("llm", {}) or {}
-            if isinstance(llm_cfg, dict):
-                conns = []
-                for c in (llm_cfg.get("connections") or []):
-                    c = dict(c or {})
-                    if c.get("api_key"):
-                        c["api_key"] = "***"
-                    conns.append(c)
-                llm_cfg = {**llm_cfg, "connections": conns}
+            notify = self._mask_export_obj(self.get_setting("notify", {}) or {})
+            report_cfg = self._mask_export_obj(self.get_setting("report", {}) or {})
+            llm_cfg = self._mask_export_obj(self.get_setting("llm", {}) or {})
             profile = self.get_setting("profile", {}) or {}
         return {
             "app": "daymark",

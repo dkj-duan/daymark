@@ -928,9 +928,8 @@ class MonitorApiMixin:
         with self.storage.transaction():
             monitors = self.storage.list_monitors()
             expiry = self.storage.expiry_map(t)
-        up24 = self.storage.uptime_map(t - 86_400_000)
-        up7 = self.storage.uptime_map(t - 7 * 86_400_000)
-        up30 = self.storage.uptime_map(t - 30 * 86_400_000)
+        up24, up7, up30 = self.storage.uptime_maps(
+            t - 86_400_000, t - 7 * 86_400_000, t - 30 * 86_400_000)
         sparks = self.storage.recent_beats_all(30)
         out = []
         down_count = degraded_count = active_count = 0
@@ -1110,6 +1109,10 @@ class MonitorApiMixin:
                     _dt.timedelta(days=1)
             except ValueError:
                 raise ApiError(400, "start/end 需为 YYYY-MM-DD")
+            if end <= start:
+                raise ApiError(400, "结束日期不能早于开始日期")
+            if (end - start).days > 366:
+                raise ApiError(400, "自定义统计跨度不能超过 366 天")
         else:  # week：本周一到今天
             start = today - _dt.timedelta(days=today.weekday())
             end = today + _dt.timedelta(days=1)

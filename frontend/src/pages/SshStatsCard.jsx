@@ -1,12 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
-
-const fmtBytes = (n) => {
-  if (n == null) return '—';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-};
+import { fmtBytes } from '../lib/util.js';
 const fmtDur = (ms) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   const h = String(Math.floor(s / 3600)).padStart(2, '0');
@@ -59,8 +53,16 @@ export default function SshStatsCard({ live, sessionId }) {
       } catch { /* 探测失败静默：下一轮 5s 后自愈 */ }
     };
     pull();
-    const timer = setInterval(pull, 5000);
-    return () => { stop = true; clearInterval(timer); };
+    const timer = setInterval(() => {
+      if (!document.hidden) pull();
+    }, 5000);
+    const onVis = () => { if (!document.hidden) pull(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [live, sessionId]);
 
   useEffect(() => {

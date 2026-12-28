@@ -9,6 +9,7 @@ import {
   SnippetsOutlined, UpOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { useInfiniteScroll } from '../hooks/index.js';
+import { emitDomainChange } from '../lib/bus.js';
 
 const KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
 const CACHE_KEY = 'vigil_cb_cache_v1';
@@ -101,6 +102,7 @@ async function mergeItems(ids, saveAsNote) {
   if (bridge?.merge_clipboard) {
     const reply = await bridge.merge_clipboard(ids, saveAsNote);
     if (!reply?.ok) throw new Error(reply?.error || '合并失败');
+    if (saveAsNote) emitDomainChange('note');
     return reply;
   }
   const action = saveAsNote ? 'merge-note' : 'merge';
@@ -109,6 +111,7 @@ async function mergeItems(ids, saveAsNote) {
   });
   const reply = await response.json();
   if (!response.ok || !reply.ok) throw new Error(reply.error || '合并失败');
+  if (saveAsNote) emitDomainChange('note');
   return reply;
 }
 
@@ -117,6 +120,7 @@ async function pinItem(id, pinned) {
   if (bridge?.pin_clipboard_item) {
     const reply = await bridge.pin_clipboard_item(id, pinned);
     if (!reply?.ok) throw new Error(reply?.error || '置顶失败');
+    emitDomainChange('clipboard', { id, action: 'pin' });
     return reply;
   }
   const res = await fetch(`/api/clipboard/${id}/pin`, {
@@ -126,6 +130,7 @@ async function pinItem(id, pinned) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok) throw new Error(data.error || '置顶失败');
+  emitDomainChange('clipboard', { id, action: 'pin' });
   return data;
 }
 

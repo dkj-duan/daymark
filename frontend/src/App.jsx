@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useRef, Suspense, lazy } from 
 import { App as AntApp, Button, Modal } from 'antd';
 import { ArrowLeftOutlined, CloseOutlined, StarFilled } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './lib/api.js';
+import { onDomainChange } from './lib/bus.js';
 import CommandPalette from './components/CommandPalette.jsx';
 import ShortcutsModal from './components/ShortcutsModal.jsx';
 import UpdateModal from './components/UpdateModal.jsx';
@@ -113,7 +114,9 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     });
   }, []);
 
-  setUnauthorizedHandler(() => setNeedLogin(true));
+  useEffect(() => {
+    setUnauthorizedHandler(() => setNeedLogin(true));
+  }, []);
 
   const matchCombo = useCallback((e, combo) => {
     const raw = String(combo || 'ctrl+k').trim().toLowerCase();
@@ -202,10 +205,17 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   useEffect(() => { if (authed) refreshProfile(); }, [authed, refreshProfile]);
   useEffect(() => { if (authed) initUpdaterAutoCheck(); }, [authed]);
 
+  const badgesJsonRef = useRef('');
   const loadBadges = useCallback(async () => {
     try {
       const d = await api('GET', '/api/nav-badges');
-      if (d && typeof d === 'object') setBadges(d);
+      if (d && typeof d === 'object') {
+        const sig = JSON.stringify(d);
+        if (sig !== badgesJsonRef.current) {
+          badgesJsonRef.current = sig;
+          setBadges(d);
+        }
+      }
     } catch { /* ignore */ }
   }, []);
 
@@ -234,12 +244,14 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     const onRefresh = () => trigger(true);
     const onFocus = () => trigger(false);
     const onVis = () => { if (document.visibilityState === 'visible') trigger(false); };
+    const offBus = onDomainChange('*', () => trigger(true));
     window.addEventListener('vigil-badges-refresh', onRefresh);
     window.addEventListener('vigil-sync-done', onRefresh);
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVis);
     return () => {
       clearInterval(t);
+      offBus();
       window.removeEventListener('vigil-badges-refresh', onRefresh);
       window.removeEventListener('vigil-sync-done', onRefresh);
       window.removeEventListener('focus', onFocus);
@@ -266,13 +278,33 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   useEffect(() => {
     if (!escBack) return undefined;
     const onKey = (e) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      // 存在全局弹层（命令面板/快捷键/设置弹窗）时不拦截 Esc 返回工具箱
+      if (paletteOpen || shortcutsOpen || !!dialogRoute) return;
+      // 焦点位于可编辑输入控件内时，Esc 应交还输入框/编辑器，防中文输入法误退出丢数据
+      const target = e.target;
+      const tag = (target && target.tagName) || '';
+      if (
+        tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+        || target?.isContentEditable
+        || target?.closest?.('.cm-editor, .ProseMirror, .xterm')
+      ) {
+        return;
+      }
+      // 工具页内打开了任意 Modal / Drawer / 下拉浮层时，Esc 应先关闭浮层
+      const hasOpenOverlay = document.querySelector(
+        '.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open, '
+        + '.ant-select-dropdown:not(.ant-select-dropdown-hidden), '
+        + '.ant-dropdown:not(.ant-dropdown-hidden), '
+        + '.ant-popover:not(.ant-popover-hidden)',
+      );
+      if (hasOpenOverlay) return;
       e.preventDefault();
       go('#/toolbox');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [escBack, go]);
+  }, [escBack, go, paletteOpen, shortcutsOpen, dialogRoute]);
 
   if (needLogin) {
     return <Login onOk={() => { setNeedLogin(false); setAuthed(true); }} />;
@@ -436,23 +468,25 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
               onClick={closeSettingsAbout} aria-label="关闭">
               <CloseOutlined />
             </button>
-            <Suspense fallback={<PageLoadingDeferred minHeight={240} />}>
-              {dialogRoute.page === 'settings' && (
-                <SettingsPage
-                  profile={profile}
-                  onSaved={refreshProfile}
-                  themeMode={themeMode}
-                  initialSection={dialogRoute.section}
-                  onToggleTheme={(want) => {
-                    if (!onToggleTheme) return;
-                    // want 可为 true/false 或 'dark'/'light'；不能用 !!want（'light' 也是真值）
-                    const nextDark = want === true || want === 'dark';
-                    if ((themeMode === 'dark') !== nextDark) onToggleTheme();
-                  }}
-                />
-              )}
-              {dialogRoute.page === 'about' && <AboutPage version={appVersion} />}
-            </Suspense>
+            <ErrorBoundary resetKey={dialogRoute.page}>
+              <Suspense fallback={<PageLoadingDeferred minHeight={240} />}>
+                {dialogRoute.page === 'settings' && (
+                  <SettingsPage
+                    profile={profile}
+                    onSaved={refreshProfile}
+                    themeMode={themeMode}
+                    initialSection={dialogRoute.section}
+                    onToggleTheme={(want) => {
+                      if (!onToggleTheme) return;
+                      // want 可为 true/false 或 'dark'/'light'；不能用 !!want（'light' 也是真值）
+                      const nextDark = want === true || want === 'dark';
+                      if ((themeMode === 'dark') !== nextDark) onToggleTheme();
+                    }}
+                  />
+                )}
+                {dialogRoute.page === 'about' && <AboutPage version={appVersion} />}
+              </Suspense>
+            </ErrorBoundary>
           </div>
         )}
       </Modal>

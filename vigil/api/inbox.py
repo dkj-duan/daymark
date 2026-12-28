@@ -37,6 +37,14 @@ class InboxApiMixin:
                 )
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
+        sched = getattr(self, "scheduler", None)
+        if sched is not None and hasattr(sched, "fire_event"):
+            sched.fire_event("inbox.created", {
+                "id": item.get("id"),
+                "source": item.get("source") or source,
+                "title": item.get("title") or "",
+                "body": str(item.get("body") or "")[:400],
+            })
         return 201, {'item': item}
 
     def inbox_convert(self, match, query, body):
@@ -84,6 +92,21 @@ class InboxApiMixin:
             result = inbox.ai_classify(self.storage, match.group(1))
         except LookupError as exc:
             raise ApiError(404, str(exc)) from exc
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        except RuntimeError as exc:
+            raise ApiError(502, str(exc)) from exc
+        return 200, result
+
+    def inbox_batch_ai_classify(self, match, query, body):
+        b = body or {}
+        ids = b.get('ids') if isinstance(b.get('ids'), list) else None
+        try:
+            limit = int(b.get('limit') or 15)
+        except (TypeError, ValueError):
+            limit = 15
+        try:
+            result = inbox.batch_ai_classify(self.storage, ids=ids, limit=limit)
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
         except RuntimeError as exc:

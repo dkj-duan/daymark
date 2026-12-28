@@ -84,7 +84,7 @@ class CountdownStorageMixin:
                  is_lunar, lm, ld, int(sort or 0),
                  device_id or "", rev if rev is not None else 1, rev_at,
                  created_at or t, updated_at or t, deleted_at))
-            self._db.commit()
+            self._commit()
         return self.get_countdown(new_uid)
 
     def update_countdown(self, uid: str, **fields) -> dict:
@@ -172,7 +172,7 @@ class CountdownStorageMixin:
                 "SELECT COUNT(*) AS n FROM countdowns WHERE cover_sha = ? AND deleted_at IS NULL",
                 (sha,)).fetchone()["n"]
             self._db.execute("UPDATE blobs SET refs = ? WHERE sha256 = ?", (int(a) + int(c), sha))
-            self._db.commit()
+            self._commit()
 
     def set_countdown_cover(self, uid: str, blob: dict) -> dict:
         """换封面：先接新引用、再放旧引用，最后各自重算一次。"""

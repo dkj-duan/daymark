@@ -5,6 +5,7 @@ import {
   ReloadOutlined, ShareAltOutlined, WifiOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { stageDroppedFile, takePendingDrop } from '../lib/dropHandoff.js';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
 import {
@@ -30,6 +31,7 @@ export default function LanPage() {
   const [pairing, setPairing] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [tab, setTab] = useState('all');
+  const [stagedPaths, setStagedPaths] = useState([]);
   const speedRef = useRef({});
   const jobsRef = useRef({});
   const stRef = useRef(null);
@@ -37,12 +39,12 @@ export default function LanPage() {
   jobsRef.current = jobs;
   stRef.current = st;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ silent = false } = {}) => {
     try {
       const d = await api('GET', '/api/lan/service');
       setSt(d);
     } catch (e) {
-      message.error(e.message);
+      if (!silent) message.error(e.message);
     } finally {
       setLoading(false);
     }
@@ -50,11 +52,20 @@ export default function LanPage() {
 
   useEffect(() => { load(); }, [load]);
 
-  // 服务状态轮询：开着的时候要看得到对方推来的进度
+  // 服务状态轮询：窗口隐藏时暂停；服务运行中 1.5s，关闭态降频 5s，且轮询失败静默不刷屏
+  const isSvcRunning = Boolean(st?.running);
   useEffect(() => {
-    const timer = setInterval(load, 1500);
-    return () => clearInterval(timer);
-  }, [load]);
+    const ms = isSvcRunning ? 1500 : 5000;
+    const timer = setInterval(() => {
+      if (!document.hidden) load({ silent: true });
+    }, ms);
+    const onVis = () => { if (!document.hidden) load({ silent: true }); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [load, isSvcRunning]);
 
   // 发送进度轮询：定时器**常驻**，每拍自己看当前有哪些在跑的活。
   // （曾经把 id 列表放在 effect 依赖里取，依赖数组是空的 → 定时器建的时候
@@ -236,15 +247,44 @@ export default function LanPage() {
     e.preventDefault();
     setDragOver(false);
     const files = Array.from(e.dataTransfer?.files || []);
-    const paths = files
+    if (!files.length) return;
+    const directPaths = files
       .map((f) => f?.path)
       .filter((p) => p && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(p));
+    let paths = directPaths;
     if (!paths.length) {
-      message.warning('拿不到文件路径，请改用「选择文件」按钮');
+      try {
+        paths = [];
+        for (const f of files.slice(0, 12)) {
+          paths.push(await stageDroppedFile(f));
+        }
+      } catch (err) {
+        message.error(err.message || '暂存拖入文件失败');
+        return;
+      }
+    }
+    if (!running || !target) {
+      setStagedPaths(paths);
+      message.info(!running ? '文件已就绪：请先开启局域网传输并选择设备后点发送' : '文件已就绪：请先在设备带选一台接收设备');
       return;
     }
     sendPaths(paths);
   };
+
+  // 接收从全局拖放分流跳入的待发送文件
+  useEffect(() => {
+    const handed = takePendingDrop('lan');
+    if (Array.isArray(handed) && handed.length) {
+      setStagedPaths(handed);
+    }
+  }, []);
+
+  // 若仅有 1 台可用配对设备且尚未选目标，顺手帮用户自动选中，减少一步点击
+  useEffect(() => {
+    if (!stagedPaths.length || target) return;
+    const usable = peers.filter((p) => !p.needs_repair);
+    if (usable.length === 1) setTarget(usable[0].device_id);
+  }, [stagedPaths.length, peers, target]);
 
   /** IP 框粘的是对方「复制」出来的整段（ip:port + 配对码）时自动拆开 */
   const onPairIpChange = (raw) => {
@@ -417,6 +457,36 @@ export default function LanPage() {
       {head}
 
       <div className="ln-body">
+        {stagedPaths.length > 0 && (
+          <div className="card" style={{
+            padding: '10px 14px', marginBottom: 10, display: 'flex',
+            alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap',
+            borderColor: 'var(--primary)',
+          }}>
+            <div style={{ fontSize: 13 }}>
+              <b>待发送文件（{stagedPaths.length} 个）：</b>
+              <span style={{ color: 'var(--text2)' }}>
+                {stagedPaths.slice(0, 3).map((p) => basename(p)).join('、')}
+                {stagedPaths.length > 3 ? ` 等 ${stagedPaths.length} 个` : ''}
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Button size="small" onClick={() => setStagedPaths([])}>取消</Button>
+              <Button
+                size="small"
+                type="primary"
+                disabled={!running || !target}
+                onClick={async () => {
+                  const list = stagedPaths;
+                  setStagedPaths([]);
+                  await sendPaths(list);
+                }}
+              >
+                {!running ? '请先开启传输' : (!target ? '请先选接收设备' : `发送给 ${targetPeer?.name || '已选设备'}`)}
+              </Button>
+            </div>
+          </div>
+        )}
         <DeviceStrip
           svc={st}
           peers={peers}

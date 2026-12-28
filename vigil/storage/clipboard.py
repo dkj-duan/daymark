@@ -18,13 +18,13 @@ class ClipboardStorageMixin:
                     self._db.execute(
                         "UPDATE clipboard_items SET created_at = ? WHERE id = ?",
                         (t, row["id"]))
-                    self._db.commit()
+                    self._commit()
                     return None
             cur = self._db.execute(
                 "INSERT INTO clipboard_items (kind, content, file, text_preview, size, "
                 "pinned, hash, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
                 (kind, content, file, text_preview, size, hash, t))
-            self._db.commit()
+            self._commit()
             return cur.lastrowid
 
     def touch_clipboard_item(self, cid: int) -> int:
@@ -88,7 +88,7 @@ class ClipboardStorageMixin:
             if not row:
                 return ""
             self._db.execute("DELETE FROM clipboard_items WHERE id = ?", (cid,))
-            self._db.commit()
+            self._commit()
         return row["file"] or ""
 
     def clear_clipboard_items(self, keep_pinned: bool = True) -> list:
@@ -101,7 +101,7 @@ class ClipboardStorageMixin:
                 f"SELECT file FROM clipboard_items WHERE file != '' "
                 f"{'AND pinned = 0' if keep_pinned else ''}").fetchall()]
             self._db.execute(sql)
-            self._db.commit()
+            self._commit()
         return files
 
     def purge_clipboard(self, before: int) -> list:
@@ -112,7 +112,7 @@ class ClipboardStorageMixin:
                 "AND file != ''", (before,)).fetchall()]
             self._db.execute(
                 "DELETE FROM clipboard_items WHERE created_at < ? AND pinned = 0", (before,))
-            self._db.commit()
+            self._commit()
         return files
 
     def clipboard_files(self) -> list:

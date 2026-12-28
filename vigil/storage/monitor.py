@@ -157,6 +157,31 @@ class MonitorStorageMixin:
             " FROM heartbeats WHERE time >= ? GROUP BY monitor_id", (since,))
         return {r["monitor_id"]: round(r["pct"], 3) for r in rows}
 
+    def uptime_maps(self, t24: int, t7: int, t30: int) -> tuple[dict, dict, dict]:
+        """单次范围扫描同时算出 24h / 7d / 30d 在线率，避免 /api/overview 重复扫表 3 次。"""
+        since = min(t24, t7, t30)
+        rows = self._fetch_all(
+            "SELECT monitor_id,"
+            " SUM(CASE WHEN time >= ? THEN 1 ELSE 0 END) AS c24,"
+            " SUM(CASE WHEN time >= ? AND status != 0 THEN 1 ELSE 0 END) AS ok24,"
+            " SUM(CASE WHEN time >= ? THEN 1 ELSE 0 END) AS c7,"
+            " SUM(CASE WHEN time >= ? AND status != 0 THEN 1 ELSE 0 END) AS ok7,"
+            " COUNT(*) AS c30,"
+            " SUM(CASE WHEN status != 0 THEN 1 ELSE 0 END) AS ok30"
+            " FROM heartbeats WHERE time >= ? GROUP BY monitor_id",
+            (t24, t24, t7, t7, since),
+        )
+        u24, u7, u30 = {}, {}, {}
+        for r in rows:
+            mid = r["monitor_id"]
+            if r["c24"]:
+                u24[mid] = round(100.0 * r["ok24"] / r["c24"], 3)
+            if r["c7"]:
+                u7[mid] = round(100.0 * r["ok7"] / r["c7"], 3)
+            if r["c30"]:
+                u30[mid] = round(100.0 * r["ok30"] / r["c30"], 3)
+        return u24, u7, u30
+
     def prune_heartbeats(self, before: int) -> int:
         return self._execute("DELETE FROM heartbeats WHERE time < ?", (before,)).rowcount or 0
 

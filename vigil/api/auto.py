@@ -149,11 +149,28 @@ def _merge_deliver(old, incoming) -> dict:
     return base
 
 
+EVENT_TRIGGERS = (
+    "monitor.down",
+    "monitor.up",
+    "monitor.expiry",
+    "inbox.created",
+    "git.commit",
+    "github.watch",
+)
+
+
 def _valid_schedule(raw) -> dict:
     src = raw if isinstance(raw, dict) else {}
     kind = str(src.get("kind") or "daily").strip()
-    if kind not in ("daily", "weekdays", "weekly", "interval", "chain"):
-        raise ApiError(400, "请选择每天、周一至周五、每周、间隔或链式调度")
+    if kind not in ("daily", "weekdays", "weekly", "interval", "chain", "event"):
+        raise ApiError(400, "请选择每天、周一至周五、每周、间隔、链式或事件触发")
+    if kind == "event":
+        ev = str(src.get("event") or "").strip().lower()
+        if ev not in EVENT_TRIGGERS:
+            raise ApiError(400, f"事件类型不支持（可选：{' / '.join(EVENT_TRIGGERS)}）")
+        match_kw = str(src.get("match") or "").strip()[:120]
+        cooldown = _clamp_int(src.get("cooldown_sec"), 0, 86400, 60)
+        return {"kind": "event", "event": ev, "match": match_kw, "cooldown_sec": cooldown}
     if kind == "chain":
         ref = _clamp_int(src.get("task_id"), 1, 10 ** 9, 0)
         if not ref:

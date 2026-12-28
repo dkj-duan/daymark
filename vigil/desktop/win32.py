@@ -343,8 +343,8 @@ def _dpi_scale(hwnd) -> float:
         dpi = ctypes.windll.user32.GetDpiForWindow(int(hwnd))
         if dpi and int(dpi) > 0:
             return int(dpi) / 96.0
-    except Exception:  # noqa: BLE001 - 旧系统无 GetDpiForWindow
-        pass
+    except Exception as _exc:  # noqa: BLE001 - 旧系统无 GetDpiForWindow
+        log.debug("忽略非致命异常（%s）", _exc)
     return 1.0
 
 

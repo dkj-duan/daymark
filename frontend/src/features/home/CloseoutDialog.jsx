@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Checkbox, Input, Modal, Space, Spin } from 'antd';
-import { CalendarOutlined, CheckCircleOutlined, FileTextOutlined, InboxOutlined, LinkOutlined, RobotOutlined } from '@ant-design/icons';
+import {
+  CalendarOutlined, CheckCircleOutlined, CopyOutlined, ExportOutlined,
+  FileTextOutlined, InboxOutlined, LinkOutlined, RobotOutlined,
+} from '@ant-design/icons';
 import { api } from '../../lib/api.js';
 import useCloseoutDraft from './useCloseoutDraft.js';
 
@@ -21,8 +24,18 @@ function sectionsFor(data) {
       ...data.done.map((row) => ({ key: `done-${row.id}`, title: row.title, href: `#/todo?focus=${row.id}` })),
       ...data.repeat_done.map((row) => entry(row, row.title || row.content)),
     ]],
-    ['待整理收件', data.inbox.map((row) => ({ key: `inbox-${row.id}`, title: row.title || row.preview,
+    ['待整理收件', (data.inbox || []).map((row) => ({ key: `inbox-${row.id}`, title: row.title || row.preview,
       href: `#/inbox/${row.id}` }))],
+    ['屏幕活动', (data.activity_top || []).map((row, idx) => ({
+      key: `act-${idx}-${row.app}`,
+      title: `${row.app}（约 ${row.minutes} 分钟）`,
+      href: '#/memory',
+    }))],
+    ['站点异常', (data.incidents || []).map((row) => ({
+      key: `inc-${row.id}`,
+      title: row.message || `监控 #${row.monitor_id} 异常`,
+      href: `#/m/${row.monitor_id}`,
+    }))],
   ];
 }
 
@@ -33,7 +46,7 @@ function sourceLine({ title, href }) {
 }
 
 function makeDraft(day, sections, picked) {
-  const blocks = [`# 工作日报 · ${day}`];
+  const blocks = [`# 开发日志 · ${day}`];
   for (const [name, rows] of sections) {
     const lines = rows.filter((row) => picked.has(row.key)).map(sourceLine);
     if (lines.length) blocks.push(`## ${name}\n\n${lines.join('\n')}`);
@@ -142,12 +155,23 @@ export default function CloseoutDialog({ day, isToday, go, onClose, onChanged })
       }, { signal });
       if (signal.aborted) return;
       markSaved(result.md);
-      message.success('已保存为当日日报');
+      onChanged?.();
+      message.success('已保存到当日开发日志');
     });
-    if (base !== saved) modal.confirm({ title: '替换已更新的日报？', okText: '替换并保存', onOk: publish,
-      content: <><p>暂存草稿后，正式日报有更新。请核对目前保存的正文。</p>
+    if (base !== saved) modal.confirm({ title: '替换已更新的开发日志？', okText: '替换并保存', onOk: publish,
+      content: <><p>暂存草稿后，当日开发日志已在别处更新。请核对目前保存的正文。</p>
         <pre className="hm-closeout-current">{saved || '当前没有已保存的正文。'}</pre></> });
     else publish();
+  };
+
+  const copyDraft = async () => {
+    if (!draft.trim()) return;
+    try {
+      await navigator.clipboard.writeText(draft);
+      message.success('已复制正文到剪贴板');
+    } catch {
+      message.error('复制失败，请手动选中复制');
+    }
   };
 
   const defer = (item) => run(item.id, async (signal) => {
@@ -170,19 +194,29 @@ export default function CloseoutDialog({ day, isToday, go, onClose, onChanged })
       maskClosable={false} keyboard={!busy} closable={!busy}
       title={<div className="hm-closeout-title">
         <span className="hm-closeout-title-icon"><FileTextOutlined /></span>
-        <span>{isToday ? '今日收尾' : '日报草稿'}</span>
+        <span>{isToday ? '今日收尾' : '开发日志收尾'}</span>
         <time dateTime={day}>{day}</time>
       </div>}
       footer={data ? <div className="hm-closeout-actions">
-        <div>
+        <Space wrap>
           {!!materialCount && <Button icon={<FileTextOutlined />} disabled={!!busy || !picked.size} onClick={generate}>
             从素材生成草稿
           </Button>}
-        </div>
+          {!!saved && (
+            <Button type="link" size="small" icon={<ExportOutlined />} disabled={!!busy}
+              onClick={() => leave(`#/records?tab=devlog&day=${encodeURIComponent(day)}`)}>
+              去开发日志查看
+            </Button>
+          )}
+        </Space>
         <Space wrap>
+          <Button className={!hasDraft ? 'hm-closeout-action-hidden' : undefined} icon={<CopyOutlined />}
+            disabled={!!busy || !hasDraft} onClick={copyDraft}>复制正文</Button>
           <Button className={!hasDraft ? 'hm-closeout-action-hidden' : undefined} icon={<RobotOutlined />}
             disabled={!!busy || !hasDraft} loading={busy === 'ai'} onClick={refine}>AI 精修</Button>
-          <Button type="primary" disabled={!!busy || !dirty || !hasDraft} loading={busy === 'save'} onClick={save}>保存日报</Button>
+          <Button type="primary" disabled={!!busy || !dirty || !hasDraft} loading={busy === 'save'} onClick={save}>
+            保存到开发日志
+          </Button>
         </Space>
       </div> : null}>
       {error && <Alert type="error" message={error} action={<Button size="small" onClick={() => {
@@ -242,7 +276,7 @@ export default function CloseoutDialog({ day, isToday, go, onClose, onChanged })
         </aside>
         <section className="hm-closeout-editor" aria-labelledby="hm-closeout-editor-label">
           <div className="hm-closeout-panel-head">
-            <label id="hm-closeout-editor-label" htmlFor="hm-closeout-draft">日报草稿</label>
+            <label id="hm-closeout-editor-label" htmlFor="hm-closeout-draft">开发日志正文（保存即同步至记录 → 开发日志）</label>
             {draftError ? <Button type="link" size="small" title={draftError} disabled={!!busy}
               onClick={() => run('draft', async () => { await flush(); })}>暂存失败 · 重试</Button> : (
               draftStatus && <span className={dirty ? 'is-dirty' : ''} role="status">{draftStatus}</span>

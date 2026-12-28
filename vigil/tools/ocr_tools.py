@@ -675,8 +675,8 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                 if m is not None:
                     try:
                         m.destroy()
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        log.debug("忽略非致命异常（%s）", _exc)
 
             def open_pin_menu(e):
                 """钉图自定义圆角右键菜单（替代老式 Win32/Tk 灰框菜单）。"""
@@ -772,8 +772,8 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                 try:
                     menu_win.lift()
                     menu_win.focus_force()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    log.debug("忽略非致命异常（%s）", _exc)
 
             lbl.bind("<Button-1>", lambda e: (close_pin_menu(), start(e)))
             lbl.bind("<Motion>", on_motion)

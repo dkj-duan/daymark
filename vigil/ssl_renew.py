@@ -214,8 +214,8 @@ def make_ssh_runner(storage, host_id: int):
             stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
             try:
                 stdin.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
             out = stdout.read().decode("utf-8", "replace")
             err = stderr.read().decode("utf-8", "replace")
             rc = stdout.channel.recv_exit_status()
@@ -225,8 +225,8 @@ def make_ssh_runner(storage, host_id: int):
         def close(self) -> None:
             try:
                 client.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
 
     return _Runner(), profile
 

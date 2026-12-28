@@ -313,8 +313,11 @@ def _download_one_source(src_url: str, part_path: str, *,
 
 def download_installer(url: str, dest: str = None, sha256: str = "",
                        progress_cb=None, *, fallback_urls=None,
-                       cancel_event=None) -> str:
+                       cancel_event=None, require_sha256: bool = False) -> str:
     """下载安装包到临时目录：支持本地缓存复用、多源回退、断点续传、取消与 sha256 校验。"""
+    sha256 = str(sha256 or "").strip().lower()
+    if require_sha256 and not sha256:
+        raise ValueError("更新清单缺少 sha256 校验和，已拒绝下载")
     dest = dest or _default_installer_dest(url)
     parent = os.path.dirname(os.path.abspath(dest))
     if parent:
@@ -395,11 +398,18 @@ def launch_install(installer_path: str, app_exe: str = None, *, silent: bool = F
     bat = installer_path + "_upgrade.bat"
     silent_args = " /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP-" if silent else ""
 
+    def _safe_bat_val(raw: str) -> str:
+        s = str(raw or "")
+        if any(ch in s for ch in ('"', "\r", "\n", "\x00")):
+            raise ValueError("安装路径包含非法字符，已拒绝执行升级脚本")
+        return s.replace("%", "%%")
+
     def build_lines(installer: str, exe: str) -> list:
+        safe_installer = _safe_bat_val(installer)
         lines = ["@echo off"]
         if exe:
             # 等待应用完全退出（互斥体释放），每秒检查一次，最多约 20 次
-            name = os.path.basename(exe)
+            name = _safe_bat_val(os.path.basename(exe))
             lines += [
                 "set N=0",
                 ":wait",
@@ -412,7 +422,7 @@ def launch_install(installer_path: str, app_exe: str = None, *, silent: bool = F
             ]
         else:
             lines.append("ping -n 3 127.0.0.1 >nul")
-        lines.append('start "" "{installer}"{args}'.format(installer=installer, args=silent_args))
+        lines.append('start "" "{installer}"{args}'.format(installer=safe_installer, args=silent_args))
         lines.append('del "%~f0"')
         return lines
 

@@ -6,6 +6,7 @@ import {
 import dayjs from 'dayjs';
 import PopupHeader from './PopupHeader.jsx';
 import { isComposing } from '../lib/popupWindow.js';
+import { emitDomainChange } from '../lib/bus.js';
 
 const CACHE_KEY = 'vigil_tqw_cache_v1';
 const PRIORITY = [
@@ -119,10 +120,12 @@ async function toggleApi(id) {
   if (window.pywebview?.api?.todo_toggle) {
     const r = await window.pywebview.api.todo_toggle(id);
     if (!r || !r.ok) throw new Error((r && r.error) || '操作失败');
+    emitDomainChange('todo', { id, action: 'toggle' });
     return;
   }
   const res = await fetch(`/api/todos/${id}/toggle`, { method: 'POST' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  emitDomainChange('todo', { id, action: 'toggle' });
 }
 
 async function addApi(payload) {
@@ -132,6 +135,7 @@ async function addApi(payload) {
       body.title, body.due_at, body.priority, body.remind_at, body.notes || '',
     );
     if (!r || !r.ok) throw new Error((r && r.error) || '添加失败');
+    emitDomainChange('todo', { action: 'add' });
     return;
   }
   const res = await fetch('/api/todos', {
@@ -144,6 +148,7 @@ async function addApi(payload) {
     try { msg = (await res.json()).error || msg; } catch { /* ignore */ }
     throw new Error(msg);
   }
+  emitDomainChange('todo', { action: 'add' });
 }
 
 function TodoSkeleton() {

@@ -131,7 +131,7 @@ class MemoryStorageMixin:
             self._db.execute(
                 "UPDATE screen_frames SET file = '' WHERE file != '' AND ts < ?",
                 (int(before_ts),))
-            self._db.commit()
+            self._commit()
         return [r["file"] for r in rows]
 
     def delete_frames(self, before_ts: int | None = None) -> tuple[int, list[str]]:
@@ -143,7 +143,7 @@ class MemoryStorageMixin:
                 f"SELECT file FROM screen_frames WHERE file != ''{extra}", args).fetchall()
             cur = self._db.execute(
                 f"DELETE FROM screen_frames WHERE 1=1{extra}", args)
-            self._db.commit()
+            self._commit()
         return int(cur.rowcount), [r["file"] for r in rows]
 
     def frame_files(self) -> list[str]:
@@ -160,7 +160,7 @@ class MemoryStorageMixin:
                 "INSERT INTO memory_fts (ref, title, body) "
                 "SELECT CAST(id AS TEXT), fts_seg(app || ' ' || title), fts_seg(text) "
                 "FROM screen_frames")
-            self._db.commit()
+            self._commit()
 
     # ---------- 时间追踪 ----------
 
@@ -179,7 +179,7 @@ class MemoryStorageMixin:
             self._db.executemany(
                 "INSERT INTO activity_events (day, start_ts, end_ts, app, title, seconds) "
                 "VALUES (?, ?, ?, ?, ?, ?)", rows)
-            self._db.commit()
+            self._commit()
         return len(rows)
 
     def _activity_row(self, row) -> dict:

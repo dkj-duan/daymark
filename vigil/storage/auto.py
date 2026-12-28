@@ -114,7 +114,7 @@ class AutoStorageMixin:
             self._db.execute("DELETE FROM auto_chat_sessions WHERE task_id = ?",
                              (task_id,))
             self._db.execute("DELETE FROM auto_tasks WHERE id = ?", (task_id,))
-            self._db.commit()
+            self._commit()
 
     def mark_auto_task_run(self, task_id: int, status: str):
         """回写最近一次执行的状态与时刻（任务列表据此显示「上次跑得怎么样」）。"""
@@ -233,7 +233,7 @@ class AutoStorageMixin:
                 self._db.execute(
                     "UPDATE auto_tasks SET last_status = 'failed' WHERE id = ?",
                     (task_id,))
-            self._db.commit()
+            self._commit()
         if runs:
             log.warning("收尾 %d 条中断的自动化执行记录：%s", runs, note)
         return runs

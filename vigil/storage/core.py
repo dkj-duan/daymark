@@ -89,6 +89,9 @@ class Storage(
         self._db.create_function("fts_seg", 1, fts_seg_text, deterministic=True)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
+        self._db.execute("PRAGMA busy_timeout=10000")
+        self._db.execute("PRAGMA temp_store=MEMORY")
+        self._db.execute("PRAGMA cache_size=-16000")
         self._db.executescript(SCHEMA)
         self._fts_ok = self._create_fts_schema()
         self._migrate()
@@ -465,6 +468,7 @@ class Storage(
             log.exception("凭据加密迁移失败，本次保留明文（下次启动重试）")
             return
         if changed:
+            self._setting_cache.clear()
             log.info("凭据加密迁移完成：%s 项", changed)
 
     def close(self):
@@ -475,15 +479,21 @@ class Storage(
             self._db.close()
 
     def backup_to(self, target_db_path: str):
-        """用 SQLite 在线备份把当前库完整快照到目标路径（迁移数据目录用）。"""
+        """用 SQLite 在线分步备份把当前库完整快照到目标路径（WAL 下不长占主写锁）。"""
         with self._lock:
-            dest = sqlite3.connect(target_db_path)
-            try:
-                self._db.backup(dest)
-                dest.execute("PRAGMA journal_mode=WAL")
-                dest.commit()
-            finally:
-                dest.close()
+            if self._txn_depth == 0:
+                self._db.commit()
+        src = sqlite3.connect(self.path, timeout=10.0)
+        dest = sqlite3.connect(target_db_path)
+        try:
+            src.execute("PRAGMA busy_timeout=10000")
+            # 分步拷贝（每片 256 页、片间让出 10ms），避免大库备份冻结前端和后台写入
+            src.backup(dest, pages=256, sleep=0.01)
+            dest.execute("PRAGMA journal_mode=WAL")
+            dest.commit()
+        finally:
+            dest.close()
+            src.close()
 
 
     # ---------- 读写样板 ----------
@@ -524,6 +534,8 @@ class Storage(
                     except sqlite3.Error:
                         logging.getLogger("vigil.storage").exception(
                             "设置事务回滚失败（连接可能已失效）")
+                    finally:
+                        self._setting_cache.clear()
                 raise
             else:
                 self._txn_depth -= 1
@@ -594,6 +606,11 @@ class Storage(
         """
         unset = _SETTING_UNSET
         with self._lock:
+            # 处于外层事务中时直接读库不写回进程缓存，防止事务回滚后残留脏值
+            if self._txn_depth > 0:
+                row = self._db.execute(
+                    "SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+                return row["value"] if row is not None else None
             raw = self._setting_cache.get(key, unset)
             if raw is unset:
                 row = self._db.execute(

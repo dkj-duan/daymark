@@ -7,6 +7,7 @@ import {
   InboxOutlined, SnippetsOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { onDomainChange } from '../lib/bus.js';
 import { PageLoadingDeferred, PageError, FreshAt, BackToTop } from '../lib/ui.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SlideConfirm from '../components/SlideConfirm.jsx';
@@ -238,6 +239,20 @@ export default function ClipboardPage({ initialQ = '' }) {
   }, [fetchPage, loadStats]);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    const syncRefresh = () => {
+      fetchPage(1, { reset: true });
+      loadStats();
+    };
+    const offBus = onDomainChange('clipboard', syncRefresh);
+    const onVis = () => { if (!document.hidden) syncRefresh(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      offBus();
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [fetchPage, loadStats]);
 
   const loadMore = useCallback(async () => {
     if (loadingMore || pageRef.current * PAGE_SIZE >= total) return;

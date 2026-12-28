@@ -14,7 +14,7 @@ export default defineConfig({
   build: {
     outDir: '../vigil/static',
     emptyOutDir: true,
-    chunkSizeWarningLimit: 2000,
+    chunkSizeWarningLimit: 1200,
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),
@@ -28,6 +28,25 @@ export default defineConfig({
         ocrPanel: resolve(__dirname, 'ocr-panel.html'),
         preview: resolve(__dirname, 'preview.html'),
         pin: resolve(__dirname, 'pin.html'),
+      },
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/scheduler/')) {
+            return 'vendor-react';
+          }
+          if (id.includes('/antd/') || id.includes('/@ant-design/') || id.includes('/rc-')) {
+            return 'vendor-antd';
+          }
+          if (id.includes('/@codemirror/') || id.includes('/@uiw/react-codemirror/') || id.includes('/@lezer/')) {
+            return 'vendor-codemirror';
+          }
+          if (id.includes('/@xterm/')) return 'vendor-xterm';
+          if (id.includes('/prosemirror-') || id.includes('/lowlight/') || id.includes('/highlight.js/')) {
+            return 'vendor-editor';
+          }
+          return undefined;
+        },
       },
     },
   },

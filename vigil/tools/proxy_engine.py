@@ -649,8 +649,8 @@ class ProxyService:
                 try:
                     # 释放所有未决断点
                     self._release_all_breakpoints_sync()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    log.debug("忽略非致命异常（%s）", _exc)
                 with self._lock:
                     self._running = False
                     self._starting = False
@@ -663,12 +663,12 @@ class ProxyService:
                     if pending:
                         loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
                     loop.run_until_complete(loop.shutdown_asyncgens())
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    log.debug("忽略非致命异常（%s）", _exc)
                 try:
                     loop.close()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    log.debug("忽略非致命异常（%s）", _exc)
 
         t = threading.Thread(target=_worker, name="vigil-mitmproxy", daemon=True)
         self._thread = t
@@ -989,8 +989,8 @@ class ProxyService:
             if loop is not None and not loop.is_closed():
                 try:
                     loop.call_soon_threadsafe(entry["event"].set)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    log.debug("忽略非致命异常（%s）", _exc)
 
     # ---------- 重放（Replay）与自由请求构造（Compose） ----------
 
@@ -1094,20 +1094,20 @@ class ProxyService:
             import gzip
             try:
                 res_raw = gzip.decompress(res_raw)
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
         elif res_raw and "deflate" in enc:
             import zlib
             try:
                 res_raw = zlib.decompress(res_raw)
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
         elif res_raw and "br" in enc:
             try:
                 import brotli  # type: ignore
                 res_raw = brotli.decompress(res_raw)
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
 
         decoded_res = _decode_body(res_raw, ct)
         # 如果没走代理，也记一条到 Flow 列表里，方便用户统一在列表里回看

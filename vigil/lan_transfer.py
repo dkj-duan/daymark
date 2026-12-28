@@ -445,8 +445,8 @@ class LanTransfer:
         finally:
             try:
                 conn.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
 
     def cancel(self, tid: str) -> dict:
         """取消传输：本地置旗标（推送线程下一块就退出），并通知对方丢弃。"""
@@ -485,8 +485,8 @@ class LanTransfer:
         finally:
             try:
                 conn.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                log.debug("忽略非致命异常（%s）", _exc)
 
 
 class _Handler(BaseHTTPRequestHandler):

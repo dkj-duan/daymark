@@ -21,26 +21,50 @@ export default function TranslateEngineFields({ engine, draft, onEngineChange, o
       />
       {providerMeta && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-          {providerMeta.fields.map((f) => (
-            <div className="ai-model-control-prompt" key={f.key} style={{ marginTop: 0 }}>
-              <span>{f.label}</span>
-              {f.secret ? (
-                <Input.Password
-                  size="small"
-                  value={draft.providers?.[engine]?.[f.key] || ''}
-                  placeholder={f.placeholder}
-                  onChange={(e) => onProviderFieldChange(engine, f.key, e.target.value)}
-                />
-              ) : (
-                <Input
-                  size="small"
-                  value={draft.providers?.[engine]?.[f.key] || ''}
-                  placeholder={f.placeholder}
-                  onChange={(e) => onProviderFieldChange(engine, f.key, e.target.value)}
-                />
-              )}
-            </div>
-          ))}
+          {providerMeta.fields.map((f) => {
+            const pdata = draft.providers?.[engine] || {};
+            const hasSaved = Boolean(pdata[`has_${f.key}`]);
+            const curVal = pdata[f.key] || '';
+            const ph = (f.secret && hasSaved && !curVal)
+              ? '已加密保存（留空保持不变）'
+              : f.placeholder;
+            return (
+              <div className="ai-model-control-prompt" key={f.key} style={{ marginTop: 0 }}>
+                <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>{f.label}</span>
+                  {f.secret && hasSaved && (
+                    <Button
+                      type="link"
+                      size="small"
+                      danger
+                      style={{ padding: 0, height: 'auto', fontSize: 11 }}
+                      onClick={() => {
+                        onProviderFieldChange(engine, f.key, null);
+                        onProviderFieldChange(engine, `has_${f.key}`, false);
+                      }}
+                    >
+                      清除已存密钥
+                    </Button>
+                  )}
+                </span>
+                {f.secret ? (
+                  <Input.Password
+                    size="small"
+                    value={curVal}
+                    placeholder={ph}
+                    onChange={(e) => onProviderFieldChange(engine, f.key, e.target.value)}
+                  />
+                ) : (
+                  <Input
+                    size="small"
+                    value={curVal}
+                    placeholder={ph}
+                    onChange={(e) => onProviderFieldChange(engine, f.key, e.target.value)}
+                  />
+                )}
+              </div>
+            );
+          })}
           <Button
             type="link"
             size="small"

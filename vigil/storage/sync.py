@@ -118,8 +118,12 @@ class SyncStorageMixin:
             "AND refs > 0 AND download_state = 'present') "
             f"OR EXISTS(SELECT 1 FROM uploads WHERE {predicate}) "
             f"OR EXISTS(SELECT 1 FROM countdowns WHERE {predicate}) "
-            f"OR EXISTS(SELECT 1 FROM gh_favs WHERE {predicate})",
-            (last_push, device) * 4, lambda row: bool(row[0]))
+            f"OR EXISTS(SELECT 1 FROM gh_favs WHERE {predicate}) "
+            "OR EXISTS(SELECT 1 FROM todos WHERE updated_at > ?) "
+            "OR EXISTS(SELECT 1 FROM proxy_rules WHERE updated_at > ?) "
+            "OR EXISTS(SELECT 1 FROM auto_tasks WHERE updated_at > ?)",
+            (*(last_push, device) * 4, last_push, last_push, last_push),
+            lambda row: bool(row[0]))
 
     def sync_conflicts(self):
         raw = self.get_sync_state("conflict_notice", "")

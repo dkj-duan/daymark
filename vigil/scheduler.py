@@ -11,6 +11,7 @@
 """
 import concurrent.futures
 import datetime
+import json
 import logging
 import os
 import re
@@ -198,6 +199,8 @@ class Scheduler:
         self._devlog_fired = set()   # 本次运行已提醒过的日期
         self._auto_fired = set()     # 本次运行已触发的 (task_id, 日期)
         self._auto_inflight = set()  # 正在执行的自动化任务 id（防并发重入）
+        self._event_cooldowns = {}   # (task_id, event_name) -> 上次触发 monotonic 秒数
+        self._closeout_fired = set() # 本次运行已发过今日收尾提醒的日期
         self._renewing = set()       # 正在跑续期命令的监控 id（同目标不许并发）
         self._expiry = self._load_expiry_flags()  # 已发过的到期提醒（落库，重启不重发）
         # 上次进程死掉时可能留下 running 的执行记录（job 只在内存）：
@@ -310,6 +313,7 @@ class Scheduler:
                 if now - self._last_devlog_check >= self.DEVLOG_CHECK_EVERY:
                     self._last_devlog_check = now
                     self._pool.submit(self._check_devlog_reminder)
+                    self._pool.submit(self._check_closeout_reminder)
                 if now - self._last_auto_check >= self.AUTO_CHECK_EVERY:
                     self._last_auto_check = now
                     self._pool.submit(self._check_auto_tasks)
@@ -447,6 +451,16 @@ class Scheduler:
                     f"{it.get('repo')}#{it.get('number')}" for it in fresh[:3]
                 ) + (f" 等 {len(fresh)} 条更新" if len(fresh) > 3 else "")
                 self.notifier.send_state({"name": "GitHub 仓库动态", "id": None}, "remind", preview)
+                self.fire_event("github.watch", {
+                    "count": len(fresh),
+                    "preview": preview,
+                    "items": [
+                        {"repo": it.get("full_name"), "number": it.get("number"),
+                         "title": it.get("title"), "is_pr": bool(it.get("is_pr")),
+                         "url": it.get("html_url")}
+                        for it in fresh[:5]
+                    ],
+                })
             if newest and newest != seen_iso:
                 self.storage.set_sync_state("gh_watch_seen_at", newest)
         except Exception:
@@ -627,6 +641,42 @@ class Scheduler:
         except Exception:
             log.exception("待办提醒轮次失败")
 
+    def _check_closeout_reminder(self):
+        """可选的下班前今日收尾提醒：若开启 report.closeout_remind 且当天日报未保存，
+        在有待整理收件或未完成今日待办时推送桌面卡片直达 #/?closeout=1。"""
+        try:
+            rcfg = self.storage.get_setting("report", {}) or {}
+            if not isinstance(rcfg, dict) or not rcfg.get("closeout_remind"):
+                return
+            remind_time = str(rcfg.get("closeout_time") or "18:15").strip()
+            now = time.localtime()
+            if (now.tm_hour, now.tm_min, now.tm_sec) < _parse_hms(remind_time):
+                return
+            today = time.strftime("%Y-%m-%d", now)
+            if today in self._closeout_fired:
+                return
+            if self.storage.get_report("daily", today):
+                self._closeout_fired.add(today)
+                return
+            _, end_ms = self.storage.todo_day_bounds(today)
+            pending_todos = len(self.storage.todos(view="today", day_end=end_ms, limit=50) or [])
+            pending_inbox = len((self.storage.list_inbox_items("pending", "", 50, 0) or {}).get("items") or [])
+            parts = []
+            if pending_todos:
+                parts.append(f"{pending_todos} 条今日待办未完")
+            if pending_inbox:
+                parts.append(f"{pending_inbox} 条收件待整理")
+            body = "、".join(parts) + "，点此进入今日收尾整理日报" if parts else "点此一键汇总今天的工作并保存日报"
+            self.notifier.send_state(
+                {"name": "今日收尾提醒", "id": None},
+                "remind",
+                body,
+                link="#/?closeout=1",
+            )
+            self._closeout_fired.add(today)
+        except Exception as exc:
+            log.debug("今日收尾提醒检查异常：%s", exc)
+
     def _check_devlog_reminder(self):
         """到点检查今天的开发日志：没写就提醒，开了自动生成则先落一份草稿。
 
@@ -800,6 +850,7 @@ class Scheduler:
                     log.warning("项目 %s 提交收集失败：%s", name, err)
                 elif added:
                     log.info("项目 %s 收集 %s 条新提交", name, added)
+                    self.fire_event("git.commit", {"project": name, "added": added})
         except Exception:
             log.exception("Git 提交收集异常")
 
@@ -835,8 +886,8 @@ class Scheduler:
                     continue
                 schedule = task.get("schedule") or {}
                 kind = str(schedule.get("kind") or "daily")
-                if kind == "chain":
-                    continue       # 链式不由时间调度点燃（见 _fire_chain_tasks）
+                if kind in ("chain", "event"):
+                    continue       # 链式/事件触发不由时间调度点燃（见 _fire_chain_tasks / fire_event）
                 if kind == "interval":
                     # 间隔调度：按「上次跑完的时刻 + N 小时」判定。_auto_fired
                     # 的按天 key 挡不住一天多次，这里的防重靠 last_run（只在
@@ -890,20 +941,21 @@ class Scheduler:
             log.exception("自动化任务调度失败")
 
     def _submit_auto(self, task_id: int, run_id=None, trigger: str = "schedule",
-                     resume_run_id=None, depth: int = 0, fired_key=None) -> bool:
+                     resume_run_id=None, depth: int = 0, fired_key=None,
+                     event_payload=None) -> bool:
         """把 _run_auto_task 入队线程池；提交失败就地收尾，成功返回 True。
 
         ThreadPoolExecutor.submit 在 shutdown（应用正在退出）或线程池被打满时
         会抛 RuntimeError——而 inflight 占位、run 行、当天防重标都发生在 submit
         之前，不收尾就是「任务从此锁死 + run 行永远 running + 今天的执行机会
-        整丢」。四处自动化入队（手动/续跑、间隔、每日每周、链式）统一走这里。
+        整丢」。四处自动化入队（手动/续跑、间隔、每日每周、链式、事件）统一走这里。
         fired_key 是定时触发打的 (task_id, 日期) 防重标：提交失败要撤掉，留给
         下一轮 30 秒重试，别静默丢掉今天的这一次。
         """
         self._auto_inflight.add(task_id)
         try:
             self._pool.submit(self._run_auto_task, task_id, run_id, trigger,
-                              resume_run_id, depth)
+                              resume_run_id, depth, event_payload)
         except Exception as exc:  # noqa: BLE001 - 提交失败必须就地收尾，不能带崩调度循环
             self._auto_inflight.discard(task_id)
             if fired_key is not None:
@@ -970,7 +1022,7 @@ class Scheduler:
         return None
 
     def _run_auto_task(self, task_id: int, run_id=None, trigger: str = "schedule",
-                       resume_run_id=None, depth: int = 0):
+                       resume_run_id=None, depth: int = 0, event_payload=None):
         started = time.time()
         try:
             task = self.storage.get_auto_task(task_id)
@@ -984,7 +1036,8 @@ class Scheduler:
             result = auto_engine.run_task(self.storage, task, trigger=trigger,
                                           run_id=run_id,
                                           resume_run_id=resume_run_id,
-                                          notifier=self.notifier)
+                                          notifier=self.notifier,
+                                          event_payload=event_payload)
             self._notify_auto_result(
                 task, result, int((time.time() - started) * 1000))
             # 任务链：成功后点燃把它配置为「上游」的任务（深度封顶防环）
@@ -998,6 +1051,56 @@ class Scheduler:
             self._abandon_run(run_id, task_id, f"执行异常：{exc}")
         finally:
             self._auto_inflight.discard(task_id)
+
+    def fire_event(self, event_name: str, payload: dict | None = None) -> int:
+        """事件驱动触发：匹配 schedule.kind == 'event' 且订阅了 event_name 的已启用任务。
+
+        带关键字 match 过滤、cooldown_sec 冷却去抖与 _auto_inflight 单飞防重。
+        返回实际提交执行的任务数。
+        """
+        ev = str(event_name or "").strip().lower()
+        if not ev:
+            return 0
+        data = dict(payload or {})
+        data.setdefault("event", ev)
+        data.setdefault("ts", now_ms())
+        try:
+            haystack = json.dumps(data, ensure_ascii=False).lower()
+        except (TypeError, ValueError):
+            haystack = str(data).lower()
+
+        fired = 0
+        now_mono = time.monotonic()
+        try:
+            tasks = self.storage.list_enabled_auto_tasks()
+        except Exception as exc:
+            log.debug("事件触发读取自动化任务失败（%s）：%s", ev, exc)
+            return 0
+        for task in tasks:
+            schedule = task.get("schedule") or {}
+            if str(schedule.get("kind") or "") != "event":
+                continue
+            if str(schedule.get("event") or "").strip().lower() != ev:
+                continue
+            match_kw = str(schedule.get("match") or "").strip().lower()
+            if match_kw and match_kw not in haystack:
+                continue
+            tid = int(task["id"])
+            if tid in self._auto_inflight:
+                log.debug("事件触发跳过：任务 %s 正在执行", tid)
+                continue
+            cooldown = max(0, int(schedule.get("cooldown_sec") or 60))
+            ckey = (tid, ev)
+            last_at = self._event_cooldowns.get(ckey)
+            if cooldown and last_at is not None and (now_mono - last_at) < cooldown:
+                log.debug("事件触发冷却中跳过：task=%s event=%s", tid, ev)
+                continue
+            self._event_cooldowns[ckey] = now_mono
+            run_id = self.storage.start_auto_run(tid, f"event:{ev}")
+            log.info("事件触发自动化 id=%s name=%s event=%s", tid, task.get("name"), ev)
+            if self._submit_auto(tid, run_id, f"event:{ev}", None, 0, event_payload=data):
+                fired += 1
+        return fired
 
     def _fire_chain_tasks(self, finished_task_id: int, depth: int = 0):
         """任务链：某任务成功后，触发 schedule.kind=chain 且指向它的下游任务。
@@ -1178,6 +1281,16 @@ class Scheduler:
 
         if event:
             self._notify(mon, event, result.message, duration)
+            if event in ("down", "up"):
+                self.fire_event(f"monitor.{event}", {
+                    "monitor_id": mon.get("id"),
+                    "name": mon.get("name") or mon.get("target") or "",
+                    "target": mon.get("target") or "",
+                    "type": mon.get("type") or "",
+                    "message": result.message or "",
+                    "latency_ms": result.latency_ms,
+                    "duration_ms": duration,
+                })
         # HTTP 5xx 也可能已完成 TLS 握手。
         if active and mon.get("notify") and (result.ok or result.info.get("cert")):
             self._maybe_notify_expiry(mon, result.info)
@@ -1230,7 +1343,16 @@ class Scheduler:
             stage = next((s for s in stages if days <= s), 0)
             if not stage or not self._claim_expiry(mon["id"], kind, expire_at, stage):
                 continue
-            self._notify(mon, "expiry", self._expiry_text(kind, data, days, expire_at), None)
+            expiry_msg = self._expiry_text(kind, data, days, expire_at)
+            self._notify(mon, "expiry", expiry_msg, None)
+            self.fire_event("monitor.expiry", {
+                "monitor_id": mon.get("id"),
+                "name": mon.get("name") or mon.get("target") or "",
+                "target": mon.get("target") or "",
+                "kind": kind,
+                "days": round(days, 1),
+                "message": expiry_msg,
+            })
 
     def _claim_expiry(self, monitor_id: int, kind: str, expire_at: int, stage: float) -> bool:
         """占位：这次该不该发。True 表示这个档位还没发过。"""

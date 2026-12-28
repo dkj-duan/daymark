@@ -103,7 +103,7 @@ class DataMoveTest(unittest.TestCase):
                     scheduled_backup(self.storage)
             self.assertEqual([row['id'] for row in list_backups(self.storage)], [old_backup.name])
 
-            new_backup = scheduled_backup(self.storage)
+            new_backup = scheduled_backup(self.storage, keep=1)
 
         self.assertEqual([row['id'] for row in list_backups(self.storage)], [new_backup.name])
         self.assertFalse(old_backup.exists())

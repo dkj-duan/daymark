@@ -5,6 +5,7 @@ import {
 } from '@ant-design/icons';
 import PopupHeader from './PopupHeader.jsx';
 import { isComposing } from '../lib/popupWindow.js';
+import { emitDomainChange } from '../lib/bus.js';
 
 const PRESET_TAGS = ['开发', '需求', 'bug', '优化', '其他'];
 const MAX = 2000;
@@ -27,6 +28,7 @@ async function execLauncherAction(item) {
   if (window.pywebview?.api?.launcher_exec) {
     const r = await window.pywebview.api.launcher_exec(item);
     if (!r?.ok) throw new Error(r?.error || '保存失败');
+    emitDomainChange(item?.kind === 'todo' ? 'todo' : 'inbox');
     return r;
   }
   const res = await fetch('/api/launcher/exec', {
@@ -36,6 +38,7 @@ async function execLauncherAction(item) {
   });
   const d = await res.json().catch(() => ({}));
   if (!res.ok || !d?.ok) throw new Error(d?.error || `HTTP ${res.status}`);
+  emitDomainChange(item?.kind === 'todo' ? 'todo' : 'inbox');
   return d;
 }
 
@@ -45,6 +48,7 @@ async function persistDaily(title, content, tags) {
       title, content, tags.join(','),
     );
     if (!ok) throw new Error('保存失败');
+    emitDomainChange('records');
     return;
   }
   const res = await fetch('/api/report/entries', {
@@ -56,6 +60,7 @@ async function persistDaily(title, content, tags) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error || `HTTP ${res.status}`);
   }
+  emitDomainChange('records');
 }
 
 /** 全局热键速记小窗 —— Ant Design，与主应用同主题；关闭走系统标题栏 / Esc。
