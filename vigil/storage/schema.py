@@ -207,7 +207,8 @@ CREATE TABLE IF NOT EXISTS notes (
 );
 CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes (updated_at);
 
--- 本地 Git 项目与现有待办、笔记的多对多关联。笔记放入回收站后保留关联，恢复后重新显示。
+-- 本地 Git 项目与待办、笔记、开发日志、监控站点、SSH 主机的多对多关联。
+-- 笔记放入回收站后保留关联，恢复后重新显示；任一端彻底删除时由触发器级联清理。
 CREATE TABLE IF NOT EXISTS project_todo_links (
     project_id INTEGER NOT NULL,
     todo_id    INTEGER NOT NULL,
@@ -222,9 +223,34 @@ CREATE TABLE IF NOT EXISTS project_note_links (
 );
 CREATE INDEX IF NOT EXISTS idx_project_note_target ON project_note_links (note_uid);
 
+CREATE TABLE IF NOT EXISTS project_devlog_links (
+    project_id INTEGER NOT NULL,
+    devlog_day TEXT NOT NULL,
+    PRIMARY KEY (project_id, devlog_day)
+);
+CREATE INDEX IF NOT EXISTS idx_project_devlog_target ON project_devlog_links (devlog_day);
+
+CREATE TABLE IF NOT EXISTS project_monitor_links (
+    project_id INTEGER NOT NULL,
+    monitor_id INTEGER NOT NULL,
+    PRIMARY KEY (project_id, monitor_id)
+);
+CREATE INDEX IF NOT EXISTS idx_project_monitor_target ON project_monitor_links (monitor_id);
+
+CREATE TABLE IF NOT EXISTS project_ssh_links (
+    project_id  INTEGER NOT NULL,
+    ssh_host_id INTEGER NOT NULL,
+    PRIMARY KEY (project_id, ssh_host_id)
+);
+CREATE INDEX IF NOT EXISTS idx_project_ssh_target ON project_ssh_links (ssh_host_id);
+
+DROP TRIGGER IF EXISTS trg_project_links_delete;
 CREATE TRIGGER IF NOT EXISTS trg_project_links_delete AFTER DELETE ON report_projects BEGIN
     DELETE FROM project_todo_links WHERE project_id = old.id;
     DELETE FROM project_note_links WHERE project_id = old.id;
+    DELETE FROM project_devlog_links WHERE project_id = old.id;
+    DELETE FROM project_monitor_links WHERE project_id = old.id;
+    DELETE FROM project_ssh_links WHERE project_id = old.id;
 END;
 CREATE TRIGGER IF NOT EXISTS trg_project_todo_delete AFTER DELETE ON todos BEGIN
     DELETE FROM project_todo_links WHERE todo_id = old.id;
@@ -235,6 +261,12 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_project_note_purge AFTER UPDATE OF deleted_at ON notes
 WHEN new.deleted_at < 0 BEGIN
     DELETE FROM project_note_links WHERE note_uid = new.uid;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_project_devlog_delete AFTER DELETE ON devlogs BEGIN
+    DELETE FROM project_devlog_links WHERE devlog_day = old.day;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_project_monitor_delete AFTER DELETE ON monitors BEGIN
+    DELETE FROM project_monitor_links WHERE monitor_id = old.id;
 END;
 
 -- 最近访问属于当前设备的使用记录，不参与笔记同步和版本号。
@@ -454,6 +486,9 @@ CREATE TABLE IF NOT EXISTS ssh_hosts (
     last_connected_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_ssh_hosts_last ON ssh_hosts (last_connected_at);
+CREATE TRIGGER IF NOT EXISTS trg_project_ssh_delete AFTER DELETE ON ssh_hosts BEGIN
+    DELETE FROM project_ssh_links WHERE ssh_host_id = old.id;
+END;
 
 -- SSH 快捷命令片段（一键发送到当前终端）
 CREATE TABLE IF NOT EXISTS ssh_snips (

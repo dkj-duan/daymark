@@ -1007,6 +1007,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   min-height: 0;
   display: flex;
   flex-direction: column;
+  animation: slideInRight var(--dur) var(--ease-out) both;
 }
 .td-insp-head {
   flex: none;
@@ -1128,6 +1129,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   display: flex;
   flex-direction: column;
   gap: 16px;
+  animation: fadeIn var(--dur) var(--ease-out) both;
 }
 .td-ov-head {
   display: flex;
@@ -1160,12 +1162,16 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   background: var(--surface-2);
   border: 1px solid var(--soft-border);
   cursor: pointer;
-  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+              transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .td-kpi:hover:not(.is-static) {
-  border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+  border-color: color-mix(in srgb, var(--primary) 38%, transparent);
   background: var(--card);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-1);
 }
+.td-kpi:active:not(.is-static) { transform: translateY(0) scale(.985); }
 .td-kpi.is-static { cursor: default; }
 .td-kpi.is-warn {
   background: var(--red-bg);
@@ -1253,8 +1259,18 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   min-height: 4px;
   border-radius: 4px 4px 2px 2px;
   background: var(--surface-3);
-  transition: height var(--dur) var(--ease);
+  transform-origin: center bottom;
+  animation: barGrowY var(--dur-slow) var(--ease-out) both;
+  transition: height var(--dur) var(--ease), transform var(--dur-fast) var(--ease), filter var(--dur-fast) var(--ease);
 }
+.td-ov-col:nth-child(1) .td-ov-col-bar { animation-delay: 20ms; }
+.td-ov-col:nth-child(2) .td-ov-col-bar { animation-delay: 55ms; }
+.td-ov-col:nth-child(3) .td-ov-col-bar { animation-delay: 90ms; }
+.td-ov-col:nth-child(4) .td-ov-col-bar { animation-delay: 125ms; }
+.td-ov-col:nth-child(5) .td-ov-col-bar { animation-delay: 160ms; }
+.td-ov-col:nth-child(6) .td-ov-col-bar { animation-delay: 195ms; }
+.td-ov-col:nth-child(7) .td-ov-col-bar { animation-delay: 230ms; }
+.td-ov-col:hover .td-ov-col-bar { transform: scaleY(1.08); filter: brightness(1.06); }
 .td-ov-col-bar.on { background: var(--green); }
 .td-ov-col-bar.today { background: var(--primary); }
 .td-ov-col-day {
@@ -1358,3 +1374,229 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 .td-ov-recent-row:hover .td-ov-rec-undo.ant-btn,
 .td-ov-recent-row:focus-within .td-ov-rec-undo.ant-btn { opacity: 1; }
 .td-ov-rec-undo.ant-btn:hover { color: var(--primary); }
+
+/* ========== 待办页质感精修（两层清爽对齐工具条 + 精致卡片与行态） ========== */
+.td-capture {
+  padding: 12px 16px;
+  background: var(--card);
+}
+.td-capture .ant-input-affix-wrapper {
+  background: var(--surface-2);
+  border-color: transparent;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.td-capture .ant-input-affix-wrapper:hover {
+  background: var(--card);
+  border-color: var(--border);
+}
+.td-capture .ant-input-affix-wrapper-focused {
+  background: var(--card);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+
+/* 一级导航条：下划线页签靠左，搜索与批量靠右，永远平衡对齐 */
+.td-nav-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  min-height: 44px;
+  border-bottom: 1px solid var(--soft-border);
+  background: var(--card);
+}
+.td-view-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.td-view-tabs::-webkit-scrollbar { height: 0; }
+.td-vtab {
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease);
+}
+.td-vtab::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--primary);
+  opacity: 0;
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform var(--dur) var(--ease-out), opacity var(--dur-fast) var(--ease);
+}
+.td-vtab:hover { color: var(--text); }
+.td-vtab.on { color: var(--primary); font-weight: 650; }
+.td-vtab.on::after { opacity: 1; transform: scaleX(1); }
+.td-vtab em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-2);
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.td-vtab.on em { background: var(--primary-weak); color: var(--primary); }
+.td-vtab.warn em { background: var(--red-bg); color: var(--red); }
+
+.td-nav-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.td-nav-right .ant-input-affix-wrapper {
+  border-radius: 9px;
+  background: var(--surface-2);
+  border-color: transparent;
+}
+.td-nav-right .ant-input-affix-wrapper:hover,
+.td-nav-right .ant-input-affix-wrapper-focused {
+  background: var(--card);
+  border-color: var(--border);
+}
+
+/* 二级筛选条：左对齐清爽微灰条，彻底告别「两个蓝色全部叠在一起」的割裂感 */
+.td-filter-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--soft-border);
+  background: var(--soft);
+}
+.td-pri-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.td-pri-pill {
+  appearance: none;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+              border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease),
+              transform var(--dur-fast) var(--ease);
+}
+.td-pri-pill:hover { background: var(--hover); color: var(--text); }
+.td-pri-pill:active { transform: scale(.96); }
+.td-pri-pill.on {
+  background: var(--card);
+  color: var(--text);
+  font-weight: 600;
+  border-color: var(--border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.td-pri-pill .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.td-pri-pill .dot.high { background: var(--red); }
+.td-pri-pill .dot.mid { background: var(--orange); }
+.td-pri-pill .dot.low { background: var(--text3); }
+
+.td-filter-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  flex: none;
+}
+.td-filter-bar .ant-select-selector {
+  border-radius: 8px !important;
+  border-color: var(--border) !important;
+  background: var(--card) !important;
+}
+.td-filter-clear {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text3);
+  font: inherit;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.td-filter-clear:hover { color: var(--primary); background: var(--hover); }
+.td-filter-sort { margin-left: auto; }
+
+/* 行质感与选中左强调线 */
+.todo-list { padding: 8px 14px 16px; }
+.todo-row {
+  border-radius: 10px;
+  margin-bottom: 2px;
+  border: 1px solid transparent;
+  border-bottom-color: var(--soft-border);
+  padding: 11px 12px;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
+              box-shadow var(--dur-fast) var(--ease);
+}
+.todo-row:hover {
+  background: var(--surface-2);
+  border-bottom-color: transparent;
+}
+.todo-row.selected {
+  background: var(--primary-weak);
+  border-color: color-mix(in srgb, var(--primary) 26%, transparent);
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+.todo-row .todo-meta-line { gap: 7px; margin-top: 5px; }
+
+/* 右侧概览卡片质感微调 */
+.td-kpi {
+  background: var(--card);
+  border-color: var(--border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
+}
+.td-ov-chart {
+  background: var(--card);
+  border-color: var(--border);
+}

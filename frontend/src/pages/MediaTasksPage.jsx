@@ -154,7 +154,7 @@ export default function MediaTasksPage({ taskId, go }) {
         <TaskRows key={shownList?.url} snapshot={shownList} selected={selected} onSelect={select} onReload={reload} />
       </WorkspaceList>}
       detail={<WorkspaceDetailPane selected={selected} snapshot={detail} pending={selected ? !detail : !list} onRetry={reload}
-        empty={<WorkspaceState icon={<ProfileOutlined />} title="任务详情会显示在这里" />}>
+        empty={<WorkspaceState icon={<ProfileOutlined />} title="任务详情会显示在这里" desc="选择左侧任务即可查看处理进度、日志与输出文件" />}>
         {(shown) => <TaskDetail detail={shown} busy={actions.busy}
           onAction={actions.taskAction} onOpen={actions.openFile}
           onSave={() => actions.saveFiles(shown.task.id)} go={go} />}

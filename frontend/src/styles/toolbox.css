@@ -50,9 +50,11 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+              box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .tb-view-btn:hover { color: var(--text); }
+.tb-view-btn:active { transform: scale(.96); }
 .tb-view-btn.on {
   background: var(--card);
   color: var(--primary);
@@ -130,9 +132,12 @@
   border-radius: 99px;
   background: var(--primary);
   transform: translateY(-50%);
-  transition: height var(--dur-fast) var(--ease);
+  transition: height var(--dur) var(--ease-spring);
 }
-.tb-nav .ico { font-size: 13.5px; color: var(--text3); flex: none; transition: color var(--dur-fast) var(--ease); }
+.tb-nav .ico {
+  font-size: 13.5px; color: var(--text3); flex: none;
+  transition: color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease-spring);
+}
 .tb-nav .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tb-nav .num {
   flex: none;
@@ -147,7 +152,7 @@
   font-variant-numeric: tabular-nums;
 }
 .tb-nav:hover { background: var(--hover); color: var(--text); }
-.tb-nav:hover .ico { color: var(--primary); }
+.tb-nav:hover .ico { color: var(--primary); transform: scale(1.08); }
 .tb-nav.on {
   background: var(--primary-weak);
   color: var(--primary);

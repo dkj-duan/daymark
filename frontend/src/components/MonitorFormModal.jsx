@@ -3,6 +3,7 @@ import { Modal, Form, Input, InputNumber, Select, AutoComplete, Switch, Segmente
 import { DownOutlined, GlobalOutlined, SettingOutlined, ThunderboltOutlined, BellOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { headersText, parseHeadersText } from '../lib/util.js';
+import ProjectTagPicker, { fetchEntityProjectIds, saveEntityProjects } from './ProjectTagPicker.jsx';
 
 const TARGET_HINT = {
   http: '请填写完整网址，例如 https://example.com。HTTPS 会自动检查证书并跟踪到期日。',
@@ -34,6 +35,7 @@ export default function MonitorFormModal({ open, editing, groups: groupsProp, on
   const [testResult, setTestResult] = useState(null);
   const [saving, setSaving] = useState(false);
   const [fetchedGroups, setFetchedGroups] = useState([]);
+  const [projectIds, setProjectIds] = useState([]);
   const isHttp = type === 'http' || type === 'api';
   const tls = Form.useWatch('tls', form);
   const groupOptions = (Array.isArray(groupsProp) ? groupsProp : fetchedGroups).map((g) => ({ value: g, label: g }));
@@ -114,6 +116,11 @@ export default function MonitorFormModal({ open, editing, groups: groupsProp, on
     setType(initType);
     resetTest();
     setAdvanced(hasAdvanced({ ...c, headersText: headersText(c.headers) }));
+    if (editing?.id) {
+      fetchEntityProjectIds('monitor', editing.id).then(setProjectIds).catch(() => setProjectIds([]));
+    } else {
+      setProjectIds([]);
+    }
   }, [open, editing, form]);
 
   /* 新建时切类型顺手换默认频率：域名 6 小时一次，别的 1 分钟 */
@@ -169,8 +176,16 @@ export default function MonitorFormModal({ open, editing, groups: groupsProp, on
     setSaving(true);
     try {
       const payload = buildPayload(v);
-      if (editing) await api('PUT', `/api/monitors/${editing.id}`, payload);
-      else await api('POST', '/api/monitors', payload);
+      let savedId = editing?.id;
+      if (editing) {
+        await api('PUT', `/api/monitors/${editing.id}`, payload);
+      } else {
+        const created = await api('POST', '/api/monitors', payload);
+        savedId = created?.monitor?.id;
+      }
+      if (savedId) {
+        await saveEntityProjects('monitor', savedId, projectIds).catch(() => {});
+      }
       message.success(editing ? '已保存' : '监控已添加');
       onSaved();
     } catch (e) { message.error(e.message); }
@@ -231,7 +246,7 @@ export default function MonitorFormModal({ open, editing, groups: groupsProp, on
           </Col>
         </Row>
         <Row gutter={12}>
-          <Col span={16}>
+          <Col span={24}>
             <Form.Item
               name="target" label={isHttp ? '请求地址' : type === 'tcp' ? '主机与端口' : '监控目标'}
               extra={TARGET_HINT[type]}
@@ -240,7 +255,9 @@ export default function MonitorFormModal({ open, editing, groups: groupsProp, on
               <Input placeholder={TARGET_PLACEHOLDER[type]} />
             </Form.Item>
           </Col>
-          <Col span={8}>
+        </Row>
+        <Row gutter={12}>
+          <Col span={12}>
             <Form.Item name="group" label="分组（可选）" extra="下拉选择或直接新建分组">
               <AutoComplete
                 allowClear
@@ -254,6 +271,11 @@ export default function MonitorFormModal({ open, editing, groups: groupsProp, on
                 }}
                 style={{ width: '100%' }}
               />
+            </Form.Item>
+          </Col>
+          <Col span={12}>
+            <Form.Item label="所属项目（可选）" extra="关联后可在「项目视图」一站查看状态">
+              <ProjectTagPicker kind="monitor" mode="select" size="middle" value={projectIds} onChange={setProjectIds} />
             </Form.Item>
           </Col>
         </Row>

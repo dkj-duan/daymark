@@ -7,7 +7,10 @@ import SegTabs from '../components/SegTabs.jsx';
 import CommitDetailDrawer from '../features/git/CommitDetailDrawer.jsx';
 import ProjectAssociationDialog from '../features/git/ProjectAssociationDialog.jsx';
 import ProjectEntryDialog from '../features/git/ProjectEntryDialog.jsx';
-import { CommitTimeline, ProjectItemActions, ProjectItems, ProjectListTab, WorkspaceCard } from '../features/git/ProjectWorkspaceLists.jsx';
+import {
+  CommitTimeline, ProjectGithubPanel, ProjectItemActions, ProjectItems,
+  ProjectKpiStrip, ProjectListTab, WorkspaceSection,
+} from '../features/git/ProjectWorkspaceLists.jsx';
 import { githubWorkspaceHref, projectWorkspaceHref, useProjectRequest, workspaceApi, workspaceTabs } from '../features/git/projectWorkspace.js';
 import { api } from '../lib/api.js';
 import '../styles/project-workspace.css';
@@ -81,6 +84,24 @@ function ProjectWorkspace({ project, status, section, reload, go }) {
     }),
   };
 
+  const tabItems = workspaceTabs
+    .filter((t) => t.value !== 'github' || !!github)
+    .map((t) => {
+      const d = overview.data;
+      let badge = '';
+      if (d) {
+        if (t.value === 'todos' && d.open_todos > 0) badge = ` ${d.open_todos}`;
+        else if (t.value === 'notes' && d.notes_count > 0) badge = ` ${d.notes_count}`;
+        else if (t.value === 'devlogs' && d.devlogs_count > 0) badge = ` ${d.devlogs_count}`;
+        else if (t.value === 'monitors' && d.monitors_count > 0) badge = ` ${d.monitors_count}`;
+        else if (t.value === 'ssh' && d.ssh_count > 0) badge = ` ${d.ssh_count}`;
+      }
+      return { value: t.value, label: `${t.label}${badge}` };
+    });
+
+  const activeSection = tabItems.some((t) => t.value === section) ? section : 'overview';
+  const jumpTab = (next) => go(projectWorkspaceHref(project.id, next));
+
   return <section className="pw-workspace" aria-label={project.name}>
     <header className="pw-project-head">
       <div className="pw-identity">
@@ -102,37 +123,64 @@ function ProjectWorkspace({ project, status, section, reload, go }) {
       </div>
     </header>
     <nav className="pw-tabs">
-      <SegTabs items={workspaceTabs} ariaLabel="项目内容" value={section}
-        onChange={(value) => go(projectWorkspaceHref(project.id, value))} />
+      <SegTabs items={tabItems} ariaLabel="项目内容" value={activeSection} onChange={jumpTab} />
     </nav>
-    <div key={section} className={`pw-pane${section === 'overview' ? '' : ' is-list'}`} role="tabpanel"
-      aria-label={workspaceTabs.find((tab) => tab.value === section)?.label}>
-      {section === 'overview' ? (
+    <div key={activeSection} className={`pw-pane${activeSection === 'overview' || activeSection === 'github' ? '' : ' is-list'}`}
+      role="tabpanel" aria-label={workspaceTabs.find((tab) => tab.value === activeSection)?.label}>
+      {activeSection === 'overview' ? (
         <>
           {overview.error && <Alert type="error" showIcon message={overview.error}
             action={<Button size="small" onClick={refresh}>重试</Button>} />}
           {overview.loading && !overview.data && <Skeleton active paragraph={{ rows: 7 }} />}
-          {overview.data && <div className="pw-overview">
-            <WorkspaceCard title="最近提交" action={<Button size="small" type="link"
-              onClick={() => go(projectWorkspaceHref(project.id, 'commits'))}>查看全部</Button>}>
-              <CommitTimeline items={overview.data.commits} onCommit={setCommit} />
-            </WorkspaceCard>
-            <div className="pw-overview-side">
-              <WorkspaceCard title="关联待办" action={<ProjectItemActions kind="todo" onAssociate={setAssociation} onCreate={setCreating} />}>
-                <ProjectItems kind="todo" items={overview.data.todos} {...listActions} />
-              </WorkspaceCard>
-              <WorkspaceCard title="关联笔记" action={<ProjectItemActions kind="note" onAssociate={setAssociation} onCreate={setCreating} />}>
-                <ProjectItems kind="note" items={overview.data.notes} {...listActions} />
-              </WorkspaceCard>
-              {github && <section className="pw-collaboration" aria-label="GitHub 协作">
-                <h3>GitHub 协作</h3>
-                <Button type="link" size="small" onClick={() => go(githubWorkspaceHref(github, 'issues'))}>Issues</Button>
-                <Button type="link" size="small" onClick={() => go(githubWorkspaceHref(github, 'pulls'))}>Pull Requests</Button>
-              </section>}
+          {overview.data && (
+            <div className="pw-overview-wrap">
+              <ProjectKpiStrip overview={overview.data} onJump={jumpTab} />
+              <div className="pw-overview">
+                <div className="pw-overview-main">
+                  <WorkspaceSection title="最近提交" action={<Button size="small" type="link"
+                    onClick={() => jumpTab('commits')}>查看全部</Button>}>
+                    <CommitTimeline items={overview.data.commits || []} onCommit={setCommit} />
+                  </WorkspaceSection>
+                  {github && (
+                    <WorkspaceSection title="GitHub PR / Issue" action={<Button size="small" type="link"
+                      onClick={() => jumpTab('github')}>展开全部</Button>}>
+                      <ProjectGithubPanel projectId={project.id} githubSlug={github}
+                        revision={queryRevision} go={go} compact />
+                    </WorkspaceSection>
+                  )}
+                  <WorkspaceSection title="关联开发日志" count={overview.data.devlogs_count}
+                    action={<ProjectItemActions kind="devlog" onAssociate={setAssociation} onCreate={setCreating} />}>
+                    <ProjectItems kind="devlog" items={overview.data.devlogs || []} {...listActions} />
+                  </WorkspaceSection>
+                </div>
+                <div className="pw-overview-side">
+                  <WorkspaceSection title="关联待办" count={overview.data.open_todos}
+                    action={<ProjectItemActions kind="todo" onAssociate={setAssociation} onCreate={setCreating} />}>
+                    <ProjectItems kind="todo" items={overview.data.todos || []} {...listActions} />
+                  </WorkspaceSection>
+                  <WorkspaceSection title="调研笔记" count={overview.data.notes_count}
+                    action={<ProjectItemActions kind="note" onAssociate={setAssociation} onCreate={setCreating} />}>
+                    <ProjectItems kind="note" items={overview.data.notes || []} {...listActions} />
+                  </WorkspaceSection>
+                  <WorkspaceSection title="线上站点状态" count={overview.data.monitors_count}
+                    action={<ProjectItemActions kind="monitor" onAssociate={setAssociation} onCreate={setCreating} />}>
+                    <ProjectItems kind="monitor" items={overview.data.monitors || []} {...listActions} />
+                  </WorkspaceSection>
+                  <WorkspaceSection title="对应 SSH 服务器" count={overview.data.ssh_count}
+                    action={<ProjectItemActions kind="ssh" onAssociate={setAssociation} onCreate={setCreating} />}>
+                    <ProjectItems kind="ssh" items={overview.data.ssh_hosts || []} {...listActions} />
+                  </WorkspaceSection>
+                </div>
+              </div>
             </div>
-          </div>}
+          )}
         </>
-      ) : <ProjectListTab key={section} projectId={project.id} section={section} revision={queryRevision} {...listActions} />}
+      ) : activeSection === 'github' ? (
+        <ProjectGithubPanel projectId={project.id} githubSlug={github} revision={queryRevision} go={go} />
+      ) : (
+        <ProjectListTab key={activeSection} projectId={project.id} section={activeSection}
+          revision={queryRevision} {...listActions} />
+      )}
     </div>
     {association && <ProjectAssociationDialog project={project} kind={association}
       onClose={() => setAssociation(null)} onLinked={() => { setAssociation(null); refresh(); }} />}

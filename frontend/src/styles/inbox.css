@@ -38,7 +38,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+              color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .ib-src-chip em {
   font-style: normal;
@@ -47,6 +48,7 @@
   font-variant-numeric: tabular-nums;
 }
 .ib-src-chip:hover { border-color: var(--primary); color: var(--primary); }
+.ib-src-chip:active { transform: scale(.96); }
 .ib-src-chip.on {
   border-color: var(--primary);
   background: var(--primary-weak);

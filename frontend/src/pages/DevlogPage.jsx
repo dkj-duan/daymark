@@ -13,6 +13,7 @@ import { BackToTop } from '../lib/ui.jsx';
 import ReportDiffConfirm from '../components/ReportDiffConfirm.jsx';
 import AiProgress from '../components/AiProgress.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
+import ProjectTagPicker from '../components/ProjectTagPicker.jsx';
 
 const AUTOSAVE_MS = 1500;
 const MAT_OPEN_KEY = 'daymark_devlog_mat_open';
@@ -418,6 +419,8 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
             <span className={`dl-status${dirty ? ' dirty' : ''}`}>{status}</span>
             <span className="dl-sb-sep">·</span>
             <span>{wordCount} 字</span>
+            <span className="dl-sb-sep">·</span>
+            <ProjectTagPicker kind="devlog" entityId={dayKey} go={onProceed} />
             {wordCount > 0 && (
               <>
                 <span className="dl-sb-sep">·</span>

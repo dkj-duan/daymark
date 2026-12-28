@@ -4,6 +4,7 @@ import { Button, Checkbox, DatePicker, Input, Modal, Segmented, Select } from 'a
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { defaultDue, duePresets, parseSubtasks } from './todoHelpers.js';
+import ProjectTagPicker, { fetchEntityProjectIds } from '../../components/ProjectTagPicker.jsx';
 
 export default function TodoModal({ open, editing, tags, onOk, onCancel }) {
   const [title, setTitle] = useState('');
@@ -14,6 +15,7 @@ export default function TodoModal({ open, editing, tags, onOk, onCancel }) {
   const [remindAuto, setRemindAuto] = useState(true);
   const [repeat, setRepeat] = useState('');
   const [tagList, setTagList] = useState([]);
+  const [projectIds, setProjectIds] = useState([]);
   const [subs, setSubs] = useState([]);
   const [subInput, setSubInput] = useState('');
   const [saving, setSaving] = useState(false);
@@ -35,10 +37,11 @@ export default function TodoModal({ open, editing, tags, onOk, onCancel }) {
       setRepeat(editing.repeat || '');
       setTagList((editing.tags || '').split(',').filter(Boolean));
       setSubs(parseSubtasks(editing));
+      fetchEntityProjectIds('todo', editing.id).then(setProjectIds).catch(() => setProjectIds([]));
     } else {
       setTitle(''); setNotes(''); setPriority(1);
       setDue(defaultDue()); setRemind(null); setRemindAuto(true);
-      setRepeat(''); setTagList([]); setSubs([]);
+      setRepeat(''); setTagList([]); setProjectIds([]); setSubs([]);
     }
     setSubInput('');
   }, [open, editing]);
@@ -65,6 +68,7 @@ export default function TodoModal({ open, editing, tags, onOk, onCancel }) {
         repeat,
         tags: tagList.join(','),
         subtasks: subs,
+        project_ids: projectIds,
       });
     } finally {
       setSaving(false);
@@ -198,6 +202,10 @@ export default function TodoModal({ open, editing, tags, onOk, onCancel }) {
               不提醒
             </button>
           </div>
+        </div>
+        <div className="todo-form-item">
+          <label>所属项目</label>
+          <ProjectTagPicker kind="todo" mode="select" size="middle" value={projectIds} onChange={setProjectIds} />
         </div>
         <div className="todo-form-item">
           <label>标签</label>

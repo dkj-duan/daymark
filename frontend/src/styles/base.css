@@ -62,6 +62,7 @@
   --dur-slow: .3s;    /* 位移类：滑块、面板、整块切换（对齐 antd motionDurationSlow） */
   --ease: cubic-bezier(.22, .61, .36, 1);           /* 标准 */
   --ease-out: cubic-bezier(.16, 1, .3, 1);          /* 进场 */
+  --ease-spring: cubic-bezier(.22, 1.25, .36, 1);   /* 轻弹：指示条 / 胶囊 / 图标微反馈 */
   --ease-slide: cubic-bezier(.645, .045, .355, 1);  /* 滑块位移（= antd easeInOut） */
   --enter-y: 8px;     /* 进场位移，唯一一档 */
   --radius: 16px;
@@ -606,7 +607,7 @@ html[data-theme="dark"] .ant-btn-ghost { background: rgba(31, 31, 31, .55) !impo
    原先 pageIn/fadeUp/fadeIn/heroIn/popIn 定义在 monitor.css（站点详情页的样式表）里，
    base.css 反而引用它们；小窗只引 base.css 时就拿不到这几个动画。收口到这里。 */
 @keyframes pageIn {
-  from { opacity: .82; transform: translateY(calc(var(--enter-y) / 2)); }
+  from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
 @keyframes fadeUp {
@@ -622,7 +623,23 @@ html[data-theme="dark"] .ant-btn-ghost { background: rgba(31, 31, 31, .55) !impo
   to { opacity: 1; transform: none; }
 }
 @keyframes popIn {
-  from { opacity: 0; transform: translateY(-4px) scale(.98); }
+  from { opacity: 0; transform: translateY(-4px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pillPop {
+  from { opacity: 0; transform: scale(.86); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes barGrowY {
+  from { opacity: .35; transform: scaleY(0); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+@keyframes barGrowX {
+  from { opacity: .35; transform: scaleX(0); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+@keyframes slideInRight {
+  from { opacity: 0; transform: translateX(10px); }
   to { opacity: 1; transform: none; }
 }
 
@@ -728,11 +745,14 @@ html[data-theme="dark"] .ant-btn-ghost { background: rgba(31, 31, 31, .55) !impo
 /* ---------- 空态 ---------- */
 .ant-empty { animation: fadeIn var(--dur-slow) var(--ease) both; }
 
-/* ---------- 弹窗 / 抽屉内容轻入场 ---------- */
-.ant-modal .ant-modal-content { animation: modalIn var(--dur-slow) var(--ease) both; }
-.ant-drawer .ant-drawer-content { animation: drawerIn var(--dur-slow) var(--ease) both; }
+/* ---------- 弹窗 / 抽屉内容轻入场与柔焦遮罩 ---------- */
+.ant-modal-mask, .ant-drawer-mask {
+  backdrop-filter: blur(2px);
+}
+.ant-modal .ant-modal-content { animation: modalIn var(--dur) var(--ease-out) both; }
+.ant-drawer .ant-drawer-content { animation: drawerIn var(--dur-slow) var(--ease-out) both; }
 @keyframes modalIn {
-  from { opacity: 0; transform: translateY(10px) scale(.985); }
+  from { opacity: 0; transform: translateY(10px) scale(.972); }
   to { opacity: 1; transform: none; }
 }
 @keyframes drawerIn {

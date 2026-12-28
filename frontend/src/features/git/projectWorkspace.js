@@ -4,8 +4,12 @@ import { api } from '../../lib/api.js';
 export const workspaceTabs = [
   { value: 'overview', label: '概览' },
   { value: 'commits', label: '提交' },
+  { value: 'github', label: 'GitHub' },
   { value: 'todos', label: '待办' },
   { value: 'notes', label: '笔记' },
+  { value: 'devlogs', label: '开发日志' },
+  { value: 'monitors', label: '站点' },
+  { value: 'ssh', label: 'SSH' },
 ];
 
 export function projectWorkspaceHref(id, section = 'overview') {
@@ -55,8 +59,8 @@ export function useProjectRequest(url, revision = 0, delay = 0) {
 }
 
 export function appendProjectItems(previous, next) {
-  const byId = new Map(previous.map((item) => [item.uid ?? item.id, item]));
-  for (const item of next) byId.set(item.uid ?? item.id, item);
+  const byId = new Map(previous.map((item) => [item.uid ?? item.day ?? item.id, item]));
+  for (const item of next) byId.set(item.uid ?? item.day ?? item.id, item);
   return [...byId.values()];
 }
 
@@ -119,10 +123,15 @@ export function useProjectPages(url, revision = 0, delay = 0) {
     if (active.current?.key === key) return active.current.request();
     return undefined;
   }, [key]);
+
   const current = snapshot?.key === key ? snapshot : null;
-  const previous = !current && snapshot?.url === url && snapshot.loaded ? snapshot : null;
-  if (previous) return { ...previous, loading: true, refreshing: true, error: '', loadMore };
-  return { items: current?.items ?? [], hasMore: current?.hasMore ?? false, loaded: current?.loaded ?? false,
-    loading: current?.loading ?? true, refreshing: current?.refreshing ?? false, error: current?.error ?? '',
-    pages: current?.pages ?? 0, loadMore };
+  return {
+    items: current?.items ?? [],
+    hasMore: current?.hasMore ?? false,
+    loaded: current?.loaded ?? false,
+    loading: !current || current.loading,
+    refreshing: current?.refreshing ?? false,
+    error: current?.error ?? '',
+    loadMore,
+  };
 }

@@ -1506,7 +1506,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
       </div>
 
       {current?.uid === openUid ? (
-        <NoteMetadata key={openUid} value={{ group, tags: noteTags }}
+        <NoteMetadata key={openUid} noteUid={openUid} go={(hash) => onProceedRef.current?.(hash)}
+          value={{ group, tags: noteTags }}
           groups={groupOptions} availableTags={tags} onGroupChange={onGroupChange}
           onTagsChange={onTagsChange} onCreateGroup={() => openGroupModal(openUid)} />
       ) : <div className="nf-metadata" aria-hidden="true" />}

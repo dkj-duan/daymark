@@ -22,6 +22,7 @@
   background: var(--card);
   box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
   text-align: center;
+  animation: modalIn var(--dur) var(--ease-out) both;
 }
 .global-drop-overlay.is-picker .global-drop-card {
   border-style: solid;
@@ -31,6 +32,13 @@
   font-size: 36px;
   color: var(--primary);
   margin-bottom: 10px;
+}
+.global-drop-overlay:not(.is-picker) .global-drop-ico {
+  animation: gdBounce 1.4s var(--ease) infinite;
+}
+@keyframes gdBounce {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
 }
 .global-drop-title {
   font-size: 16px;
@@ -69,6 +77,9 @@
   background: color-mix(in srgb, var(--primary) 8%, var(--card));
   color: var(--primary);
   transform: translateY(-1px);
+}
+.global-drop-btn:active {
+  transform: translateY(0) scale(.985);
 }
 .global-drop-cancel {
   margin-top: 14px;
@@ -168,6 +179,8 @@
   height: 100%;
   border-radius: 999px;
   background: var(--primary);
+  transform-origin: left center;
+  animation: barGrowX var(--dur-slow) var(--ease-out) both;
 }
 .tl-app-dur {
   text-align: right;
@@ -191,11 +204,13 @@
   background: var(--card);
   text-align: left;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+              transform var(--dur-fast) var(--ease);
 }
 .tl-item:hover {
   border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
   background: color-mix(in srgb, var(--primary) 4%, var(--card));
+  transform: translateX(2px);
 }
 .tl-item.is-warn {
   border-color: color-mix(in srgb, var(--red, #dc2626) 40%, var(--border));

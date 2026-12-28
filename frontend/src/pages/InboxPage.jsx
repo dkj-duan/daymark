@@ -386,7 +386,13 @@ export default function InboxPage({ itemId, go }) {
             snapshot={detail?.error ? { error: detail.error } : detail}
             pending={detailPending}
             onRetry={reload}
-            empty={<WorkspaceState icon={<InboxOutlined />} title="收件详情会显示在这里" />}
+            empty={(
+              <WorkspaceState
+                icon={<InboxOutlined />}
+                title="收件详情会显示在这里"
+                desc="截图识字、剪贴板、速记与手机发来的内容会汇总至此，点击左侧条目即可预览并一键分流"
+              />
+            )}
           >
             {({ item }) => (
               <InboxDetail

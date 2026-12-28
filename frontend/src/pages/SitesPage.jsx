@@ -103,6 +103,8 @@ export default function SitesPage({ go }) {
   const [view, setView] = useState('health');
   const [filter, setFilter] = useState('all');
   const [groupFilter, setGroupFilter] = useState('all');
+  const [projectFilter, setProjectFilter] = useState('all');
+  const [projectMeta, setProjectMeta] = useState({ projects: [], map: {} });
   const [range, setRange] = useState('24h');
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState([]);
@@ -127,11 +129,18 @@ export default function SitesPage({ go }) {
     }
   }, []);
 
+  const loadProjectLinks = useCallback(() => {
+    api('GET', '/api/projects/links-map?kind=monitor')
+      .then((d) => setProjectMeta({ projects: d.projects || [], map: d.map || {} }))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     load();
+    loadProjectLinks();
     const timer = setInterval(() => { if (!document.hidden && !loading.current) load(); }, 5000);
     return () => { clearInterval(timer); clearTimeout(recheck.current); sequence.current++; };
-  }, [load]);
+  }, [load, loadProjectLinks]);
 
   const choose = (tab, value = 'all') => {
     setView(tab);
@@ -270,10 +279,14 @@ export default function SitesPage({ go }) {
     return map;
   }, [rows]);
 
-  const groupFiltered = useMemo(
-    () => (groupFilter === 'all' ? rows : rows.filter((r) => (r.m.config?.group || '') === groupFilter)),
-    [rows, groupFilter],
-  );
+  const groupFiltered = useMemo(() => rows.filter((r) => {
+    if (groupFilter !== 'all' && (r.m.config?.group || '') !== groupFilter) return false;
+    if (projectFilter !== 'all') {
+      const pids = projectMeta.map[String(r.m.id)] || [];
+      if (!pids.includes(Number(projectFilter))) return false;
+    }
+    return true;
+  }), [rows, groupFilter, projectFilter, projectMeta.map]);
   const incidents = (data?.incidents || []).filter((i) => (
     (filter === 'all' || (i.end_time ? 'closed' : 'open') === filter)
     && [i.monitor_name, i.message].some((text) => text?.toLowerCase().includes(search.trim().toLowerCase()))
@@ -286,7 +299,19 @@ export default function SitesPage({ go }) {
   const toggleAll = (checked) => {
     setSelected(checked ? visible.map((r) => r.m.id) : []);
   };
-  const rowProps = { rows: visible, open, act, selected, onToggleSelect: toggleSelect, onToggleAll: toggleAll, certShareCount };
+  const projectById = useMemo(
+    () => new Map(projectMeta.projects.map((p) => [p.id, p])),
+    [projectMeta.projects],
+  );
+  const projectsOf = useCallback(
+    (mid) => (projectMeta.map[String(mid)] || []).map((pid) => projectById.get(pid)).filter(Boolean),
+    [projectMeta.map, projectById],
+  );
+  const rowProps = {
+    rows: visible, open, act, selected,
+    onToggleSelect: toggleSelect, onToggleAll: toggleAll,
+    certShareCount, projectsOf, go,
+  };
   const guide = rows.find((row) => row.m.id === guideId)?.m;
 
   return (
@@ -308,6 +333,17 @@ export default function SitesPage({ go }) {
             <div className="sm-toolbar">
               <SegTabs items={tabs} value={view} onChange={choose} ariaLabel="监控视图" />
               <div className="sm-tools">
+                {projectMeta.projects.length > 0 && view !== 'incidents' && (
+                  <Select
+                    aria-label="项目筛选"
+                    value={projectFilter}
+                    onChange={setProjectFilter}
+                    options={[
+                      { value: 'all', label: '全部项目' },
+                      ...projectMeta.projects.map((p) => ({ value: String(p.id), label: p.name })),
+                    ]}
+                  />
+                )}
                 {groups.length > 0 && view !== 'incidents' && (
                   <Select
                     aria-label="分组筛选"
@@ -353,7 +389,7 @@ export default function SitesPage({ go }) {
       </div>
       <BackToTop containerRef={listRef} />
       <MonitorFormModal open={editing !== undefined} editing={editing} groups={groups} onClose={() => setEditing(undefined)}
-        onSaved={() => { setEditing(undefined); load(); }} />
+        onSaved={() => { setEditing(undefined); load(); loadProjectLinks(); }} />
       <SshImportModal open={importOpen} groups={groups} onClose={() => setImportOpen(false)} onImported={load} />
       {guideId !== null && <RenewalGuide monitor={guide} onClose={() => setGuideId(null)} onCheck={(m) => act('check', m)} go={go} />}
     </div>

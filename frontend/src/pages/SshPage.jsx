@@ -4,6 +4,7 @@ import { App as AntApp, Button, Dropdown, Input, Modal, Popover } from 'antd';
 import {
   CloudServerOutlined, CloseOutlined, CodeOutlined, DownloadOutlined, ExpandOutlined, CompressOutlined,
   PlusOutlined, SearchOutlined, RobotOutlined, EditOutlined, MoreOutlined, CopyOutlined, FontSizeOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { BUILTIN_SNIPS } from '../features/ssh/sshSnips.js';
@@ -27,6 +28,9 @@ import SshSftpPanel from './SshSftpPanel.jsx';
 import SshSidePanel from './SshSidePanel.jsx';
 import SshSnipCard from './SshSnipCard.jsx';
 import SshSnipModal from './SshSnipModal.jsx';
+import SshBatchInspectModal from '../features/ssh/SshBatchInspectModal.jsx';
+import SshServicesCard from '../features/ssh/SshServicesCard.jsx';
+import { fetchEntityProjectIds, saveEntityProjects } from '../components/ProjectTagPicker.jsx';
 import TermContextMenu from '../features/ssh/TermContextMenu.jsx';
 import { readClipboardText, writeClipboard } from '../features/ssh/termCopy.js';
 import { nativePaths, stageDroppedItems } from '../features/ssh/dropStage.js';
@@ -39,6 +43,7 @@ const SshFileEditor = React.lazy(() => import('../features/ssh/SshFileEditor.jsx
 
 const DOCK_TABS = [
   { key: 'info', label: '信息' },
+  { key: 'svc', label: '服务' },
   { key: 'sftp', label: '文件' },
   { key: 'cmds', label: '命令' },
   { key: 'fwd', label: '转发' },
@@ -100,6 +105,14 @@ export default function SshPage({ go }) {
   const downloadPollRef = useRef(new Map());
   const [aiOpen, setAiOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [inspectOpen, setInspectOpen] = useState(false);
+  const [sshProjectMeta, setSshProjectMeta] = useState({ projects: [], map: {} });
+
+  const loadSshProjectLinks = useCallback(() => {
+    api('GET', '/api/projects/links-map?kind=ssh')
+      .then((d) => setSshProjectMeta({ projects: d.projects || [], map: d.map || {} }))
+      .catch(() => {});
+  }, []);
 
   const openAiPanel = () => {
     if (activeId) setLibrary(false);
@@ -186,6 +199,20 @@ export default function SshPage({ go }) {
     connectHost(target);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hosts]);
+  // 接收项目视图的「连终端」深链（#/ssh?connect_host=<id>）
+  const connectParamDoneRef = useRef('');
+  useEffect(() => {
+    if (!hosts.length) return;
+    const qs = (window.location.hash || '').split('?')[1] || '';
+    const hid = Number(new URLSearchParams(qs).get('connect_host') || 0);
+    if (!hid || connectParamDoneRef.current === `${hid}:${window.location.hash}`) return;
+    const target = hosts.find((x) => Number(x.id) === hid);
+    if (!target) return;
+    connectParamDoneRef.current = `${hid}:${window.location.hash}`;
+    connectHost(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hosts]);
+
   // 会话激活后把待交付的故障快照填入 SSH AI 面板
   useEffect(() => {
     const h = pendingHandoffRef.current;
@@ -300,11 +327,12 @@ export default function SshPage({ go }) {
   useEffect(() => {
     loadHosts();
     loadSnips();
+    loadSshProjectLinks();
     api('GET', '/api/ssh/status').then((d) => {
       setSshReady(!!d?.available);
       setLlmHasKey(!!d?.llm_has_key);
     }).catch(() => setSshReady(false));
-  }, [loadHosts, loadSnips]);
+  }, [loadHosts, loadSnips, loadSshProjectLinks]);
 
   /* ---------- 跨菜单存活：重挂载时从后端恢复活着的会话（回放缓冲区还原历史） ---------- */
   useEffect(() => {
@@ -550,15 +578,26 @@ export default function SshPage({ go }) {
       username: host.username, auth_type: host.auth_type,
       key_path: host.key_path || '',
       group_name: host.group_name || '',
+      project_ids: [],
     } : { name: '', host: '', port: 22, username: 'root',
-          auth_type: 'password', key_path: '', group_name: '' });
+          auth_type: 'password', key_path: '', group_name: '', project_ids: [] });
+    if (host?.id) {
+      fetchEntityProjectIds('ssh', host.id)
+        .then((ids) => setHostModal((cur) => (cur && cur.id === host.id ? { ...cur, project_ids: ids } : cur)))
+        .catch(() => {});
+    }
   };
 
   const saveHost = async () => {
-    const payload = { ...hostModal };
+    const { project_ids: projIds, ...payload } = hostModal || {};
     if (!payload.password) delete payload.password;   // 编辑留空 = 保留原密码
     try {
       const d = await api('POST', '/api/ssh/host/save', payload);
+      const savedId = d.id || payload.id;
+      if (savedId && Array.isArray(projIds)) {
+        await saveEntityProjects('ssh', savedId, projIds).catch(() => {});
+        loadSshProjectLinks();
+      }
       setHosts(d.hosts || []);
       setHostModal(null);
       message.success('已保存');
@@ -1001,7 +1040,9 @@ export default function SshPage({ go }) {
   };
   const paletteActions = [
     { ...SSH_ACTIONS.newHost, run: () => openHostModal(null) },
+    { ...SSH_ACTIONS.inspect, run: () => setInspectOpen(true) },
     { ...SSH_ACTIONS.info, run: () => openDock('info') },
+    { ...SSH_ACTIONS.services, run: () => openDock('svc') },
     { ...SSH_ACTIONS.sftp, run: () => openDock('sftp') },
     { ...SSH_ACTIONS.forward, run: () => openDock('fwd') },
     { ...SSH_ACTIONS.ai, run: () => openAiPanel() },
@@ -1011,6 +1052,21 @@ export default function SshPage({ go }) {
       { ...SSH_ACTIONS.disconnect, run: () => closeSession(activeId) },
     ] : []),
   ];
+
+  const askAiFromOps = useCallback((promptText) => {
+    if (!promptText) return;
+    if (llmHasKey === false) {
+      message.info('请先在设置中配置 SSH 使用的 AI 模型');
+      return;
+    }
+    if (activeId) {
+      setLibrary(false);
+      setAskReq({ n: Date.now(), sid: activeId, mode: 'fill', text: String(promptText) });
+      setAiOpen(true);
+    } else {
+      message.info('请先连接一台主机，再使用 AI 运维助手分析');
+    }
+  }, [activeId, llmHasKey, message]);
 
   /* 传输条数据源：下载列表 + 上传队列（排队/运行/完成各自一行） */
   const transfers = [
@@ -1062,6 +1118,11 @@ export default function SshPage({ go }) {
           sub={browsing ? `${hosts.length} 台主机` : `${sessions.length} 个会话`}
           acts={<>
             <Button icon={<SearchOutlined />} onClick={() => setSearchOpen(true)} title="搜索主机、命令或操作（Ctrl+K）">快速搜索</Button>
+            {hosts.length > 0 && (
+              <Button icon={<ThunderboltOutlined />} onClick={() => setInspectOpen(true)} title="多机批量只读巡检">
+                批量巡检
+              </Button>
+            )}
             {sessions.length > 0 && <Button icon={browsing ? <CodeOutlined /> : <CloudServerOutlined />}
               onClick={() => browsing ? focusSession(activeId) : setLibrary(true)}>
               {browsing ? '返回终端' : '主机库'}
@@ -1073,7 +1134,8 @@ export default function SshPage({ go }) {
         {browsing && <HostLibrary hosts={hosts} sessions={sessions} connecting={connecting}
           onConnect={connectHost} onEdit={openHostModal} onNewWindow={connectNewWindow}
           onDelete={deleteHost} onNew={() => openHostModal(null)} ready={sshReady}
-          installing={installing} onInstall={installParamiko} error={hostError} onReload={loadHosts} />}
+          installing={installing} onInstall={installParamiko} error={hostError} onReload={loadHosts}
+          projectMeta={sshProjectMeta} go={go} />}
         {sessions.length > 0 && (
         <div className="ssh-topbar">
           <div className="ssh-tab-list">
@@ -1236,10 +1298,11 @@ export default function SshPage({ go }) {
           </div>
           <div className="ssh-dock-body ssh-scroll">
             <div key={dockTab} className="ssh-dock-pane">
-              {['info', 'sftp', 'fwd'].includes(dockTab) && !activeSess && (
+              {['info', 'svc', 'sftp', 'fwd'].includes(dockTab) && !activeSess && (
                 <div className="ssh-dock-empty">
                   未连接：点上方 <b>＋</b> 选择主机连接<br />
                   连接后这里显示{dockTab === 'info' ? '服务器信息'
+                    : dockTab === 'svc' ? 'Docker 容器与 Systemd 服务'
                     : dockTab === 'sftp' ? '文件互传' : '端口转发'}
                 </div>
               )}
@@ -1255,6 +1318,19 @@ export default function SshPage({ go }) {
                   onEditHost={() => { const h = hosts.find((x) => belongsToHost(activeSess, x)); if (h) openHostModal(h); }}
                   onDisconnect={() => closeSession(activeId)}
                   onOpenForwards={() => openDock('fwd')}
+                  onOpenServices={() => openDock('svc')}
+                  onAskAi={askAiFromOps}
+                  go={go}
+                  onProjectLinksChanged={loadSshProjectLinks}
+                />
+              )}
+              {dockTab === 'svc' && activeSess && (
+                <SshServicesCard
+                  key={activeId}
+                  live={live}
+                  sessionId={activeId}
+                  compact={false}
+                  onAskAi={askAiFromOps}
                 />
               )}
               {dockTab === 'sftp' && activeSess && (
@@ -1328,6 +1404,15 @@ export default function SshPage({ go }) {
 
       <SshHostModal form={hostModal} hosts={hosts} onChange={setHostModal}
         onSave={saveHost} onClose={() => setHostModal(null)} />
+
+      <SshBatchInspectModal
+        open={inspectOpen}
+        onClose={() => setInspectOpen(false)}
+        hosts={hosts}
+        sessions={sessions}
+        onConnectHost={connectHost}
+        onAskAi={activeId ? askAiFromOps : undefined}
+      />
 
       {editingFile && (
         <React.Suspense fallback={null}>

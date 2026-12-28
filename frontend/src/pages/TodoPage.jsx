@@ -5,8 +5,8 @@ import {
 } from 'antd';
 import {
   CalendarOutlined, CheckOutlined, CheckSquareOutlined, ClearOutlined,
-  DeleteOutlined, DownOutlined, FlagOutlined, PlusOutlined, ReloadOutlined,
-  SortAscendingOutlined,
+  CloseOutlined, DeleteOutlined, DownOutlined, FlagOutlined, FolderOutlined,
+  PlusOutlined, ReloadOutlined, SortAscendingOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
@@ -24,6 +24,7 @@ import {
 import TodoRow from '../features/todo/TodoRow.jsx';
 import TodoModal from '../features/todo/TodoModal.jsx';
 import TodoSidePanel from '../features/todo/TodoSidePanel.jsx';
+import { saveEntityProjects } from '../components/ProjectTagPicker.jsx';
 
 function useIsWide(query = '(min-width: 1080px)') {
   const [matches, setMatches] = useState(() => (
@@ -78,6 +79,9 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
   const [view, setView] = useState('all');
   const [priority, setPriority] = useState('');
   const [tag, setTag] = useState('');
+  const [projectFilter, setProjectFilter] = useState('');
+  const [projectMeta, setProjectMeta] = useState({ projects: [], map: {} });
+  const [projectLinksRev, setProjectLinksRev] = useState(0);
   const [sort, setSort] = useState('smart');
 
   // 快速添加条状态：支持内联切换截止预设与优先级
@@ -156,7 +160,31 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
     setBusy(false);
   }, [fetchPage]);
 
-  useEffect(() => { load(); }, [load]);
+  const loadProjectLinks = useCallback(() => {
+    api('GET', '/api/projects/links-map?kind=todo')
+      .then((d) => setProjectMeta({ projects: d.projects || [], map: d.map || {} }))
+      .catch(() => {});
+  }, []);
+
+  const unlinkTodoProject = useCallback(async (todoId, projectId) => {
+    const key = String(todoId);
+    const cur = projectMeta.map[key] || [];
+    const next = cur.filter((pid) => Number(pid) !== Number(projectId));
+    setProjectMeta((old) => ({
+      ...old,
+      map: { ...old.map, [key]: next },
+    }));
+    try {
+      await saveEntityProjects('todo', todoId, next);
+      setProjectLinksRev((n) => n + 1);
+      message.success('已取消项目关联');
+    } catch (e) {
+      loadProjectLinks();
+      message.error(e.message || '取消关联失败');
+    }
+  }, [projectMeta.map, loadProjectLinks, message]);
+
+  useEffect(() => { load(); loadProjectLinks(); }, [load, loadProjectLinks]);
   useEffect(() => {
     // 切换视图时退出批量多选避免误操作跨视图条目
     setBatchIds(new Set());
@@ -427,16 +455,23 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
     saveSubs(it, [...parseSubtasks(it), { id: Date.now() + Math.random(), title, done: false }]);
   }, [saveSubs]);
 
-  const submitModal = async (fields) => {
+  const submitModal = async (rawFields) => {
+    const { project_ids: projIds, ...fields } = rawFields || {};
     try {
+      let savedId = editing?.id;
       if (editing) {
         const d = await api('PUT', `/api/todos/${editing.id}`, fields);
         patchItem(editing, d.item || fields);
         message.success('已保存');
       } else {
         const d = await api('POST', '/api/todos', fields);
-        if (d.item?.id && isWide) setDetailId(d.item.id);
+        savedId = d.item?.id;
+        if (savedId && isWide) setDetailId(savedId);
         message.success('已创建');
+      }
+      if (savedId && Array.isArray(projIds)) {
+        await saveEntityProjects('todo', savedId, projIds).catch(() => {});
+        loadProjectLinks();
       }
       setModalOpen(false);
       setEditing(null);
@@ -573,19 +608,26 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
     warn: v.value === 'today' && counts.overdue > 0,
   })), [counts]);
 
+  const visibleItems = useMemo(() => {
+    if (!items) return null;
+    if (!projectFilter) return items;
+    const pid = Number(projectFilter);
+    return items.filter((t) => (projectMeta.map[String(t.id)] || []).includes(pid));
+  }, [items, projectFilter, projectMeta.map]);
+
   const groups = useMemo(() => {
-    if (!items) return [];
-    if (view === 'done') return items.length ? [{ key: 'done', label: '已完成', items }] : [];
+    if (!visibleItems) return [];
+    if (view === 'done') return visibleItems.length ? [{ key: 'done', label: '已完成', items: visibleItems }] : [];
     if (sort === 'priority') {
       const out = [];
       for (const p of [2, 1, 0]) {
-        const list = items.filter((t) => (t.priority ?? 1) === p);
+        const list = visibleItems.filter((t) => (t.priority ?? 1) === p);
         if (list.length) out.push({ key: `pri-${p}`, label: `${PRIORITY[p].label}优先级`, cls: p === 2 ? 'overdue' : '', items: list });
       }
       return out;
     }
     if (sort === 'created') {
-      return items.length ? [{ key: 'created', label: '按创建时间', items }] : [];
+      return visibleItems.length ? [{ key: 'created', label: '按创建时间', items: visibleItems }] : [];
     }
     const dayStart = dayjs().startOf('day').valueOf();
     const dayEnd = dayjs().add(1, 'day').startOf('day').valueOf();
@@ -594,15 +636,15 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
       if (items2.length) out.push({ key, label, cls, items: items2 });
     };
     if (view === 'upcoming') {
-      push('upcoming', '即将到来 / 无日期', '', items);
+      push('upcoming', '即将到来 / 无日期', '', visibleItems);
       return out;
     }
-    push('overdue', '已逾期', 'overdue', items.filter((t) => t.due_at && t.due_at < dayStart));
-    push('today', '今天', 'today', items.filter(
+    push('overdue', '已逾期', 'overdue', visibleItems.filter((t) => t.due_at && t.due_at < dayStart));
+    push('today', '今天', 'today', visibleItems.filter(
       (t) => t.due_at && t.due_at >= dayStart && t.due_at < dayEnd));
-    push('upcoming', '稍后 / 无日期', '', items.filter((t) => !t.due_at || t.due_at >= dayEnd));
+    push('upcoming', '稍后 / 无日期', '', visibleItems.filter((t) => !t.due_at || t.due_at >= dayEnd));
     return out;
-  }, [items, view, sort]);
+  }, [visibleItems, view, sort]);
 
   const todayKey = dayjs().format('YYYY-MM-DD');
   const todayDone = week?.series?.find((s) => s.day === todayKey)?.todos_done ?? 0;
@@ -651,7 +693,7 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
   };
 
   const showSkeleton = items === null || (busy && activeKey !== queryKey);
-  const hasFilters = !!(q || priority !== '' || tag);
+  const hasFilters = !!(q || priority !== '' || tag || projectFilter);
 
   if (items === null && loadError) return <PageError onRetry={load} />;
 
@@ -684,6 +726,9 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
     },
     onToNote: todoToNote,
     onToDaily: todoToDaily,
+    onOpenProject: (hash) => go?.(hash),
+    onProjectsChanged: () => loadProjectLinks(),
+    projectLinksRev,
     onSelectView: (v) => setView(v),
     onSelectTag: (t) => setTag(t),
     onSelectItem: (t) => { setLinkedTodo(t); setDetailId(t.id); },
@@ -775,58 +820,32 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
             </div>
           </div>
 
-          {/* 视图切换 + 筛选 + 排序 + 批量整理 */}
-          <div className="td-tabs">
-            <SegTabs
-              items={viewItems.map((v) => ({
-                value: v.value, label: v.label, badge: v.n, warn: v.warn,
-              }))}
-              value={view}
-              onChange={setView}
-              ariaLabel="待办视图"
-              badgeTitle="条数"
-            />
-            <div className="td-tabs-filters">
-              <Segmented
-                size="small"
-                value={priority === '' ? '' : String(priority)}
-                onChange={(v) => setPriority(v === '' ? '' : String(v))}
-                options={[
-                  { value: '', label: '全部' },
-                  { value: '2', label: '高' },
-                  { value: '1', label: '中' },
-                  { value: '0', label: '低' },
-                ]}
-              />
-              <Select
-                size="small"
-                allowClear
-                showSearch
-                optionFilterProp="label"
-                value={tag || undefined}
-                onChange={(v) => setTag(v || '')}
-                placeholder="标签"
-                style={{ width: 112 }}
-                popupMatchSelectWidth={false}
-                options={allTagNames.map((t) => ({ value: t, label: `#${t}` }))}
-              />
-              {view !== 'done' && (
-                <Select
-                  size="small"
-                  value={sort}
-                  onChange={setSort}
-                  style={{ width: 114 }}
-                  popupMatchSelectWidth={false}
-                  suffixIcon={<SortAscendingOutlined />}
-                  options={SORT_OPTIONS}
-                  aria-label="排序方式"
-                />
-              )}
+          {/* 一级导航栏：干净下划线页签 + 搜索 + 批量（单行对齐不折行） */}
+          <div className="td-nav-bar">
+            <div className="td-view-tabs" role="tablist" aria-label="待办视图">
+              {viewItems.map((v) => {
+                const active = view === v.value;
+                return (
+                  <button
+                    key={v.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`td-vtab${active ? ' on' : ''}${v.warn ? ' warn' : ''}`}
+                    onClick={() => setView(v.value)}
+                  >
+                    <span>{v.label}</span>
+                    {v.n > 0 && <em>{v.n}</em>}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="td-nav-right">
               <SearchInput
                 placeholder="搜索标题或备注…"
                 value={qInput}
                 onChange={(e) => setQInput(e.target.value)}
-                style={{ width: 148, maxWidth: '100%' }}
+                style={{ width: 176, maxWidth: '100%' }}
               />
               <Tooltip title={batchMode ? '退出批量整理' : '批量整理待办'}>
                 <Button
@@ -844,6 +863,80 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
                 </Button>
               </Tooltip>
             </div>
+          </div>
+
+          {/* 二级筛选条：左对齐语义筛选（优先级圆点 + 项目 + 标签）+ 右侧排序 */}
+          <div className="td-filter-bar">
+            <div className="td-pri-pills" role="group" aria-label="优先级筛选">
+              {[
+                { value: '', label: '全部优先级' },
+                { value: '2', label: '高', dot: 'high' },
+                { value: '1', label: '中', dot: 'mid' },
+                { value: '0', label: '低', dot: 'low' },
+              ].map((opt) => (
+                <button
+                  key={opt.value || 'all'}
+                  type="button"
+                  aria-pressed={String(priority) === opt.value}
+                  className={`td-pri-pill${String(priority) === opt.value ? ' on' : ''}`}
+                  onClick={() => setPriority(opt.value)}
+                >
+                  {opt.dot && <i className={`dot ${opt.dot}`} />}
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+            <span className="td-filter-sep" aria-hidden="true" />
+            {projectMeta.projects.length > 0 && (
+              <Select
+                size="small"
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                value={projectFilter || undefined}
+                onChange={(v) => setProjectFilter(v || '')}
+                placeholder="所属项目"
+                style={{ width: 122 }}
+                popupMatchSelectWidth={false}
+                suffixIcon={<FolderOutlined style={{ fontSize: 11 }} />}
+                options={projectMeta.projects.map((p) => ({ value: String(p.id), label: p.name }))}
+              />
+            )}
+            <Select
+              size="small"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              value={tag || undefined}
+              onChange={(v) => setTag(v || '')}
+              placeholder="标签"
+              style={{ width: 112 }}
+              popupMatchSelectWidth={false}
+              options={allTagNames.map((t) => ({ value: t, label: `#${t}` }))}
+            />
+            {hasFilters && (
+              <button
+                type="button"
+                className="td-filter-clear"
+                onClick={() => { setQInput(''); setQ(''); setPriority(''); setTag(''); setProjectFilter(''); }}
+              >
+                <CloseOutlined /> 重置
+              </button>
+            )}
+            {view !== 'done' && (
+              <div className="td-filter-sort">
+                <Select
+                  size="small"
+                  value={sort}
+                  onChange={setSort}
+                  style={{ width: 114 }}
+                  popupMatchSelectWidth={false}
+                  suffixIcon={<SortAscendingOutlined />}
+                  options={SORT_OPTIONS}
+                  aria-label="排序方式"
+                />
+              </div>
+            )}
           </div>
 
           {batchMode && (
@@ -938,7 +1031,7 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
                       : '今天很清爽！在上方输入回车即可创建待办'}
                 />
                 {hasFilters && (
-                  <Button size="small" onClick={() => { setQInput(''); setQ(''); setPriority(''); setTag(''); }}>
+                  <Button size="small" onClick={() => { setQInput(''); setQ(''); setPriority(''); setTag(''); setProjectFilter(''); }}>
                     清除筛选条件
                   </Button>
                 )}
@@ -956,12 +1049,17 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
                     <i className="tg-today-n">今日已完成 {todayDone}</i>
                   )}
                 </div>
-                {g.items.map((it) => (
+                {g.items.map((it) => {
+                  const todoProjects = (projectMeta.map[String(it.id)] || [])
+                    .map((pid) => projectMeta.projects.find((p) => p.id === pid))
+                    .filter(Boolean);
+                  return (
                   <TodoRow
                     key={it.id}
                     it={it}
                     now={now}
                     busy={busy}
+                    projects={todoProjects}
                     selected={detail?.id === it.id}
                     batchMode={batchMode}
                     batchChecked={batchIds.has(it.id)}
@@ -981,12 +1079,15 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
                     onEdit={(t) => { setEditing(t); setModalOpen(true); }}
                     onSnoozeTomorrow={snoozeTomorrow}
                     onTagClick={(t) => setTag((old) => (old === t ? '' : t))}
+                    onProjectClick={(pid) => go?.(`#/git?view=project&project_id=${pid}`)}
+                    onProjectUnlink={(pid) => unlinkTodoProject(it.id, pid)}
                     onSubToggle={onSubToggle}
                     onSubAdd={onSubAdd}
                     onSubDelete={onSubDelete}
                     onEndRepeat={endRepeatItem}
                   />
-                ))}
+                  );
+                })}
               </div>
             ))}
             {!showSkeleton && hasMore && !loadingMore && (

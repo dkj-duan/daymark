@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Button, Checkbox, Dropdown, Tag, Tooltip } from 'antd';
 import {
-  ApiOutlined, CloudServerOutlined, CopyOutlined, DeleteOutlined, EditOutlined, GlobalOutlined,
+  ApiOutlined, CloudServerOutlined, CopyOutlined, DeleteOutlined, EditOutlined, FolderOutlined, GlobalOutlined,
   MoreOutlined, PauseCircleOutlined, PlayCircleOutlined, SafetyCertificateOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { fmtAgo, fmtDay, fmtDuration, fmtLatency, fmtTime, pct, STATE_TEXT, uptimeColor } from '../../lib/util.js';
@@ -17,7 +17,7 @@ function latTone(ms) {
   return 'sm-lat-ok';
 }
 
-function Identity({ m, open, subtitle, extraTag }) {
+function Identity({ m, open, subtitle, extraTag, projects = [], go }) {
   const Icon = m.config?.json_check ? ApiOutlined : icons[m.type] || GlobalOutlined;
   const muted = Number(m.config?.mute_until || 0) > Date.now();
   const group = m.config?.group || '';
@@ -28,6 +28,21 @@ function Identity({ m, open, subtitle, extraTag }) {
         <b title={m.name}>
           {m.name}
           {group ? <Tag className="sm-mini-tag">{group}</Tag> : null}
+          {projects.map((p) => (
+            <Tooltip key={p.id} title={`所属项目：${p.name}（点击进入项目视图）`}>
+              <Tag
+                color="blue"
+                className="sm-mini-tag"
+                style={{ cursor: 'pointer' }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  go?.(`#/git?view=project&project_id=${p.id}`);
+                }}
+              >
+                <FolderOutlined style={{ marginInlineEnd: 3 }} />{p.name}
+              </Tag>
+            </Tooltip>
+          ))}
           {muted ? <Tag color="orange" className="sm-mini-tag">静默</Tag> : null}
           {extraTag}
         </b>
@@ -105,7 +120,7 @@ function Status({ state, children, title }) {
   return <span className={`sm-status sm-${state}`} title={title}>{children || states[state]}</span>;
 }
 
-export function HealthRows({ rows, range, open, act, selected = [], onToggleSelect, onToggleAll }) {
+export function HealthRows({ rows, range, open, act, selected = [], onToggleSelect, onToggleAll, projectsOf, go }) {
   const allChecked = rows.length > 0 && rows.every((r) => selected.includes(r.m.id));
   const someChecked = !allChecked && rows.some((r) => selected.includes(r.m.id));
   return (
@@ -128,7 +143,8 @@ export function HealthRows({ rows, range, open, act, selected = [], onToggleSele
             {onToggleSelect && (
               <Checkbox checked={selected.includes(m.id)} onChange={(e) => onToggleSelect(m.id, e.target.checked)} />
             )}
-            <Identity m={m} open={open} subtitle={m.config?.json_check ? 'JSON · ' + m.target : m.type === 'tcp' ? (tls ? 'TLS · ' : 'TCP · ') + m.target : null} />
+            <Identity m={m} open={open} projects={projectsOf?.(m.id)} go={go}
+              subtitle={m.config?.json_check ? 'JSON · ' + m.target : m.type === 'tcp' ? (tls ? 'TLS · ' : 'TCP · ') + m.target : null} />
           </div>
           <div>
             <Status state={state} title={m.message}>{state === 'degraded' && domain ? due ? '临期' : '待核实' : null}</Status>
@@ -155,7 +171,7 @@ export function HealthRows({ rows, range, open, act, selected = [], onToggleSele
   );
 }
 
-export function ExpiryRows({ rows, open, act, selected = [], onToggleSelect, onToggleAll, certShareCount = {} }) {
+export function ExpiryRows({ rows, open, act, selected = [], onToggleSelect, onToggleAll, certShareCount = {}, projectsOf, go }) {
   const allChecked = rows.length > 0 && rows.every((r) => selected.includes(r.m.id));
   const someChecked = !allChecked && rows.some((r) => selected.includes(r.m.id));
   return (
@@ -181,6 +197,8 @@ export function ExpiryRows({ rows, open, act, selected = [], onToggleSelect, onT
               <Identity
                 m={m}
                 open={open}
+                projects={projectsOf?.(m.id)}
+                go={go}
                 subtitle={domain ? '域名 · ' + m.target : info?.host && 'TLS · ' + info.host}
                 extraTag={sharedN > 1 ? <Tag color="blue" className="sm-mini-tag">共用×{sharedN}</Tag> : null}
               />

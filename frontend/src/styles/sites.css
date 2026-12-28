@@ -10,13 +10,17 @@
   position: relative; overflow: hidden;
   text-align: left; cursor: pointer; color: inherit; padding: 14px 16px; font: inherit;
   display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; align-items: center;
-  transition: border-color .18s var(--ease), background-color .18s var(--ease), box-shadow .18s var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease),
+              box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
   animation: smCardIn .36s var(--ease-out) both;
   animation-delay: calc(var(--card-i, 0) * 45ms);
 }
 .sm-summary button:hover {
   border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-2);
 }
+.sm-summary button:active { transform: translateY(0) scale(.99); }
 .sm-summary button[aria-pressed=true] {
   border-color: color-mix(in srgb, var(--primary) 48%, var(--border));
   background: color-mix(in srgb, var(--primary) 5%, var(--card));
@@ -26,7 +30,9 @@
 .sm-summary .anticon, .sm-icon {
   color: var(--primary); display: inline-grid; place-items: center; width: 30px; height: 30px;
   background: var(--primary-weak); font-size: 15px; border-radius: 9px; flex: none;
+  transition: transform var(--dur-fast) var(--ease-spring);
 }
+.sm-summary button:hover .anticon, .sm-name:hover .sm-icon { transform: scale(1.08); }
 .sm-stat-card.tone-green .anticon { color: var(--green); background: var(--green-bg); }
 .sm-stat-card.tone-green strong { color: var(--green); }
 .sm-stat-card.tone-red .anticon { color: var(--red); background: var(--red-bg); }

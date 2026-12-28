@@ -2,8 +2,8 @@
 import React from 'react';
 import { Button, Checkbox, Input, Popconfirm, Tooltip } from 'antd';
 import {
-  CalendarOutlined, CheckOutlined, ClockCircleOutlined, DeleteOutlined,
-  EditOutlined, PlusOutlined, PushpinFilled, PushpinOutlined,
+  CalendarOutlined, CheckOutlined, ClockCircleOutlined, CloseOutlined, DeleteOutlined,
+  EditOutlined, FolderOutlined, PlusOutlined, PushpinFilled, PushpinOutlined,
   RightOutlined, StopOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -33,9 +33,9 @@ function SubtaskRow({ it, disabled, onToggle, onDelete }) {
 }
 
 const TodoRow = React.memo(function TodoRow({
-  it, now, selected, expanded, batchMode, batchChecked,
+  it, now, selected, expanded, batchMode, batchChecked, projects = [],
   onSelect, onBatchToggle, onToggleExpand, onToggle, onPin, onDelete,
-  onEdit, onSnoozeTomorrow, onTagClick, onSubToggle, onSubAdd, onSubDelete,
+  onEdit, onSnoozeTomorrow, onTagClick, onProjectClick, onProjectUnlink, onSubToggle, onSubAdd, onSubDelete,
   onEndRepeat, busy, out,
 }) {
   const subs = parseSubtasks(it);
@@ -111,13 +111,38 @@ const TodoRow = React.memo(function TodoRow({
             )}
           </div>
 
-          {(due || tagItems.length > 0 || (it.remind_at && !it.done) || it.notes) && (
+          {(due || tagItems.length > 0 || projects.length > 0 || (it.remind_at && !it.done) || it.notes) && (
             <div className="todo-meta-line">
               {due && (
                 <span className={`todo-due${due.overdue ? ' overdue' : due.today ? ' today' : ''}`}>
                   <ClockCircleOutlined /> {due.overdue ? '已逾期 · ' : ''}{due.text}
                 </span>
               )}
+              {projects.map((p) => (
+                <span key={`p-${p.id}`} className="proj-tag-pill is-sm" onClick={(e) => e.stopPropagation()}>
+                  <Tooltip title={`所属项目：${p.name}（点击进入项目视图）`}>
+                    <button
+                      type="button"
+                      className="proj-tag-pill-main"
+                      onClick={(e) => { e.stopPropagation(); onProjectClick?.(p.id); }}
+                    >
+                      <FolderOutlined /><span>{p.name}</span>
+                    </button>
+                  </Tooltip>
+                  {onProjectUnlink && (
+                    <Tooltip title={`取消关联「${p.name}」`}>
+                      <button
+                        type="button"
+                        className="proj-tag-pill-x"
+                        aria-label={`取消关联 ${p.name}`}
+                        onClick={(e) => { e.stopPropagation(); onProjectUnlink(p.id); }}
+                      >
+                        <CloseOutlined />
+                      </button>
+                    </Tooltip>
+                  )}
+                </span>
+              ))}
               {tagItems.map((t) => (
                 <Tooltip title={`按 #${t} 筛选`} key={t}>
                   <button

@@ -4,6 +4,7 @@ import {
   CloudServerOutlined, CodeOutlined, ApiOutlined, FolderOpenOutlined,
   PlusOutlined, RobotOutlined, SearchOutlined, SettingOutlined,
   DisconnectOutlined, ReloadOutlined, AppstoreOutlined,
+  ContainerOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { Hi } from '../lib/search.jsx';
 
@@ -141,7 +142,9 @@ export default function SshSearchPalette({
 /* 页面动作清单：工具栏与搜索面板共用一份定义 */
 export const SSH_ACTIONS = {
   newHost: { id: 'new-host', title: '新建连接', sub: '添加服务器', icon: <PlusOutlined /> },
-  info: { id: 'info', title: '服务器信息', sub: '概要 / 快捷命令 / 连接统计', icon: <AppstoreOutlined /> },
+  inspect: { id: 'batch-inspect', title: '批量多机巡检', sub: '一键多机只读巡检并汇总状态表', icon: <ThunderboltOutlined /> },
+  info: { id: 'info', title: '服务器信息', sub: '概要 / 仪表 / 连接统计 / 容器服务', icon: <AppstoreOutlined /> },
+  services: { id: 'services', title: '容器与服务', sub: 'Docker 容器 / Systemd 服务状态、日志与重启', icon: <ContainerOutlined /> },
   sftp: { id: 'sftp', title: 'SFTP 文件', sub: '浏览与传输远端文件', icon: <FolderOpenOutlined /> },
   forward: { id: 'forward', title: '端口转发', sub: '本地隧道管理', icon: <ApiOutlined /> },
   ai: { id: 'ai', title: 'AI 运维助手', sub: '排查问答与命令建议', icon: <RobotOutlined /> },

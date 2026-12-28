@@ -2,8 +2,9 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Button, Select, Tooltip } from 'antd';
 import { CheckOutlined, EditOutlined, FolderAddOutlined, FolderOpenOutlined } from '@ant-design/icons';
+import ProjectTagPicker from '../../components/ProjectTagPicker.jsx';
 
-export default function NoteMetadata({ value, groups, availableTags, onGroupChange, onTagsChange, onCreateGroup }) {
+export default function NoteMetadata({ value, groups, availableTags, onGroupChange, onTagsChange, onCreateGroup, noteUid, go }) {
   const [isEditing, setEditing] = useState(false);
   const groupInput = useRef(null);
   const contentId = useId();
@@ -57,6 +58,7 @@ export default function NoteMetadata({ value, groups, availableTags, onGroupChan
                 {tagNames.map((tag) => <li className="nf-meta-tag" key={tag}>{tag}</li>)}
               </ul>
             )}
+            {noteUid && <ProjectTagPicker kind="note" entityId={noteUid} go={go} />}
           </>
         )}
       </div>

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Dropdown, Empty, Select } from 'antd';
+import { Button, Dropdown, Empty, Select, Tag, Tooltip } from 'antd';
 import {
   AppstoreOutlined, ArrowRightOutlined, CloudServerOutlined, CodeOutlined, CopyOutlined,
   DeleteOutlined, EditOutlined, FolderOutlined, HistoryOutlined, KeyOutlined, LinkOutlined,
@@ -16,8 +16,9 @@ function address(h) {
 }
 
 export default function HostLibrary({ hosts, sessions, connecting, onConnect, onNew, onEdit, onDelete,
-  onNewWindow, ready, installing, onInstall, error, onReload }) {
+  onNewWindow, ready, installing, onInstall, error, onReload, projectMeta, go }) {
   const [filter, setFilter] = useState('all');
+  const [projectFilter, setProjectFilter] = useState('');
   const [sort, setSort] = useState('recent');
   const [query, setQuery] = useState('');
   const [stars, setStars] = useState(() => {
@@ -35,7 +36,16 @@ export default function HostLibrary({ hosts, sessions, connecting, onConnect, on
     return [...counts].sort(([a], [b]) => a.localeCompare(b, 'zh'));
   }, [hosts]);
   const selected = filter.startsWith('group:') && !groups.some(([g]) => 'group:' + g === filter) ? 'all' : filter;
-  const list = hostRows(hosts, sessions, stars, selected, query, sort);
+  const projectById = useMemo(
+    () => new Map((projectMeta?.projects || []).map((p) => [p.id, p])),
+    [projectMeta?.projects],
+  );
+  const rawList = hostRows(hosts, sessions, stars, selected, query, sort);
+  const list = useMemo(() => {
+    if (!projectFilter) return rawList;
+    const pid = Number(projectFilter);
+    return rawList.filter((h) => (projectMeta?.map?.[String(h.id)] || []).includes(pid));
+  }, [rawList, projectFilter, projectMeta?.map]);
   const recent = selected === 'all' && !query.trim()
     ? hostRows(hosts, sessions, stars, 'all', '', 'recent').filter(h => h.last_connected_at).slice(0, 3) : [];
   const openCount = h => sessions.filter(s => belongsToHost(s, h)).length;
@@ -72,6 +82,12 @@ export default function HostLibrary({ hosts, sessions, connecting, onConnect, on
       <section className="sh-listing">
         <div className="sh-list-tools">
           <SearchInput value={query} placeholder="搜索名称、地址、用户或分组" onChange={e => setQuery(e.target.value)} />
+          {!!projectMeta?.projects?.length && (
+            <Select allowClear placeholder="全部项目" value={projectFilter || undefined}
+              onChange={(v) => setProjectFilter(v || '')} aria-label="按项目筛选"
+              style={{ width: 132 }}
+              options={projectMeta.projects.map((p) => ({ value: String(p.id), label: p.name }))} />
+          )}
           <Select value={sort} onChange={setSort} aria-label="主机排序" options={[
             { value: 'recent', label: '最近连接优先' }, { value: 'name', label: '名称排序' },
           ]} />
@@ -107,7 +123,22 @@ export default function HostLibrary({ hosts, sessions, connecting, onConnect, on
                     aria-pressed={favorite} onClick={() => toggleStar(h.id)} icon={favorite ? <StarFilled /> : <StarOutlined />} />
                   <button type="button" className="sh-host-name" disabled={connecting.has(h.id)}
                     title={address(h)} onClick={() => onConnect(h)}>
-                    <b>{h.name}{count > 0 && <em>已连接{count > 1 && ' ×' + count}</em>}</b>
+                    <b>
+                      {h.name}
+                      {count > 0 && <em>已连接{count > 1 && ' ×' + count}</em>}
+                      {(projectMeta?.map?.[String(h.id)] || []).map((pid) => {
+                        const p = projectById.get(pid);
+                        if (!p) return null;
+                        return (
+                          <Tooltip key={pid} title={`所属项目：${p.name}（点击进入项目视图）`}>
+                            <Tag color="blue" style={{ marginInlineStart: 6, marginInlineEnd: 0, fontSize: 11, lineHeight: '17px', cursor: 'pointer' }}
+                              onClick={(e) => { e.stopPropagation(); go?.(`#/git?view=project&project_id=${pid}`); }}>
+                              <FolderOutlined style={{ marginInlineEnd: 3 }} />{p.name}
+                            </Tag>
+                          </Tooltip>
+                        );
+                      })}
+                    </b>
                     <small>{address(h)}</small>
                   </button>
                   <span title={groupOf(h)}>{groupOf(h)}</span>

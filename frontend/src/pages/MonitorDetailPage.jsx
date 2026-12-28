@@ -16,6 +16,7 @@ import PageHead from '../components/PageHead.jsx';
 import RenewalGuide from '../features/sites/RenewalGuide.jsx';
 import { describe, expiryText } from '../features/sites/model.js';
 import MonitorFormModal from '../components/MonitorFormModal.jsx';
+import ProjectTagPicker from '../components/ProjectTagPicker.jsx';
 
 const RANGES = {
   '1h': { label: '1 小时', ms: 3600e3 },
@@ -104,6 +105,7 @@ export default function MonitorDetailPage({ monitorId, go }) {
   const [incidents, setIncidents] = useState([]);
   const [freshAt, setFreshAt] = useState(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [projectRev, setProjectRev] = useState(0);
   const [guideOpen, setGuideOpen] = useState(false);
   const [renewing, setRenewing] = useState(false);
   const [renewResult, setRenewResult] = useState(null);
@@ -365,6 +367,7 @@ export default function MonitorDetailPage({ monitorId, go }) {
           {stateLabel}
         </span>
         <Tag style={{ marginInlineEnd: 0 }}>{protoLabel}</Tag>
+        <ProjectTagPicker key={`${monitor.id}:${projectRev}`} kind="monitor" entityId={monitor.id} go={go} />
         {isMuted && <Tag color="orange" style={{ marginInlineEnd: 0 }}>静默至 {fmtTime(cfg.mute_until)}</Tag>}
         <span style={{ flex: 1 }} />
         {(isMuted || cfg.ssl_renew?.ssh_host_id) && (
@@ -697,7 +700,7 @@ export default function MonitorDetailPage({ monitorId, go }) {
         open={formOpen}
         editing={monitor}
         onClose={() => setFormOpen(false)}
-        onSaved={() => { setFormOpen(false); load(); }}
+        onSaved={() => { setFormOpen(false); setProjectRev((n) => n + 1); load(); }}
       />
     </div>
   );

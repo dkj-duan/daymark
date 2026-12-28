@@ -86,7 +86,8 @@
   white-space: nowrap;
 }
 .hm-link:hover, .hm-link:focus-visible { color: var(--primary-hover); outline: none; }
-.hm-link .anticon { font-size: 10.5px; }
+.hm-link .anticon { font-size: 10.5px; transition: transform var(--dur-fast) var(--ease); }
+.hm-link:hover .anticon { transform: translateX(2px); }
 
 .hm-chip-btn {
   appearance: none;
@@ -102,9 +103,10 @@
   gap: 3px;
   cursor: pointer;
   transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
-    background var(--dur-fast) var(--ease);
+    background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .hm-chip-btn:hover { color: var(--primary); border-color: var(--primary); background: var(--primary-weak); }
+.hm-chip-btn:active { transform: scale(.96); }
 
 .hm-panel {
   border-radius: var(--hm-r);
@@ -163,11 +165,13 @@
   box-shadow: inset 0 0 0 1px rgba(37, 99, 235, .08);
   cursor: pointer;
   animation: hmDateSettle var(--dur-slow) var(--ease-out) both;
-  transition: box-shadow var(--dur) var(--ease);
+  transition: box-shadow var(--dur) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .hm-date:hover {
+  transform: translateY(-1px);
   box-shadow: inset 0 0 0 1px rgba(37, 99, 235, .20), 0 8px 20px rgba(37, 99, 235, .10);
 }
+.hm-date:active { transform: translateY(0) scale(.985); }
 .hm-date:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--primary) 45%, transparent);
   outline-offset: 2px;

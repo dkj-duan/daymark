@@ -1,5 +1,6 @@
 import React from 'react';
 import { Input, InputNumber, Modal, Radio } from 'antd';
+import ProjectTagPicker from '../components/ProjectTagPicker.jsx';
 
 /* 主机新建/编辑弹窗。表单状态在父级（hostModal），这里纯受控渲染：
    编辑时密码留空 = 保留原密码（后端约定，见 api_ssh.ssh_host_save）。
@@ -69,6 +70,16 @@ export default function SshHostModal({ form, hosts, onChange, onSave, onClose })
                 <option key={g} value={g} />
               ))}
             </datalist>
+          </div>
+          <div className="ssh-form-item">
+            <label>所属项目（可选）</label>
+            <ProjectTagPicker
+              kind="ssh"
+              mode="select"
+              size="middle"
+              value={form.project_ids || []}
+              onChange={(ids) => onChange((f) => ({ ...f, project_ids: ids }))}
+            />
           </div>
         </div>
       )}

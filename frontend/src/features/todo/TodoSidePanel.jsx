@@ -13,12 +13,14 @@ import { fmtAgo } from '../../lib/util.js';
 import {
   PRIORITY, REPEAT_LABEL, duePresets, dueRelText, leadLabel, parseSubtasks, todoStatus,
 } from './todoHelpers.js';
+import ProjectTagPicker from '../../components/ProjectTagPicker.jsx';
 
 const WEEKDAY_CN = ['日', '一', '二', '三', '四', '五', '六'];
 
 function TodoInspector({
   it, allTags, busy, onClose, onQuickUpdate, onToggle, onEdit, onDelete, onPin,
   onEndRepeat, onSubToggle, onSubAdd, onSubDelete, onOpenSource, onToNote, onToDaily,
+  onOpenProject, onProjectsChanged, projectLinksRev,
 }) {
   const [titleDraft, setTitleDraft] = useState(it.title || '');
   const [notesDraft, setNotesDraft] = useState(it.notes || '');
@@ -156,6 +158,22 @@ function TodoInspector({
             </button>
           </div>
         )}
+
+        <div className="td-insp-sec">
+          <div className="td-insp-sec-head">
+            <span>所属项目</span>
+            <small>支持点 × 随时取消关联</small>
+          </div>
+          <ProjectTagPicker
+            key={`${it.id}:${projectLinksRev || 0}`}
+            kind="todo"
+            entityId={it.id}
+            mode="select"
+            size="small"
+            go={onOpenProject}
+            onChanged={onProjectsChanged}
+          />
+        </div>
 
         <div className="td-insp-sec">
           <div className="td-insp-sec-head">
@@ -303,7 +321,18 @@ function TodoOverviewPanel({
   counts, overdueNow, week, weekDone, weekMax, todayKey,
   tagStats, activeTag, recentDone, onSelectView, onSelectTag, onSelectItem, onRestoreDone,
 }) {
-  const series = week?.series || [];
+  // 始终补齐近 7 天完整序列（避免仅 1 天数据时右侧大面积留白）
+  const series = useMemo(() => {
+    const byDay = new Map((week?.series || []).map((s) => [s.day, s]));
+    const base = dayjs(todayKey || undefined);
+    const out = [];
+    for (let i = 6; i >= 0; i -= 1) {
+      const day = base.subtract(i, 'day').format('YYYY-MM-DD');
+      const hit = byDay.get(day);
+      out.push(hit || { day, todos_done: 0 });
+    }
+    return out;
+  }, [week?.series, todayKey]);
   return (
     <div className="td-overview">
       <div className="td-ov-head">
@@ -461,6 +490,9 @@ export default function TodoSidePanel(props) {
         onOpenSource={props.onOpenSource}
         onToNote={props.onToNote}
         onToDaily={props.onToDaily}
+        onOpenProject={props.onOpenProject}
+        onProjectsChanged={props.onProjectsChanged}
+        projectLinksRev={props.projectLinksRev}
       />
     );
   }

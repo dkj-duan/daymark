@@ -26,9 +26,13 @@ export function WorkspaceDetailHead({ icon, tone, title, subtitle, status }) {
   </header>;
 }
 
-export function WorkspaceState({ icon, title, loading = false }) {
-  return <div className="rw-state">
-    {loading ? <Spin /> : <><WorkspaceIcon icon={icon} /><p>{title}</p></>}
+export function WorkspaceState({ icon, title, desc, loading = false }) {
+  return <div className={`rw-state${loading ? ' is-loading' : ''}`}>
+    {loading ? <Spin /> : <>
+      <WorkspaceIcon icon={icon} />
+      <p className="rw-state-title">{title}</p>
+      {desc && <p className="rw-state-desc">{desc}</p>}
+    </>}
   </div>;
 }
 

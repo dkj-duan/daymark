@@ -110,16 +110,16 @@ class SshApiMixin:
         if hid:
             if not self.storage.update_ssh_host(int(hid), fields):
                 raise ApiError(404, "主机不存在")
-            return 200, {"ok": True, "hosts": self.storage.list_ssh_hosts()}
+            return 200, {"ok": True, "id": int(hid), "hosts": self.storage.list_ssh_hosts()}
         if auth_type == "password" and not (body.get("password") or ""):
             raise ApiError(400, "密码认证需要填写密码")
-        self.storage.add_ssh_host(
+        new_id = self.storage.add_ssh_host(
             name, host, port, username, auth_type,
             password=str(body.get("password") or ""),
             key_path=fields["key_path"],
             key_passphrase=str(body.get("key_passphrase") or ""),
             group_name=fields["group_name"])
-        return 200, {"ok": True, "hosts": self.storage.list_ssh_hosts()}
+        return 200, {"ok": True, "id": int(new_id), "hosts": self.storage.list_ssh_hosts()}
 
     def ssh_host_delete(self, match, query, body):
         body = body or {}
@@ -1291,3 +1291,82 @@ class SshApiMixin:
             flag["on"] = True
         # 已结束的任务取消是幂等成功
         return 200, {"ok": True, "status": job.get("status")}
+
+    # ---------- 批量多机只读巡检 + Docker / Systemd 服务管理 ----------
+
+    def ssh_inspect_presets(self, match, query, body):
+        from .. import ssh_ops
+        return 200, {"ok": True, "presets": ssh_ops.list_inspect_presets()}
+
+    def ssh_inspect_run(self, match, query, body):
+        from .. import ssh_ops
+        body = body or {}
+        host_ids = body.get("host_ids")
+        if not isinstance(host_ids, list):
+            raise ApiError(400, "host_ids 必须为主机 ID 列表")
+        preset = str(body.get("preset") or "health").strip()
+        command = str(body.get("command") or "").strip()
+        timeout = body.get("timeout", ssh_ops.DEFAULT_INSPECT_TIMEOUT)
+        r = self._ssh_call(
+            ssh_ops.run_batch_inspect,
+            self.storage, self._ssh_manager(), host_ids,
+            preset=preset, command=command, timeout=timeout,
+        )
+        return 200, {"ok": True, **r}
+
+    def ssh_services(self, match, query, body):
+        from .. import ssh_ops
+
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+
+        sid = q("session_id")
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        session = self._ssh_call(self._ssh_manager().get, sid)
+        r = self._ssh_call(
+            ssh_ops.probe_services, session,
+            force=q("force") in ("1", "true"),
+        )
+        return 200, {"ok": True, **r}
+
+    def ssh_service_logs(self, match, query, body):
+        from .. import ssh_ops
+
+        def q(k, d=""):
+            return (query.get(k) or [d])[0]
+
+        sid = q("session_id")
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        session = self._ssh_call(self._ssh_manager().get, sid)
+        r = self._ssh_call(
+            ssh_ops.fetch_service_logs, session,
+            q("kind"), q("name"), tail=q("tail", "120"),
+        )
+        return 200, {"ok": True, **r}
+
+    def ssh_service_action_check(self, match, query, body):
+        from .. import ssh_ops
+        body = body or {}
+        meta = self._ssh_call(
+            ssh_ops.build_service_action,
+            body.get("kind"), body.get("name"), body.get("action"),
+        )
+        return 200, {"ok": True, **meta}
+
+    def ssh_service_action(self, match, query, body):
+        from .. import ssh_ops
+        body = body or {}
+        sid = str(body.get("session_id") or "").strip()
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        session = self._ssh_call(self._ssh_manager().get, sid)
+        r = self._ssh_call(
+            ssh_ops.execute_service_action,
+            session,
+            body.get("kind"), body.get("name"), body.get("action"),
+            confirm=bool(body.get("confirm")),
+            allow_danger=bool(body.get("allow_danger")),
+        )
+        return 200, r
