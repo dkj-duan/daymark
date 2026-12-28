@@ -29,6 +29,7 @@ import SshSnipCard from './SshSnipCard.jsx';
 import SshSnipModal from './SshSnipModal.jsx';
 import TermContextMenu from '../features/ssh/TermContextMenu.jsx';
 import { readClipboardText, writeClipboard } from '../features/ssh/termCopy.js';
+import { nativePaths, stageDroppedItems } from '../features/ssh/dropStage.js';
 import { joinRemote } from '../features/ssh/sftpFs.js';
 import '../styles/ssh.css';
 import '../styles/ssh-workspace.css';
@@ -884,6 +885,49 @@ export default function SshPage({ go }) {
     startSftpUpload(paths);
   };
 
+  /* 整页兜底文件拖放：用户在 SSH 页面任意位置（如终端区或底部未切到 SFTP 时）
+     松开外部文件，直接上传到当前会话的远程目录，避免 WebView2 导航打开本地文件。
+     SshSftpPanel 内部的 onDrop 已 stopPropagation，不会重复触发。 */
+  const handleScreenDrop = async (e) => {
+    const dt = e.dataTransfer;
+    if (!dt || !Array.from(dt.types || []).includes('Files')) return;
+    e.preventDefault();
+    setSftpDrag(false);
+    if (!live || !activeId) {
+      message.warning('请先连接 SSH 主机后再拖入文件上传');
+      return;
+    }
+    const native = nativePaths(dt);
+    if (native.length) {
+      onSftpDropPaths(native);
+      return;
+    }
+    const hasPayload = (dt.files && dt.files.length)
+      || Array.from(dt.items || []).some((it) => it.kind === 'file');
+    if (!hasPayload) {
+      onSftpDropPaths([], { hint: true });
+      return;
+    }
+    const stageKey = 'ssh-screen-drop-stage';
+    const timer = setTimeout(() => {
+      message.loading({ content: '正在暂存拖入的文件…', key: stageKey, duration: 0 });
+    }, 250);
+    try {
+      const { paths, emptyTops } = await stageDroppedItems(dt);
+      if (!paths.length) {
+        message.info(emptyTops ? '拖入的目录里没有文件' : '没有可上传的文件');
+        return;
+      }
+      if (emptyTops) message.info(`已跳过 ${emptyTops} 个空目录`);
+      onSftpDropPaths(paths);
+    } catch (err) {
+      message.error(err.message || '拖入文件暂存失败');
+    } finally {
+      clearTimeout(timer);
+      message.destroy(stageKey);
+    }
+  };
+
   // 离开页面就停轮询：后台 job 继续在服务端跑，回来再看不影响
   useEffect(() => {
     transfersMounted.current = true;
@@ -988,7 +1032,13 @@ export default function SshPage({ go }) {
 
   return (
     <div ref={screenRef}
-      className={`page-screen ssh-screen${sessions.length ? (dockOpen ? '' : ' dock-collapsed') : ' no-dock'}${termFocused ? ' term-focused' : ''}`}>
+      className={`page-screen ssh-screen${sessions.length ? (dockOpen ? '' : ' dock-collapsed') : ' no-dock'}${termFocused ? ' term-focused' : ''}`}
+      onDragOver={(e) => {
+        if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+        e.preventDefault();
+        if (live && activeId) e.dataTransfer.dropEffect = 'copy';
+      }}
+      onDrop={handleScreenDrop}>
       <main className={`ssh-main${browsing ? ' sh-browsing' : ''}${expanded ? ' sf-expanded' : ''}`} onKeyDownCapture={(event) => {
         if (browsing) return;
         if (activeId && !event.isComposing && event.altKey && !event.shiftKey && !event.ctrlKey

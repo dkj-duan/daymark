@@ -13,6 +13,19 @@ export const RECENT_CHANGES = null;
 
 export const RELEASES = [
   {
+    version: '2.4.6',
+    date: '2026-12-28',
+    title: 'SSH 终端全区拖放直传与全局分流豁免 · 精简版发布',
+    sections: [
+      { kind: 'improve', items: [
+        'SSH 终端新增整页文件拖放直传支持：无论将本地文件或文件夹拖入底部 SFTP 文件区还是上方终端区域，都会直接上传至当前会话的远程目录。',
+      ] },
+      { kind: 'fix', items: [
+        '修复在 SSH 终端页面拖入文件时被全局「文件智能分流」遮罩拦截的问题，同步补齐局域网直传、PDF 转 CAD、截图 OCR 与自动化编排页面的拖放豁免。',
+      ] },
+    ],
+  },
+  {
     version: '2.4.5',
     date: '2026-12-26',
     title: '项目视图与今日收尾 · 日报草稿恢复 · 精简每周备份',

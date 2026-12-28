@@ -78,7 +78,10 @@ export default function GlobalDropOverlay({ page, go }) {
   const [picked, setPicked] = useState(null);
   const [busyKey, setBusyKey] = useState('');
 
-  const disabled = ['upload', 'files', 'notes', 'images', 'videos', 'audio', 'compare', 'proxy', 'pdftools', 'qr', 'json'].includes(page);
+  const disabled = [
+    'upload', 'files', 'notes', 'images', 'videos', 'audio', 'compare',
+    'proxy', 'pdftools', 'pdf2cad', 'qr', 'json', 'ssh', 'lan', 'screenshot', 'auto',
+  ].includes(page);
 
   useEffect(() => {
     if (disabled) {

@@ -1,9 +1,10 @@
 {
-  "version": "2.4.5",
+  "version": "2.4.6",
   "channel": "slim",
-  "notes": "项目视图与今日收尾 · 日报草稿恢复 · 精简每周备份",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.4.5/DaymarkSetup-slim-2.4.5.exe",
-  "size": 177723883,
-  "published_at": "2026-12-26",
-  "sha256": "5ac05b8fcc527ce0ff6d29b6bbd6b265361761c459f94da56035b1d0cbe2f1d2"
+  "notes": "SSH 终端全区拖放直传与全局分流豁免 · 精简版发布",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.4.6/DaymarkSetup-slim-2.4.6.exe",
+  "fallback_urls": [],
+  "size": 148399670,
+  "published_at": "2026-12-28",
+  "sha256": "9c367eff51a76a6e36322d345f39455656b848d869a966a61ecf709968c5dee9"
 }
