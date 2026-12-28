@@ -13,6 +13,16 @@ export const RECENT_CHANGES = null;
 
 export const RELEASES = [
   {
+    version: '2.6.0-beta.1',
+    date: '2026-12-28',
+    title: 'dev 开发测试分支初始化 · 支持 x.y.z-beta.N 预发布版本链路',
+    sections: [
+      { kind: 'improve', items: [
+        '新增预发布版本号（x.y.z-beta.N / alpha / rc）全链路识别与 SemVer 排序支持，覆盖应用内更新检查、发布脚本与更新日志校验；dev 分支用于后续新功能集成与灰度测试。',
+      ] },
+    ],
+  },
+  {
     version: '2.5.0',
     date: '2026-12-28',
     title: 'AI 找项目多路精排 · 自动化事件触发 · 手机伴侣 · 全站安全与性能大升级',

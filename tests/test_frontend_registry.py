@@ -66,11 +66,20 @@ class ChangelogRegistryTest(unittest.TestCase):
         init = read("vigil", "__init__.py")
         app_version = re.search(r'__version__\s*=\s*"([^"]+)"', init).group(1)
         releases = read("frontend", "src", "features", "changelog", "releases.js")
-        versions = re.findall(r"version:\s*'([0-9]+\.[0-9]+\.[0-9]+)'", releases)
+        versions = re.findall(r"version:\s*'([0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?)'", releases)
         self.assertGreaterEqual(len(versions), 30, "更新日志应覆盖全部版本")
         self.assertEqual(versions[0], app_version, "更新日志首条必须等于当前版本号")
         self.assertEqual(versions[-1], "1.0.0", "最早要追到项目起点")
-        key = lambda v: tuple(int(x) for x in v.split("."))
+        stage_rank = {"alpha": 1, "beta": 2, "rc": 3}
+
+        def key(v):
+            core, sep, pre = v.partition("-")
+            base = tuple(int(x) for x in core.split("."))
+            if not sep or not pre:
+                return (*base, 1, 0, 0)
+            st, _, num = pre.partition(".")
+            return (*base, 0, stage_rank.get(st, 0), int(num or 0))
+
         self.assertEqual(versions, sorted(versions, key=key, reverse=True), "版本必须倒序")
         kinds = set(re.findall(r"kind:\s*'([a-z]+)'", releases))
         self.assertEqual(kinds - {"new", "improve", "fix"}, set())

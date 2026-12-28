@@ -18,7 +18,7 @@ async function verify() {
   if (names.size !== 1) throw new Error('主页面的更新日志模块缺失或存在歧义');
   const [name] = names;
   const bundle = await readFile(resolve(output, 'assets', name), 'utf8');
-  const built = bundle.match(/(?:\{|,)version:"([\d.]+)",date:"([\d-]+)",title:("(?:[^"\\]|\\.)*")/);
+  const built = bundle.match(/(?:\{|,)version:"([\d.]+(?:-(?:alpha|beta|rc)\.\d+)?)",date:"([\d-]+)",title:("(?:[^"\\]|\\.)*")/);
   if (!built || built[1] !== latest.version || built[2] !== latest.date || JSON.parse(built[3]) !== latest.title) {
     throw new Error(`运行目录加载的更新日志与源码不一致：${name}`);
   }
@@ -26,7 +26,7 @@ async function verify() {
 }
 
 try {
-  if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) throw new Error('需要 x.y.z 格式的版本号');
+  if (!/^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(version ?? '')) throw new Error('需要 x.y.z 或 x.y.z-beta.1 格式的版本号');
   if (mode === 'verify') await verify();
   else if (mode === 'notes') console.log(RELEASES.find((item) => item.version === version)?.title || '');
   else throw new Error('用法：node release-data.mjs verify|notes <版本> [静态目录]');

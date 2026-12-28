@@ -340,13 +340,24 @@ def main() -> int:
     ap.add_argument("--no-pause", action="store_true", help="结束后不停顿（供脚本调用）")
     args = ap.parse_args()
 
-    if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
-        sys.exit(f"✗ 版本号格式应为 x.y.z，收到：{args.version}")
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?", args.version):
+        sys.exit(f"✗ 版本号格式应为 x.y.z 或 x.y.z-beta.1，收到：{args.version}")
     current = read_current_version()
-    nums = lambda v: tuple(int(x) for x in v.split("."))
-    if nums(args.version) < nums(current):
+    _stage_rank = {"alpha": 1, "beta": 2, "rc": 3}
+
+    def _ver_key(v: str):
+        core, sep, pre = v.partition("-")
+        base = tuple(int(x) for x in core.split("."))
+        if not sep or not pre:
+            return (*base, 1, 0, 0)
+        m_pre = re.fullmatch(r"(alpha|beta|rc)\.(\d+)", pre)
+        if not m_pre:
+            return (*base, 0, 0, 0)
+        return (*base, 0, _stage_rank[m_pre.group(1)], int(m_pre.group(2)))
+
+    if _ver_key(args.version) < _ver_key(current):
         sys.exit(f"✗ 新版本 {args.version} 不能低于当前版本 {current}")
-    if nums(args.version) == nums(current):
+    if _ver_key(args.version) == _ver_key(current):
         print(f"⚠ 新版本与当前版本相同（{current}）：适用于同版本重新打包（注意重新生成清单后"
               " sha256 会变，需替换 Gitee 上的附件）")
 

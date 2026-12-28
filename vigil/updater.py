@@ -153,6 +153,25 @@ def _ver_tuple(v: str) -> tuple:
     return tuple(nums)
 
 
+_PRE_STAGE_RANK = {"alpha": 1, "beta": 2, "rc": 3}
+
+
+def _ver_key(v: str) -> tuple:
+    """SemVer 比较键：支持 x.y.z 与 x.y.z-(alpha|beta|rc).N，确保 2.6.0-beta.1 < 2.6.0。"""
+    s = (v or "").strip().lstrip("vV")
+    core, sep, pre = s.partition("-")
+    major, minor, patch = _ver_tuple(core)
+    if not sep or not pre:
+        return (major, minor, patch, 1, 0, 0)
+    m = re.match(r"([a-zA-Z]+)\.?(\d+)?", pre)
+    if m:
+        stage = _PRE_STAGE_RANK.get(m.group(1).lower(), 0)
+        num = int(m.group(2)) if m.group(2) else 0
+    else:
+        stage, num = 0, 0
+    return (major, minor, patch, 0, stage, num)
+
+
 def _file_sha256(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -229,7 +248,7 @@ def check_update(url: str = None, *, channel: str = None) -> dict:
     resolved_channel = effective_channel(channel) if (channel or not url) else ""
     m = fetch_manifest(url, channel=resolved_channel if not url else None)
     latest = m["version"]
-    has = bool(latest) and bool(m["url"]) and _ver_tuple(latest) > _ver_tuple(current)
+    has = bool(latest) and bool(m["url"]) and _ver_key(latest) > _ver_key(current)
     cached_path = find_cached_installer(m["url"], m["sha256"]) if has else ""
     return {
         "current": current,

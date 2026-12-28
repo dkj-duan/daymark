@@ -64,14 +64,21 @@ class VerTupleTest(unittest.TestCase):
     def test_10_10_gt_10_2(self):
         self.assertGreater(updater._ver_tuple("1.0.10"), updater._ver_tuple("1.0.2"))
 
+    def test_semver_prerelease_ordering(self):
+        self.assertGreater(updater._ver_key("2.6.0-beta.1"), updater._ver_key("2.5.0"))
+        self.assertGreater(updater._ver_key("2.6.0-beta.2"), updater._ver_key("2.6.0-beta.1"))
+        self.assertGreater(updater._ver_key("2.6.0-rc.1"), updater._ver_key("2.6.0-beta.2"))
+        self.assertGreater(updater._ver_key("2.6.0"), updater._ver_key("2.6.0-beta.1"))
+        self.assertGreater(updater._ver_key("2.6.0"), updater._ver_key("2.6.0-rc.1"))
+
 
 class CheckUpdateTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
 
-    def _check(self, manifest: dict) -> dict:
+    def _check(self, manifest: dict, current: str = "1.0.2") -> dict:
         url = _manifest_url(self.tmp, manifest)
-        with patch.object(updater, "current_version", return_value="1.0.2"):
+        with patch.object(updater, "current_version", return_value=current):
             return updater.check_update(url)
 
     def test_newer_version(self):
@@ -85,6 +92,11 @@ class CheckUpdateTest(unittest.TestCase):
     def test_higher_version_without_url(self):
         res = self._check({"version": "9.0.0", "url": ""})
         self.assertFalse(res["has_update"])
+
+    def test_beta_upgrades_to_next_beta_and_stable(self):
+        self.assertTrue(self._check({"version": "2.6.0-beta.2", "url": "http://x/v.exe"}, current="2.6.0-beta.1")["has_update"])
+        self.assertTrue(self._check({"version": "2.6.0", "url": "http://x/v.exe"}, current="2.6.0-beta.1")["has_update"])
+        self.assertFalse(self._check({"version": "2.6.0-beta.1", "url": "http://x/v.exe"}, current="2.6.0")["has_update"])
 
 
 class DownloadVerifyTest(unittest.TestCase):

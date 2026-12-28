@@ -55,6 +55,21 @@ class ReleaseLiteContractTest(unittest.TestCase):
                 self.assertEqual(data["version"], "9.9.9")
                 self.assertTrue(data["url"].endswith(f"/{name}"))
 
+    def test_make_manifest_accepts_beta_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            installer = os.path.join(tmp, "DaymarkSetup-slim-2.6.0-beta.1.exe")
+            out = os.path.join(tmp, "manifest.json")
+            with open(installer, "wb") as f:
+                f.write(b"beta")
+            subprocess.run(
+                [sys.executable, os.path.join(ROOT, "tools", "make_manifest.py"),
+                 installer, "--notes", "beta test", "--out", out],
+                check=True, capture_output=True)
+            with open(out, encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertEqual(data["version"], "2.6.0-beta.1")
+            self.assertEqual(data["channel"], "slim")
+
     @unittest.skipUnless(shutil.which('node'), '需要 Node.js 读取前端更新日志')
     def test_new_manifest_uses_release_data_instead_of_previous_notes(self):
         with tempfile.TemporaryDirectory() as tmp:
