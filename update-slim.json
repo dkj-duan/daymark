@@ -1,10 +1,10 @@
 {
-  "version": "2.5.0",
+  "version": "2.6.0-beta.1",
   "channel": "slim",
-  "notes": "AI 找项目 GraphQL 多路精排、自动化事件触发、手机伴侣、今日收尾合入开发日志与全站安全性能大升级",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.5.0/DaymarkSetup-slim-2.5.0.exe",
+  "notes": "全局项目视角打通全站 · SSH 批量多机巡检与 Docker/Systemd 面板",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.6.0-beta.1/DaymarkSetup-slim-2.6.0-beta.1.exe",
   "fallback_urls": [],
-  "size": 160842591,
+  "size": 160889030,
   "published_at": "2026-12-28",
-  "sha256": "51e531a084acbb97f8b8aaab1d0aa581fb20fe8bbeb6e41931c5f312535c7e96"
+  "sha256": "2f619ec8474203a16938dc4a6116bbd991e5d3132360e0dc093e143c094af27d"
 }
