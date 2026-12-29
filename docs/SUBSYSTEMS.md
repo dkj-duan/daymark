@@ -334,8 +334,8 @@
 
 ## F6. 文件管理与本地搜索索引
 
-- 文件页、空格 Quick Look 小窗与全盘搜索小窗（`search-quick`，`Ctrl+Alt+F`，`1180×760` 可调尺寸双栏布局）共用 `features/files/PreviewFrame.jsx` 与 `FmPreview.jsx`。搜索小窗点击即实时预览全格式（自动调 `/api/paths/allow` 签发单文件只读授权），支持全宽预览切换，`/api/files/recent` 补全 `size`/`mtime`/`is_dir`。切换时立即更新标题，连续操作停下 80 毫秒后加载目标内容，关闭或换页取消未完成请求。
-- `vigil/tools/preview_data.py` 按需读取文本开头或末尾 512 KiB，查找只覆盖当前摘录。CSV、TSV 和 JSON Lines 最多取开头 1 MiB，展示至多 300 行和 40 列。TIFF、TGA 和 PSD 提供静态缩略图。
+- 文件页、空格 Quick Look 小窗与全盘搜索小窗（`search-quick`，`Ctrl+Alt+F`，`1180×760` 可调尺寸双栏布局）共用 `features/files/PreviewFrame.jsx`、`FmPreview.jsx`、`PreviewRichPanes.jsx`、`PreviewMediaExtra.jsx` 与 `SheetGrid.jsx`。搜索小窗点击即实时预览全格式（自动调 `/api/paths/allow` 签发单文件只读授权），支持全宽预览切换，`/api/files/recent` 补全 `size`/`mtime`/`is_dir`。切换时立即更新标题，连续操作停下 80 毫秒后加载目标内容，关闭或换页取消未完成请求。
+- `vigil/tools/preview_data.py` 与 `vigil/tools/preview_extra.py` 提供全格式有界只读预览：文本首尾 512 KiB（含 HTML 沙箱渲染、Diff 彩色视图）、CSV/TSV/JSONL/Parquet 网格、图片 EXIF / HEIC / 单反 RAW 内嵌图 / TIFF / PSD / TGA / SVG 图码双切、PDF / EPUB / XPS / CBZ 分页、Office 新旧全家桶（`.docx`/`.xlsx`/`.pptx`/`.xls`/`.ods`/`.odt`/`.odp`/`.rtf`/`.doc`）、SQLite 只读数据库浏览、字体 `FontFace` 实时样张、SSL 证书（PEM/DER）检查、EML/MSG 邮件、Jupyter Notebook、DXF 分图层矢量 SVG、Three.js 3D 模型（`.stl`/`.obj`/`.glb`/`.gltf`）、非浏览器音视频 FFmpeg 流探测与 3×2 关键帧拼图、压缩包（ZIP/JAR/APK/WHL/TAR/7Z/RAR）及包内文件点击在线预览、文件夹速览与二进制分页 Hex/PE 解析。
 - `vigil/peek.py` 优先使用多选列表，单选时按目录修改时间缓存排序结果。目录超过 2 万项时跳过同目录翻阅，仍可多选预览。读取授权只授予实际预览的文件。
 
 - `vigil/tools/file_manager.py`：目录浏览 / 预览读取 / 新建 / 改名 / 复制 / 移动 / 回收站删除（业务层，不含 HTTP 与放行名单）。

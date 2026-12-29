@@ -548,6 +548,53 @@ CREATE TABLE IF NOT EXISTS ssh_forwards (
     remote_port  INTEGER NOT NULL,
     created_at   INTEGER NOT NULL
 );
+
+-- 笔记自定义模板库（与 4 套内置模板并列展示，支持占位符展开）
+CREATE TABLE IF NOT EXISTS note_templates (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    category    TEXT NOT NULL DEFAULT '自定义',
+    description TEXT NOT NULL DEFAULT '',
+    folder      TEXT NOT NULL DEFAULT '',
+    tags        TEXT NOT NULL DEFAULT '',
+    body        TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_note_templates_upd ON note_templates (updated_at DESC);
+
+-- SSH 批量巡检历史记录（手动/定时自动巡检均落库留痕，保留最近 30 条）
+CREATE TABLE IF NOT EXISTS ssh_inspect_runs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    source       TEXT NOT NULL DEFAULT 'manual',
+    preset       TEXT NOT NULL DEFAULT 'health',
+    preset_label TEXT NOT NULL DEFAULT '',
+    total        INTEGER NOT NULL DEFAULT 0,
+    ok_count     INTEGER NOT NULL DEFAULT 0,
+    warn_count   INTEGER NOT NULL DEFAULT 0,
+    crit_count   INTEGER NOT NULL DEFAULT 0,
+    err_count    INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms   INTEGER NOT NULL DEFAULT 0,
+    summary      TEXT NOT NULL DEFAULT '',
+    payload      TEXT NOT NULL DEFAULT '{}',
+    created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_inspect_runs_created ON ssh_inspect_runs (created_at DESC);
+
+-- SFTP 在线编辑远端配置文件的修改前自动快照（支持一键 Diff 与回滚，单文件保留最近 20 份）
+CREATE TABLE IF NOT EXISTS ssh_file_snapshots (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    host_key    TEXT NOT NULL,
+    host_label  TEXT NOT NULL DEFAULT '',
+    path        TEXT NOT NULL,
+    content     TEXT NOT NULL DEFAULT '',
+    size        INTEGER NOT NULL DEFAULT 0,
+    sha256      TEXT NOT NULL DEFAULT '',
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_file_snap_key_path
+    ON ssh_file_snapshots (host_key, path, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ssh_forwards_host ON ssh_forwards (host_key);
 
 -- 日历：节假日/调休补班缓存（公共 API 按年拉取，见 cal_tools.ensure_year）。

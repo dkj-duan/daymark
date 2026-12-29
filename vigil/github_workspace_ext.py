@@ -145,7 +145,116 @@ def _actions_hint(exc: gh.GithubRepoError) -> gh.GithubRepoError:
     return exc
 
 
-# ---------- Cross-repo dashboard ----------
+# ---------- Cross-repo dashboard & notifications / stargazers ----------
+
+
+def fetch_recent_stargazers(token: str, slug: str, total_stars: int = 0, limit: int = 30) -> list[dict]:
+    """拉取仓库最新 Stargazers（含精确 starred_at 时间戳），按最新 Star 倒序返回。"""
+    import json as _json
+
+    per_page = max(1, min(100, int(limit or 30)))
+    page = max(1, (int(total_stars or 0) + per_page - 1) // per_page) if total_stars and total_stars > per_page else 1
+    raw, _, _ = gh._request_raw(
+        token,
+        "GET",
+        f"/repos/{slug}/stargazers?per_page={per_page}&page={page}",
+        accept="application/vnd.github.star+json",
+        timeout=15,
+    )
+    rows = _json.loads(raw.decode("utf-8", "replace")) if raw and raw.strip() else []
+    if not isinstance(rows, list):
+        return []
+    out: list[dict] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        user = item.get("user") if isinstance(item.get("user"), dict) else item
+        login = str((user or {}).get("login") or "").strip()
+        if not login:
+            continue
+        out.append({
+            "login": login,
+            "avatar_url": str((user or {}).get("avatar_url") or ""),
+            "html_url": str((user or {}).get("html_url") or f"https://github.com/{login}"),
+            "starred_at": str(item.get("starred_at") or ""),
+        })
+    # GitHub stargazers 默认按时间升序，倒序后最新点 Star 的排最前
+    out.reverse()
+    return out[:per_page]
+
+
+def _notif_html_url(repo_html: str, subject_type: str, subject_url: str) -> tuple[str, int | None]:
+    num = None
+    m = re.search(r"/(issues|pulls|releases|discussions)/(\d+)$", str(subject_url or ""))
+    if m:
+        kind, raw_num = m.group(1), m.group(2)
+        num = int(raw_num)
+        if repo_html:
+            seg = "pull" if kind == "pulls" else kind
+            return f"{repo_html.rstrip('/')}/{seg}/{num}", num
+    return repo_html or "https://github.com/notifications", num
+
+
+def notifications(storage, *, include_all: bool = False, limit: int = 30) -> dict:
+    """读取当前 GitHub 账号的通知流（默认仅未读），缺少 notifications 权限时温和降级。"""
+    token = gh._credential(storage)
+    per_page = max(1, min(50, int(limit or 30)))
+    qs = urlencode({"all": "true" if include_all else "false", "per_page": per_page})
+    try:
+        rows, _ = gh._request(token, "GET", f"/notifications?{qs}", timeout=15)
+    except gh.GithubRepoError as exc:
+        if exc.status in (401, 403):
+            return {
+                "items": [],
+                "unread_count": 0,
+                "scope_error": "当前 GitHub Token 未包含 notifications 权限，重新授权并勾选 notifications 后可查看通知。",
+            }
+        raise
+    items: list[dict] = []
+    for r in (rows if isinstance(rows, list) else []):
+        if not isinstance(r, dict):
+            continue
+        repo_obj = r.get("repository") or {}
+        owner_obj = repo_obj.get("owner") or {}
+        full_name = str(repo_obj.get("full_name") or "")
+        owner = str(owner_obj.get("login") or (full_name.split("/", 1)[0] if "/" in full_name else ""))
+        repo_name = str(repo_obj.get("name") or (full_name.split("/", 1)[1] if "/" in full_name else ""))
+        repo_html = str(repo_obj.get("html_url") or (f"https://github.com/{full_name}" if full_name else ""))
+        subj = r.get("subject") or {}
+        stype = str(subj.get("type") or "")
+        html_url, number = _notif_html_url(repo_html, stype, str(subj.get("url") or ""))
+        items.append({
+            "id": str(r.get("id") or ""),
+            "unread": bool(r.get("unread")),
+            "reason": str(r.get("reason") or ""),
+            "updated_at": r.get("updated_at"),
+            "owner": owner,
+            "repo": repo_name,
+            "full_name": full_name,
+            "subject_type": stype,
+            "subject_title": str(subj.get("title") or ""),
+            "subject_number": number,
+            "html_url": html_url,
+        })
+    return {
+        "items": items,
+        "unread_count": sum(1 for x in items if x["unread"]),
+        "scope_error": "",
+    }
+
+
+def mark_notification_read(storage, thread_id: str = "") -> dict:
+    """将单条或全部 GitHub 通知标为已读。"""
+    token = gh._credential(storage)
+    tid = str(thread_id or "").strip()
+    if tid:
+        if not re.fullmatch(r"[0-9]{1,20}", tid):
+            raise gh.GithubRepoError(400, "通知 ID 无效。")
+        gh._request(token, "PATCH", f"/notifications/threads/{tid}", timeout=15)
+        return {"ok": True, "thread_id": tid}
+    gh._request(token, "PUT", "/notifications", {"read": True}, timeout=15)
+    return {"ok": True, "all": True}
+
 
 def _search_item(item: dict, login: str) -> dict:
     repo_url = str(item.get("repository_url") or "")
@@ -443,17 +552,19 @@ def read_ext(repo, view: str, fields: dict):
         }
 
     if view == "insights":
+        total_stars = int(repo.data.get("stargazers_count") or 0)
         loaders = {
             "views": lambda: repo.get("/traffic/views"),
             "clones": lambda: repo.get("/traffic/clones"),
             "referrers": lambda: repo.get("/traffic/popular/referrers"),
             "languages": lambda: repo.get("/languages"),
             "contributors": lambda: repo.get("/contributors", per_page=12),
+            "stargazers": lambda: fetch_recent_stargazers(repo.token, repo.slug, total_stars, limit=30),
             "activity": lambda: gh._request_raw(
                 repo.token, "GET", f"/repos/{repo.slug}/stats/commit_activity", timeout=15
             ),
         }
-        out: dict = {"errors": {}, "activity_computing": False}
+        out: dict = {"errors": {}, "activity_computing": False, "stargazers_total": total_stars}
         with ThreadPoolExecutor(max_workers=len(loaders)) as pool:
             futs = {k: pool.submit(fn) for k, fn in loaders.items()}
             for key, fut in futs.items():

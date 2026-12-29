@@ -34,11 +34,12 @@ DEFAULTS: dict[str, Any] = {
         # （WebView 的 localStorage 在 InPrivate 下不保留，2026-10 真踩过）
         "theme": "light",
     },
-    # 应用自更新策略（多通道感知、启动静默检查、安装模式、已跳过版本）
+    # 应用自更新策略（多通道感知、测试版通道开关、启动静默检查、安装模式、已跳过版本）
     "updater": {
         "auto_check": True,
         "auto_download": False,
         "channel": "auto",          # auto / slim / lite / full
+        "include_prerelease": False,  # 开启后同时比对 dev 分支测试版与 master 正式版
         "install_mode": "silent",   # silent（/SILENT 极简进度条）/ wizard（完整安装向导）
         "skipped_version": "",
     },
@@ -55,6 +56,21 @@ DEFAULTS: dict[str, Any] = {
     "ssh": {
         "quick_hotkey_enabled": True,
         "quick_hotkey": "ctrl+alt+s",
+    },
+    # SSH 定时自动批量巡检策略（接入 scheduler 定时巡检与阈值告警）
+    "ssh_inspect": {
+        "enabled": False,
+        "mode": "daily",            # daily（每天固定时刻） / interval（每 N 小时）
+        "time": "09:00",            # HH:MM
+        "interval_hours": 12,       # 1~72
+        "host_ids": [],             # 空 = 巡检全部已保存主机
+        "preset": "health",
+        "disk_warn_pct": 85,        # 磁盘占用告警阈值（%）
+        "mem_warn_pct": 90,         # 内存占用告警阈值（%）
+        "alert_docker_exited": True,
+        "alert_failed_svc": True,
+        "alert_unreachable": True,
+        "notify_ok": False,
     },
     # IP 工具小窗热键（页面 #/ip、小窗 /ip-quick）
     "ip": {
@@ -667,8 +683,57 @@ def updater_view(stored: dict | None) -> dict:
         "auto_check": bool(raw.get("auto_check", True)),
         "auto_download": bool(raw.get("auto_download", False)),
         "channel": ch,
+        "include_prerelease": bool(raw.get("include_prerelease", False)),
         "install_mode": mode,
         "skipped_version": str(raw.get("skipped_version") or "").strip()[:40],
+    }
+
+
+def ssh_inspect_view(stored: dict | None) -> dict:
+    """SSH 定时自动巡检配置归一化视图。"""
+    raw = stored or {}
+    mode = str(raw.get("mode") or "daily").strip().lower()
+    if mode not in ("daily", "interval"):
+        mode = "daily"
+    tm = str(raw.get("time") or "09:00").strip()
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", tm):
+        tm = "09:00"
+    try:
+        iv = max(1, min(72, int(raw.get("interval_hours", 12))))
+    except (TypeError, ValueError):
+        iv = 12
+    try:
+        disk_pct = max(50, min(99, int(raw.get("disk_warn_pct", 85))))
+    except (TypeError, ValueError):
+        disk_pct = 85
+    try:
+        mem_pct = max(50, min(99, int(raw.get("mem_warn_pct", 90))))
+    except (TypeError, ValueError):
+        mem_pct = 90
+    raw_ids = raw.get("host_ids")
+    host_ids: list[int] = []
+    if isinstance(raw_ids, list):
+        for x in raw_ids:
+            try:
+                n = int(x)
+                if n > 0 and n not in host_ids:
+                    host_ids.append(n)
+            except (TypeError, ValueError):
+                continue
+    preset = str(raw.get("preset") or "health").strip() or "health"
+    return {
+        "enabled": bool(raw.get("enabled", False)),
+        "mode": mode,
+        "time": tm,
+        "interval_hours": iv,
+        "host_ids": host_ids,
+        "preset": preset,
+        "disk_warn_pct": disk_pct,
+        "mem_warn_pct": mem_pct,
+        "alert_docker_exited": bool(raw.get("alert_docker_exited", True)),
+        "alert_failed_svc": bool(raw.get("alert_failed_svc", True)),
+        "alert_unreachable": bool(raw.get("alert_unreachable", True)),
+        "notify_ok": bool(raw.get("notify_ok", False)),
     }
 
 

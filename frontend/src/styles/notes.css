@@ -1300,3 +1300,411 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #1f1f1f; }
   background: var(--surface-2); border: 1px solid var(--soft-border);
 }
 .notes-new-body { margin-top: 10px; resize: vertical; }
+
+/* ---- 双链联想菜单（输入 [[ 实时弹出） ---- */
+.ntt-wiki-menu {
+  position: fixed;
+  z-index: 1600;
+  width: 310px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-3);
+  overflow: hidden;
+  animation: popIn var(--dur-fast) var(--ease-out) both;
+}
+.ntt-wiki-menu[data-above="true"] { transform: translateY(-100%); }
+.ntt-wiki-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--soft-border);
+}
+.ntt-wiki-head small { color: var(--text3); font-weight: 400; font-size: 11px; }
+.ntt-wiki-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ntt-wiki-opt {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: background var(--dur-fast) var(--ease);
+}
+.ntt-wiki-opt:hover,
+.ntt-wiki-opt[aria-selected="true"] { background: var(--primary-weak); }
+.ntt-wiki-opt-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ntt-wiki-opt-ico { color: var(--primary); font-size: 12px; flex: none; }
+.ntt-wiki-opt-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ntt-wiki-opt-folder {
+  flex: none;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text3);
+}
+.ntt-wiki-opt-sub {
+  font-size: 11.5px;
+  color: var(--text3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 18px;
+}
+.ntt-wiki-empty {
+  padding: 18px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text3);
+}
+
+/* ---- 鼠标悬停双链笔记预览卡片 ---- */
+.ntt-link-preview {
+  position: fixed;
+  z-index: 1650;
+  width: 320px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-3);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  animation: popIn var(--dur-fast) var(--ease-out) both;
+}
+.ntt-link-preview[data-above="true"] { transform: translateY(-100%); }
+.ntt-lp-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  color: var(--text);
+}
+.ntt-lp-ico { color: var(--primary); flex: none; }
+.ntt-lp-head strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ntt-lp-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text3);
+}
+.ntt-lp-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.ntt-lp-tags .ant-tag { margin: 0; font-size: 10.5px; line-height: 16px; }
+.ntt-lp-excerpt {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text2);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ntt-lp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 6px;
+  border-top: 1px solid var(--soft-border);
+  font-size: 11px;
+  color: var(--text3);
+}
+.ntt-lp-open {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+.ntt-lp-open:hover { background: var(--primary-weak); }
+.ntt-lp-loading { font-size: 12px; color: var(--text3); padding: 8px 0; text-align: center; }
+
+/* ---- 笔记模板库弹窗 ---- */
+.note-tpl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-right: 26px;
+}
+.note-tpl-body { display: flex; flex-direction: column; gap: 12px; }
+.note-tpl-cats { display: flex; align-items: center; }
+.note-tpl-split {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 12px;
+  height: min(56vh, 460px);
+}
+.note-tpl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.note-tpl-item {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.note-tpl-item:hover { background: var(--hover); }
+.note-tpl-item.is-active {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  background: var(--primary-weak);
+}
+.note-tpl-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.note-tpl-item-top strong { font-size: 13px; color: var(--text); }
+.note-tpl-item-top .ant-tag { margin: 0; font-size: 10.5px; line-height: 16px; }
+.note-tpl-item p { margin: 0; font-size: 11.5px; color: var(--text3); line-height: 1.45; }
+.note-tpl-preview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.note-tpl-prev-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--soft-border);
+  background: var(--card);
+}
+.note-tpl-prev-head h4 { margin: 0; font-size: 14px; font-weight: 650; color: var(--text); }
+.note-tpl-prev-meta { display: flex; gap: 10px; font-size: 11.5px; color: var(--text3); margin-top: 2px; }
+.note-tpl-prev-code {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.note-tpl-prev-foot {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--soft-border);
+  background: var(--card);
+}
+.note-tpl-form { display: flex; flex-direction: column; gap: 10px; }
+.note-tpl-form-row { display: flex; gap: 8px; }
+.note-tpl-placeholder-hint { font-size: 12px; color: var(--text3); }
+.note-tpl-placeholder-hint code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--primary);
+  font-size: 11.5px;
+}
+.note-tpl-textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+.note-tpl-form-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.note-tpl-spin { padding: 48px 0; text-align: center; }
+
+/* ---- 轻量知识关联图谱 ---- */
+.note-graph-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.note-graph-stats { font-size: 12px; font-weight: 400; color: var(--text3); }
+.note-graph-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.note-graph-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text2);
+  cursor: pointer;
+}
+.note-graph-stage {
+  position: relative;
+  height: min(62vh, 540px);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  overflow: hidden;
+  user-select: none;
+}
+.note-graph-empty {
+  height: 100%;
+  display: grid;
+  place-items: center;
+}
+.note-graph-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+}
+.note-graph-svg:active { cursor: grabbing; }
+.ng-edge {
+  stroke: color-mix(in srgb, var(--primary) 55%, var(--border));
+  stroke-width: 1.5;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.ng-edge.is-project {
+  stroke: color-mix(in srgb, var(--orange) 55%, var(--border));
+  stroke-dasharray: 4 3;
+}
+.ng-edge.is-dim { opacity: 0.1; }
+.ng-node {
+  cursor: pointer;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.ng-node.is-dim { opacity: 0.16; }
+.ng-shape {
+  stroke: var(--card);
+  stroke-width: 2;
+  transition: transform var(--dur-fast) var(--ease-spring);
+}
+.ng-node:hover .ng-shape { transform: scale(1.18); }
+.ng-cur-ring {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+}
+.ng-label {
+  font-size: 11px;
+  fill: var(--text);
+  pointer-events: none;
+  font-weight: 500;
+}
+.ng-node.is-proj .ng-label { font-weight: 700; }
+.note-graph-tip {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  width: min(320px, calc(100% - 28px));
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-2);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  animation: fadeIn var(--dur-fast) var(--ease) both;
+}
+.note-graph-tip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text);
+}
+.note-graph-tip-head .ant-tag { margin: 0 0 0 auto; font-size: 10.5px; line-height: 16px; }
+.note-graph-tip p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text2);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.note-graph-tip-foot {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text3);
+}
+.note-graph-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 9px;
+  font-size: 11.5px;
+  color: var(--text3);
+}
+.note-graph-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.ng-lg-proj { width: 10px; height: 10px; border-radius: 3px; background: var(--orange); display: inline-block; }
+.ng-lg-note { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); display: inline-block; }
+.ng-lg-link { width: 16px; height: 2px; background: var(--primary); display: inline-block; }
+.ng-lg-plink { width: 16px; height: 0; border-top: 2px dashed var(--orange); display: inline-block; }
+.note-graph-hint { margin-left: auto; }

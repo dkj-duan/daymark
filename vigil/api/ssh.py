@@ -1095,8 +1095,15 @@ class SshApiMixin:
         r = self._ssh_call(self._ssh_manager().sftp_read_file, sid, path)
         return 200, {"ok": True, **r}
 
+    def _sftp_session_identity(self, sid: str) -> tuple[str, str]:
+        """从活跃 SSH 会话解析 host_key 与可读标签（供配置快照归属）。"""
+        sess = self._ssh_call(self._ssh_manager().get, sid)
+        label = str(getattr(sess, "label", "") or "").strip()
+        hk = str(getattr(sess, "host_key", "") or "").strip() or label or f"sid:{sid}"
+        return hk, (label or hk)
+
     def ssh_sftp_write(self, match, query, body):
-        """编辑器内容写回远端：expect_mtime 冲突检测 + 原子替换 + 保留权限。"""
+        """编辑器内容写回远端：自动留存修改前快照 + expect_mtime 冲突检测 + 原子替换。"""
         body = body or {}
         sid = str(body.get("session_id") or "")
         path = str(body.get("remote_path") or "").strip()
@@ -1106,13 +1113,90 @@ class SshApiMixin:
             raise ApiError(400, "remote_path 不能为空")
         if "content" not in body:
             raise ApiError(400, "content 不能为空")
+        new_content = str(body.get("content") or "")
         expect = body.get("expect_mtime")
+
+        # 修改前先尝试读取远端当前内容留快照（仅在真正改动且未触发冲突前）
+        snap_id = None
+        hk, hlabel = self._sftp_session_identity(sid)
+        prev_content = None
+        try:
+            prev_info = self._ssh_manager().sftp_read_file(sid, path)
+            prev_content = str(prev_info.get("content") or "")
+        except Exception as exc:
+            log.debug("保存前读取远端原文留快照跳过（%s）：%s", path, exc)
+            if "prev_content" in body and body.get("prev_content") is not None:
+                prev_content = str(body.get("prev_content") or "")
+
         r = self._ssh_call(
             self._ssh_manager().sftp_write_file, sid, path,
-            str(body.get("content") or ""),
+            new_content,
             expect_mtime=None if expect is None else int(expect),
             force=bool(body.get("force")))
-        return 200, {"ok": True, **r}
+
+        if prev_content is not None and prev_content != new_content:
+            note = str(body.get("snapshot_note") or "保存前自动快照")
+            try:
+                snap_id = self.storage.add_ssh_file_snapshot(hk, hlabel, path, prev_content, note=note)
+            except Exception as exc:
+                log.warning("写入 SFTP 配置快照失败（%s）：%s", path, exc)
+        snaps = self.storage.list_ssh_file_snapshots(hk, path, limit=20)
+        return 200, {"ok": True, **r, "snapshot_id": snap_id, "snapshots": snaps}
+
+    def ssh_sftp_snapshots_list(self, match, query, body):
+        sid = str((query.get("session_id") or [""])[0] or "").strip()
+        path = str((query.get("remote_path") or [""])[0] or "").strip()
+        if not sid or not path:
+            raise ApiError(400, "缺少 session_id 或 remote_path")
+        hk, _ = self._sftp_session_identity(sid)
+        return 200, {"ok": True, "host_key": hk, "items": self.storage.list_ssh_file_snapshots(hk, path, limit=20)}
+
+    def ssh_sftp_snapshot_get(self, match, query, body):
+        snap_id = int(match.group(1))
+        row = self.storage.get_ssh_file_snapshot(snap_id)
+        if not row:
+            raise ApiError(404, "配置快照不存在")
+        return 200, {"ok": True, "snapshot": row}
+
+    def ssh_sftp_snapshot_rollback(self, match, query, body):
+        """一键回滚远端配置文件到指定快照版本（回滚前先自动备份当前远端内容）。"""
+        snap_id = int(match.group(1))
+        body = body or {}
+        sid = str(body.get("session_id") or "").strip()
+        if not sid:
+            raise ApiError(400, "session_id 不能为空")
+        snap = self.storage.get_ssh_file_snapshot(snap_id)
+        if not snap:
+            raise ApiError(404, "配置快照不存在")
+        hk, hlabel = self._sftp_session_identity(sid)
+        if snap["host_key"] != hk:
+            raise ApiError(400, "快照所属主机与当前会话不一致，已阻止回滚")
+        path = snap["path"]
+        # 回滚前先给当前远端版本留一份快照，确保回滚本身也可撤销
+        try:
+            cur_info = self._ssh_manager().sftp_read_file(sid, path)
+            cur_text = str(cur_info.get("content") or "")
+            if cur_text != snap["content"]:
+                self.storage.add_ssh_file_snapshot(hk, hlabel, path, cur_text, note="回滚前自动快照")
+        except Exception as exc:
+            log.debug("回滚前读取当前远端文件留快照跳过：%s", exc)
+        r = self._ssh_call(
+            self._ssh_manager().sftp_write_file, sid, path,
+            snap["content"], expect_mtime=None, force=True)
+        snaps = self.storage.list_ssh_file_snapshots(hk, path, limit=20)
+        return 200, {
+            "ok": True,
+            **r,
+            "content": snap["content"],
+            "rolled_back_to": snap_id,
+            "snapshots": snaps,
+        }
+
+    def ssh_sftp_snapshot_delete(self, match, query, body):
+        snap_id = int(match.group(1))
+        if not self.storage.delete_ssh_file_snapshot(snap_id):
+            raise ApiError(404, "配置快照不存在")
+        return 200, {"ok": True}
 
     def ssh_sftp_edit_open(self, match, query, body):
         """系统编辑器：下载到本地副本 → 默认程序打开 → 监听保存自动回传。"""
@@ -1312,7 +1396,57 @@ class SshApiMixin:
             self.storage, self._ssh_manager(), host_ids,
             preset=preset, command=command, timeout=timeout,
         )
+        try:
+            alerts = ssh_ops.evaluate_inspect_alerts(
+                r, self.storage.get_setting("ssh_inspect", {}))
+            summary = ("；".join(f"{a['name']}：{'，'.join(a['reasons'])}" for a in alerts[:3])
+                       if alerts else f"全部 {r['total']} 台主机正常")
+            self.storage.add_ssh_inspect_run("manual", r, summary=summary)
+        except Exception as exc:
+            log.debug("保存手动巡检历史失败：%s", exc)
         return 200, {"ok": True, **r}
+
+    def ssh_inspect_schedule_get(self, match, query, body):
+        from ..settings_contract import ssh_inspect_view
+        cfg = ssh_inspect_view(self.storage.get_setting("ssh_inspect", {}))
+        last_ts = int(self.storage.get_sync_state("ssh_inspect_last_ts", "0") or 0)
+        last_day = str(self.storage.get_sync_state("ssh_inspect_last_day", "") or "")
+        return 200, {
+            "ok": True,
+            "config": cfg,
+            "last_ts": last_ts,
+            "last_day": last_day,
+            "history": self.storage.list_ssh_inspect_runs(limit=15),
+        }
+
+    def ssh_inspect_schedule_save(self, match, query, body):
+        from ..settings_contract import ssh_inspect_view
+        cfg = ssh_inspect_view(body if isinstance(body, dict) else {})
+        self.storage.set_setting("ssh_inspect", cfg)
+        return 200, {"ok": True, "config": cfg}
+
+    def ssh_inspect_schedule_run_now(self, match, query, body):
+        from .. import ssh_ops
+        b = body if isinstance(body, dict) else {}
+        cfg = b.get("config") if isinstance(b.get("config"), dict) else None
+        notifier = getattr(self.scheduler, "notifier", None) if self.scheduler else None
+        fire_event = getattr(self.scheduler, "fire_event", None) if self.scheduler else None
+        res = self._ssh_call(
+            ssh_ops.run_scheduled_inspect,
+            self.storage, self._ssh_manager(), cfg,
+            source="manual_test", notifier=notifier, fire_event=fire_event,
+        )
+        return 200, res
+
+    def ssh_inspect_history(self, match, query, body):
+        return 200, {"ok": True, "items": self.storage.list_ssh_inspect_runs(limit=25)}
+
+    def ssh_inspect_history_detail(self, match, query, body):
+        rid = int(match.group(1))
+        row = self.storage.get_ssh_inspect_run(rid)
+        if not row:
+            raise ApiError(404, "巡检历史记录不存在")
+        return 200, {"ok": True, "item": row}
 
     def ssh_services(self, match, query, body):
         from .. import ssh_ops

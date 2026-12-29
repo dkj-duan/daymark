@@ -197,7 +197,7 @@ function SearchPreviewPane({
         <div className="fq-pv-placeholder">
           <EyeOutlined />
           <strong>点击左侧文件即可预览</strong>
-          <span>支持图片、PDF、Word / Excel / PPT、代码文本、音视频与压缩包</span>
+          <span>支持图片、PDF/图纸、Office、SQLite、代码、音视频、3D 与压缩包</span>
         </div>
       </aside>
     );
@@ -218,7 +218,7 @@ function SearchPreviewPane({
         <span className={`fq-pv-ico fq-t-${tone}`}>{icon}</span>
         <div className="fq-pv-meta">
           <strong title={file.path}>{file.name}</strong>
-          <small title={file.path}>{metaBits || file.path}</small>
+          <small title={file.path}>{[metaBits, file.path].filter(Boolean).join(' · ')}</small>
         </div>
         <div className="fq-pv-acts">
           <Tooltip title="用默认程序打开（Enter）">
@@ -263,10 +263,6 @@ function SearchPreviewPane({
           </Tooltip>
         </div>
       </header>
-
-      <div className="fq-pv-path" title={file.path}>
-        <span>{file.path}</span>
-      </div>
 
       <div className="fq-pv-stage pv-frame">
         {allowErr ? (

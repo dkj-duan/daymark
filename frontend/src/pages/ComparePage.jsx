@@ -85,8 +85,8 @@ export default function ComparePage({ initialIn, initialIns, clipA = '', clipB =
         setSrcs((prev) => ({
           ...prev,
           text: {
-            A: { text: String(data.left || ''), path: '', name: 'Request' },
-            B: { text: String(data.right || ''), path: '', name: 'Response' },
+            A: { text: String(data.left || ''), path: '', name: String(data.leftName || 'Request') },
+            B: { text: String(data.right || ''), path: '', name: String(data.rightName || 'Response') },
           },
         }));
       }

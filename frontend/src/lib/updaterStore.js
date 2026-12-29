@@ -66,6 +66,7 @@ let snapshot = {
     auto_check: true,
     auto_download: false,
     channel: 'auto',
+    include_prerelease: false,
     install_mode: 'silent',
     skipped_version: '',
   },
@@ -178,6 +179,9 @@ export async function checkAppUpdate({ manual = true, channel = '' } = {}) {
       pack_mode_label: PACK_MODE_LABEL[checkInfo.pack_mode] || snapshot.pack_mode_label,
       is_frozen: checkInfo.is_frozen !== undefined ? !!checkInfo.is_frozen : snapshot.is_frozen,
       channel: checkInfo.channel || snapshot.channel,
+      config: checkInfo.include_prerelease !== undefined
+        ? { ...snapshot.config, include_prerelease: !!checkInfo.include_prerelease }
+        : snapshot.config,
       last_check: checkInfo,
       download: nextDl,
     });

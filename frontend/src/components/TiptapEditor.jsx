@@ -22,6 +22,8 @@ import { looksLikeMarkdown } from '../lib/markdownPaste.js';
 import { handleEditorLinkClick } from '../lib/editorLinks.js';
 import NoteFindBar from '../features/notes/NoteFindBar.jsx';
 import NoteSlashMenu from '../features/notes/NoteSlashMenu.jsx';
+import NoteWikiLinkMenu from '../features/notes/NoteWikiLinkMenu.jsx';
+import NoteLinkHoverCard from '../features/notes/NoteLinkHoverCard.jsx';
 import { hasNoteTextSelection, NoteLinkDialog, NoteSelectionTools } from '../features/notes/NoteSelectionTools.jsx';
 import { NoteFindExtension, noteFindState, showNoteMatch } from '../features/notes/noteFindExtension.js';
 import { applyNoteBlock } from '../features/notes/noteBlockCommands.js';
@@ -54,7 +56,7 @@ const FixInsMark = Mark.create({
 export default function TiptapEditor({
   value, editable = true, placeholder = '', onReady, onChange, onImages,
   onSpaceSummon, onContextMenuRelay, onAiToggle, onPickImages, onSaveShortcut,
-  onOpenNote, noteTools = false,
+  onOpenNote, currentNoteUid = '', noteTools = false,
   toolbar = true,
 }) {
   const [, force] = useReducer((x) => x + 1, 0);
@@ -65,6 +67,7 @@ export default function TiptapEditor({
   const [findOpen, setFindOpen] = useState(false);
   const [findRequest, focusFind] = useReducer((value) => value + 1, 0);
   const slashKeys = useRef(null);
+  const wikiKeys = useRef(null);
   const skipUpdateRef = useRef(false);   // setMarkdown 回灌时不再外发 onChange
   const lastMdRef = useRef(value || ''); // 最近一次进/出编辑器的 markdown，免全篇序列化比对
   const placeholderRef = useRef(placeholder);   // 占位文案走 ref：扩展数组保持稳定不重建
@@ -120,7 +123,8 @@ export default function TiptapEditor({
       },
       handleKeyDown: (view, event) => {
         if (view.editable && !event.isComposing && event.keyCode !== 229
-          && !event.ctrlKey && !event.metaKey && !event.altKey && slashKeys.current?.(event)) return true;
+          && !event.ctrlKey && !event.metaKey && !event.altKey
+          && (wikiKeys.current?.(event) || slashKeys.current?.(event))) return true;
         if (noteTools && view.editable && (event.ctrlKey || event.metaKey)
           && !event.altKey && !event.shiftKey && !event.isComposing
           && event.key.toLowerCase() === 'k' && hasNoteTextSelection(view.state)) {
@@ -391,6 +395,8 @@ export default function TiptapEditor({
       <EditorContent editor={editor} className="ntt-content" />
       {noteTools && <>
         <NoteSlashMenu editor={editor} keys={slashKeys} onPickImages={onPickImages} />
+        <NoteWikiLinkMenu editor={editor} keys={wikiKeys} currentUid={currentNoteUid} />
+        <NoteLinkHoverCard editor={editor} onOpenNote={openNoteRef.current} />
         <NoteSelectionTools editor={editor} onLink={editLink} />
         <NoteLinkDialog request={linkRequest} onChange={(href) => setLinkRequest({ ...linkRequest, href })}
           onClose={closeLink} onApply={applyLink}

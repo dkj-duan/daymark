@@ -156,6 +156,8 @@ EVENT_TRIGGERS = (
     "inbox.created",
     "git.commit",
     "github.watch",
+    "github.star",
+    "ssh.inspect.alert",
 )
 
 

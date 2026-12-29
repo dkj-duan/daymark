@@ -87,6 +87,53 @@ class NotesApiMixin:
     def note_recent(self, match, query, body):
         return 200, {"items": self.storage.recent_notes()}
 
+    def note_graph(self, match, query, body):
+        limit = _clamp_int(self._q1(query, "limit", "240"), 10, 500, 240)
+        return 200, self.storage.note_knowledge_graph(limit=limit)
+
+    def note_template_list(self, match, query, body):
+        return 200, {"items": self.storage.list_note_templates()}
+
+    def note_template_create(self, match, query, body):
+        b = body or {}
+        try:
+            item = self.storage.add_note_template(
+                name=str(b.get("name") or ""),
+                body=str(b.get("body") or ""),
+                category=str(b.get("category") or "自定义"),
+                description=str(b.get("description") or ""),
+                folder=str(b.get("folder") or ""),
+                tags=str(b.get("tags") or ""),
+            )
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, {"item": item}
+
+    def note_template_update(self, match, query, body):
+        tid = int(match.group(1))
+        b = body or {}
+        try:
+            item = self.storage.update_note_template(
+                tid,
+                name=b.get("name") if "name" in b else None,
+                body=b.get("body") if "body" in b else None,
+                category=b.get("category") if "category" in b else None,
+                description=b.get("description") if "description" in b else None,
+                folder=b.get("folder") if "folder" in b else None,
+                tags=b.get("tags") if "tags" in b else None,
+            )
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        if not item:
+            raise ApiError(404, "模板不存在")
+        return 200, {"item": item}
+
+    def note_template_delete(self, match, query, body):
+        tid = int(match.group(1))
+        if not self.storage.delete_note_template(tid):
+            raise ApiError(404, "模板不存在")
+        return 200, {"ok": True}
+
     def note_visit(self, match, query, body):
         if not self.storage.touch_note_visit(match.group(1)):
             raise ApiError(404, "笔记不存在或已删除")

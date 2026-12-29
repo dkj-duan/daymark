@@ -35,26 +35,53 @@ function RichCode({ file, text, wrap }) {
   </Suspense></div>;
 }
 
+function DiffView({ text }) {
+  const lines = useMemo(() => text.split(/\r?\n/), [text]);
+  return (
+    <div className="pv-diff fm-scroll">
+      {lines.map((line, i) => {
+        let cls = 'ctx';
+        if (line.startsWith('diff ') || line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')) cls = 'hdr';
+        else if (line.startsWith('@@')) cls = 'hunk';
+        else if (line.startsWith('+')) cls = 'add';
+        else if (line.startsWith('-')) cls = 'del';
+        return (
+          <div className={`pv-diff-line ${cls}`} key={i}>
+            <span className="pv-diff-no">{i + 1}</span>
+            <span className="pv-diff-txt">{line || ' '}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function Reader({ file, data, tail, setTail }) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const [manualPage, setManualPage] = useState(tail ? Infinity : 0);
   const [raw, setRaw] = useState(false);
-  const [wrap, setWrap] = useState(() => !/\.(py|js|jsx|ts|tsx|java|c|cpp|h|hpp|cs|go|rs|sh|ps1|sql|css|html|xml|yml|yaml|toml|ini|json|har)$/i.test(file.name));
+  const [wrap, setWrap] = useState(() => !/\.(py|js|jsx|ts|tsx|java|c|cpp|h|hpp|cs|go|rs|sh|ps1|sql|css|html|htm|xml|yml|yaml|toml|ini|json|har|diff|patch)$/i.test(file.name));
   const search = useRef(null);
   const body = useRef(null);
   const source = data.text || '';
+  const isHtml = /\.(html?|xhtml)$/i.test(file.name) && !data.truncated && source.length <= 400000;
+  const isDiff = /\.(diff|patch)$/i.test(file.name) && !data.truncated && source.length <= 160000;
   const formatted = useMemo(() => /\.(json|har)$/i.test(file.name) && !data.truncated
     ? formattedJson(source) : '', [file.name, source, data.truncated]);
   const text = (!raw && formatted) || source;
-  const pages = useMemo(() => textPages(text, !query && data.kind === 'markdown' ? 48000 : 24000), [text, query, data.kind]);
+  const pages = useMemo(() => textPages(text, !query && (data.kind === 'markdown' || isHtml || isDiff) ? 160000 : 24000), [text, query, data.kind, isHtml, isDiff]);
   const matches = useMemo(() => textMatches(text, query), [text, query]);
   const match = matches[index] ?? -1;
   const page = match < 0 ? Math.min(manualPage, pages.length - 1) : pages.findLastIndex(offset => offset <= match);
   const start = pages[page];
   const end = pages[page + 1] || text.length;
   const markdown = data.kind === 'markdown' && !data.truncated && source.length <= 48000;
+  const hasRichMode = markdown || isHtml || isDiff || Boolean(formatted);
   const rich = !raw && !query && pages.length === 1;
+  const richToggleLabel = isHtml ? (raw ? '网页预览' : '源码')
+    : isDiff ? (raw ? '差异视图' : '原文')
+    : (raw ? '查看排版' : '原文');
   const move = direction => {
     if (matches.length) setIndex(i => (i + direction + matches.length) % matches.length);
   };
@@ -88,15 +115,17 @@ function Reader({ file, data, tail, setTail }) {
         <button title="下一处" onClick={() => move(1)}><RightOutlined /></button></>}
       <span className="fm-spacer" />
       {data.encoding && <small>{data.encoding.replace('utf-8-sig', 'UTF-8').toUpperCase()}</small>}
-      {!(rich && markdown) && <button aria-pressed={wrap} title="切换自动换行" onClick={() => setWrap(v => !v)}>换行</button>}
-      {(markdown || formatted) && <button aria-pressed={raw} onClick={() => {
+      {!(rich && (markdown || isHtml || isDiff)) && <button aria-pressed={wrap} title="切换自动换行" onClick={() => setWrap(v => !v)}>换行</button>}
+      {hasRichMode && <button aria-pressed={raw} onClick={() => {
         setRaw(!raw); setIndex(0); setManualPage(0);
-      }}>{raw ? '查看排版' : '原文'}</button>}
+      }}>{richToggleLabel}</button>}
       {data.truncated && file.kind !== 'office' && <button onClick={() => setTail(!tail)}>{tail ? '读开头' : '读末尾'}</button>}
     </div>
     {data.note && <div className="fm-prev-note">{data.note}</div>}
     {!text ? <div className="pv-empty">文件内容为空</div>
       : rich && markdown ? <div className="fm-md fm-scroll"><Markdown text={text} /></div>
+      : rich && isHtml ? <iframe className="pv-html-frame" sandbox="" title={file.name} srcDoc={source} />
+      : rich && isDiff ? <DiffView text={source} />
       : rich ? <RichCode file={file} text={text} wrap={wrap} />
       : <pre className={`fm-text fm-scroll${wrap ? '' : ' pv-text-nowrap'}`} ref={body}>{match < 0 ? text.slice(start, end) : <>
         {text.slice(start, match)}<mark>{text.slice(match, match + query.length)}</mark>

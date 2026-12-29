@@ -73,6 +73,8 @@ const EVENT_OPTIONS = [
   { value: 'inbox.created', label: '收件箱新条目 (inbox.created)' },
   { value: 'git.commit', label: 'Git 新提交 (git.commit)' },
   { value: 'github.watch', label: 'GitHub 新动态 (github.watch)' },
+  { value: 'github.star', label: 'GitHub 新 Star (github.star)' },
+  { value: 'ssh.inspect.alert', label: 'SSH 巡检异常 (ssh.inspect.alert)' },
 ];
 const EVENT_SHORT = {
   'monitor.down': '站点故障',
@@ -81,6 +83,8 @@ const EVENT_SHORT = {
   'inbox.created': '收件箱入库',
   'git.commit': 'Git 新提交',
   'github.watch': 'GitHub 新动态',
+  'github.star': 'GitHub 新 Star',
+  'ssh.inspect.alert': 'SSH 巡检异常',
 };
 
 function scheduleText(schedule, tasks) {

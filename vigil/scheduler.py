@@ -150,7 +150,8 @@ class Scheduler:
                                 # （已缓存年份零网络；失败走 cal_tools 的 30 分钟退避）
     TRENDING_CHECK_EVERY = 600   # 热榜自动落库的检查周期（每天一轮，失败按退避再来）
     TRENDING_RETRY_AFTER = 1800  # 抓取失败后的退避（秒）——别每 10 分钟重打一次 API
-    GH_WATCH_EVERY = 1800        # 个人仓库新 Issue/PR 巡检周期（30 分钟）
+    GH_WATCH_EVERY = 1800        # 个人仓库新 Issue/PR/Star 巡检周期（30 分钟）
+    SSH_INSPECT_CHECK_EVERY = 60  # SSH 定时自动批量巡检到点检查周期（秒）
     FILES_INDEX_CHECK_EVERY = 60  # 文件索引增量刷新的检查周期（秒）
     MODEL_IDLE_CHECK_EVERY = 2    # 本地模型会话空闲释放的检查周期（秒）
 
@@ -187,6 +188,7 @@ class Scheduler:
         self._last_sync_check = time.time()
         self._last_backup_check = time.time()
         self._last_memory_clean = time.time()
+        self._last_ssh_inspect_check = time.time()
         self._last_cal_warm = 0.0    # 0 = 启动第一拍就预热一次日历节假日
         self._last_trending_check = time.time()
         self._last_gh_watch_check = time.time()
@@ -313,6 +315,9 @@ class Scheduler:
                 if now - self._last_devlog_check >= self.DEVLOG_CHECK_EVERY:
                     self._last_devlog_check = now
                     self._pool.submit(self._check_devlog_reminder)
+                if now - self._last_ssh_inspect_check >= self.SSH_INSPECT_CHECK_EVERY:
+                    self._last_ssh_inspect_check = now
+                    self._pool.submit(self._check_ssh_auto_inspect)
                     self._pool.submit(self._check_closeout_reminder)
                 if now - self._last_auto_check >= self.AUTO_CHECK_EVERY:
                     self._last_auto_check = now
@@ -413,15 +418,20 @@ class Scheduler:
             file_index.end_scan()
 
     def _github_own_repos_watch(self):
-        """低频巡检个人仓库新 Issue / PR（需用户开启 watch_own_repos 且配置 Token）。
-        游标存 sync_state 表（键 gh_watch_seen_at），发现新条目写入收件箱并弹提醒。"""
+        """低频巡检个人仓库新 Issue / PR 与新 Star（需开启 watch_own_repos 且配置 Token）。
+        游标存 sync_state 表（gh_watch_seen_at / gh_star_counts），发现新动态写入收件箱、
+        弹轻量桌面提醒/喜报卡片，并触发自动化事件（github.watch / github.star）。"""
         try:
+            import json as _json
             from .settings_contract import github_token, github_view
-            from . import github_workspace_ext as ext
+            from . import github_repos, github_workspace_ext as ext
 
             gv = github_view(self.storage.get_setting("github", {}))
-            if not gv.get("watch_own_repos") or not github_token(self.storage):
+            token = github_token(self.storage)
+            if not gv.get("watch_own_repos") or not token:
                 return
+
+            # 1) 巡检开放 Issue / PR 新动态
             seen_iso = str(self.storage.get_sync_state("gh_watch_seen_at", "") or "").strip()
             snap = ext.dashboard(self.storage, scope="owned")
             combined = list(snap.get("issues") or []) + list(snap.get("pulls") or [])
@@ -440,31 +450,137 @@ class Scheduler:
                 else:
                     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                     self.storage.set_sync_state("gh_watch_seen_at", now_iso)
-                return
-            if fresh:
-                for it in fresh[:10]:
-                    kind = "PR" if it.get("is_pr") else "Issue"
-                    title = f"[{it.get('full_name')}] {kind} #{it.get('number')} {it.get('title')}"[:120]
-                    body = f"{it.get('html_url')}\n作者：{it.get('author') or '未知'}\n更新时间：{it.get('updated_at') or ''}"
-                    self.storage.add_inbox_item("github", title, body, str(it.get("html_url") or ""), [])
-                preview = "、".join(
-                    f"{it.get('repo')}#{it.get('number')}" for it in fresh[:3]
-                ) + (f" 等 {len(fresh)} 条更新" if len(fresh) > 3 else "")
-                self.notifier.send_state({"name": "GitHub 仓库动态", "id": None}, "remind", preview)
-                self.fire_event("github.watch", {
-                    "count": len(fresh),
-                    "preview": preview,
-                    "items": [
-                        {"repo": it.get("full_name"), "number": it.get("number"),
-                         "title": it.get("title"), "is_pr": bool(it.get("is_pr")),
-                         "url": it.get("html_url")}
-                        for it in fresh[:5]
-                    ],
-                })
-            if newest and newest != seen_iso:
-                self.storage.set_sync_state("gh_watch_seen_at", newest)
+            else:
+                if fresh:
+                    for it in fresh[:10]:
+                        kind = "PR" if it.get("is_pr") else "Issue"
+                        title = f"[{it.get('full_name')}] {kind} #{it.get('number')} {it.get('title')}"[:120]
+                        body = f"{it.get('html_url')}\n作者：{it.get('author') or '未知'}\n更新时间：{it.get('updated_at') or ''}"
+                        self.storage.add_inbox_item("github", title, body, str(it.get("html_url") or ""), [])
+                    preview = "、".join(
+                        f"{it.get('repo')} {'PR' if it.get('is_pr') else 'Issue'} #{it.get('number')}"
+                        for it in fresh[:3]
+                    ) + (f" 等 {len(fresh)} 条更新" if len(fresh) > 3 else "")
+                    self.notifier.send_state({"name": "GitHub 仓库动态", "id": None}, "remind", preview)
+                    self.fire_event("github.watch", {
+                        "count": len(fresh),
+                        "preview": preview,
+                        "items": [
+                            {"repo": it.get("full_name"), "number": it.get("number"),
+                             "title": it.get("title"), "is_pr": bool(it.get("is_pr")),
+                             "url": it.get("html_url")}
+                            for it in fresh[:5]
+                        ],
+                    })
+                if newest and newest != seen_iso:
+                    self.storage.set_sync_state("gh_watch_seen_at", newest)
+
+            # 2) 巡检个人仓库新增 Star 并弹桌面喜报卡片 + 触发 github.star 事件
+            try:
+                repos_res = github_repos.list_repos(self.storage, 1, 50, affiliation="owner")
+                owned_repos = repos_res.get("items") or []
+            except Exception as exc:
+                log.debug("读取个人仓库列表巡检 Star 失败：%s", exc)
+                owned_repos = []
+            if owned_repos:
+                raw_counts = str(self.storage.get_sync_state("gh_star_counts", "") or "").strip()
+                prev_map = None
+                if raw_counts:
+                    try:
+                        parsed = _json.loads(raw_counts)
+                        if isinstance(parsed, dict):
+                            prev_map = {str(k): int(v) for k, v in parsed.items()}
+                    except (ValueError, TypeError):
+                        prev_map = None
+                next_map = dict(prev_map or {})
+                for rp in owned_repos:
+                    slug = str(rp.get("full_name") or "").strip()
+                    if not slug:
+                        continue
+                    cur_stars = int(rp.get("stars") or 0)
+                    if prev_map is not None and slug in prev_map and cur_stars > prev_map[slug]:
+                        delta = cur_stars - prev_map[slug]
+                        repo_name = str(rp.get("name") or slug.split("/")[-1])
+                        html_url = str(rp.get("html_url") or f"https://github.com/{slug}")
+                        recent_gazers = []
+                        try:
+                            recent_gazers = ext.fetch_recent_stargazers(
+                                token, slug, cur_stars, limit=min(10, delta + 2)
+                            )[:delta]
+                        except Exception as exc:
+                            log.debug("拉取 %s 最新 Stargazers 失败：%s", slug, exc)
+                        who = "、".join(g["login"] for g in recent_gazers[:3])
+                        if who:
+                            detail_msg = f"{who}{' 等' if delta > 3 else ''} 刚刚 Star 了 {repo_name}（共 {cur_stars} ⭐）"
+                        else:
+                            detail_msg = f"{repo_name} 新增 {delta} 个 Star（共 {cur_stars} ⭐）"
+                        inbox_title = f"⭐ [{slug}] 新增 {delta} 个 Star（共 {cur_stars}）"[:120]
+                        inbox_body = "\n".join([
+                            f"{html_url}/stargazers",
+                            f"新增用户：{who}" if who else f"新增数量：+{delta}",
+                            f"当前总 Star：{cur_stars}",
+                        ])
+                        self.storage.add_inbox_item("github", inbox_title, inbox_body, f"{html_url}/stargazers", [])
+                        self.notifier.send_state({"name": f"⭐ {repo_name} 收获新 Star！", "id": None}, "remind", detail_msg)
+                        self.fire_event("github.star", {
+                            "repo": slug,
+                            "name": repo_name,
+                            "delta": delta,
+                            "total_stars": cur_stars,
+                            "stargazers": recent_gazers,
+                            "preview": detail_msg,
+                            "url": f"{html_url}/stargazers",
+                        })
+                    next_map[slug] = cur_stars
+                if prev_map is None or next_map != prev_map:
+                    self.storage.set_sync_state("gh_star_counts", _json.dumps(next_map, ensure_ascii=False))
         except Exception:
             log.warning("巡检个人 GitHub 仓库动态失败", exc_info=True)
+
+    def _check_ssh_auto_inspect(self):
+        """到点自动执行 SSH 批量只读巡检，发现磁盘/内存超阈值或容器/服务异常时发告警。"""
+        try:
+            from .settings_contract import ssh_inspect_view
+            from . import ssh_ops
+
+            cfg = ssh_inspect_view(self.storage.get_setting("ssh_inspect", {}))
+            if not cfg.get("enabled"):
+                return
+            now_dt = datetime.datetime.now()
+            now_ts = int(time.time())
+            due = False
+            if cfg["mode"] == "daily":
+                today = now_dt.strftime("%Y-%m-%d")
+                last_day = str(self.storage.get_sync_state("ssh_inspect_last_day", "") or "").strip()
+                if last_day != today:
+                    hh, mm = _parse_hhmm(cfg["time"], 9, 0)
+                    target = now_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                    if now_dt >= target:
+                        due = True
+            else:
+                iv_sec = int(cfg["interval_hours"]) * 3600
+                try:
+                    last_ts = int(self.storage.get_sync_state("ssh_inspect_last_ts", "0") or 0)
+                except ValueError:
+                    last_ts = 0
+                if last_ts <= 0 or (now_ts - last_ts) >= iv_sec:
+                    due = True
+            if not due:
+                return
+            # 先写游标防并发重入
+            if cfg["mode"] == "daily":
+                self.storage.set_sync_state("ssh_inspect_last_day", now_dt.strftime("%Y-%m-%d"))
+            self.storage.set_sync_state("ssh_inspect_last_ts", str(now_ts))
+            ssh_ops.run_scheduled_inspect(
+                self.storage,
+                manager=None,
+                cfg=cfg,
+                source="scheduled",
+                notifier=self.notifier,
+                fire_event=self.fire_event,
+            )
+        except Exception:
+            log.warning("SSH 定时自动巡检执行失败", exc_info=True)
 
     def _trending_due(self, now) -> bool:
         """到没到设定的落榜时刻（github.fetch_time，"HH:MM"；00:00 = 一起来就抓）。

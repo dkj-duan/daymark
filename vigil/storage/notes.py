@@ -436,3 +436,277 @@ class NotesStorageMixin:
             return self.update_note(rev["note_uid"], title=rev["title"], body=rev["body"],
                                     tags=rev["tags"], folder=rev["folder"], day=rev["day"])
 
+    # ---------- 笔记模板库（内置 + 自定义） ----------
+
+    BUILTIN_NOTE_TEMPLATES = (
+        {
+            "id": "builtin-postmortem",
+            "builtin": True,
+            "name": "排障复盘",
+            "category": "运维排障",
+            "description": "线上故障时间线、根因定位、止血与防复发清单",
+            "folder": "排障复盘",
+            "tags": "排障,复盘",
+            "title_pattern": "【排障复盘】{{date}} ",
+            "body": (
+                "## 故障概览\n\n"
+                "- **发生时间**：{{datetime}}\n"
+                "- **影响范围**：\n"
+                "- **发现渠道**：监控告警 / 用户反馈 / 日志巡检\n"
+                "- **恢复耗时**：\n\n"
+                "## 现象与时间线\n\n"
+                "- `HH:MM` 发现异常：\n"
+                "- `HH:MM` 定位原因：\n"
+                "- `HH:MM` 止血恢复：\n\n"
+                "## 根因分析\n\n"
+                "1. 直接原因：\n"
+                "2. 深层原因：\n\n"
+                "## 临时止血与长期改进\n\n"
+                "- [ ] 补齐告警阈值或健康探测\n"
+                "- [ ] 补充回归测试或配置防呆\n"
+                "- [ ] 沉淀运维操作文档\n"
+            ),
+        },
+        {
+            "id": "builtin-weekly",
+            "builtin": True,
+            "name": "周会纪要",
+            "category": "会议协作",
+            "description": "本周进展、关键结论、风险阻塞与下周行动项",
+            "folder": "会议纪要",
+            "tags": "周会,纪要",
+            "title_pattern": "周会纪要 · {{date}}",
+            "body": (
+                "## 基本信息\n\n"
+                "- **时间**：{{datetime}}\n"
+                "- **参会人**：\n\n"
+                "## 本周核心进展\n\n"
+                "1. \n"
+                "2. \n\n"
+                "## 重点讨论与决策\n\n"
+                "- **结论 1**：\n"
+                "- **结论 2**：\n\n"
+                "## 风险与阻塞\n\n"
+                "- \n\n"
+                "## 下周行动项（Action Items）\n\n"
+                "- [ ] @负责人：事项描述（截止日）\n"
+                "- [ ] @负责人：事项描述（截止日）\n"
+            ),
+        },
+        {
+            "id": "builtin-prd",
+            "builtin": True,
+            "name": "需求评审",
+            "category": "研发设计",
+            "description": "背景目标、核心流程、接口/表结构变更与边界异常",
+            "folder": "需求评审",
+            "tags": "需求,评审",
+            "title_pattern": "【需求评审】{{date}} ",
+            "body": (
+                "## 1. 背景与目标\n\n"
+                "- **业务痛点**：\n"
+                "- **核心目标**：\n"
+                "- **不在本期范围**：\n\n"
+                "## 2. 核心流程与交互\n\n"
+                "1. \n"
+                "2. \n\n"
+                "## 3. 技术方案与数据变更\n\n"
+                "- **数据库 / 缓存**：\n"
+                "- **接口协议**：\n"
+                "- **兼容性与灰度**：\n\n"
+                "## 4. 边界条件与异常处理\n\n"
+                "- \n\n"
+                "## 5. 排期与待确认问题\n\n"
+                "- [ ] 待确认事项 1\n"
+            ),
+        },
+        {
+            "id": "builtin-adr",
+            "builtin": True,
+            "name": "架构决策 (ADR)",
+            "category": "研发设计",
+            "description": "记录重要技术选型背景、候选对比与权衡取舍",
+            "folder": "架构决策",
+            "tags": "ADR,架构",
+            "title_pattern": "ADR-{{date}}：",
+            "body": (
+                "## 状态\n\n"
+                "- **当前状态**：提议中 / 已采纳 / 已废弃\n"
+                "- **决策日期**：{{date}}\n\n"
+                "## 背景与约束\n\n"
+                "描述推动本次架构决策的业务背景、性能/成本/团队约束。\n\n"
+                "## 决策方案\n\n"
+                "明确说明最终选定的技术方案及核心理由。\n\n"
+                "## 备选方案对比\n\n"
+                "| 方案 | 优点 | 缺点 / 风险 |\n"
+                "| --- | --- | --- |\n"
+                "| 方案 A（采纳） |  |  |\n"
+                "| 方案 B |  |  |\n\n"
+                "## 影响与后续动作\n\n"
+                "- **正面收益**：\n"
+                "- **已知代价**：\n"
+                "- [ ] 落地改造任务\n"
+            ),
+        },
+    )
+
+    def list_note_templates(self) -> list[dict]:
+        rows = self._fetch_all(
+            "SELECT id, name, category, description, folder, tags, body, created_at, updated_at "
+            "FROM note_templates ORDER BY updated_at DESC, id DESC LIMIT 100")
+        custom = [{
+            "id": int(r["id"]),
+            "builtin": False,
+            "name": r["name"] or "",
+            "category": r["category"] or "自定义",
+            "description": r["description"] or "",
+            "folder": r["folder"] or "",
+            "tags": r["tags"] or "",
+            "title_pattern": r["name"] or "",
+            "body": r["body"] or "",
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        } for r in rows]
+        return [dict(t) for t in self.BUILTIN_NOTE_TEMPLATES] + custom
+
+    def add_note_template(self, name: str, body: str, *, category: str = "自定义",
+                          description: str = "", folder: str = "", tags: str = "") -> dict:
+        clean_name = str(name or "").strip()[:80]
+        if not clean_name:
+            raise ValueError("模板名称不能为空")
+        now = now_ms()
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO note_templates (name, category, description, folder, tags, body, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (clean_name, str(category or "自定义").strip()[:40],
+                 str(description or "").strip()[:200],
+                 str(folder or "").strip()[:80],
+                 str(tags or "").strip()[:200],
+                 str(body or ""), now, now))
+            tid = int(cur.lastrowid)
+            self._commit()
+        return {
+            "id": tid, "builtin": False, "name": clean_name,
+            "category": str(category or "自定义").strip()[:40],
+            "description": str(description or "").strip()[:200],
+            "folder": str(folder or "").strip()[:80],
+            "tags": str(tags or "").strip()[:200],
+            "title_pattern": clean_name,
+            "body": str(body or ""), "created_at": now, "updated_at": now,
+        }
+
+    def update_note_template(self, tid: int, *, name=None, body=None, category=None,
+                             description=None, folder=None, tags=None) -> dict | None:
+        old = self._fetch_one("SELECT * FROM note_templates WHERE id = ?", (int(tid),))
+        if not old:
+            return None
+        new_name = str(old["name"] if name is None else name).strip()[:80]
+        if not new_name:
+            raise ValueError("模板名称不能为空")
+        new_cat = str(old["category"] if category is None else category).strip()[:40] or "自定义"
+        new_desc = str(old["description"] if description is None else description).strip()[:200]
+        new_folder = str(old["folder"] if folder is None else folder).strip()[:80]
+        new_tags = str(old["tags"] if tags is None else tags).strip()[:200]
+        new_body = str(old["body"] if body is None else body)
+        now = now_ms()
+        with self._lock:
+            self._db.execute(
+                "UPDATE note_templates SET name = ?, category = ?, description = ?, "
+                "folder = ?, tags = ?, body = ?, updated_at = ? WHERE id = ?",
+                (new_name, new_cat, new_desc, new_folder, new_tags, new_body, now, int(tid)))
+            self._commit()
+        return {
+            "id": int(tid), "builtin": False, "name": new_name,
+            "category": new_cat, "description": new_desc,
+            "folder": new_folder, "tags": new_tags, "title_pattern": new_name,
+            "body": new_body, "created_at": old["created_at"], "updated_at": now,
+        }
+
+    def delete_note_template(self, tid: int) -> bool:
+        with self._lock:
+            cur = self._db.execute("DELETE FROM note_templates WHERE id = ?", (int(tid),))
+            self._commit()
+            return cur.rowcount > 0
+
+    # ---------- 轻量知识关联图谱（笔记双链 + 所属项目脉络） ----------
+
+    def note_knowledge_graph(self, limit: int = 240) -> dict:
+        from ..note_links import linked_note_ids
+        from .. import notes as notes_mod
+
+        cap = max(10, min(500, int(limit or 240)))
+        rows = self._fetch_all(
+            "SELECT uid, title, folder, tags, pinned, updated_at, body "
+            "FROM notes WHERE deleted_at IS NULL "
+            "ORDER BY pinned DESC, updated_at DESC LIMIT ?", (cap,))
+        by_uid = {r["uid"]: r for r in rows}
+
+        # 笔记 ↔ 笔记双链边
+        edges: list[dict] = []
+        degree: dict[str, int] = {uid: 0 for uid in by_uid}
+        seen_links: set[tuple[str, str]] = set()
+        for r in rows:
+            src = r["uid"]
+            for target in linked_note_ids(r.get("body") or ""):
+                if target in by_uid and target != src and (src, target) not in seen_links:
+                    seen_links.add((src, target))
+                    edges.append({"source": src, "target": target, "kind": "link"})
+                    degree[src] = degree.get(src, 0) + 1
+                    degree[target] = degree.get(target, 0) + 1
+
+        # 项目 ↔ 笔记归属边（名称来自 report_projects 表）
+        proj_nodes: dict[str, dict] = {}
+        proj_links = self._fetch_all(
+            "SELECT project_id, note_uid FROM project_note_links")
+        projects_meta: dict[str, str] = {}
+        for r in self._fetch_all("SELECT id, name FROM report_projects"):
+            projects_meta[str(r["id"])] = str(r.get("name") or r["id"])
+
+        proj_edge_count = 0
+        for row in proj_links:
+            uid = str(row.get("note_uid") or "")
+            pid = str(row.get("project_id") or "")
+            if uid not in by_uid or not pid:
+                continue
+            node_id = f"proj:{pid}"
+            if node_id not in proj_nodes:
+                proj_nodes[node_id] = {
+                    "id": node_id,
+                    "kind": "project",
+                    "project_id": pid,
+                    "label": projects_meta.get(pid) or pid,
+                    "degree": 0,
+                }
+            proj_nodes[node_id]["degree"] += 1
+            degree[uid] = degree.get(uid, 0) + 1
+            edges.append({"source": node_id, "target": uid, "kind": "project"})
+            proj_edge_count += 1
+
+        nodes: list[dict] = list(proj_nodes.values())
+        for r in rows:
+            uid = r["uid"]
+            nodes.append({
+                "id": uid,
+                "kind": "note",
+                "uid": uid,
+                "label": (r.get("title") or "").strip() or "无标题",
+                "folder": r.get("folder") or "",
+                "tags": [t.strip() for t in str(r.get("tags") or "").split(",") if t.strip()],
+                "pinned": bool(r.get("pinned")),
+                "updated_at": r.get("updated_at"),
+                "excerpt": notes_mod.md_excerpt(r.get("body"), 120),
+                "degree": degree.get(uid, 0),
+            })
+
+        return {
+            "nodes": nodes,
+            "edges": edges,
+            "stats": {
+                "note_count": len(rows),
+                "project_count": len(proj_nodes),
+                "link_edge_count": len(seen_links),
+                "project_edge_count": proj_edge_count,
+            },
+        }
+

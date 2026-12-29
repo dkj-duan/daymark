@@ -176,6 +176,22 @@ try:
 except Exception as _e:
     print(f"[spec] 提示：收集 mitmproxy 跳过（{_e}）")
 
+# 扩展文件预览可选包（xlrd / olefile / py7zr / pillow_heif）：构建环境装了就一并收包，
+# 缺失时自动降级不阻断打包。
+_preview_hidden = []
+try:
+    from PyInstaller.utils.hooks import collect_dynamic_libs, collect_submodules
+    import importlib.util as _ilu_pv
+    for _pkg in ("xlrd", "olefile", "py7zr", "pillow_heif"):
+        if _ilu_pv.find_spec(_pkg) is not None:
+            _preview_hidden += collect_submodules(_pkg)
+            if _pkg in ("pillow_heif", "py7zr"):
+                _binaries += collect_dynamic_libs(_pkg)
+    if _ilu_pv.find_spec("pillow_heif") is not None:
+        _binaries += collect_dynamic_libs("_pillow_heif")
+except Exception as _e:
+    print(f"[spec] 提示：收集扩展预览依赖跳过（{_e}）")
+
 _models_dir = os.path.join(ROOT, "models")
 if os.path.isdir(_models_dir):
     for _name in os.listdir(_models_dir):
@@ -208,6 +224,8 @@ a = Analysis(
         "imageio_ffmpeg",
         # 网络抓包引擎（mitmproxy，按需 import）
         *_mitm_hidden,
+        # 扩展文件预览（xlrd / olefile / py7zr / pillow_heif）
+        *_preview_hidden,
     ],
     hookspath=[],
     hooksconfig={},

@@ -105,15 +105,27 @@ def effective_channel(configured: str = "auto") -> str:
     return mode if mode in CHANNELS else "slim"
 
 
-def manifest_urls_for_channel(channel: str = "full") -> list[str]:
-    """返回某通道的多源清单候选地址（Gitee Raw → GitHub Raw → Gitee API → GitHub API）。"""
+STABLE_BRANCH = "master"
+BETA_BRANCH = "dev"
+
+
+def is_prerelease(v: str) -> bool:
+    """判断版本号是否为预发布版本（含 -alpha / -beta / -rc 等）。"""
+    s = (v or "").strip().lstrip("vV")
+    return "-" in s and bool(s.split("-", 1)[1].strip())
+
+
+def manifest_urls_for_channel(channel: str = "full", *, branch: str = STABLE_BRANCH) -> list[str]:
+    """返回某通道在指定分支的多源清单候选地址（Gitee Raw → GitHub Raw → Gitee API → GitHub API）。"""
     ch = str(channel or "full").strip().lower()
+    br = str(branch or STABLE_BRANCH).strip() or STABLE_BRANCH
     fname = CHANNEL_FILES.get(ch, "update.json")
+    ref_qs = "" if br == STABLE_BRANCH else f"?ref={br}"
     return [
-        f"https://gitee.com/{GITEE_REPO}/raw/master/{fname}",
-        f"https://raw.githubusercontent.com/{GITHUB_REPO}/master/{fname}",
-        f"https://gitee.com/api/v5/repos/{GITEE_REPO}/contents/{fname}",
-        f"https://api.github.com/repos/{GITHUB_REPO}/contents/{fname}",
+        f"https://gitee.com/{GITEE_REPO}/raw/{br}/{fname}",
+        f"https://raw.githubusercontent.com/{GITHUB_REPO}/{br}/{fname}",
+        f"https://gitee.com/api/v5/repos/{GITEE_REPO}/contents/{fname}{ref_qs}",
+        f"https://api.github.com/repos/{GITHUB_REPO}/contents/{fname}{ref_qs}",
     ]
 
 
@@ -201,13 +213,15 @@ def find_cached_installer(url: str, sha256: str) -> str:
     return ""
 
 
-def fetch_manifest(url: str = None, timeout: int = 10, *, channel: str = None) -> dict:
-    """拉取更新清单。支持自定义地址或按通道多源自动回退。"""
+def fetch_manifest(url: str = None, timeout: int = 10, *,
+                   channel: str = None, branch: str = STABLE_BRANCH) -> dict:
+    """拉取更新清单。支持自定义地址或按通道与分支多源自动回退。"""
+    br = str(branch or STABLE_BRANCH).strip() or STABLE_BRANCH
     if url:
         candidates = [url]
         retries = 2
     elif channel:
-        candidates = manifest_urls_for_channel(channel)
+        candidates = manifest_urls_for_channel(channel, branch=br)
         retries = 2
     else:
         candidates = [MANIFEST_URL, MANIFEST_FALLBACK_URL]
@@ -225,8 +239,9 @@ def fetch_manifest(url: str = None, timeout: int = 10, *, channel: str = None) -
                     data = json.loads(base64.b64decode(data["content"]).decode("utf-8"))
                 primary_url = _clean(data.get("url"))
                 fallbacks = [x for x in _clean_urls(data.get("fallback_urls")) if x != primary_url]
+                ver = _clean(data.get("version"))
                 return {
-                    "version": _clean(data.get("version")),
+                    "version": ver,
                     "channel": _clean(data.get("channel")) or (channel or ""),
                     "notes": _clean(data.get("notes")),
                     "url": primary_url,
@@ -234,6 +249,8 @@ def fetch_manifest(url: str = None, timeout: int = 10, *, channel: str = None) -
                     "size": _clean_int(data.get("size")),
                     "published_at": _clean(data.get("published_at")),
                     "sha256": _clean(data.get("sha256")),
+                    "is_prerelease": is_prerelease(ver),
+                    "source_branch": br,
                 }
             except Exception as e:
                 last_err = e
@@ -241,19 +258,54 @@ def fetch_manifest(url: str = None, timeout: int = 10, *, channel: str = None) -
     raise last_err or ValueError("更新清单拉取失败")
 
 
-def check_update(url: str = None, *, channel: str = None) -> dict:
-    """检查更新。始终返回清单信息与当前环境元数据，has_update 标记是否需要升级。"""
+def check_update(url: str = None, *, channel: str = None,
+                 include_prerelease: bool = False) -> dict:
+    """检查更新。始终返回清单信息与当前环境元数据，has_update 标记是否需要升级。
+
+    当 include_prerelease=True 时，同时拉取 master（正式版）与 dev（测试版）清单，
+    按 SemVer 比较取版本更高的一方，支持 beta.1 → beta.2 → 正式版平滑升级。
+    """
     current = current_version()
     pack_mode = detect_pack_mode()
     resolved_channel = effective_channel(channel) if (channel or not url) else ""
-    m = fetch_manifest(url, channel=resolved_channel if not url else None)
+    if url:
+        m = fetch_manifest(url)
+    elif include_prerelease:
+        m_stable = None
+        m_beta = None
+        last_err = None
+        try:
+            m_stable = fetch_manifest(channel=resolved_channel, branch=STABLE_BRANCH)
+        except Exception as e:
+            last_err = e
+            log.debug("拉取正式分支更新清单失败（将继续尝试测试分支）：%s", e)
+        try:
+            m_beta = fetch_manifest(channel=resolved_channel, branch=BETA_BRANCH)
+        except Exception as e:
+            last_err = last_err or e
+            log.debug("拉取测试分支更新清单失败：%s", e)
+        if m_stable and m_beta:
+            m = m_beta if _ver_key(m_beta["version"]) > _ver_key(m_stable["version"]) else m_stable
+        elif m_stable:
+            m = m_stable
+        elif m_beta:
+            m = m_beta
+        else:
+            raise last_err or ValueError("更新清单拉取失败")
+    else:
+        m = fetch_manifest(channel=resolved_channel, branch=STABLE_BRANCH)
     latest = m["version"]
-    has = bool(latest) and bool(m["url"]) and _ver_key(latest) > _ver_key(current)
+    latest_is_pre = is_prerelease(latest)
+    allow_version = bool(url or include_prerelease or is_prerelease(current) or not latest_is_pre)
+    has = bool(latest) and bool(m["url"]) and allow_version and _ver_key(latest) > _ver_key(current)
     cached_path = find_cached_installer(m["url"], m["sha256"]) if has else ""
     return {
         "current": current,
         "latest": latest,
         "has_update": has,
+        "is_prerelease": latest_is_pre,
+        "include_prerelease": bool(include_prerelease),
+        "source_branch": m.get("source_branch") or STABLE_BRANCH,
         "notes": m["notes"],
         "url": m["url"],
         "fallback_urls": m["fallback_urls"],

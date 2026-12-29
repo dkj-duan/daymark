@@ -311,9 +311,20 @@ class AppApiMixin:
         custom_url = (query.get("url") or [""])[0] or None
         req_channel = (query.get("channel") or [""])[0].strip().lower()
         manual = (query.get("manual") or [""])[0] in ("1", "true", "yes")
+        pre_q = (query.get("prerelease") or [""])[0].strip().lower()
+        if pre_q in ("1", "true", "yes"):
+            include_pre = True
+        elif pre_q in ("0", "false", "no"):
+            include_pre = False
+        else:
+            include_pre = bool(cfg.get("include_prerelease", False))
         channel = req_channel if req_channel in updater.CHANNELS else updater.effective_channel(cfg.get("channel"))
         try:
-            info = updater.check_update(custom_url, channel=None if custom_url else channel)
+            info = updater.check_update(
+                custom_url,
+                channel=None if custom_url else channel,
+                include_prerelease=include_pre,
+            )
         except Exception as e:
             with self._update_lock:
                 self._update_target = {"url": "", "fallback_urls": [], "sha256": "", "version": "", "size": 0}

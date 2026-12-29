@@ -2,8 +2,9 @@ import React, { useMemo } from 'react';
 import { Alert, Button, Empty, Space, Tooltip } from 'antd';
 import {
   BarChartOutlined, CodeOutlined, DownloadOutlined, EyeOutlined,
-  LinkOutlined, ReloadOutlined, TeamOutlined,
+  LinkOutlined, ReloadOutlined, StarOutlined, TeamOutlined,
 } from '@ant-design/icons';
+import dayjs from 'dayjs';
 import { langColor } from './langColors.js';
 import { RepoOverviewSkeleton, WorkspaceState } from './RepoWorkspaceParts.jsx';
 import { useRepoData } from './repoWorkspace.js';
@@ -77,6 +78,8 @@ export default function RepoInsights() {
         const referrers = Array.isArray(data.referrers) ? data.referrers : [];
         const languages = Array.isArray(data.languages) ? data.languages : [];
         const contributors = Array.isArray(data.contributors) ? data.contributors : [];
+        const stargazers = Array.isArray(data.stargazers) ? data.stargazers : [];
+        const stargazersTotal = Number(data.stargazers_total ?? stargazers.length) || 0;
         const activity = Array.isArray(data.activity) ? data.activity : [];
         const errMsgs = Object.entries(errors);
 
@@ -120,6 +123,43 @@ export default function RepoInsights() {
                 </div>
               </section>
             </div>
+
+            <section className="repo-work-section">
+              <div className="repo-work-section-head">
+                <h3><StarOutlined />最新 Stargazers</h3>
+                <span className="repo-work-insight-nums">
+                  <strong>{stargazersTotal}</strong>
+                  <span className="repo-work-muted">
+                    {stargazersTotal > stargazers.length ? `展示最新 ${stargazers.length} 位 · 含精确 Star 时间` : '含精确 Star 时间'}
+                  </span>
+                </span>
+              </div>
+              <div className="repo-work-insight-pad">
+                {stargazers.length ? (
+                  <div className="repo-work-star-grid">
+                    {stargazers.map((g) => (
+                      <a
+                        key={`${g.login}:${g.starred_at}`}
+                        href={g.html_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="repo-work-star-card"
+                      >
+                        {g.avatar_url && <img src={g.avatar_url} alt="" referrerPolicy="no-referrer" />}
+                        <span className="repo-work-star-meta">
+                          <strong>{g.login}</strong>
+                          <small>{g.starred_at ? dayjs(g.starred_at).format('YYYY-MM-DD HH:mm') : '时间未知'}</small>
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="repo-work-muted">
+                    {errors.stargazers ? errors.stargazers : '暂无 Star 记录，快去分享你的仓库吧'}
+                  </span>
+                )}
+              </div>
+            </section>
 
             <section className="repo-work-section">
               <div className="repo-work-section-head">

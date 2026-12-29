@@ -70,6 +70,15 @@ export default function AppearancePanel({ themeMode, onToggleTheme, autostart, u
             onChange={(v) => setUpd({ channel: v })}
           />
         </SettingTile>
+        <SettingTile
+          label="接收测试版（Beta）更新"
+          description="开启后同时比对 dev 测试分支与 master 正式分支版本号，可抢先体验 beta 测试版并平滑升级至后续正式版；关闭仅接收正式版"
+        >
+          <Switch
+            checked={!!upd.include_prerelease}
+            onChange={(v) => setUpd({ include_prerelease: v })}
+          />
+        </SettingTile>
         <SettingTile label="默认安装方式" description="静默模式只展示极简安装进度条并在完成后自动重启日迹">
           <Select
             style={{ width: 320, maxWidth: '100%' }}

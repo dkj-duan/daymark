@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { App as AntApp, Button, Progress, Space, Tag, Tooltip } from 'antd';
 import {
-  ClearOutlined, CloudDownloadOutlined, CompressOutlined, DeleteOutlined, ReloadOutlined,
+  CheckCircleOutlined, ClearOutlined, CloudDownloadOutlined, CompressOutlined,
+  DeleteOutlined, ReloadOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../../../lib/api.js';
 import { SettingTile, SettingsSection } from '../fields.jsx';
@@ -57,28 +58,46 @@ export default function StorageAndModels() {
     return () => clearInterval(t);
   }, [anyDownloading, loadModels]);
 
-  const runCleanup = async (action) => {
-    setCleanBusy(action);
-    try {
-      const res = await api('POST', '/api/data-dir/cleanup', { action });
-      if (action === 'vacuum') {
-        message.success(
-          res.freed_bytes > 0
-            ? `数据库压缩完成，释放 ${fmtBytes(res.freed_bytes)}`
-            : '数据库已处于紧凑状态',
-        );
-      } else {
-        message.success(
-          res.removed_files > 0
-            ? `已清理 ${res.removed_files} 个缓存文件，释放 ${fmtBytes(res.freed_bytes)}`
-            : '没有可清理的临时缓存',
-        );
+  const runCleanup = async (action, confirmTitle = '') => {
+    const execute = async () => {
+      setCleanBusy(action);
+      try {
+        const res = await api('POST', '/api/data-dir/cleanup', { action });
+        if (action === 'slim_all') {
+          message.success(
+            res.freed_bytes > 0 || res.removed_files > 0
+              ? `一键瘦身完成：清理 ${res.removed_files || 0} 个文件并压缩数据库，释放 ${fmtBytes(res.freed_bytes)}`
+              : '存储空间已处于紧凑健康状态',
+          );
+        } else if (action === 'vacuum') {
+          message.success(
+            res.freed_bytes > 0
+              ? `数据库压缩完成，释放 ${fmtBytes(res.freed_bytes)}`
+              : '数据库已处于紧凑状态',
+          );
+        } else {
+          message.success(
+            res.removed_files > 0
+              ? `已移入回收站 ${res.removed_files} 个文件，释放 ${fmtBytes(res.freed_bytes)}`
+              : '没有可清理的文件',
+          );
+        }
+        loadAudit();
+      } catch (e) {
+        message.error(e.message || '清理失败');
+      } finally {
+        setCleanBusy('');
       }
-      loadAudit();
-    } catch (e) {
-      message.error(e.message || '清理失败');
-    } finally {
-      setCleanBusy('');
+    };
+    if (confirmTitle) {
+      modal.confirm({
+        title: confirmTitle,
+        content: '所有清理的文件都将优先移入 Windows 回收站，误删可随时还原。',
+        okText: '移入回收站',
+        onOk: execute,
+      });
+    } else {
+      await execute();
     }
   };
 
@@ -119,33 +138,57 @@ export default function StorageAndModels() {
 
   const cats = (audit?.categories || []).filter((c) => c.bytes > 0 || c.cleanable);
   const tmpCat = (audit?.categories || []).find((c) => c.key === 'tmp');
+  const health = audit?.health || null;
+  const healthItems = (health?.items || []).filter((it) => it.bytes > 0 || it.files > 0 || it.action === 'vacuum');
+  const safeReclaim = Number(health?.safe_reclaimable_bytes || 0);
+  const gradeMeta = health?.grade === 'heavy'
+    ? { color: 'orange', text: '建议瘦身' }
+    : health?.grade === 'warn'
+      ? { color: 'blue', text: '可轻度瘦身' }
+      : { color: 'green', text: '空间健康' };
 
   return (
     <>
       <SettingsSection
-        title="空间占用全景"
-        description="实时盘点本机数据目录各模块体积，支持安全清缓存与数据库压缩"
+        title="存储空间体检与一键瘦身"
+        description="汇总 vigil.db、屏幕记忆、录屏、本地 AI 模型与备份快照的磁盘占用，支持安全清缓存、清旧备份与 SQLite VACUUM 压缩"
       >
         <div className="st-audit-card">
           <div className="st-audit-top">
             <div className="st-audit-total">
               <span>数据目录总占用</span>
               <b>{audit ? fmtBytes(audit.total_bytes) : '统计中…'}</b>
+              {health && (
+                <Tag color={gradeMeta.color} bordered={false} icon={health.grade === 'good' ? <CheckCircleOutlined /> : undefined}>
+                  {gradeMeta.text}
+                  {safeReclaim > 0 ? ` · 可安全释放 ${fmtBytes(safeReclaim)}` : ''}
+                </Tag>
+              )}
             </div>
             <Space size={6} wrap>
+              <Button
+                size="small"
+                type="primary"
+                icon={<ThunderboltOutlined />}
+                loading={cleanBusy === 'slim_all'}
+                disabled={!!cleanBusy && cleanBusy !== 'slim_all'}
+                onClick={() => runCleanup('slim_all')}
+              >
+                一键安全瘦身
+              </Button>
               <Button
                 size="small"
                 icon={<ReloadOutlined />}
                 loading={auditBusy}
                 onClick={loadAudit}
               >
-                重新扫描
+                重新体检
               </Button>
               <Button
                 size="small"
                 icon={<ClearOutlined />}
                 loading={cleanBusy === 'tmp'}
-                disabled={!tmpCat?.bytes}
+                disabled={!tmpCat?.bytes || (!!cleanBusy && cleanBusy !== 'tmp')}
                 onClick={() => runCleanup('tmp')}
               >
                 清理临时缓存{tmpCat?.bytes ? ` (${fmtBytes(tmpCat.bytes)})` : ''}
@@ -154,6 +197,7 @@ export default function StorageAndModels() {
                 size="small"
                 icon={<CompressOutlined />}
                 loading={cleanBusy === 'vacuum'}
+                disabled={!!cleanBusy && cleanBusy !== 'vacuum'}
                 onClick={() => runCleanup('vacuum')}
               >
                 压缩数据库
@@ -189,6 +233,46 @@ export default function StorageAndModels() {
               </div>
             ))}
           </div>
+
+          {healthItems.length > 0 && (
+            <div className="st-health-list">
+              <div className="st-health-head">
+                <span>体检可清理明细</span>
+                <small>文件清理均优先移入系统回收站，不会触碰笔记、待办、录屏与模型权重</small>
+              </div>
+              {healthItems.map((it) => {
+                const canClean = it.action === 'vacuum' || it.bytes > 0 || it.files > 0;
+                return (
+                  <div className="st-health-row" key={it.key}>
+                    <div className="st-health-main">
+                      <div className="st-health-title">
+                        <strong>{it.label}</strong>
+                        {it.safe ? <Tag color="green" bordered={false}>安全</Tag> : <Tag bordered={false}>过期媒体</Tag>}
+                      </div>
+                      <span className="st-health-desc">{it.desc}</span>
+                    </div>
+                    <div className="st-health-right">
+                      <span className="st-health-size">
+                        {it.bytes > 0 ? fmtBytes(it.bytes) : (it.action === 'vacuum' ? '可整理' : '0 B')}
+                        {it.files > 0 ? ` · ${it.files} 项` : ''}
+                      </span>
+                      <Button
+                        size="small"
+                        loading={cleanBusy === it.action}
+                        disabled={!canClean || (!!cleanBusy && cleanBusy !== it.action)}
+                        onClick={() => runCleanup(
+                          it.action,
+                          it.safe ? '' : `确认清理「${it.label}」（约 ${fmtBytes(it.bytes)}）？`,
+                        )}
+                      >
+                        {it.action === 'vacuum' ? '压缩' : '清理'}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </SettingsSection>
 

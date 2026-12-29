@@ -459,6 +459,11 @@ class GithubWorkspaceTest(unittest.TestCase):
                 return lines.encode("utf-8"), 200, {}
             if path.endswith("/stats/commit_activity"):
                 return b"", 202, {}
+            if "/stargazers?" in path:
+                payload = json.dumps([
+                    {"starred_at": "2026-12-28T09:00:00Z", "user": {"login": "fan", "avatar_url": "", "html_url": "https://github.com/fan"}},
+                ]).encode("utf-8")
+                return payload, 200, {}
             raise AssertionError(f"Unexpected raw request {method} {path}")
 
         with (
@@ -494,10 +499,11 @@ class GithubWorkspaceTest(unittest.TestCase):
             self.assertEqual(len(logs["text"].splitlines()), 200)
             self.assertNotIn("\x1b[31m", logs["text"])
 
-            # Insights with 202 computing activity
+            # Insights with 202 computing activity & stargazers
             ins = self.read("insights")
             self.assertEqual(ins["views"]["count"], 120)
             self.assertEqual(ins["languages"][0]["pct"], 80.0)
+            self.assertEqual(ins["stargazers"][0]["login"], "fan")
             self.assertTrue(ins["activity_computing"])
 
             # Fork upstream sync

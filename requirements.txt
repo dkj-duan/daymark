@@ -36,10 +36,14 @@ pypinyin>=0.50
 # 不依赖它。凭据备份导出 tools/secrets_backup.py 也复用同一套实现。
 cryptography>=42
 
-# 7z 压缩包预览（file_manager._seven_zip_entries）：可选，未随包安装；
-# 需要时执行 pip install py7zr。缺包只影响 .7z 清单预览（给安装提示），
+# 7z 压缩包预览（file_manager._seven_zip_entries）：可选，缺包只影响 .7z 清单预览，
 # zip / tar 系 / gz / bz2 / xz 走标准库，不受影响。
-# py7zr>=0.21
+py7zr>=0.21,<1.0
+
+# 扩展文件预览（preview_extra / preview_data，全部按需 try-import + 降级）：
+xlrd>=2.0                # .xls 老版二进制 Excel 网格预览
+olefile>=0.46            # .doc / .msg OLE2 文档与邮件预览
+pillow-heif>=0.18        # .heic / .heif（iPhone 照片）转码预览
 
 
 comtypes>=1.4            # Quick Look 文件预览：读资源管理器选中项（缺包时该热键空转）

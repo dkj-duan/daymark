@@ -272,11 +272,13 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
         # 本地视频预览：按绝对路径流式返回（含 Range，WebView2 拖进度条需要）
         if path == "/api/videos/file" and method == "GET":
             return self._video_file(query)
-        # 文件管理：任意文件流式预览（Range）+ PDF 页渲染（PNG）
+        # 文件管理：任意文件流式预览（Range）+ PDF/电子书页渲染 + 视频抽帧缩略图
         if path == "/api/files/raw" and method == "GET":
             return self._files_raw(query)
         if path == "/api/files/pdf-page" and method == "GET":
             return self._files_pdf_page(query)
+        if path == "/api/files/media-sheet" and method == "GET":
+            return self._files_media_sheet(query)
         # 对比差异图 / PDF 页渲染图（compare 落盘缓存）
         m = COMPARE_FILE_RE.match(path)
         if m and method == "GET":

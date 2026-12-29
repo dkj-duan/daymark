@@ -310,3 +310,110 @@ class SshStorageMixin:
     def delete_ssh_forward(self, fid: int) -> bool:
         cur = self._execute("DELETE FROM ssh_forwards WHERE id = ?", (int(fid),))
         return cur.rowcount > 0
+
+    # ---------- 批量巡检历史记录 ----------
+
+    def add_ssh_inspect_run(self, source: str, report: dict, summary: str = "") -> int:
+        import json as _json
+        r = report or {}
+        counts = r.get("counts") or {}
+        now = _now_ms()
+        payload = _json.dumps(r, ensure_ascii=False)
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO ssh_inspect_runs "
+                "(source, preset, preset_label, total, ok_count, warn_count, crit_count, "
+                "err_count, elapsed_ms, summary, payload, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (str(source or "manual")[:24],
+                 str(r.get("preset") or "health")[:40],
+                 str(r.get("preset_label") or "")[:80],
+                 int(r.get("total") or 0),
+                 int(r.get("ok_count", counts.get("ok", 0)) or 0),
+                 int(r.get("warn_count", counts.get("warn", 0)) or 0),
+                 int(r.get("crit_count", counts.get("crit", 0)) or 0),
+                 int(r.get("err_count", counts.get("error", 0)) or 0),
+                 int(r.get("elapsed_ms") or 0),
+                 str(summary or "")[:300],
+                 payload,
+                 now))
+            rid = int(cur.lastrowid)
+            # 保留最近 30 条巡检历史
+            self._db.execute(
+                "DELETE FROM ssh_inspect_runs WHERE id NOT IN ("
+                "SELECT id FROM ssh_inspect_runs ORDER BY created_at DESC, id DESC LIMIT 30)")
+            self._commit()
+        return rid
+
+    def list_ssh_inspect_runs(self, limit: int = 20) -> list[dict]:
+        rows = self._fetch_all(
+            "SELECT id, source, preset, preset_label, total, ok_count, warn_count, "
+            "crit_count, err_count, elapsed_ms, summary, created_at "
+            "FROM ssh_inspect_runs ORDER BY created_at DESC, id DESC LIMIT ?",
+            (max(1, min(50, int(limit or 20))),))
+        return [dict(r) for r in rows]
+
+    def get_ssh_inspect_run(self, run_id: int) -> dict | None:
+        import json as _json
+        row = self._fetch_one(
+            "SELECT * FROM ssh_inspect_runs WHERE id = ?", (int(run_id),))
+        if not row:
+            return None
+        out = dict(row)
+        try:
+            out["report"] = _json.loads(out.pop("payload", "{}") or "{}")
+        except (ValueError, TypeError):
+            out["report"] = {}
+        return out
+
+    # ---------- SFTP 远端配置文件自动快照 ----------
+
+    def add_ssh_file_snapshot(self, host_key: str, host_label: str, path: str,
+                              content: str, note: str = "") -> int:
+        import hashlib
+        hk = str(host_key or "").strip()[:120]
+        p = str(path or "").strip()[:512]
+        text = str(content or "")
+        raw_bytes = text.encode("utf-8", errors="replace")
+        sha = hashlib.sha256(raw_bytes).hexdigest()
+        size = len(raw_bytes)
+        note_clean = str(note or "").strip()[:120]
+        with self._lock:
+            # 连续完全相同内容且同备注去重，避免重复保存刷屏快照
+            latest = self._db.execute(
+                "SELECT id, sha256, note FROM ssh_file_snapshots "
+                "WHERE host_key = ? AND path = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+                (hk, p)).fetchone()
+            if latest and latest["sha256"] == sha and (not note_clean or latest["note"] == note_clean):
+                return int(latest["id"])
+            cur = self._db.execute(
+                "INSERT INTO ssh_file_snapshots "
+                "(host_key, host_label, path, content, size, sha256, note, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (hk, str(host_label or "")[:120], p, text, size, sha, note_clean, _now_ms()))
+            sid = int(cur.lastrowid)
+            # 单主机单文件最多保留最近 20 份快照
+            self._db.execute(
+                "DELETE FROM ssh_file_snapshots WHERE host_key = ? AND path = ? AND id NOT IN ("
+                "SELECT id FROM ssh_file_snapshots WHERE host_key = ? AND path = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT 20)",
+                (hk, p, hk, p))
+            self._commit()
+        return sid
+
+    def list_ssh_file_snapshots(self, host_key: str, path: str, limit: int = 20) -> list[dict]:
+        rows = self._fetch_all(
+            "SELECT id, host_key, host_label, path, size, sha256, note, created_at "
+            "FROM ssh_file_snapshots WHERE host_key = ? AND path = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            (str(host_key or "").strip(), str(path or "").strip(), max(1, min(50, int(limit or 20)))))
+        return [dict(r) for r in rows]
+
+    def get_ssh_file_snapshot(self, snap_id: int) -> dict | None:
+        row = self._fetch_one(
+            "SELECT * FROM ssh_file_snapshots WHERE id = ?", (int(snap_id),))
+        return dict(row) if row else None
+
+    def delete_ssh_file_snapshot(self, snap_id: int) -> bool:
+        cur = self._execute("DELETE FROM ssh_file_snapshots WHERE id = ?", (int(snap_id),))
+        return cur.rowcount > 0

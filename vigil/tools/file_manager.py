@@ -36,7 +36,7 @@ MAX_LIST_ENTRIES = 5000            # 单目录返回条数上限（超出截断�
 TEXT_MAX_BYTES = 512 * 1024        # 文本预览读取上限（读前 512KB，不整读大日志）
 OFFICE_MAX_BYTES = 20 * 1024 * 1024    # Office 文本提取的源文件大小上限
 OFFICE_PREVIEW_MAX_CHARS = 200_000     # Office 提取结果字符上限
-ZIP_ENTRY_MAX = 2000               # 压缩包清单条数上限（zip / tar / 7z 共用）
+ZIP_ENTRY_MAX = 20000              # 压缩包清单条数上限（元数据极轻，完整展示大型 SDK 目录树）
 TABLE_MAX_BYTES = 20 * 1024 * 1024    # CSV/TSV 表格预览的源文件大小上限
 TABLE_PREVIEW_ROWS = 300              # 表格预览最多行数
 TABLE_PREVIEW_COLS = 40               # 表格预览最多列数
@@ -345,17 +345,42 @@ def list_dir(path) -> dict:
 
 # ---------- 预览：类型注册表与读取 ----------
 
-_IMAGE_EXTS = frozenset((".jpg", ".jpeg", ".jfif", ".png", ".gif", ".webp", ".bmp",
-                         ".svg", ".ico", ".avif", ".tif", ".tiff", ".psd", ".tga"))
-_VIDEO_EXTS = frozenset((".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi",
-                         ".flv", ".wmv"))
-_AUDIO_EXTS = frozenset((".mp3", ".m4a", ".wav", ".aac", ".flac", ".opus", ".ogg",
-                         ".wma"))
+_IMAGE_EXTS = frozenset((
+    ".jpg", ".jpeg", ".jfif", ".png", ".gif", ".webp", ".bmp",
+    ".svg", ".ico", ".avif", ".tif", ".tiff", ".psd", ".tga",
+    ".heic", ".heif",
+    ".cr2", ".nef", ".arw", ".dng", ".orf", ".rw2", ".pef", ".raf",
+))
+_VIDEO_EXTS = frozenset((
+    ".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi",
+    ".flv", ".wmv", ".rmvb", ".rm", ".3gp", ".mpg", ".mpeg", ".vob", ".ogv",
+))
+_AUDIO_EXTS = frozenset((
+    ".mp3", ".m4a", ".wav", ".aac", ".flac", ".opus", ".ogg",
+    ".wma", ".ape", ".aiff", ".aif", ".amr",
+))
 _MARKDOWN_EXTS = frozenset((".md", ".markdown"))
-_OFFICE_EXTS = frozenset((".docx", ".xlsx", ".pptx"))
-_ARCHIVE_EXTS = frozenset((".zip", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2",
-                           ".xz", ".txz", ".7z"))
+_PAGED_DOC_EXTS = frozenset((".pdf", ".epub", ".xps", ".oxps", ".cbz", ".fb2"))
+_OFFICE_EXTS = frozenset((
+    ".docx", ".xlsx", ".pptx", ".xls", ".ods", ".odt", ".odp", ".rtf", ".doc",
+))
+_ZIP_LIKE_ARCHIVE_EXTS = frozenset((
+    ".zip", ".jar", ".war", ".whl", ".apk", ".vsix", ".xpi", ".ipa", ".nupkg", ".egg",
+))
+_ARCHIVE_EXTS = frozenset((
+    *_ZIP_LIKE_ARCHIVE_EXTS,
+    ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2", ".xz", ".txz", ".7z", ".rar",
+))
 _TABLE_EXTS = frozenset((".csv", ".tsv", ".tab", ".jsonl", ".ndjson"))
+_SQLITE_EXTS = frozenset((".db", ".sqlite", ".sqlite3", ".db3"))
+_FONT_EXTS = frozenset((".ttf", ".otf", ".woff", ".woff2"))
+_CERT_EXTS = frozenset((".pem", ".crt", ".cer", ".der"))
+_EMAIL_EXTS = frozenset((".eml", ".msg"))
+_NOTEBOOK_EXTS = frozenset((".ipynb",))
+_CAD_EXTS = frozenset((".dxf",))
+_MODEL3D_EXTS = frozenset((".stl", ".obj", ".glb", ".gltf"))
+_PARQUET_EXTS = frozenset((".parquet",))
+_CHM_EXTS = frozenset((".chm",))
 # 注意：.ts 在这里按「代码」走（文件页里 TypeScript 比 mpegts 常见得多），
 # 与视频处理页的媒体注册表口径不同——两处服务的场景不同，各自为准。
 _TEXT_EXTS = frozenset((
@@ -390,7 +415,7 @@ _MIME = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg",
     ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp",
     ".bmp": "image/bmp", ".svg": "image/svg+xml", ".ico": "image/x-icon",
-    ".avif": "image/avif",
+    ".avif": "image/avif", ".heic": "image/heic", ".heif": "image/heif",
     ".tif": "image/tiff", ".tiff": "image/tiff", ".tga": "image/x-tga",
     ".psd": "image/vnd.adobe.photoshop",
     ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm",
@@ -400,10 +425,26 @@ _MIME = {
     ".aac": "audio/aac", ".flac": "audio/flac", ".opus": "audio/ogg",
     ".ogg": "audio/ogg", ".wma": "audio/x-ms-wma",
     ".pdf": "application/pdf",
+    ".epub": "application/epub+zip",
+    ".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2",
+    ".stl": "model/stl", ".obj": "text/plain; charset=utf-8",
+    ".glb": "model/gltf-binary", ".gltf": "model/gltf+json",
+    ".parquet": "application/octet-stream",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".xls": "application/vnd.ms-excel",
+    ".doc": "application/msword",
+    ".rtf": "application/rtf",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
     ".zip": "application/zip",
+    ".jar": "application/java-archive", ".war": "application/java-archive",
+    ".apk": "application/vnd.android.package-archive",
+    ".whl": "application/zip", ".vsix": "application/zip", ".xpi": "application/zip",
+    ".ipa": "application/zip", ".nupkg": "application/zip", ".egg": "application/zip",
+    ".rar": "application/vnd.rar",
     ".tar": "application/x-tar",
     ".gz": "application/gzip",
     ".tgz": "application/gzip",
@@ -470,8 +511,10 @@ def mime_for(name: str) -> str:
 
 def kind_of(name: str) -> str:
     """预览类型注册表：image / video / audio / markdown / office / pdf /
-    archive / table / text / unknown。archive 含 zip 与 tar 系/gz/bz2/xz/7z；
-    table 含 csv/tsv（前端用网格渲染，而不是纯文本）。"""
+    archive / table / sqlite / font / cert / email / notebook / cad /
+    model3d / parquet / text / unknown。
+    pdf 含 epub/xps/cbz/fb2（共用 PyMuPDF 分页渲染）；archive 含 zip/jar/apk/whl/tar/7z/rar；
+    table 含 csv/tsv/jsonl。"""
     base = _base_lower(name)
     ext = os.path.splitext(base)[1]
     if ext in _IMAGE_EXTS:
@@ -484,8 +527,26 @@ def kind_of(name: str) -> str:
         return "markdown"
     if ext in _OFFICE_EXTS:
         return "office"
-    if ext == ".pdf":
+    if ext in _PAGED_DOC_EXTS:
         return "pdf"
+    if ext in _SQLITE_EXTS:
+        return "sqlite"
+    if ext in _FONT_EXTS:
+        return "font"
+    if ext in _CERT_EXTS:
+        return "cert"
+    if ext in _EMAIL_EXTS:
+        return "email"
+    if ext in _NOTEBOOK_EXTS:
+        return "notebook"
+    if ext in _CAD_EXTS:
+        return "cad"
+    if ext in _MODEL3D_EXTS:
+        return "model3d"
+    if ext in _PARQUET_EXTS:
+        return "parquet"
+    if ext in _CHM_EXTS:
+        return "chm"
     if _is_archive_name(base):
         return "archive"
     if ext in _TABLE_EXTS:
@@ -555,6 +616,7 @@ def check_office_budget(full, *, rich=False):
 
 
 def _office_text_preview(full: str) -> dict:
+    from . import preview_extra
     from .compare import (
         CompareError, extract_docx_text, extract_pptx_text, extract_xlsx_text)
     size = os.path.getsize(full)
@@ -562,8 +624,19 @@ def _office_text_preview(full: str) -> dict:
         mb = OFFICE_MAX_BYTES // (1024 * 1024)
         raise FileManagerError(400, f"文档超过 {mb}MB，暂不支持预览")
     ext = os.path.splitext(full)[1].lower()
+    try:
+        if ext == ".rtf":
+            return preview_extra.read_rtf_preview(full, max_chars=OFFICE_PREVIEW_MAX_CHARS)
+        if ext in (".odt", ".odp"):
+            return preview_extra.read_odf_text_preview(full, max_chars=OFFICE_PREVIEW_MAX_CHARS)
+        if ext == ".doc":
+            return preview_extra.read_doc_preview(full, max_chars=OFFICE_PREVIEW_MAX_CHARS)
+    except preview_extra.PreviewExtraError as e:
+        raise FileManagerError(e.status, e.message) from e
     extractor = {".docx": extract_docx_text, ".pptx": extract_pptx_text,
-                 ".xlsx": extract_xlsx_text}[ext]
+                 ".xlsx": extract_xlsx_text}.get(ext)
+    if extractor is None:
+        raise FileManagerError(400, f"暂不支持 {ext} 的文本提取预览")
     check_office_budget(full)
     try:
         text = extractor(full)
@@ -576,12 +649,13 @@ def _office_text_preview(full: str) -> dict:
 
 
 def read_text_preview(path, *, tail=False) -> dict:
-    """文本类预览：纯文本 / Markdown / CSV 直接读，Office 走 OOXML 提取。"""
+    """文本类预览：纯文本 / Markdown / CSV / SVG / 源码切原文直接读，Office 走提取。"""
     full = resolve_file(path)
     kind = kind_of(full)
+    ext = os.path.splitext(full)[1].lower()
     if kind == "office":
         return _office_text_preview(full)
-    if kind not in ("text", "markdown", "table"):
+    if kind not in ("text", "markdown", "table", "email", "notebook", "cert") and ext != ".svg":
         raise FileManagerError(400, "该文件类型不支持文本预览")
     return _plain_text_preview(full, tail)
 
@@ -593,8 +667,15 @@ XLSX_PREVIEW_SHEETS = 8              # 最多预览的工作表数
 
 
 def read_xlsx_preview(path) -> dict:
-    """xlsx 网格预览：复用 compare.xlsx_sheets（与表格对比同一份提取），加展示上限。"""
+    """表格网格预览：支持 .xlsx（OOXML）、.xls（xlrd）、.ods（OpenDocument）。"""
     full = resolve_file(path)
+    ext = os.path.splitext(full)[1].lower()
+    if ext in (".xls", ".ods"):
+        from . import preview_extra
+        try:
+            return preview_extra.read_xls_preview(full) if ext == ".xls" else preview_extra.read_ods_preview(full)
+        except preview_extra.PreviewExtraError as e:
+            raise FileManagerError(e.status, e.message) from e
     size = os.path.getsize(full)
     if size > XLSX_RENDER_MAX:
         mb = XLSX_RENDER_MAX // (1024 * 1024)
@@ -660,8 +741,9 @@ def read_table_preview(path, *, sample=False) -> dict:
 
 def _archive_format(full: str) -> str:
     lower = full.lower()
-    if lower.endswith(".zip"):
-        return "ZIP"
+    ext = os.path.splitext(lower)[1]
+    if ext in _ZIP_LIKE_ARCHIVE_EXTS:
+        return ext.lstrip(".").upper()
     if lower.endswith((".tar.gz", ".tgz")):
         return "TAR.GZ"
     if lower.endswith((".tar.bz2", ".tbz2", ".tbz")):
@@ -672,6 +754,8 @@ def _archive_format(full: str) -> str:
         return "TAR"
     if lower.endswith(".7z"):
         return "7Z"
+    if lower.endswith(".rar"):
+        return "RAR"
     if lower.endswith(".gz"):
         return "GZ"
     if lower.endswith(".bz2"):
@@ -682,16 +766,20 @@ def _archive_format(full: str) -> str:
 
 
 def _zip_entries(full: str) -> tuple:
+    from .preview_extra import decode_zip_name
     try:
         with zipfile.ZipFile(full) as zf:
             infos = zf.infolist()
             total = len(infos)
-            entries = [{
-                "name": info.filename,
-                "is_dir": info.filename.endswith("/"),
-                "size": info.file_size,
-                "compressed": info.compress_size,
-            } for info in infos[:ZIP_ENTRY_MAX]]
+            entries = []
+            for info in infos[:ZIP_ENTRY_MAX]:
+                decoded = decode_zip_name(info)
+                entries.append({
+                    "name": decoded,
+                    "is_dir": decoded.endswith("/"),
+                    "size": info.file_size,
+                    "compressed": info.compress_size,
+                })
     except (zipfile.BadZipFile, OSError) as e:
         raise FileManagerError(400, f"不是有效的 zip 压缩包：{e}") from e
     return total, entries
@@ -734,7 +822,13 @@ def _gzip_original_name(head: bytes) -> str:
     end = head.find(b"\x00", pos)
     if end <= pos:
         return ""
-    return head[pos:end].decode("latin-1", "replace")
+    raw_name = head[pos:end]
+    for enc in ("utf-8", "gb18030", "latin-1"):
+        try:
+            return raw_name.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw_name.decode("latin-1", "replace")
 
 
 def _gzip_entries(full: str) -> tuple:
@@ -807,13 +901,25 @@ def list_archive(path) -> dict:
     """压缩包清单：文件名 / 原大小 / 压缩后大小（只读元数据，不涉解压炸弹）。"""
     full = resolve_file(path)
     lower = full.lower()
-    if lower.endswith(".zip"):
+    ext = os.path.splitext(lower)[1]
+    can_peek = False
+    if ext in _ZIP_LIKE_ARCHIVE_EXTS:
         total, entries = _zip_entries(full)
+        can_peek = True
     elif lower.endswith(".7z"):
         total, entries = _seven_zip_entries(full)
+        can_peek = True
+    elif lower.endswith(".rar"):
+        from . import preview_extra
+        try:
+            total, entries = preview_extra.list_rar_entries(full, max_entries=ZIP_ENTRY_MAX)
+        except preview_extra.PreviewExtraError as e:
+            raise FileManagerError(e.status, e.message) from e
+        can_peek = preview_extra._find_rar_cli()[0] == "7z"
     elif lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz",
                          ".tar.xz", ".txz")):
         total, entries = _tar_entries(full)
+        can_peek = True
     elif lower.endswith(".gz"):
         total, entries = _gzip_entries(full)
     elif lower.endswith(".bz2"):
@@ -822,8 +928,83 @@ def list_archive(path) -> dict:
         total, entries = _single_compressed_entries(full, ".xz")
     else:
         raise FileManagerError(400, "该压缩格式暂不支持预览")
+    for item in entries:
+        item["kind"] = "dir" if item.get("is_dir") else kind_of(item.get("name") or "")
     return {"format": _archive_format(full), "entries": entries, "total": total,
-            "truncated": max(0, total - len(entries))}
+            "truncated": max(0, total - len(entries)), "can_peek": can_peek}
+
+
+def _call_extra(fn, *args, **kwargs):
+    from . import preview_extra
+    try:
+        return fn(*args, **kwargs)
+    except preview_extra.PreviewExtraError as e:
+        raise FileManagerError(e.status, e.message) from e
+
+
+def read_sqlite_preview(path, table: str = "") -> dict:
+    from . import preview_extra
+    return _call_extra(preview_extra.read_sqlite_preview, resolve_file(path), table=table)
+
+
+def read_cert_preview(path) -> dict:
+    from . import preview_extra
+    return _call_extra(preview_extra.read_cert_preview, resolve_file(path))
+
+
+def read_eml_preview(path) -> dict:
+    from . import preview_extra
+    return _call_extra(preview_extra.read_eml_preview, resolve_file(path))
+
+
+def read_ipynb_preview(path) -> dict:
+    from . import preview_extra
+    return _call_extra(preview_extra.read_ipynb_preview, resolve_file(path))
+
+
+def render_dxf_preview(path) -> dict:
+    from . import preview_extra
+    return _call_extra(preview_extra.render_dxf_preview, resolve_file(path))
+
+
+def read_archive_entry(path, entry: str, page: str = "") -> dict:
+    from . import preview_extra
+    return _call_extra(preview_extra.read_archive_entry, resolve_file(path), entry, page=page)
+
+
+def stage_archive_entry(path, entry: str) -> str:
+    from . import preview_extra
+    return _call_extra(preview_extra.stage_archive_entry, resolve_file(path), entry)
+
+
+def read_chm_preview(path, page: str = "") -> dict:
+    from . import preview_extra
+    return _call_extra(preview_extra.read_chm_preview, resolve_file(path), page=page)
+
+
+def read_image_meta(path) -> dict:
+    from . import preview_extra
+    return _call_extra(preview_extra.read_image_meta, resolve_file(path))
+
+
+def read_media_probe(path) -> dict:
+    from . import preview_extra
+    return _call_extra(preview_extra.read_media_probe, resolve_file(path))
+
+
+def render_media_sheet(path) -> bytes:
+    from . import preview_extra
+    return _call_extra(preview_extra.render_media_sheet, resolve_file(path))
+
+
+def read_dir_summary(path) -> dict:
+    from . import preview_extra
+    return _call_extra(preview_extra.read_dir_summary, resolve_dir(path), kind_of)
+
+
+def read_binary_preview(path, offset: int = 0) -> dict:
+    from . import preview_extra
+    return _call_extra(preview_extra.read_binary_preview, resolve_file(path), offset=offset)
 
 
 def list_zip(path) -> dict:
@@ -841,7 +1022,7 @@ def render_pdf_page(path, page: int = 1, zoom: float = 1.5) -> tuple:
         raise FileManagerError(e.status, "PDF 预览需要安装 PyMuPDF：点「PDF 工具集」页的一键安装，"
                                         "或执行 pip install pymupdf") from e
     try:
-        zoom = max(0.5, min(3.0, float(zoom or 1.5)))
+        zoom = max(0.5, min(4.0, float(zoom or 1.5)))
     except (TypeError, ValueError):
         zoom = 1.5
     try:
@@ -962,12 +1143,13 @@ def extract_archive(path, mode: str = "subfolder", dst_dir: str | None = None,
     max_files = 10000
     try:
         if zipfile.is_zipfile(src):
+            from .preview_extra import decode_zip_name
             with zipfile.ZipFile(src, "r") as zf:
                 infos = zf.infolist()
                 if len(infos) > max_files:
                     raise FileManagerError(400, f"压缩包文件过多（超过 {max_files} 项）")
                 for info in infos:
-                    out_p = _safe_extract_member(target, info.filename)
+                    out_p = _safe_extract_member(target, decode_zip_name(info))
                     _guard(out_p)
                     if info.is_dir():
                         os.makedirs(out_p, exist_ok=True)

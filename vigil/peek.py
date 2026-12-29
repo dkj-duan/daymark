@@ -99,25 +99,38 @@ def modifier_keys_down() -> bool:
     return False
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico",
-               ".avif", ".tif", ".tiff", ".svg"}
-_VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi", ".ts"}
-_AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".opus", ".ogg", ".wma"}
+               ".avif", ".tif", ".tiff", ".svg", ".heic", ".heif",
+               ".cr2", ".nef", ".arw", ".dng", ".orf", ".rw2", ".pef", ".raf"}
+_VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi", ".ts",
+               ".flv", ".wmv", ".rmvb", ".rm", ".3gp", ".mpg", ".mpeg"}
+_AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".opus", ".ogg",
+               ".wma", ".ape", ".aiff", ".aif"}
 _TEXT_EXTS = {".txt", ".log", ".md", ".markdown", ".json", ".py", ".js", ".jsx",
               ".ts", ".tsx", ".html", ".htm", ".css", ".xml", ".yml", ".yaml",
               ".ini", ".toml", ".cfg", ".conf", ".csv", ".tsv", ".bat", ".cmd",
               ".ps1", ".sh", ".java", ".c", ".h", ".cpp", ".hpp", ".cs", ".go",
-              ".rs", ".rb", ".php", ".sql", ".vue", ".dart", ".lua"}
+              ".rs", ".rb", ".php", ".sql", ".vue", ".dart", ".lua",
+              ".diff", ".patch"}
 
 
 _ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz2",
-                 ".xz", ".txz", ".zst", ".cab", ".iso"}
-_TABLE_EXTS = {".csv", ".tsv", ".tab", ".jsonl", ".ndjson"}
-_DOC_EXTS = {".docx", ".doc", ".rtf", ".odt"}
+                 ".xz", ".txz", ".zst", ".cab", ".iso", ".jar", ".war", ".whl",
+                 ".apk", ".vsix", ".xpi", ".ipa", ".nupkg", ".egg"}
+_TABLE_EXTS = {".csv", ".tsv", ".tab", ".jsonl", ".ndjson", ".parquet"}
+_DOC_EXTS = {".docx", ".doc", ".rtf", ".odt", ".chm"}
 _SLIDE_EXTS = {".pptx", ".ppt", ".odp"}
 _SHEET_EXTS = {".xlsx", ".xls", ".ods"}
+_PAGED_EXTS = {".pdf", ".epub", ".xps", ".oxps", ".cbz", ".fb2"}
+_SQLITE_EXTS = {".db", ".sqlite", ".sqlite3", ".db3"}
+_FONT_EXTS = {".ttf", ".otf", ".woff", ".woff2"}
+_CERT_EXTS = {".pem", ".crt", ".cer", ".der"}
+_EMAIL_EXTS = {".eml", ".msg"}
+_NOTEBOOK_EXTS = {".ipynb"}
+_CAD_EXTS = {".dxf"}
+_MODEL3D_EXTS = {".stl", ".obj", ".glb", ".gltf"}
 
 # 各文件类型的默认预览逻辑尺寸（参考 macOS Quick Look / PowerToys Peek）：
-# 大画幅看图/看表、偏高看 PDF/Word、16:9 看视频/PPT、紧凑卡片听音频/看元信息。
+# 大画幅看图/看表/3D/CAD、偏高看 PDF/Word/电子书、16:9 看视频/PPT、紧凑卡片听音频/看证书。
 _DEFAULT_SIZES = {
     "image": (1240, 860),
     "video": (1280, 780),
@@ -126,10 +139,17 @@ _DEFAULT_SIZES = {
     "pptx": (1280, 820),
     "xlsx": (1340, 840),
     "table": (1340, 840),
+    "sqlite": (1360, 860),
+    "cad": (1320, 860),
+    "model3d": (1240, 840),
+    "notebook": (1200, 880),
+    "email": (1080, 820),
+    "font": (1020, 720),
+    "cert": (920, 700),
     "text": (1140, 840),
-    "archive": (980, 720),
+    "archive": (1060, 760),
     "audio": (680, 380),
-    "other": (680, 440),
+    "other": (820, 620),
 }
 _PEEK_CHROME_W = 28
 _PEEK_CHROME_H = 132   # 标题栏 + 工具栏 + 底栏占用的逻辑高度
@@ -144,7 +164,7 @@ def classify(path: str) -> str:
     ext = os.path.splitext(path)[1].lower()
     if ext in _IMAGE_EXTS or ext in (".tif", ".tiff", ".psd", ".tga"):
         return "image"
-    if ext == ".pdf":
+    if ext in _PAGED_EXTS:
         return "pdf"
     if ext in _VIDEO_EXTS:
         return "video"
@@ -153,13 +173,13 @@ def classify(path: str) -> str:
     if ext in _TEXT_EXTS or ext in (".csv", ".tsv", ".srt", ".ass", ".jsonl", ".ndjson",
                                      ".ipynb", ".eml", ".jsonc", ".har", ".ics", ".http"):
         return "text"
-    if ext in (".docx", ".xlsx", ".pptx"):
+    if ext in _DOC_EXTS or ext in _SLIDE_EXTS or ext in _SHEET_EXTS:
         return "office"
     return "other"
 
 
 def preview_profile(path: str) -> str:
-    """预览窗尺寸档位（比 classify 更细，区分 Word/PPT/Excel/压缩包）。"""
+    """预览窗尺寸档位（比 classify 更细，区分 Word/PPT/Excel/压缩包/数据库/CAD/3D 等）。"""
     ext = os.path.splitext(path or "")[1].lower()
     if ext in _SHEET_EXTS:
         return "xlsx"
@@ -169,6 +189,20 @@ def preview_profile(path: str) -> str:
         return "docx"
     if ext in _TABLE_EXTS:
         return "table"
+    if ext in _SQLITE_EXTS:
+        return "sqlite"
+    if ext in _CAD_EXTS:
+        return "cad"
+    if ext in _MODEL3D_EXTS:
+        return "model3d"
+    if ext in _NOTEBOOK_EXTS:
+        return "notebook"
+    if ext in _EMAIL_EXTS:
+        return "email"
+    if ext in _FONT_EXTS:
+        return "font"
+    if ext in _CERT_EXTS:
+        return "cert"
     if ext in _ARCHIVE_EXTS:
         return "archive"
     kind = classify(path or "")

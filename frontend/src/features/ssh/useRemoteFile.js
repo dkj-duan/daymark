@@ -53,13 +53,23 @@ export function useRemoteFile(sessionId, path, onSaved) {
     if (!saved || !dirty || (conflict && !force)) return;
     const submitted = draft;
     return perform('write', {
-      content: submitted, expect_mtime: force ? undefined : saved.mtime, force,
+      content: submitted,
+      prev_content: saved.content,
+      expect_mtime: force ? undefined : saved.mtime,
+      force,
     }, (result) => {
       setSaved({ content: submitted, mtime: result.mtime, size: result.size });
       setConflict(false);
-      onSaved?.();
+      onSaved?.(result);
     });
   };
 
-  return { saved, draft, setDraft, pending, error, conflict, dirty, read, save };
+  const applyExternal = useCallback((content, mtime, size) => {
+    setSaved({ content, mtime, size });
+    setDraft(content);
+    setConflict(false);
+    setError('');
+  }, []);
+
+  return { saved, draft, setDraft, pending, error, conflict, dirty, read, save, applyExternal };
 }

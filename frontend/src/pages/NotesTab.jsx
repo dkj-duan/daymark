@@ -4,10 +4,10 @@ import {
   Space, Spin, Tooltip,
 } from 'antd';
 import {
-  DeleteOutlined, DownloadOutlined, ExclamationCircleFilled,
+  ApartmentOutlined, DeleteOutlined, DownloadOutlined, ExclamationCircleFilled,
   FileOutlined, FileTextOutlined, FolderAddOutlined,
   MenuFoldOutlined, MoreOutlined, PictureOutlined, PlayCircleOutlined, PlusOutlined,
-  CheckSquareOutlined, HistoryOutlined, LinkOutlined, ProfileOutlined,
+  CheckSquareOutlined, HistoryOutlined, LinkOutlined, ProfileOutlined, SnippetsOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { DOMParser as PMDOMParser, Slice } from '@tiptap/pm/model';
@@ -28,6 +28,8 @@ import NoteOutline from '../features/notes/NoteOutline.jsx';
 import NoteMetadata from '../features/notes/NoteMetadata.jsx';
 import NoteHistory from '../features/notes/NoteHistory.jsx';
 import NoteLinks from '../features/notes/NoteLinks.jsx';
+import NoteTemplateModal from '../features/notes/NoteTemplateModal.jsx';
+import NoteGraphModal from '../features/notes/NoteGraphModal.jsx';
 import NoteToTodo from '../features/notes/NoteToTodo.jsx';
 import DraftRecovery from '../features/notes/DraftRecovery.jsx';
 import { isSameNoteSnapshot } from '../features/notes/saveSnapshot.js';
@@ -144,6 +146,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const [trashBusy, setTrashBusy] = useState(false);
   const [historyUid, setHistoryUid] = useState(null);
   const [linksOpen, setLinksOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
   const [todoSelection, setTodoSelection] = useState(null);
   const [recovery, setRecovery] = useState(null);
   const [draftError, setDraftError] = useState('');
@@ -1395,6 +1399,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
              description={items?.length ? '从左侧选择一篇笔记，或新建一篇' : '还没有笔记'} />
       <Space size={8}>
         <Button type="primary" icon={<PlusOutlined />} onClick={() => createNote()}>新建笔记</Button>
+        <Button icon={<SnippetsOutlined />} onClick={() => setTemplatesOpen(true)}>从模板新建</Button>
         <Button icon={<FolderAddOutlined />} onClick={() => openGroupModal()}>新建分组</Button>
       </Space>
     </div>
@@ -1469,7 +1474,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
             <Button size="small" type="text" icon={<CheckSquareOutlined />}
               onClick={openTodoFromNote} aria-label="从笔记创建待办" />
           </Tooltip>
-          <Tooltip title="插入链接或查看反向引用">
+          <Tooltip title="模板库（插入模板或将当前笔记存为模板）">
+            <Button size="small" type="text" icon={<SnippetsOutlined />}
+              onClick={() => setTemplatesOpen(true)} aria-label="笔记模板库" />
+          </Tooltip>
+          <Tooltip title="插入链接或查看反向引用（正文中也可输入 [[ 实时联想）">
             <Button size="small" type="text" icon={<LinkOutlined />}
               onClick={() => setLinksOpen(true)} aria-label="关联笔记" />
           </Tooltip>
@@ -1522,7 +1531,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           key={`ntt-${openUid}`}
           value={body}
           noteTools
-          placeholder="开始写笔记，输入 / 插入常用内容"
+          currentNoteUid={openUid}
+          placeholder="开始写笔记，输入 / 插入块，输入 [[ 联想双链笔记"
           onReady={onEditorReady}
           onOpenNote={openNote}
           onChange={onEditorChange}
@@ -1571,6 +1581,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
           <>
             <AiModelControl scene="notes" buttonLabel="AI 设置" />
             <NoteQuickOpen onOpen={openNote} />
+            <Button icon={<ApartmentOutlined />} onClick={() => setGraphOpen(true)}>图谱</Button>
+            <Button icon={<SnippetsOutlined />} onClick={() => setTemplatesOpen(true)}>模板</Button>
             <Dropdown trigger={['click']} menu={{ items: [
               { key: 'group', label: '新建分组', icon: <FolderAddOutlined />, onClick: () => openGroupModal() },
               { key: 'trash', label: '回收站', icon: <DeleteOutlined />, onClick: openTrash },
@@ -1818,6 +1830,44 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
 
       {todoSelection && <NoteToTodo {...todoSelection} onClose={() => setTodoSelection(null)}
         onCreated={() => { setTodoSelection(null); message.success('待办已创建，可从待办详情返回来源笔记'); }} />}
+
+      <NoteTemplateModal
+        open={templatesOpen}
+        onClose={() => setTemplatesOpen(false)}
+        currentNote={openUid && current ? { ...current, title, body, folder: group, tags: noteTags } : null}
+        onCreateFromTemplate={async ({ title: tTitle, body: tBody, folder: tFolder, tags: tTags }) => {
+          try {
+            const res = await api('POST', '/api/notes', {
+              title: tTitle || '未命名笔记',
+              body: tBody || '',
+              folder: tFolder || '',
+              tags: tTags || '',
+            });
+            const created = res?.note;
+            if (created?.uid) {
+              await loadListRef.current({});
+              openNote(created.uid);
+              message.success('已从模板新建笔记');
+            }
+          } catch (e) {
+            message.error(e.message || '从模板新建失败');
+          }
+        }}
+        onInsertTemplate={(tBody) => {
+          const ed = editorRef.current;
+          if (!ed || ed.isDestroyed) { message.error('编辑器尚未准备好'); return; }
+          ed.chain().focus().insertContent(tBody).run();
+          message.success('模板内容已插入');
+        }}
+      />
+
+      <NoteGraphModal
+        open={graphOpen}
+        onClose={() => setGraphOpen(false)}
+        activeNoteUid={openUid || ''}
+        onOpenNote={(uid) => openNote(uid)}
+        onOpenProject={(pid) => onProceedRef.current?.(`#/git?view=project&project=${encodeURIComponent(pid)}`)}
+      />
 
       {recovery && <DraftRecovery {...recovery}
         onDiscard={(note) => {

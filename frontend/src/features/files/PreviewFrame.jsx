@@ -15,6 +15,15 @@ export function previewProfile(file) {
   if (kind === 'video') return 'video';
   if (kind === 'audio') return 'audio';
   if (kind === 'pdf') return 'pdf';
+  if (kind === 'sqlite') return 'sqlite';
+  if (kind === 'cad') return 'cad';
+  if (kind === 'model3d') return 'model3d';
+  if (kind === 'notebook') return 'notebook';
+  if (kind === 'email') return 'email';
+  if (kind === 'font') return 'font';
+  if (kind === 'cert') return 'cert';
+  if (kind === 'parquet') return 'table';
+  if (kind === 'chm') return 'docx';
   if (kind === 'archive' || kind === 'zip') return 'archive';
   if (kind === 'table' || ['csv', 'tsv', 'tab', 'jsonl', 'ndjson'].includes(ext)) return 'table';
   if (['xlsx', 'xls', 'ods'].includes(ext)) return 'xlsx';

@@ -36,6 +36,7 @@
     "antd": "^5.21.0",
     "dayjs": "^1.11.11",
     "docx-preview": "^0.4.1",
+    "hyparquet": "^1.35.3",
     "jszip": "^3.10.2",
     "liquid-gooey": "^0.2.2",
     "lowlight": "^3.3.0",
@@ -44,6 +45,7 @@
     "pptx-preview": "^1.0.7",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "three": "^0.188.0",
     "tiptap-markdown": "^0.8.10",
     "wavesurfer.js": "^7.12.12"
   },

@@ -4,14 +4,26 @@
    失败或超大自动回退到提取文本）；xlsx 走 /api/files/xlsx 单格网格（数据
    与对比页同一份提取）；PDF 走后端按页渲染 PNG（可选依赖 PyMuPDF，
    缺包时错误文案自带安装提示）。 */
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Button, Spin } from 'antd';
-import { LeftOutlined, RightOutlined } from '@ant-design/icons';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Spin } from 'antd';
+import {
+  CameraOutlined, CodeOutlined, ExpandOutlined, FolderFilled,
+  InfoCircleOutlined, LeftOutlined, RightOutlined, RollbackOutlined,
+  ShrinkOutlined,
+} from '@ant-design/icons';
 import TextPane from './TextPreview.jsx';
+import SheetGrid from './SheetGrid.jsx';
 import { usePreviewRequest } from './usePreviewRequest.js';
 import { useSkeleton } from '../../lib/ui.jsx';
+import { api } from '../../lib/api.js';
 import { fmtBytes } from '../../pages/upload/constants.jsx';
-import { fmIcon, fmKindLabel, fmtStamp } from './fmShared.jsx';
+import { fmIcon, fmKindLabel } from './fmShared.jsx';
+import {
+  CertPane, ChmPane, DxfPane, EmlPane, FontPane, IpynbPane, SqlitePane,
+} from './PreviewRichPanes.jsx';
+import {
+  BinaryHexPane, DirSummaryPane, MediaProbeFallback, Model3DPane, ParquetPane,
+} from './PreviewMediaExtra.jsx';
 
 const rawUrl = (p) => `/api/files/raw?path=${encodeURIComponent(p)}`;
 
@@ -23,17 +35,39 @@ function PaneMsg({ children }) {
 
 const initialView = { scale: 1, x: 0, y: 0, angle: 0 };
 
+const REDUCED_IMG_RE = /\.(tiff?|psd|tga|heic|heif|cr2|nef|arw|dng|orf|rw2|pef|raf)$/i;
+
 function ImagePane({ file }) {
   const [view, setView] = useState(initialView);
   const [size, setSize] = useState(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [failed, setFailed] = useState(false);
+  const [checker, setChecker] = useState(false);
+  const [svgSource, setSvgSource] = useState(false);
+  const [showExif, setShowExif] = useState(false);
+  const [meta, setMeta] = useState(null);
   const viewport = useRef(null);
   const drag = useRef(null);
+  const isSvg = /\.svg$/i.test(file.name);
   // 浏览器原生支持的常见格式直接走 /api/files/raw 流式解码（比后端 Pillow 重编码快得多）；
-  // 仅对无法原生解码的 TIFF/PSD/TGA 及超 32MB 巨图走后端静态预览。
-  const reduced = /\.(tiff?|psd|tga)$/i.test(file.name)
+  // 对 TIFF/PSD/TGA/HEIC/HEIF/单反 RAW 及超 32MB 巨图走后端静态预览。
+  const reduced = REDUCED_IMG_RE.test(file.name)
     || (file.size > 32 * 1024 * 1024 && /\.(jpe?g|png|bmp|webp)$/i.test(file.name));
+
+  useEffect(() => {
+    setShowExif(false);
+    setSvgSource(false);
+    setMeta(null);
+    setFailed(false);
+    setView(initialView);
+    if (isSvg) return undefined;
+    let alive = true;
+    const ctrl = new AbortController();
+    api('GET', `/api/files/image-meta?path=${encodeURIComponent(file.path)}`, undefined, { signal: ctrl.signal })
+      .then((d) => { if (alive) setMeta(d); })
+      .catch(() => {});
+    return () => { alive = false; ctrl.abort(); };
+  }, [file.path, isSvg]);
 
   const zoom = React.useCallback((factor, cx = 0, cy = 0) => {
     setView(old => {
@@ -46,7 +80,7 @@ function ImagePane({ file }) {
 
   useEffect(() => {
     const el = viewport.current;
-    if (!el || failed) return;
+    if (!el || failed || svgSource) return;
     const observer = new ResizeObserver(([entry]) => setBox(entry.contentRect));
     observer.observe(el);
     const wheel = e => {
@@ -57,9 +91,15 @@ function ImagePane({ file }) {
     };
     el.addEventListener('wheel', wheel, { passive: false });
     return () => { observer.disconnect(); el.removeEventListener('wheel', wheel); };
-  }, [failed, zoom]);
+  }, [failed, svgSource, zoom]);
 
-  if (failed) return <PaneMsg>图片过大或无法解码，请用默认程序打开</PaneMsg>;
+  const exif = meta?.exif || {};
+  const exifItems = [
+    exif.camera, exif.lens, exif.focal, exif.aperture, exif.shutter, exif.iso, exif.taken_at,
+  ].filter(Boolean);
+  const hasExif = exifItems.length > 0;
+
+  if (failed && !svgSource) return <PaneMsg>图片过大或无法解码，请用默认程序打开</PaneMsg>;
   const { scale, x, y, angle } = view;
   const swapped = angle % 180 !== 0;
   const fit = size ? Math.min(1, box.width / (swapped ? size.height : size.width),
@@ -77,48 +117,77 @@ function ImagePane({ file }) {
   return (
     <div className="fm-text-wrap">
       <div className="pv-tools">
-        <small>{size ? `${size.width} × ${size.height}` : ''}{extTag ? ` · ${extTag}` : ''}{reduced ? ' · 静态预览' : ''}</small>
+        <small>
+          {size ? `${size.width} × ${size.height}` : (meta?.width ? `${meta.width} × ${meta.height}` : '')}
+          {extTag ? ` · ${extTag}` : ''}
+          {meta?.mode ? ` · ${meta.mode}` : ''}
+          {reduced ? ' · 转码预览' : ''}
+        </small>
         <span className="fm-spacer" />
-        <button title="缩小" disabled={scale <= 0.2} onClick={() => zoom(0.8)}>−</button>
-        <button onClick={reset} title="恢复适屏">{fit ? `${Math.round(scale * fit * 100)}%` : '适屏'}</button>
-        <button title="放大" disabled={scale >= 5} onClick={() => zoom(1.25)}>＋</button>
-        <button aria-pressed={isActual} title="切换原始 1:1 像素 / 适屏" onClick={toggleActual}>1:1</button>
-        <button onClick={() => setView({ ...initialView, angle: (angle + 90) % 360 })}>旋转</button>
-        <button onClick={reset}>复位</button>
+        {isSvg && (
+          <button type="button" aria-pressed={svgSource} onClick={() => setSvgSource((v) => !v)}>
+            <CodeOutlined /> {svgSource ? '查看图像' : '源码'}
+          </button>
+        )}
+        {!svgSource && (
+          <>
+            {hasExif && (
+              <button type="button" aria-pressed={showExif} onClick={() => setShowExif((v) => !v)}>
+                <CameraOutlined /> EXIF
+              </button>
+            )}
+            <button type="button" aria-pressed={checker} title="切换透明背景棋盘格" onClick={() => setChecker((v) => !v)}>棋盘</button>
+            <button title="缩小" disabled={scale <= 0.2} onClick={() => zoom(0.8)}>−</button>
+            <button onClick={reset} title="恢复适屏">{fit ? `${Math.round(scale * fit * 100)}%` : '适屏'}</button>
+            <button title="放大" disabled={scale >= 5} onClick={() => zoom(1.25)}>＋</button>
+            <button aria-pressed={isActual} title="切换原始 1:1 像素 / 适屏" onClick={toggleActual}>1:1</button>
+            <button onClick={() => setView({ ...initialView, angle: (angle + 90) % 360 })}>旋转</button>
+            <button onClick={reset}>复位</button>
+          </>
+        )}
       </div>
-      <div className={'fm-img-wrap' + (scale * fit > fit + 0.01 || scale > 1 ? ' fm-img-pan' : '')} ref={viewport}
-        onDoubleClick={toggleActual}
-        onPointerDown={e => {
-          if (e.button || scale <= 1) return;
-          e.currentTarget.setPointerCapture(e.pointerId);
-          drag.current = { x: e.clientX - x, y: e.clientY - y, id: e.pointerId };
-        }}
-        onPointerMove={e => {
-          if (drag.current?.id !== e.pointerId) return;
-          const dx = e.clientX - drag.current.x;
-          const dy = e.clientY - drag.current.y;
-          setView(prev => ({ ...prev, x: dx, y: dy }));
-        }}
-        onLostPointerCapture={() => { drag.current = null; }}>
-        <img className="fm-img" src={rawUrl(file.path) + (reduced ? '&preview=image' : '')}
-          alt={file.name} decoding="async" draggable={false}
-          onLoad={({ currentTarget: img }) => setSize({ width: img.naturalWidth, height: img.naturalHeight })}
-          style={{ transform: `translate(${x}px, ${y}px) rotate(${angle}deg) scale(${scale * fit})` }}
-          onError={() => setFailed(true)} />
-      </div>
+      {svgSource ? (
+        <TextPane key={`${file.path}:svg`} file={file} />
+      ) : (
+        <div
+          className={'fm-img-wrap' + (checker ? ' pv-checker' : '') + (scale * fit > fit + 0.01 || scale > 1 ? ' fm-img-pan' : '')}
+          ref={viewport}
+          onDoubleClick={toggleActual}
+          onPointerDown={e => {
+            if (e.button || scale <= 1) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            drag.current = { x: e.clientX - x, y: e.clientY - y, id: e.pointerId };
+          }}
+          onPointerMove={e => {
+            if (drag.current?.id !== e.pointerId) return;
+            const dx = e.clientX - drag.current.x;
+            const dy = e.clientY - drag.current.y;
+            setView(prev => ({ ...prev, x: dx, y: dy }));
+          }}
+          onLostPointerCapture={() => { drag.current = null; }}>
+          <img className="fm-img" src={rawUrl(file.path) + (reduced ? '&preview=image' : '')}
+            alt={file.name} decoding="async" draggable={false}
+            onLoad={({ currentTarget: img }) => setSize({ width: img.naturalWidth, height: img.naturalHeight })}
+            style={{ transform: `translate(${x}px, ${y}px) rotate(${angle}deg) scale(${scale * fit})` }}
+            onError={() => setFailed(true)} />
+        </div>
+      )}
+      {showExif && hasExif && !svgSource && (
+        <div className="pv-exif-bar">
+          {exifItems.map((item, i) => <span key={i}>{item}</span>)}
+          {exif.has_gps && <span>含 GPS 定位</span>}
+        </div>
+      )}
     </div>
   );
 }
 
-/* ---------- 音视频 ---------- */
+/* ---------- 音视频（含 FFmpeg 编码探测与多帧缩略图兜底） ---------- */
 
-/* 空格播放/暂停，不需要先点一下播放器。
-   文件页浮层的键盘处理会吞掉空格（防止透传去滚动背后的列表），所以这里在
-   **捕获阶段**接住并 preventDefault，否则事件到不了媒体；焦点在按钮/输入框等
-   可交互元素上时放行（空格该激活按钮），按住不放的 repeat 事件忽略。 */
 function MediaPane({ file, kind }) {
   const ref = useRef(null);
   const [failed, setFailed] = useState(false);
+  const [showProbe, setShowProbe] = useState(false);
   const [playing, setPlaying] = useState(false);
   useEffect(() => {
     const onKey = (e) => {
@@ -136,42 +205,71 @@ function MediaPane({ file, kind }) {
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
   }, []);
-  if (failed) return <PaneMsg>当前播放器不支持该编码，请用默认程序打开</PaneMsg>;
+
+  if (failed) {
+    return <MediaProbeFallback file={file} reason="当前浏览器无法原生解码该封装/编码" />;
+  }
+  if (showProbe) {
+    return (
+      <div className="fm-text-wrap">
+        <div className="pv-tools">
+          <small>FFmpeg 媒体流信息</small>
+          <span className="fm-spacer" />
+          <button type="button" onClick={() => setShowProbe(false)}>返回播放</button>
+        </div>
+        <MediaProbeFallback file={file} />
+      </div>
+    );
+  }
   if (kind === 'audio') {
     const ext = String(file.ext || '').replace(/^\./, '').toUpperCase();
     return (
-      <div className="pv-audio-card">
-        <div className={`pv-audio-art${playing ? ' playing' : ''}`} aria-hidden="true">
-          <span className="pv-audio-eq"><i /><i /><i /><i /></span>
+      <div className="fm-text-wrap">
+        <div className="pv-tools">
+          <small>{ext || '音频'} · {fmtBytes(file.size)}</small>
+          <span className="fm-spacer" />
+          <button type="button" onClick={() => setShowProbe(true)}><InfoCircleOutlined /> 编码信息</button>
         </div>
-        <div className="pv-audio-meta">
-          <strong title={file.name}>{file.name}</strong>
-          <small>{[ext || '音频', fmtBytes(file.size), '空格播放 / 暂停'].filter(Boolean).join(' · ')}</small>
+        <div className="pv-audio-card">
+          <div className={`pv-audio-art${playing ? ' playing' : ''}`} aria-hidden="true">
+            <span className="pv-audio-eq"><i /><i /><i /><i /></span>
+          </div>
+          <div className="pv-audio-meta">
+            <strong title={file.name}>{file.name}</strong>
+            <small>{[ext || '音频', fmtBytes(file.size), '空格播放 / 暂停'].filter(Boolean).join(' · ')}</small>
+          </div>
+          <audio
+            ref={ref}
+            className="fm-audio"
+            src={rawUrl(file.path)}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onEnded={() => setPlaying(false)}
+            onError={() => setFailed(true)}
+            preload="metadata"
+            controls
+          />
         </div>
-        <audio
+      </div>
+    );
+  }
+  return (
+    <div className="fm-text-wrap">
+      <div className="pv-tools">
+        <small>{String(file.ext || '').replace(/^\./, '').toUpperCase() || '视频'} · {fmtBytes(file.size)} · 空格播放/暂停</small>
+        <span className="fm-spacer" />
+        <button type="button" onClick={() => setShowProbe(true)}><InfoCircleOutlined /> 媒体信息 / 缩略图</button>
+      </div>
+      <div className="pv-video-stage">
+        <video
           ref={ref}
-          className="fm-audio"
+          className="fm-media"
           src={rawUrl(file.path)}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
-          onEnded={() => setPlaying(false)}
           onError={() => setFailed(true)}
           preload="metadata"
           controls
         />
       </div>
-    );
-  }
-  return (
-    <div className="pv-video-stage">
-      <video
-        ref={ref}
-        className="fm-media"
-        src={rawUrl(file.path)}
-        onError={() => setFailed(true)}
-        preload="metadata"
-        controls
-      />
     </div>
   );
 }
@@ -181,7 +279,8 @@ function MediaPane({ file, kind }) {
 
 const DOCX_RENDER_MAX = 15 * 1024 * 1024;   // 超过就直出文本，别让渲染库卡住浮层
 const PPTX_RENDER_MAX = 30 * 1024 * 1024;
-const RICH_OFFICE_EXTS = ['.docx', '.pptx', '.xlsx'];   // 有专属渲染器、不再走提取文本
+const SHEET_OFFICE_EXTS = ['.xlsx', '.xls', '.ods'];
+const RICH_OFFICE_EXTS = ['.docx', '.pptx', ...SHEET_OFFICE_EXTS];   // 有专属渲染器、不再走提取文本
 
 /* 渲染库的原始报错多是英文（JSZip 的「is this a zip file」等）——给用户看人话 */
 function friendlyDocError(e) {
@@ -367,125 +466,7 @@ function PptxPane({ file }) {
   );
 }
 
-/* ---------- xlsx / CSV / TSV：工作表网格（同一份只读渲染） ---------- */
-
-const XLSX_ROW_H = 24;   // 与 files.css 的 --fm-xlsx-row-h 保持一致
-
-// 滚动时仅移动可见范围，列名和列宽只在切换工作表时计算。
-function sheetLayout(sheet) {
-  const cols = Math.max(sheet?.cols || 0, 1);
-  const letters = Array.from({ length: cols }, (_, i) => {
-    let s = '';
-    for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) {
-      s = String.fromCharCode(65 + (n - 1) % 26) + s;
-    }
-    return s;
-  });
-  const widths = Array.from({ length: cols }, (_, k) => {
-    let weight = 4;
-    for (const row of sheet?.rows || []) {
-      weight = Math.max(weight, String(row.cells[k] ?? '').length);
-      if (weight >= 28) break;
-    }
-    return `minmax(64px, ${Math.min(28, weight)}fr)`;
-  });
-  return { cols, letters, colTemplate: '44px ' + widths.join(' ') };
-}
-
-const SheetRow = React.memo(function SheetRow({ row, cols }) {
-  return <>
-    <div className="fm-xlsx-num">{row.n}</div>
-    {Array.from({ length: cols }, (_, k) => (
-      <div className="fm-xlsx-cell" key={k} title={row.cells[k] ?? ''}>
-        <span className="fm-xlsx-cell-txt">{row.cells[k] ?? ''}</span>
-      </div>
-    ))}
-  </>;
-});
-
-function SheetGrid({ data }) {
-  const [si, setSi] = useState(0);
-  const [offset, setOffset] = useState(0);
-  const gridRef = useRef(null);
-  const [fill, setFill] = useState({ rows: 0, tail: 0, visible: 36 });
-  const sheets = data.sheets || [];
-  const sheet = sheets[Math.min(si, sheets.length - 1)];
-  const rowCount = sheet?.rows.length || 0;
-  const { cols, letters, colTemplate } = React.useMemo(() => sheetLayout(sheet), [sheet]);
-
-  /* 数据区没占满预览高度时补空白行（Excel 同款观感）；宽度由 1fr 列自适应铺满。
-     最后不足一行的余量用 tail 行补齐（否则底部会留一条没有格线的白边）。
-     用 ResizeObserver 跟预览窗口尺寸，切换工作表时重算。 */
-  useLayoutEffect(() => {
-    const el = gridRef.current;
-    if (!el) return undefined;
-    const update = () => {
-      const used = (rowCount + 1) * XLSX_ROW_H;
-      const remaining = Math.max(0, el.clientHeight - used);
-      const rows = Math.floor(remaining / XLSX_ROW_H);
-      const tail = remaining - rows * XLSX_ROW_H;
-      const visible = Math.ceil(el.clientHeight / XLSX_ROW_H) + 12;
-      setFill({ rows, tail, visible });
-    };
-    el.scrollTop = 0;
-    setOffset(0);
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [rowCount, sheet?.name, si]);
-
-  if (!sheet) return <PaneMsg>没有可显示的工作表</PaneMsg>;
-  const first = sheet.rows[0]?.n ?? 0;
-  const last = sheet.rows[sheet.rows.length - 1]?.n ?? 0;
-  const from = Math.max(0, Math.min(offset, rowCount - fill.visible));
-  const to = Math.min(rowCount, from + fill.visible);
-  return (
-    <div className="fm-xlsx">
-      {sheets.length > 1 ? (
-        <div className="fm-xlsx-tabs">
-          {sheets.map((s, i) => (
-            <button type="button" key={s.name}
-              className={`fm-xlsx-tab${i === si ? ' on' : ''}`}
-              onClick={() => setSi(i)}>{s.name}</button>
-          ))}
-        </div>
-      ) : null}
-      <div className="fm-xlsx-grid fm-scroll" ref={gridRef}
-        onScroll={e => setOffset(Math.max(0, Math.floor(e.currentTarget.scrollTop / XLSX_ROW_H) - 6))}>
-        <div className="fm-xlsx-inner" style={{ gridTemplateColumns: colTemplate }}>
-          <div className="fm-xlsx-head corner">行</div>
-          {letters.map((l) => <div key={`h${l}`} className="fm-xlsx-head">{l}</div>)}
-          {from > 0 && <div style={{ gridColumn: '1 / -1', height: from * XLSX_ROW_H }} />}
-          {sheet.rows.slice(from, to).map(row => <SheetRow key={row.n} row={row} cols={cols} />)}
-          {to < rowCount && <div style={{ gridColumn: '1 / -1', height: (rowCount - to) * XLSX_ROW_H }} />}
-          {Array.from({ length: fill.rows }, (_, r) => (
-            <React.Fragment key={`fill${r}`}>
-              <div className="fm-xlsx-num" />
-              {Array.from({ length: cols }, (_, k) => (
-                <div className="fm-xlsx-cell" key={k} />
-              ))}
-            </React.Fragment>
-          ))}
-          {fill.tail > 0 ? (
-            <React.Fragment key="fill-tail">
-              <div className="fm-xlsx-num" style={{ height: fill.tail }} />
-              {Array.from({ length: cols }, (_, k) => (
-                <div className="fm-xlsx-cell" key={k} style={{ height: fill.tail }} />
-              ))}
-            </React.Fragment>
-          ) : null}
-        </div>
-      </div>
-      <div className="fm-xlsx-note">
-        {sheet.rows.length
-          ? `${sheet.name} · 第 ${first}–${last} 行${sheet.partial ? '' : ' · 共 ' + sheet.total_rows + ' 行'}${
-            sheet.truncated ? ' · 仅显示部分内容' : ''}`
-          : `${sheet.name} · 空表`}
-      </div>
-    </div>
-  );
-}
+/* ---------- xlsx / xls / ods / CSV / TSV：复用共享 SheetGrid ---------- */
 
 function TablePane({ file, xlsx = false }) {
   const [source, setSource] = useState(false);
@@ -502,27 +483,58 @@ function TablePane({ file, xlsx = false }) {
   </div>;
 }
 
-/* ---------- PDF：后端按页渲染 PNG ---------- */
+/* ---------- PDF / 电子书 / 漫画：整页适屏 + 适宽切换 + 滚轮缩放拖拽 + 旋转 + 动态高清 ---------- */
+
+const PDF_INIT_VIEW = { scale: 1, x: 0, y: 0, angle: 0 };
 
 function PdfPane({ file }) {
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(0);
-  const [zoom, setZoom] = useState(1);
+  const [fitMode, setFitMode] = useState('page');   // 'page' 整页完整展示 | 'width' 适宽纵向滚动
+  const [view, setView] = useState(PDF_INIT_VIEW);
+  const [nat, setNat] = useState(null);             // 当前渲染图自然像素 { width, height, res }
+  const [box, setBox] = useState({ width: 0, height: 0 });
   const [resolution, setResolution] = useState(1.5);
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
-  const showLoading = useSkeleton(loading, { delay: 160, minShow: 200 });
+  const showLoading = useSkeleton(loading && !url, { delay: 160, minShow: 180 });
+  const stageRef = useRef(null);
+  const dragRef = useRef(null);
+  const prevUrlRef = useRef('');
 
+  // 换文件重置页码与视图
   useEffect(() => {
-    const timer = setTimeout(() => setResolution(zoom > 1.5 ? 2.5 : 1.5), 220);
+    setPage(1);
+    setPages(0);
+    setFitMode('page');
+    setView(PDF_INIT_VIEW);
+    setNat(null);
+    setResolution(1.5);
+    setUrl('');
+    setError('');
+    setLoading(true);
+  }, [file.path]);
+
+  // 翻页时恢复到该页初始视角，保留适屏/适宽偏好与旋转角度
+  useEffect(() => {
+    setView((old) => ({ ...PDF_INIT_VIEW, angle: old.angle }));
+    setResolution(1.5);
+  }, [page]);
+
+  // 放大时自动防抖提升后端渲染 DPI（最高 3.8x），不清空旧图、零闪烁
+  useEffect(() => {
+    const need = fitMode === 'width'
+      ? (view.scale > 1.5 ? 3.5 : 2.0)
+      : (view.scale >= 2.6 ? 3.8 : view.scale >= 1.45 ? 2.6 : 1.5);
+    if (need === resolution) return undefined;
+    const timer = setTimeout(() => setResolution(need), 260);
     return () => clearTimeout(timer);
-  }, [zoom]);
+  }, [fitMode, view.scale, resolution]);
 
   useEffect(() => {
     let alive = true;
     const controller = new AbortController();
-    let objUrl = '';
     setLoading(true);
     setError('');
     fetch(`/api/files/pdf-page?path=${encodeURIComponent(file.path)}&page=${page}&zoom=${resolution}`, { signal: controller.signal })
@@ -533,25 +545,110 @@ function PdfPane({ file }) {
         }
         const blob = await res.blob();
         if (!alive) return undefined;
-        objUrl = URL.createObjectURL(blob);
+        const nextUrl = URL.createObjectURL(blob);
+        const oldUrl = prevUrlRef.current;
+        prevUrlRef.current = nextUrl;
         setPages(Number(res.headers.get('X-Pdf-Pages')) || 0);
-        setUrl(objUrl);
+        setUrl(nextUrl);
         setLoading(false);
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
         return undefined;
       })
       .catch((e) => {
-        if (alive) { setError(e.message); setLoading(false); }
+        if (alive && !controller.signal.aborted) {
+          setError(e.message);
+          setLoading(false);
+        }
       });
-    return () => { alive = false; controller.abort(); if (objUrl) URL.revokeObjectURL(objUrl); };
+    return () => { alive = false; controller.abort(); };
   }, [file.path, page, resolution]);
+
+  useEffect(() => () => {
+    if (prevUrlRef.current) {
+      URL.revokeObjectURL(prevUrlRef.current);
+      prevUrlRef.current = '';
+    }
+  }, []);
+
+  const zoomAt = React.useCallback((factor, cx = 0, cy = 0) => {
+    setFitMode('page');
+    setView((old) => {
+      const scale = Math.min(6, Math.max(0.35, old.scale * factor));
+      const k = scale / old.scale;
+      return {
+        ...old,
+        scale,
+        x: scale <= 1.01 ? 0 : cx - (cx - old.x) * k,
+        y: scale <= 1.01 ? 0 : cy - (cy - old.y) * k,
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || error) return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      setBox({ width: entry.contentRect.width, height: entry.contentRect.height });
+    });
+    observer.observe(el);
+    const onWheel = (e) => {
+      // 整页画布模式：滚轮直接缩放；适宽阅读模式：Ctrl+滚轮切入缩放，普通滚轮自然上下翻读
+      if (fitMode === 'width' && !e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const cx = e.clientX - rect.left - rect.width / 2;
+      const cy = e.clientY - rect.top - rect.height / 2;
+      zoomAt(e.deltaY > 0 ? 0.88 : 1.14, cx, cy);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      observer.disconnect();
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [error, fitMode, zoomAt]);
 
   if (error) return <PaneMsg>{error}</PaneMsg>;
 
+  const { scale, x, y, angle } = view;
+  const swapped = angle % 180 !== 0;
+  const padW = Math.max(80, box.width - 20);
+  const padH = Math.max(80, box.height - 20);
+  const effW = nat ? (swapped ? nat.height : nat.width) : 0;
+  const effH = nat ? (swapped ? nat.width : nat.height) : 0;
+  const fitPageScale = (effW > 0 && effH > 0) ? Math.min(padW / effW, padH / effH) : 1;
+  const renderScale = fitPageScale * scale;
+  const canPan = fitMode === 'page' && scale > 1.02;
+
+  const resetToPage = () => {
+    setFitMode('page');
+    setView((old) => ({ ...PDF_INIT_VIEW, angle: old.angle }));
+  };
+  const switchToWidth = () => {
+    setFitMode('width');
+    setView((old) => ({ ...PDF_INIT_VIEW, angle: old.angle }));
+  };
+  const handleDoubleClick = (e) => {
+    if (fitMode === 'width') {
+      resetToPage();
+      return;
+    }
+    if (scale > 1.15) {
+      resetToPage();
+      return;
+    }
+    const el = stageRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = e.clientX - rect.left - rect.width / 2;
+    const cy = e.clientY - rect.top - rect.height / 2;
+    zoomAt(2.2 / scale, cx, cy);
+  };
+
   return (
     <div className="fm-pdf">
-      <div className="fm-pdf-bar">
-        <Button size="small" type="text" icon={<LeftOutlined />} disabled={page <= 1}
-          onClick={() => setPage((p) => Math.max(1, p - 1))} title="上一页" />
+      <div className="pv-tools fm-pdf-bar">
+        <button type="button" disabled={page <= 1}
+          onClick={() => setPage((p) => Math.max(1, p - 1))} title="上一页"><LeftOutlined /></button>
         <input className="pv-page-input" key={page} aria-label="跳转页码" type="number" min={1}
           max={pages || 1} defaultValue={page} disabled={!pages}
           onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }}
@@ -560,90 +657,370 @@ function PdfPane({ file }) {
             e.target.value = target; setPage(target);
           }} />
         <span className="fm-pdf-page">/ {pages || '…'}</span>
-        <Button size="small" type="text" icon={<RightOutlined />}
-          disabled={!pages || page >= pages}
-          onClick={() => setPage((p) => Math.min(pages, p + 1))} title="下一页" />
+        <button type="button" disabled={!pages || page >= pages}
+          onClick={() => setPage((p) => Math.min(pages, p + 1))} title="下一页"><RightOutlined /></button>
+        <small className="fm-pdf-hint">
+          {fitMode === 'width' ? '适宽滚动' : (scale > 1.02 ? '拖拽平移 · 双击复原' : '滚轮缩放 · 双击放大')}
+        </small>
         <span className="fm-spacer" />
-        <Button size="small" type="text" disabled={zoom <= 0.6}
-          onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}>−</Button>
-        <Button size="small" type="text" title="适应宽度" onClick={() => setZoom(1)}>
-          {zoom === 1 ? '适宽' : Math.round(zoom * 100) + '%'}
-        </Button>
-        <Button size="small" type="text" disabled={zoom >= 3}
-          onClick={() => setZoom((z) => Math.min(3, z + 0.25))}>＋</Button>
+        <button type="button" aria-pressed={fitMode === 'page' && Math.abs(scale - 1) < 0.03}
+          title="整页完整展示（适应窗口宽高）" onClick={resetToPage}>整页</button>
+        <button type="button" aria-pressed={fitMode === 'width'}
+          title="按窗口宽度铺满（适合长文档纵向滚动）" onClick={switchToWidth}>适宽</button>
+        <button type="button" title="缩小" disabled={scale <= 0.36}
+          onClick={() => zoomAt(0.8)}>−</button>
+        <button type="button" title="重置缩放" onClick={resetToPage}>
+          {Math.round(scale * 100)}%
+        </button>
+        <button type="button" title="放大" disabled={scale >= 6}
+          onClick={() => zoomAt(1.25)}>＋</button>
+        <button type="button" title="顺时针旋转 90°"
+          onClick={() => setView((old) => ({ ...PDF_INIT_VIEW, angle: (old.angle + 90) % 360 }))}>旋转</button>
       </div>
-      <div className="fm-pdf-view fm-scroll" key={page}>
-        {showLoading || !url ? <PaneMsg><Spin size="small" /> 渲染中…</PaneMsg>
-          : <img className="fm-pdf-img" src={url} style={{ width: zoom * 100 + '%' }} alt={`${file.name} 第 ${page} 页`} />}
+      <div
+        ref={stageRef}
+        className={fitMode === 'width'
+          ? 'fm-pdf-view fm-pdf-scroll fm-scroll'
+          : `fm-pdf-view fm-pdf-canvas${canPan ? ' can-pan' : ''}`}
+        onDoubleClick={handleDoubleClick}
+        onPointerDown={(e) => {
+          if (e.button || !canPan) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          dragRef.current = { x: e.clientX - x, y: e.clientY - y, id: e.pointerId };
+        }}
+        onPointerMove={(e) => {
+          if (dragRef.current?.id !== e.pointerId) return;
+          setView((prev) => ({
+            ...prev,
+            x: e.clientX - dragRef.current.x,
+            y: e.clientY - dragRef.current.y,
+          }));
+        }}
+        onLostPointerCapture={() => { dragRef.current = null; }}
+      >
+        {showLoading || !url ? (
+          <PaneMsg><Spin size="small" /> 渲染中…</PaneMsg>
+        ) : fitMode === 'width' ? (
+          <img
+            className="fm-pdf-img is-width"
+            src={url}
+            alt={`${file.name} 第 ${page} 页`}
+            draggable={false}
+            onLoad={({ currentTarget: img }) => {
+              setNat({ width: img.naturalWidth, height: img.naturalHeight, res: resolution });
+            }}
+            style={angle % 360 !== 0 ? { transform: `rotate(${angle}deg)` } : undefined}
+          />
+        ) : (
+          <img
+            className="fm-pdf-img is-canvas"
+            src={url}
+            alt={`${file.name} 第 ${page} 页`}
+            draggable={false}
+            onLoad={({ currentTarget: img }) => {
+              setNat({ width: img.naturalWidth, height: img.naturalHeight, res: resolution });
+            }}
+            style={{
+              opacity: nat ? 1 : 0,
+              transform: `translate(${x}px, ${y}px) rotate(${angle}deg) scale(${renderScale})`,
+            }}
+          />
+        )}
       </div>
     </div>
   );
 }
 
-/* ---------- 压缩包清单（zip / tar 系 / gz / bz2 / xz / 7z） ---------- */
+/* ---------- 压缩包虚拟目录浏览器 + 全插件内置预览 ---------- */
 
-function ArchivePane({ file }) {
-  const { data, error } = usePreviewRequest('archive', file.path);
-  const [query, setQuery] = useState('');
-  const [page, setPage] = useState(0);
-  if (!data) return <PaneMsg>{error || '正在读取目录…'}</PaneMsg>;
-  const term = query.trim().toLowerCase();
-  const entries = data.entries.filter(item => item.name.toLowerCase().includes(term));
-  const pages = Math.ceil(entries.length / 100);
-  return <div className="fm-zip">
-    <div className="pv-tools">
-      <label className="pv-find"><input placeholder="筛选文件名或路径" value={query}
-        onChange={e => { setQuery(e.target.value); setPage(0); }} /></label>
-      <small>{data.format} · {entries.length} / {data.total} 项{data.truncated ? '（部分）' : ''}</small>
-      <span className="fm-spacer" />
-      {pages > 1 && <>
-        <button disabled={!page} onClick={() => setPage(page - 1)} title="上一页"><LeftOutlined /></button>
-        <small>{page + 1} / {pages}</small>
-        <button disabled={page + 1 >= pages} onClick={() => setPage(page + 1)} title="下一页"><RightOutlined /></button>
-      </>}
-    </div>
-    <div className="fm-scroll fm-zip-list" key={page + term}>
-      {entries.slice(page * 100, page * 100 + 100).map((entry, i) =>
-        <div className="fm-zip-row" key={i}>
-          <span className="fm-zip-name" title={entry.name}>{entry.name}</span>
-          <span className="fm-zip-size">{entry.is_dir ? '文件夹' : fmtBytes(entry.size)}</span>
-        </div>)}
-      {!entries.length && <div className="pv-empty">没有匹配的文件</div>}
-    </div>
-  </div>;
+function buildArchiveTree(entries) {
+  const dirs = new Map();
+  const ensureDir = (dirPath) => {
+    let node = dirs.get(dirPath);
+    if (!node) {
+      node = { folders: new Map(), files: [], fileCount: 0, totalSize: 0 };
+      dirs.set(dirPath, node);
+    }
+    return node;
+  };
+  ensureDir('');
+
+  const addFolderChain = (dirPath) => {
+    const parts = dirPath.split('/').filter(Boolean);
+    let cur = '';
+    for (const seg of parts) {
+      const parentNode = ensureDir(cur);
+      const next = cur ? `${cur}/${seg}` : seg;
+      if (!parentNode.folders.has(seg)) {
+        parentNode.folders.set(seg, { name: seg, path: next });
+      }
+      ensureDir(next);
+      cur = next;
+    }
+  };
+
+  for (const item of entries || []) {
+    const raw = String(item.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!raw) continue;
+    if (item.is_dir || raw.endsWith('/')) {
+      addFolderChain(raw.replace(/\/+$/, ''));
+      continue;
+    }
+    const slash = raw.lastIndexOf('/');
+    const parentPath = slash >= 0 ? raw.slice(0, slash) : '';
+    const base = slash >= 0 ? raw.slice(slash + 1) : raw;
+    if (parentPath) addFolderChain(parentPath);
+    const sz = Number(item.size || 0);
+    const parentNode = ensureDir(parentPath);
+    parentNode.files.push({
+      ...item,
+      base,
+      fullPath: raw,
+      parentPath,
+      ext: (base.match(/\.[^.]+$/)?.[0] || '').toLowerCase(),
+    });
+    // 向上累计各层目录的文件数与体积
+    let walk = parentPath;
+    while (true) {
+      const n = dirs.get(walk);
+      if (n) {
+        n.fileCount += 1;
+        n.totalSize += sz;
+      }
+      if (!walk) break;
+      const idx = walk.lastIndexOf('/');
+      walk = idx >= 0 ? walk.slice(0, idx) : '';
+    }
+  }
+  return dirs;
 }
 
-/* ---------- 无内置预览：元信息 ---------- */
+function ArchivePane({ file, nestedDepth = 0 }) {
+  const { data, error } = usePreviewRequest('archive', file.path);
+  const [query, setQuery] = useState('');
+  const [cwd, setCwd] = useState('');
+  const [page, setPage] = useState(0);
+  const [selected, setSelected] = useState('');
+  const [peekWide, setPeekWide] = useState(false);
+  const [staged, setStaged] = useState({ loading: false, file: null, error: '' });
 
-function MetaPane({ file }) {
-  const ext = String(file.ext || '').replace(/^\./, '').toLowerCase();
-  const [icon] = fmIcon(file.kind, ext);
-  const label = fmKindLabel(file.kind, ext);
-  const rows = [
-    ['类型', file.kind === 'dir' ? '文件夹' : (ext ? `.${ext} · ${label}` : '未知')],
-    ['大小', file.is_dir ? '—' : `${fmtBytes(file.size)}（${Number(file.size || 0).toLocaleString()} 字节）`],
-    ['修改时间', fmtStamp(file.mtime)],
-    ['路径', file.path],
-  ];
+  const tree = useMemo(() => buildArchiveTree(data?.entries || []), [data?.entries]);
+
+  // 换压缩包时重置；如果根目录仅包了一层壳文件夹（SDK/源码包常见），自动进入该层省一次点击
+  useEffect(() => {
+    setQuery('');
+    setPage(0);
+    setSelected('');
+    setPeekWide(false);
+    setStaged({ loading: false, file: null, error: '' });
+    const root = tree.get('');
+    if (root && root.files.length === 0 && root.folders.size === 1) {
+      const only = [...root.folders.values()][0];
+      setCwd(only.path);
+    } else {
+      setCwd('');
+    }
+  }, [file.path, tree]);
+
+  useEffect(() => {
+    if (!selected) return undefined;
+    if (nestedDepth >= 3) {
+      setStaged({ loading: false, file: null, error: '嵌套压缩包层级过深，请先解压后查看' });
+      return undefined;
+    }
+    let alive = true;
+    const ctrl = new AbortController();
+    setStaged({ loading: true, file: null, error: '' });
+    const url = `/api/files/archive-stage?path=${encodeURIComponent(file.path)}&entry=${encodeURIComponent(selected)}`;
+    api('GET', url, undefined, { signal: ctrl.signal }).then((info) => {
+      if (alive) setStaged({ loading: false, file: info, error: '' });
+    }).catch((err) => {
+      if (alive && !ctrl.signal.aborted) setStaged({ loading: false, file: null, error: err.message });
+    });
+    return () => { alive = false; ctrl.abort(); };
+  }, [file.path, selected, nestedDepth]);
+
+  const term = query.trim().toLowerCase();
+  const canPeek = Boolean(data?.can_peek);
+
+  const visibleRows = useMemo(() => {
+    if (!data) return [];
+    if (term) {
+      // 搜索态：全包递归匹配，显示文件名 + 相对目录
+      const out = [];
+      for (const item of data.entries || []) {
+        const norm = String(item.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!norm || !norm.toLowerCase().includes(term)) continue;
+        const isDir = Boolean(item.is_dir || norm.endsWith('/'));
+        const clean = norm.replace(/\/+$/, '');
+        const slash = clean.lastIndexOf('/');
+        const base = slash >= 0 ? clean.slice(slash + 1) : clean;
+        const parentPath = slash >= 0 ? clean.slice(0, slash) : '';
+        out.push({
+          isDir,
+          base,
+          fullPath: clean,
+          parentPath,
+          size: item.size,
+          kind: isDir ? 'dir' : (item.kind || 'unknown'),
+          ext: isDir ? '' : (base.match(/\.[^.]+$/)?.[0] || '').toLowerCase(),
+        });
+      }
+      out.sort((a, b) => (a.isDir === b.isDir ? a.base.localeCompare(b.base, 'zh-CN') : (a.isDir ? -1 : 1)));
+      return out;
+    }
+    // 目录浏览态：当前层子文件夹 + 文件
+    const node = tree.get(cwd) || tree.get('');
+    if (!node) return [];
+    const folderRows = [...node.folders.values()]
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+      .map((f) => {
+        const sub = tree.get(f.path);
+        return {
+          isDir: true,
+          base: f.name,
+          fullPath: f.path,
+          parentPath: cwd,
+          fileCount: sub?.fileCount || 0,
+          size: sub?.totalSize || 0,
+          kind: 'dir',
+          ext: '',
+        };
+      });
+    const fileRows = [...node.files]
+      .sort((a, b) => a.base.localeCompare(b.base, 'zh-CN'))
+      .map((f) => ({
+        isDir: false,
+        base: f.base,
+        fullPath: f.fullPath,
+        parentPath: f.parentPath,
+        size: f.size,
+        kind: f.kind || 'unknown',
+        ext: f.ext || '',
+      }));
+    return [...folderRows, ...fileRows];
+  }, [data, term, tree, cwd]);
+
+  if (!data) return <PaneMsg>{error || '正在读取目录…'}</PaneMsg>;
+
+  const pages = Math.ceil(visibleRows.length / 100);
+  const crumbs = cwd ? cwd.split('/').filter(Boolean) : [];
+  const goUp = () => {
+    if (!cwd) return;
+    const idx = cwd.lastIndexOf('/');
+    setCwd(idx >= 0 ? cwd.slice(0, idx) : '');
+    setPage(0);
+  };
+  const enterFolder = (folderPath) => {
+    setCwd(folderPath);
+    setQuery('');
+    setPage(0);
+  };
+
   return (
-    <div className="pv-meta-wrap">
-      <div className="pv-meta-card">
-        <div className="pv-meta-hero">{icon}</div>
-        <div className="pv-meta-title">
-          <strong title={file.path}>{file.name}</strong>
-          <span className="pv-meta-pill">{file.kind === 'dir' ? '文件夹' : (ext ? ext.toUpperCase() : label)}</span>
+    <div className={`fm-zip${selected ? ' has-peek' : ''}${peekWide && selected ? ' is-peek-wide' : ''}`}>
+      <div className="pv-tools">
+        <label className="pv-find"><input placeholder="全包搜索文件名或路径" value={query}
+          onChange={e => { setQuery(e.target.value); setPage(0); }} /></label>
+        <small>
+          {data.format} · {term ? `命中 ${visibleRows.length} 项` : `当前 ${visibleRows.length} 项`} / 共 {data.total.toLocaleString()} 项
+          {data.truncated ? '（部分）' : ''}
+        </small>
+        <span className="fm-spacer" />
+        {selected && (
+          <>
+            <button type="button" onClick={() => setPeekWide((v) => !v)} title={peekWide ? '还原分栏' : '全宽预览此文件'}>
+              {peekWide ? <ShrinkOutlined /> : <ExpandOutlined />} {peekWide ? '分栏' : '全宽'}
+            </button>
+            <button type="button" onClick={() => { setSelected(''); setPeekWide(false); }}>关闭内览</button>
+          </>
+        )}
+        {pages > 1 && <>
+          <button disabled={!page} onClick={() => setPage(page - 1)} title="上一页"><LeftOutlined /></button>
+          <small>{page + 1} / {pages}</small>
+          <button disabled={page + 1 >= pages} onClick={() => setPage(page + 1)} title="下一页"><RightOutlined /></button>
+        </>}
+      </div>
+
+      {!term && (
+        <div className="pv-zip-crumbs">
+          <button type="button" className={!cwd ? 'on' : ''} onClick={() => { setCwd(''); setPage(0); }}>
+            根目录
+          </button>
+          {crumbs.map((seg, idx) => {
+            const target = crumbs.slice(0, idx + 1).join('/');
+            const isLast = idx === crumbs.length - 1;
+            return (
+              <React.Fragment key={target}>
+                <span className="pv-zip-sep">/</span>
+                <button type="button" className={isLast ? 'on' : ''} onClick={() => { setCwd(target); setPage(0); }} title={target}>
+                  {seg}
+                </button>
+              </React.Fragment>
+            );
+          })}
         </div>
-        <div className="fm-meta">
-          {rows.map(([k, v]) => (
-            <div className="fm-meta-row" key={k}>
-              <span className="fm-meta-k">{k}</span>
-              <span className="fm-meta-v" title={String(v)}>{String(v)}</span>
+      )}
+
+      <div className="pv-zip-split">
+        <div className="fm-scroll fm-zip-list" key={`${cwd}|${page}|${term}`}>
+          {!term && cwd && (
+            <div className="fm-zip-row clickable is-up" onClick={goUp}>
+              <span className="fm-zip-ico"><RollbackOutlined /></span>
+              <span className="fm-zip-name">返回上级目录</span>
+              <span className="fm-zip-size">..</span>
             </div>
-          ))}
+          )}
+          {visibleRows.slice(page * 100, page * 100 + 100).map((entry) => {
+            const extClean = entry.ext.replace(/^\./, '');
+            const [ico, tone] = entry.isDir ? [<FolderFilled />, 'dir'] : fmIcon(entry.kind, extClean);
+            const clickable = entry.isDir || canPeek;
+            const active = !entry.isDir && selected === entry.fullPath;
+            return (
+              <div
+                className={`fm-zip-row${clickable ? ' clickable' : ''}${active ? ' on' : ''}`}
+                key={`${entry.isDir ? 'd:' : 'f:'}${entry.fullPath}`}
+                onClick={entry.isDir
+                  ? () => enterFolder(entry.fullPath)
+                  : (canPeek ? () => setSelected(entry.fullPath) : undefined)}
+              >
+                <span className={`fm-zip-ico fm-t-${tone}`}>{ico}</span>
+                <div className="fm-zip-main">
+                  <span className="fm-zip-name" title={entry.fullPath}>{entry.base}</span>
+                  {term && entry.parentPath && (
+                    <span className="fm-zip-sub" title={entry.parentPath}>{entry.parentPath}</span>
+                  )}
+                </div>
+                <span className="fm-zip-size">
+                  {entry.isDir
+                    ? (entry.fileCount != null ? `${entry.fileCount} 项` : '文件夹')
+                    : fmtBytes(entry.size)}
+                </span>
+                {entry.isDir && <RightOutlined className="fm-zip-chev" />}
+              </div>
+            );
+          })}
+          {!visibleRows.length && <div className="pv-empty">{term ? '没有匹配的文件' : '空文件夹'}</div>}
         </div>
-        {file.kind !== 'dir' ? (
-          <div className="fm-prev-note">该类型暂无内置预览，可点右下角「打开」用默认程序查看</div>
-        ) : null}
+        {selected && (
+          <div className="pv-zip-peek">
+            <div className="pv-zip-peek-head">
+              <strong title={selected}>{selected.split('/').pop()}</strong>
+              <small title={selected}>
+                {staged.file ? `${fmKindLabel(staged.file.kind, staged.file.ext)} · ${fmtBytes(staged.file.size)}` : selected}
+              </small>
+            </div>
+            <div className="pv-zip-peek-body">
+              {staged.loading ? (
+                <PaneMsg><Spin size="small" /> 正在提取并加载预览…</PaneMsg>
+              ) : staged.error ? (
+                <PaneMsg>{staged.error}</PaneMsg>
+              ) : staged.file ? (
+                <FmPreview key={staged.file.path} file={staged.file} nestedDepth={nestedDepth + 1} />
+              ) : null}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -651,7 +1028,7 @@ function MetaPane({ file }) {
 
 /* ---------- 顶层分发 ---------- */
 
-export default function FmPreview({ file }) {
+export default function FmPreview({ file, nestedDepth = 0 }) {
   if (!file) {
     return <PaneMsg>选中文件后在这里预览</PaneMsg>;
   }
@@ -666,14 +1043,24 @@ export default function FmPreview({ file }) {
         {kind === 'audio' && <MediaPane key={file.path} file={file} kind="audio" />}
         {kind === 'office' && ext === '.docx' && <DocxPane file={file} />}
         {kind === 'office' && ext === '.pptx' && <PptxPane file={file} />}
-        {kind === 'office' && ext === '.xlsx' && <TablePane file={file} xlsx />}
+        {kind === 'office' && SHEET_OFFICE_EXTS.includes(ext) && <TablePane file={file} xlsx />}
         {(kind === 'text' || kind === 'markdown'
           || (kind === 'office' && !RICH_OFFICE_EXTS.includes(ext)))
           && <TextPane key={file.path} file={file} />}
         {kind === 'table' && <TablePane file={file} />}
         {kind === 'pdf' && <PdfPane file={file} />}
-        {(kind === 'archive' || kind === 'zip') && <ArchivePane file={file} />}
-        {(kind === 'unknown' || kind === 'dir') && <MetaPane file={file} />}
+        {kind === 'sqlite' && <SqlitePane key={file.path} file={file} />}
+        {kind === 'font' && <FontPane key={file.path} file={file} />}
+        {kind === 'cert' && <CertPane key={file.path} file={file} />}
+        {kind === 'email' && <EmlPane key={file.path} file={file} />}
+        {kind === 'notebook' && <IpynbPane key={file.path} file={file} />}
+        {kind === 'cad' && <DxfPane key={file.path} file={file} />}
+        {kind === 'model3d' && <Model3DPane key={file.path} file={file} />}
+        {kind === 'parquet' && <ParquetPane key={file.path} file={file} />}
+        {kind === 'chm' && <ChmPane key={file.path} file={file} />}
+        {(kind === 'archive' || kind === 'zip') && <ArchivePane file={file} nestedDepth={nestedDepth} />}
+        {kind === 'dir' && <DirSummaryPane key={file.path} file={file} />}
+        {kind === 'unknown' && <BinaryHexPane key={file.path} file={file} />}
       </div>
     </div>
   );

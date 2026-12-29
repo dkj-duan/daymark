@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { App as AntApp, Button, Input, Modal, Segmented, Select, Tag, Tooltip } from 'antd';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { App as AntApp, Button, Empty, Input, InputNumber, Modal, Segmented, Select, Spin, Switch, Tag, Tooltip } from 'antd';
 import {
-  CheckCircleOutlined, CloseCircleOutlined, CodeOutlined, CopyOutlined,
-  ExclamationCircleOutlined, PlayCircleOutlined, RobotOutlined,
-  SafetyCertificateOutlined, SearchOutlined, ThunderboltOutlined,
+  CheckCircleOutlined, ClockCircleOutlined, CloseCircleOutlined, CodeOutlined, CopyOutlined,
+  ExclamationCircleOutlined, HistoryOutlined, PlayCircleOutlined, ReloadOutlined, RobotOutlined,
+  SafetyCertificateOutlined, SaveOutlined, SearchOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
+import dayjs from 'dayjs';
 import { api } from '../../lib/api.js';
 import { belongsToHost } from './session.js';
 
@@ -91,6 +92,7 @@ export default function SshBatchInspectModal({
   open, onClose, hosts = [], sessions = [], onConnectHost, onAskAi,
 }) {
   const { message } = AntApp.useApp();
+  const [pane, setPane] = useState('run'); // run | schedule | history
   const [presets, setPresets] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]);
   const [hostQuery, setHostQuery] = useState('');
@@ -101,6 +103,77 @@ export default function SshBatchInspectModal({
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState(null);
   const [expandedIds, setExpandedIds] = useState(() => new Set());
+  // 定时自动巡检与历史
+  const [schedCfg, setSchedCfg] = useState(null);
+  const [schedLastTs, setSchedLastTs] = useState(0);
+  const [schedSaving, setSchedSaving] = useState(false);
+  const [schedTesting, setSchedTesting] = useState(false);
+  const [history, setHistory] = useState([]);
+  const [histLoading, setHistLoading] = useState(false);
+
+  const loadSchedule = useCallback(async () => {
+    setHistLoading(true);
+    try {
+      const d = await api('GET', '/api/ssh/inspect/schedule');
+      if (d?.config) setSchedCfg(d.config);
+      setSchedLastTs(Number(d?.last_ts || 0));
+      setHistory(Array.isArray(d?.history) ? d.history : []);
+    } catch {
+      /* ignore */
+    } finally {
+      setHistLoading(false);
+    }
+  }, []);
+
+  const saveSchedule = async () => {
+    if (!schedCfg) return;
+    setSchedSaving(true);
+    try {
+      const d = await api('POST', '/api/ssh/inspect/schedule', schedCfg);
+      if (d?.config) setSchedCfg(d.config);
+      message.success(d?.config?.enabled ? '定时巡检已开启并保存' : '定时巡检策略已保存');
+    } catch (err) {
+      message.error(err.message || '保存定时策略失败');
+    } finally {
+      setSchedSaving(false);
+    }
+  };
+
+  const runScheduleNow = async () => {
+    setSchedTesting(true);
+    try {
+      const res = await api('POST', '/api/ssh/inspect/schedule/run-now', { config: schedCfg || undefined });
+      if (res?.skipped) {
+        message.info(res.reason || '没有可巡检的主机');
+        return;
+      }
+      if (res?.report) {
+        setReport(res.report);
+        setPane('run');
+      }
+      const n = (res?.alerts || []).length;
+      if (n > 0) message.warning(`巡检完成，发现 ${n} 台主机触发告警阈值`);
+      else message.success(res?.summary || '巡检完成，全部主机正常');
+      loadSchedule();
+    } catch (err) {
+      message.error(err.message || '试跑巡检失败');
+    } finally {
+      setSchedTesting(false);
+    }
+  };
+
+  const openHistoryRun = async (runId) => {
+    try {
+      const res = await api('GET', `/api/ssh/inspect/history/${runId}`);
+      if (res?.item?.report) {
+        setReport(res.item.report);
+        setExpandedIds(new Set());
+        setPane('run');
+      }
+    } catch (err) {
+      message.error(err.message || '读取巡检历史失败');
+    }
+  };
 
   const connectedHostIds = useMemo(() => {
     const s = new Set();
@@ -120,7 +193,7 @@ export default function SshBatchInspectModal({
     return [...map.entries()].sort(([a], [b]) => a.localeCompare(b, 'zh'));
   }, [hosts]);
 
-  // 首次打开时拉取预设并默认选中已连接主机（或前 5 台）
+  // 首次打开时拉取预设、定时策略与历史，并默认选中已连接主机（或前 5 台）
   useEffect(() => {
     if (!open) return;
     if (!presets.length) {
@@ -128,13 +201,14 @@ export default function SshBatchInspectModal({
         .then((d) => setPresets(d.presets || []))
         .catch(() => {});
     }
+    loadSchedule();
     setSelectedIds((prev) => {
       const valid = prev.filter((id) => hosts.some((h) => h.id === id));
       if (valid.length) return valid;
       if (connectedHostIds.size) return [...connectedHostIds];
       return hosts.slice(0, 5).map((h) => h.id);
     });
-  }, [open, hosts, connectedHostIds, presets.length]);
+  }, [open, hosts, connectedHostIds, presets.length, loadSchedule]);
 
   const filteredHosts = useMemo(() => {
     const kw = hostQuery.trim().toLowerCase();
@@ -229,12 +303,209 @@ export default function SshBatchInspectModal({
           <ThunderboltOutlined />
           <span>批量多机只读巡检</span>
           <Tag color="blue" icon={<SafetyCertificateOutlined />}>仅放行只读命令</Tag>
+          {schedCfg?.enabled && (
+            <Tag color="green" icon={<ClockCircleOutlined />}>
+              定时巡检：{schedCfg.mode === 'daily' ? `每日 ${schedCfg.time}` : `每 ${schedCfg.interval_hours}h`}
+            </Tag>
+          )}
+          <div className="ssh-inspect-pane-seg">
+            <Segmented
+              size="small"
+              value={pane}
+              onChange={(v) => { setPane(v); if (v !== 'run') loadSchedule(); }}
+              options={[
+                { value: 'run', label: '立即巡检' },
+                { value: 'schedule', label: '定时自动巡检' },
+                { value: 'history', label: `巡检历史 (${history.length})` },
+              ]}
+            />
+          </div>
         </div>
       )}
       footer={null}
       destroyOnClose={false}
     >
       <div className="ssh-inspect-body">
+        {pane === 'schedule' ? (
+          <div className="ssh-sched-wrap">
+            {!schedCfg ? (
+              <div className="ssh-inspect-placeholder"><Spin /></div>
+            ) : (
+              <>
+                <div className="ssh-sched-card">
+                  <div className="ssh-sched-row">
+                    <div>
+                      <strong>开启后台定时自动巡检</strong>
+                      <small>接入系统定时调度器，无需手动打开 SSH 页；触发阈值时自动弹桌面告警、写入收件箱并触发 ssh.inspect.alert 自动化事件</small>
+                    </div>
+                    <Switch checked={!!schedCfg.enabled} onChange={(v) => setSchedCfg({ ...schedCfg, enabled: v })} />
+                  </div>
+
+                  <div className="ssh-sched-grid">
+                    <div className="ssh-sched-field">
+                      <label>巡检频率</label>
+                      <div className="ssh-sched-inline">
+                        <Segmented
+                          size="small"
+                          value={schedCfg.mode || 'daily'}
+                          onChange={(v) => setSchedCfg({ ...schedCfg, mode: v })}
+                          options={[
+                            { value: 'daily', label: '每天固定时刻' },
+                            { value: 'interval', label: '固定间隔' },
+                          ]}
+                        />
+                        {schedCfg.mode === 'daily' ? (
+                          <Input
+                            size="small"
+                            style={{ width: 96 }}
+                            value={schedCfg.time}
+                            placeholder="09:00"
+                            onChange={(e) => setSchedCfg({ ...schedCfg, time: e.target.value })}
+                          />
+                        ) : (
+                          <span className="ssh-sched-unit">
+                            每 <InputNumber size="small" min={1} max={72} style={{ width: 64 }}
+                              value={schedCfg.interval_hours}
+                              onChange={(v) => setSchedCfg({ ...schedCfg, interval_hours: v || 12 })} /> 小时
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="ssh-sched-field">
+                      <label>巡检预设</label>
+                      <Select
+                        size="small"
+                        value={schedCfg.preset || 'health'}
+                        onChange={(v) => setSchedCfg({ ...schedCfg, preset: v })}
+                        options={(presets.length ? presets : [{ id: 'health', label: '综合体检' }]).map((p) => ({
+                          value: p.id, label: p.label,
+                        }))}
+                      />
+                    </div>
+
+                    <div className="ssh-sched-field ssh-sched-full">
+                      <label>目标主机（留空默认巡检全部已保存主机）</label>
+                      <Select
+                        size="small"
+                        mode="multiple"
+                        allowClear
+                        placeholder={`全部已保存主机（当前共 ${hosts.length} 台）`}
+                        value={schedCfg.host_ids || []}
+                        onChange={(v) => setSchedCfg({ ...schedCfg, host_ids: v })}
+                        options={hosts.map((h) => ({ value: h.id, label: `${h.name} (${h.host})` }))}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="ssh-sched-card">
+                  <div className="ssh-sched-subhead">告警触发阈值与开关</div>
+                  <div className="ssh-sched-grid">
+                    <div className="ssh-sched-field">
+                      <label>磁盘占用告警阈值</label>
+                      <span className="ssh-sched-unit">
+                        ≥ <InputNumber size="small" min={50} max={99} style={{ width: 72 }}
+                          value={schedCfg.disk_warn_pct}
+                          onChange={(v) => setSchedCfg({ ...schedCfg, disk_warn_pct: v || 85 })} /> %
+                      </span>
+                    </div>
+                    <div className="ssh-sched-field">
+                      <label>内存占用告警阈值</label>
+                      <span className="ssh-sched-unit">
+                        ≥ <InputNumber size="small" min={50} max={99} style={{ width: 72 }}
+                          value={schedCfg.mem_warn_pct}
+                          onChange={(v) => setSchedCfg({ ...schedCfg, mem_warn_pct: v || 90 })} /> %
+                      </span>
+                    </div>
+                  </div>
+                  <div className="ssh-sched-toggles">
+                    <label><Switch size="small" checked={schedCfg.alert_docker_exited !== false}
+                      onChange={(v) => setSchedCfg({ ...schedCfg, alert_docker_exited: v })} /> Docker 容器退出时告警</label>
+                    <label><Switch size="small" checked={schedCfg.alert_failed_svc !== false}
+                      onChange={(v) => setSchedCfg({ ...schedCfg, alert_failed_svc: v })} /> Systemd / Nginx 异常时告警</label>
+                    <label><Switch size="small" checked={schedCfg.alert_unreachable !== false}
+                      onChange={(v) => setSchedCfg({ ...schedCfg, alert_unreachable: v })} /> 主机不可达 / 超时告警</label>
+                    <label><Switch size="small" checked={!!schedCfg.notify_ok}
+                      onChange={(v) => setSchedCfg({ ...schedCfg, notify_ok: v })} /> 全部正常时也发静默提醒</label>
+                  </div>
+                </div>
+
+                <div className="ssh-sched-foot">
+                  <span className="muted">
+                    {schedLastTs > 0 ? `上次自动巡检：${dayjs(schedLastTs * 1000).format('YYYY-MM-DD HH:mm')}` : '尚未触发过定时巡检'}
+                  </span>
+                  <div className="ssh-inspect-sum-acts">
+                    <Button icon={<PlayCircleOutlined />} loading={schedTesting} onClick={runScheduleNow}>
+                      立即试跑并检测告警
+                    </Button>
+                    <Button type="primary" icon={<SaveOutlined />} loading={schedSaving} onClick={saveSchedule}>
+                      保存定时策略
+                    </Button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        ) : pane === 'history' ? (
+          <div className="ssh-hist-wrap">
+            <div className="ssh-inspect-summary">
+              <div className="ssh-inspect-stats">
+                <HistoryOutlined />
+                <b>最近巡检记录（保留最新 30 条）</b>
+              </div>
+              <Button size="small" icon={<ReloadOutlined spin={histLoading} />} onClick={loadSchedule}>刷新</Button>
+            </div>
+            <div className="ssh-inspect-table-wrap">
+              {histLoading && !history.length ? (
+                <div className="ssh-inspect-placeholder"><Spin /></div>
+              ) : !history.length ? (
+                <div className="ssh-inspect-placeholder">
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无巡检历史记录" />
+                </div>
+              ) : (
+                <table className="ssh-inspect-table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 145 }}>时间</th>
+                      <th style={{ width: 84 }}>触发方式</th>
+                      <th style={{ width: 110 }}>预设</th>
+                      <th style={{ width: 150 }}>统计</th>
+                      <th>摘要</th>
+                      <th style={{ width: 74 }}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {history.map((item) => (
+                      <tr key={item.id} onClick={() => openHistoryRun(item.id)}>
+                        <td className="num">{dayjs(item.created_at).format('MM-DD HH:mm:ss')}</td>
+                        <td>
+                          <Tag color={item.source === 'scheduled' ? 'blue' : item.source === 'manual_test' ? 'purple' : 'default'}>
+                            {item.source === 'scheduled' ? '定时' : item.source === 'manual_test' ? '策略试跑' : '手动'}
+                          </Tag>
+                        </td>
+                        <td>{item.preset_label || item.preset}</td>
+                        <td>
+                          {item.ok_count > 0 && <Tag color="success">正常 {item.ok_count}</Tag>}
+                          {item.warn_count > 0 && <Tag color="warning">预警 {item.warn_count}</Tag>}
+                          {item.crit_count > 0 && <Tag color="error">告警 {item.crit_count}</Tag>}
+                          {item.err_count > 0 && <Tag>失败 {item.err_count}</Tag>}
+                        </td>
+                        <td className="mono-clip">{item.summary || '—'}</td>
+                        <td>
+                          <Button size="small" type="link" onClick={(e) => { e.stopPropagation(); openHistoryRun(item.id); }}>
+                            查看
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        ) : (
+        <>
         {/* 1. 主机多选区（固定最大高度，不撑跳弹窗） */}
         <section className="ssh-inspect-section ssh-inspect-host-sec">
           <div className="ssh-inspect-sec-head">
@@ -567,6 +838,8 @@ export default function SshBatchInspectModal({
             </>
           )}
         </section>
+        </>
+        )}
       </div>
     </Modal>
   );

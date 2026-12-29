@@ -121,10 +121,22 @@ def image_preview(full):
             _IMAGE_CACHE.move_to_end(key)
             return hit
     from PIL import Image, ImageOps
+    from . import preview_extra
+    ext = os.path.splitext(full)[1].lower()
+    if ext in preview_extra.HEIF_IMAGE_EXTS:
+        if not preview_extra.ensure_heif_registered():
+            raise ValueError("HEIC/HEIF 预览需要安装 pillow-heif：pip install pillow-heif")
     if not _IMAGE_SLOTS.acquire(timeout=2):
         raise ValueError("图片处理较忙，请稍后刷新")
     try:
-        with Image.open(full, formats=("TIFF", "PSD", "TGA", "JPEG", "PNG", "BMP", "WEBP")) as im:
+        if ext in preview_extra.RAW_IMAGE_EXTS:
+            raw_jpg = preview_extra.extract_raw_jpeg_bytes(full)
+            im_ctx = Image.open(io.BytesIO(raw_jpg))
+        elif ext in preview_extra.HEIF_IMAGE_EXTS:
+            im_ctx = Image.open(full)
+        else:
+            im_ctx = Image.open(full, formats=("TIFF", "PSD", "TGA", "JPEG", "PNG", "BMP", "WEBP", "ICO", "GIF"))
+        with im_ctx as im:
             if im.width * im.height > 40000000:
                 raise ValueError("图片超过 4000 万像素，请使用原程序查看")
             im.thumbnail((2560, 2560), Image.Resampling.BILINEAR)

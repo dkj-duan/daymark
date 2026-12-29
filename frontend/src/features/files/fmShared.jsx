@@ -2,17 +2,25 @@
    图标注册表按「后端 kind + 扩展名细分」映射，加新类型只改这里一处。 */
 import React from 'react';
 import {
-  CodeOutlined, CustomerServiceOutlined, FileExcelOutlined, FileImageOutlined,
+  BookOutlined, CodeOutlined, CompassOutlined, CustomerServiceOutlined,
+  DatabaseOutlined, DeploymentUnitOutlined, FileExcelOutlined, FileImageOutlined,
   FileMarkdownOutlined, FilePdfOutlined, FilePptOutlined, FileTextOutlined,
   FileUnknownOutlined, FileWordOutlined, FileZipOutlined, FolderFilled,
+  FontSizeOutlined, MailOutlined, SafetyCertificateOutlined, TableOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
 import { CODE_EXTS } from '../../lib/fileIcons.jsx';
 
 const DOC_ICON = {
   docx: <FileWordOutlined />,
+  doc: <FileWordOutlined />,
+  odt: <FileWordOutlined />,
+  rtf: <FileTextOutlined />,
   xlsx: <FileExcelOutlined />,
+  xls: <FileExcelOutlined />,
+  ods: <FileExcelOutlined />,
   pptx: <FilePptOutlined />,
+  odp: <FilePptOutlined />,
 };
 
 /* 返回 [图标节点, tone 类名]；tone 供 CSS 上色（fm-t-*） */
@@ -22,8 +30,17 @@ export function fmIcon(kind, ext) {
   if (kind === 'image') return [<FileImageOutlined />, 'img'];
   if (kind === 'video') return [<VideoCameraOutlined />, 'vid'];
   if (kind === 'audio') return [<CustomerServiceOutlined />, 'aud'];
-  if (kind === 'pdf') return [<FilePdfOutlined />, 'pdf'];
+  if (kind === 'pdf') return [e === 'pdf' ? <FilePdfOutlined /> : <BookOutlined />, 'pdf'];
   if (kind === 'office') return [DOC_ICON[e] || <FileTextOutlined />, 'doc'];
+  if (kind === 'sqlite') return [<DatabaseOutlined />, 'doc'];
+  if (kind === 'font') return [<FontSizeOutlined />, 'md'];
+  if (kind === 'cert') return [<SafetyCertificateOutlined />, 'txt'];
+  if (kind === 'email') return [<MailOutlined />, 'doc'];
+  if (kind === 'notebook') return [<CodeOutlined />, 'md'];
+  if (kind === 'cad') return [<CompassOutlined />, 'img'];
+  if (kind === 'model3d') return [<DeploymentUnitOutlined />, 'vid'];
+  if (kind === 'parquet') return [<TableOutlined />, 'doc'];
+  if (kind === 'chm') return [<BookOutlined />, 'doc'];
   if (kind === 'archive' || kind === 'zip') return [<FileZipOutlined />, 'zip'];
   if (kind === 'table') return [<FileExcelOutlined />, 'doc'];
   if (kind === 'markdown') return [<FileMarkdownOutlined />, 'md'];
@@ -35,13 +52,24 @@ export function fmIcon(kind, ext) {
 const KIND_LABEL = {
   dir: '文件夹', image: '图片', video: '视频', audio: '音频', pdf: 'PDF 文档',
   archive: '压缩包', zip: '压缩包', markdown: 'Markdown', text: '文本',
-  office: 'Office 文档', table: '表格', unknown: '文件',
+  office: 'Office 文档', table: '表格', sqlite: 'SQLite 数据库', font: '字体文件',
+  cert: 'SSL 证书', email: '邮件', notebook: 'Jupyter Notebook', cad: 'CAD 图纸',
+  model3d: '3D 模型', parquet: 'Parquet 数据表', chm: 'CHM 帮助文档', unknown: '二进制文件',
 };
-const OFFICE_LABEL = { docx: 'Word 文档', xlsx: 'Excel 表格', pptx: 'PPT 演示' };
+const OFFICE_LABEL = {
+  docx: 'Word 文档', doc: 'Word 97-2003 文档', odt: 'OpenDocument 文档', rtf: 'RTF 富文本',
+  xlsx: 'Excel 表格', xls: 'Excel 97-2003 表格', ods: 'OpenDocument 表格',
+  pptx: 'PPT 演示', odp: 'OpenDocument 演示',
+};
+const PAGED_LABEL = {
+  pdf: 'PDF 文档', epub: 'EPUB 电子书', xps: 'XPS 文档', oxps: 'OXPS 文档',
+  cbz: 'CBZ 漫画包', fb2: 'FB2 电子书',
+};
 
 export function fmKindLabel(kind, ext) {
   const e = String(ext || '').toLowerCase().replace(/^\./, '');
   if (kind === 'office') return OFFICE_LABEL[e] || KIND_LABEL.office;
+  if (kind === 'pdf') return PAGED_LABEL[e] || KIND_LABEL.pdf;
   if (kind === 'table') {
     if (e === 'jsonl' || e === 'ndjson') return 'JSON Lines';
     if (e === 'csv') return 'CSV 表格';

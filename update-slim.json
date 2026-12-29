@@ -1,10 +1,10 @@
 {
-  "version": "2.6.0-beta.1",
+  "version": "2.6.0-beta.2",
   "channel": "slim",
-  "notes": "全局项目视角打通全站 · SSH 批量多机巡检与 Docker/Systemd 面板",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.6.0-beta.1/DaymarkSetup-slim-2.6.0-beta.1.exe",
+  "notes": "全能文件预览与压缩包目录浏览 · 笔记双链图谱与模板 · SSH 定时巡检与配置回滚 · Beta 更新通道",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.6.0-beta.2/DaymarkSetup-slim-2.6.0-beta.2.exe",
   "fallback_urls": [],
-  "size": 160889030,
-  "published_at": "2026-12-28",
-  "sha256": "2f619ec8474203a16938dc4a6116bbd991e5d3132360e0dc093e143c094af27d"
+  "size": 165594084,
+  "published_at": "2026-12-29",
+  "sha256": "9e54685f827dbcf80cfdba7210ddf51e4378cde48da983fb277ca38405e5a69c"
 }

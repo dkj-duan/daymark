@@ -38,6 +38,26 @@ class TrendingApiMixin:
         except GithubRepoError as exc:
             raise ApiError(exc.status, str(exc)) from None
 
+    def trending_my_repos_notifications(self, match, query, body):
+        from .. import github_workspace_ext
+        from ..github_repos import GithubRepoError
+
+        include_all = str((query.get("all") or [""])[0] or "").lower() in ("1", "true", "yes")
+        try:
+            return 200, github_workspace_ext.notifications(self.storage, include_all=include_all)
+        except GithubRepoError as exc:
+            raise ApiError(exc.status, str(exc)) from None
+
+    def trending_my_repos_notifications_read(self, match, query, body):
+        from .. import github_workspace_ext
+        from ..github_repos import GithubRepoError
+
+        tid = str((body or {}).get("thread_id") or "").strip()
+        try:
+            return 200, github_workspace_ext.mark_notification_read(self.storage, thread_id=tid)
+        except GithubRepoError as exc:
+            raise ApiError(exc.status, str(exc)) from None
+
     def trending_my_repos_rate_limit(self, match, query, body):
         from .. import github_repos
 

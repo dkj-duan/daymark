@@ -430,6 +430,8 @@ class SettingsApiMixin(SettingsAvatarMixin, SettingsDomainsMixin):
             if ch not in ("auto", "slim", "lite", "full"):
                 raise ApiError(400, f"无效更新通道：{ch}")
             new["channel"] = ch
+        if "include_prerelease" in u_in:
+            new["include_prerelease"] = bool(u_in["include_prerelease"])
         if "install_mode" in u_in:
             mode = str(u_in["install_mode"] or "silent").strip().lower()
             if mode not in ("silent", "wizard"):

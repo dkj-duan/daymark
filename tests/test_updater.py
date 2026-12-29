@@ -98,6 +98,55 @@ class CheckUpdateTest(unittest.TestCase):
         self.assertTrue(self._check({"version": "2.6.0", "url": "http://x/v.exe"}, current="2.6.0-beta.1")["has_update"])
         self.assertFalse(self._check({"version": "2.6.0-beta.1", "url": "http://x/v.exe"}, current="2.6.0")["has_update"])
 
+    def test_prerelease_branch_urls_and_toggle(self):
+        dev_urls = updater.manifest_urls_for_channel("slim", branch="dev")
+        self.assertTrue(any("/raw/dev/update-slim.json" in u for u in dev_urls))
+        self.assertTrue(any("?ref=dev" in u for u in dev_urls))
+
+        stable_m = {
+            "version": "2.5.0", "channel": "slim", "notes": "stable",
+            "url": "https://example.com/2.5.0.exe", "fallback_urls": [],
+            "size": 100, "published_at": "2026-12-28", "sha256": "",
+            "is_prerelease": False, "source_branch": "master",
+        }
+        beta_m = {
+            "version": "2.6.0-beta.1", "channel": "slim", "notes": "beta",
+            "url": "https://example.com/2.6.0-beta.1.exe", "fallback_urls": [],
+            "size": 100, "published_at": "2026-12-28", "sha256": "",
+            "is_prerelease": True, "source_branch": "dev",
+        }
+
+        def fake_fetch(url=None, timeout=10, *, channel=None, branch="master"):
+            return beta_m if branch == "dev" else stable_m
+
+        with patch.object(updater, "current_version", return_value="2.5.0"), \
+             patch.object(updater, "fetch_manifest", side_effect=fake_fetch):
+            # 未开启测试版开关：仅比对 master，不提示 beta
+            r_off = updater.check_update(channel="slim", include_prerelease=False)
+            self.assertFalse(r_off["has_update"])
+            self.assertEqual(r_off["latest"], "2.5.0")
+
+            # 开启测试版开关：同时比对 master 与 dev，提示 2.6.0-beta.1
+            r_on = updater.check_update(channel="slim", include_prerelease=True)
+            self.assertTrue(r_on["has_update"])
+            self.assertEqual(r_on["latest"], "2.6.0-beta.1")
+            self.assertTrue(r_on["is_prerelease"])
+            self.assertEqual(r_on["source_branch"], "dev")
+
+        # 正式版发布到 2.6.0 后，即便开启测试版开关也会自动选出更高的 2.6.0 正式版
+        stable_260 = {**stable_m, "version": "2.6.0", "url": "https://example.com/2.6.0.exe"}
+
+        def fake_fetch_260(url=None, timeout=10, *, channel=None, branch="master"):
+            return beta_m if branch == "dev" else stable_260
+
+        with patch.object(updater, "current_version", return_value="2.6.0-beta.1"), \
+             patch.object(updater, "fetch_manifest", side_effect=fake_fetch_260):
+            r_grad = updater.check_update(channel="slim", include_prerelease=True)
+            self.assertTrue(r_grad["has_update"])
+            self.assertEqual(r_grad["latest"], "2.6.0")
+            self.assertFalse(r_grad["is_prerelease"])
+            self.assertEqual(r_grad["source_branch"], "master")
+
 
 class DownloadVerifyTest(unittest.TestCase):
     def setUp(self):

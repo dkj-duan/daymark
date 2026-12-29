@@ -436,6 +436,7 @@ export default function SettingsPage({
           auto_check: s.updater?.auto_check !== false,
           auto_download: !!s.updater?.auto_download,
           channel: s.updater?.channel || 'auto',
+          include_prerelease: !!s.updater?.include_prerelease,
           install_mode: s.updater?.install_mode || 'silent',
           skipped_version: s.updater?.skipped_version || '',
         },

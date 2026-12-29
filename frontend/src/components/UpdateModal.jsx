@@ -168,7 +168,7 @@ export default function UpdateModal({ go }) {
               <span className="upd-dot">·</span>
               <span>{packLabel}</span>
               <span className="upd-dot">·</span>
-              <span>通道：{chLabel}</span>
+              <span>通道：{chLabel}{st.config?.include_prerelease ? '（含 Beta）' : ''}</span>
               {info?.checked_at ? (
                 <>
                   <span className="upd-dot">·</span>
@@ -192,7 +192,8 @@ export default function UpdateModal({ go }) {
               <div className="upd-ver-flow">
                 <Tag className="upd-ver-tag">v{st.current}</Tag>
                 <span className="upd-ver-arrow">→</span>
-                <Tag color="blue" className="upd-ver-tag is-new">v{info.latest}</Tag>
+                <Tag color={info.is_prerelease ? 'purple' : 'blue'} className="upd-ver-tag is-new">v{info.latest}</Tag>
+                {info.is_prerelease ? <Tag color="orange">预发布 Beta</Tag> : null}
                 {info.skipped ? <Tag color="default">已跳过提醒</Tag> : null}
               </div>
               <div className="upd-ver-meta">

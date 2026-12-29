@@ -654,11 +654,11 @@ class FileStreamsMixin:
 
     @classmethod
     def fm_dir_allowed(cls, full: str) -> bool:
-        fk = os.path.normcase(os.path.abspath(full))
+        fk = os.path.normcase(os.path.abspath(full).rstrip("\\/"))
         now = time.time() * 1000
         with cls._fm_dirs_lock:
             dirs = [d for d, t in cls._fm_dirs.items() if now - t <= cls._FM_DIR_TTL_MS]
-        return any(fk.startswith(d + os.sep) for d in dirs)
+        return any(fk == d or fk.startswith(d + os.sep) for d in dirs)
 
     @classmethod
     def files_read_allowed(cls, full: str, data_dir: str = "") -> bool:
@@ -805,6 +805,29 @@ class FileStreamsMixin:
         self.send_header("X-Pdf-Pages", str(pages))
         self.send_header("Cache-Control", "no-store")
         self._user_content_headers("image/png")   # 用户 PDF 渲染出的图，同口径加头
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _files_media_sheet(self, query: dict):
+        """文件页非浏览器视频兜底：FFmpeg 抽帧生成 3×2 缩略图拼图 JPEG。"""
+        from .tools import file_manager
+        raw = str((query.get("path") or [""])[0] or "").strip().strip('"')
+        if not raw:
+            return self._send_json(400, {"error": "缺少 path"})
+        full = os.path.abspath(os.path.expanduser(raw))
+        if not self.files_read_allowed(full, self._data_dir()):
+            return self._send_json(403, {"error": "路径未放行：请先在文件页浏览该文件所在目录"})
+        if not os.path.isfile(full):
+            return self._send_json(404, {"error": "文件不存在"})
+        try:
+            data = file_manager.render_media_sheet(full)
+        except file_manager.FileManagerError as e:
+            return self._send_json(e.status, {"error": e.message})
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self._user_content_headers("image/jpeg")
         self.end_headers()
         self.wfile.write(data)
 

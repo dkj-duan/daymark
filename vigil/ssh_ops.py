@@ -603,6 +603,138 @@ def run_batch_inspect(storage, manager, host_ids: list[Any], *,
     }
 
 
+def evaluate_inspect_alerts(report: dict, cfg: dict | None = None) -> list[dict[str, Any]]:
+    """按用户配置的阈值从巡检报告中筛选出需要告警的主机与原因列表。"""
+    from .settings_contract import ssh_inspect_view
+
+    c = ssh_inspect_view(cfg)
+    disk_thr = int(c.get("disk_warn_pct", 85))
+    mem_thr = int(c.get("mem_warn_pct", 90))
+    chk_docker = bool(c.get("alert_docker_exited", True))
+    chk_svc = bool(c.get("alert_failed_svc", True))
+    chk_unreach = bool(c.get("alert_unreachable", True))
+
+    alerts: list[dict[str, Any]] = []
+    for r in (report or {}).get("results") or []:
+        reasons: list[str] = []
+        level = "warn"
+        if not r.get("ok"):
+            if chk_unreach:
+                reasons.append(f"巡检失败（{r.get('error') or '无法连接'}）")
+                level = "crit"
+        else:
+            m = r.get("metrics")
+            if isinstance(m, dict):
+                max_disk = m.get("max_disk")
+                if isinstance(max_disk, dict) and int(max_disk.get("pct") or 0) >= disk_thr:
+                    dpct = int(max_disk["pct"])
+                    reasons.append(f"磁盘 {max_disk.get('mount') or '/'} 占用 {dpct}%（≥{disk_thr}%）")
+                    if dpct >= 92:
+                        level = "crit"
+                mpct = m.get("mem_pct")
+                if mpct is not None and float(mpct) >= mem_thr:
+                    reasons.append(f"内存占用 {mpct}%（≥{mem_thr}%）")
+                    if float(mpct) >= 95:
+                        level = "crit"
+                dk = m.get("docker")
+                if chk_docker and isinstance(dk, dict) and dk.get("installed") and not dk.get("error"):
+                    total_c = int(dk.get("total") or 0)
+                    run_c = int(dk.get("running") or 0)
+                    if total_c > run_c:
+                        reasons.append(f"Docker 有 {total_c - run_c} 个容器未运行（{run_c}/{total_c}）")
+                if chk_svc and int(m.get("failed_count") or 0) > 0:
+                    reasons.append(f"存在 {int(m['failed_count'])} 个失败 Systemd 服务")
+                if chk_svc and m.get("nginx") == "failed":
+                    reasons.append("Nginx 服务异常")
+            elif r.get("level") in ("warn", "crit", "error"):
+                reasons.append(r.get("summary") or "巡检结果异常")
+        if reasons:
+            alerts.append({
+                "host_id": r.get("host_id"),
+                "name": r.get("name") or r.get("host") or "",
+                "host": r.get("host") or "",
+                "level": level,
+                "reasons": reasons,
+            })
+    return alerts
+
+
+def run_scheduled_inspect(
+    storage,
+    manager=None,
+    cfg: dict | None = None,
+    *,
+    source: str = "scheduled",
+    notifier=None,
+    fire_event=None,
+) -> dict[str, Any]:
+    """执行一次策略化巡检（定时或立即试跑）：落库历史、按阈值发告警与自动化事件。"""
+    from .settings_contract import ssh_inspect_view
+
+    c = ssh_inspect_view(cfg if cfg is not None else storage.get_setting("ssh_inspect", {}))
+    all_hosts = storage.list_ssh_hosts()
+    all_ids = [int(h["id"]) for h in all_hosts]
+    target_ids = [hid for hid in c["host_ids"] if hid in all_ids] if c["host_ids"] else all_ids
+    if not target_ids:
+        return {"ok": True, "skipped": True, "reason": "没有可巡检的 SSH 主机", "alerts": []}
+
+    mgr = manager or ssh_tools.SshManager()
+    report = run_batch_inspect(
+        storage, mgr, target_ids,
+        preset=c["preset"] or "health",
+        timeout=DEFAULT_INSPECT_TIMEOUT,
+    )
+    alerts = evaluate_inspect_alerts(report, c)
+    if alerts:
+        summary = "；".join(f"{a['name']}：{'，'.join(a['reasons'])}" for a in alerts[:4])
+        if len(alerts) > 4:
+            summary += f" 等 {len(alerts)} 台异常"
+    else:
+        summary = f"全部 {report['total']} 台主机正常"
+
+    run_id = storage.add_ssh_inspect_run(source, report, summary=summary)
+
+    if alerts:
+        inbox_title = f"SSH 自动巡检发现 {len(alerts)} 台主机异常"[:120]
+        inbox_lines = [f"巡检模式：{report.get('preset_label') or c['preset']} · 共 {report['total']} 台"]
+        for a in alerts[:10]:
+            inbox_lines.append(f"- {a['name']} ({a['host']})：{'；'.join(a['reasons'])}")
+        try:
+            storage.add_inbox_item("ssh", inbox_title, "\n".join(inbox_lines), "#/ssh", [])
+        except Exception as exc:
+            log.warning("写入 SSH 巡检告警收件箱失败：%s", exc)
+        if notifier is not None:
+            try:
+                notifier.send_state({"name": inbox_title, "id": None}, "down", summary[:200])
+            except Exception as exc:
+                log.warning("发送 SSH 巡检告警通知失败：%s", exc)
+        if fire_event is not None:
+            try:
+                fire_event("ssh.inspect.alert", {
+                    "run_id": run_id,
+                    "source": source,
+                    "total": report["total"],
+                    "alert_count": len(alerts),
+                    "summary": summary,
+                    "alerts": alerts[:10],
+                })
+            except Exception as exc:
+                log.warning("触发 ssh.inspect.alert 事件失败：%s", exc)
+    elif c.get("notify_ok") and notifier is not None:
+        try:
+            notifier.send_state({"name": "SSH 定时巡检通过", "id": None}, "remind", summary)
+        except Exception as exc:
+            log.warning("发送 SSH 巡检通过通知失败：%s", exc)
+
+    return {
+        "ok": True,
+        "run_id": run_id,
+        "summary": summary,
+        "alerts": alerts,
+        "report": report,
+    }
+
+
 # ==================== Docker 容器 / Systemd 服务可视化面板 ====================
 
 _SERVICES_PROBE_CMD = (

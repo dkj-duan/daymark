@@ -181,6 +181,140 @@ class FilesApiMixin:
         """旧接口兼容：统一转发到 archive（旧前端/旧链接仍可用）。"""
         return self.files_archive(match, query, body)
 
+    def files_archive_entry(self, match, query, body):
+        """压缩包内单个成员在线预览（支持文本/图片/CHM/Hex）。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        entry = str((query.get("entry") or [""])[0] or "")
+        page = str((query.get("page") or [""])[0] or "")
+        self._reject_read(full)
+        try:
+            return 200, fm.read_archive_entry(full, entry, page=page)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def files_archive_stage(self, match, query, body):
+        """将压缩包内单个文件流式暂存到临时缓存并放行单文件读权限，供通用 FmPreview 全插件预览。"""
+        from ..web_streams import FileStreamsMixin
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        entry = str((query.get("entry") or [""])[0] or "")
+        self._reject_read(full)
+        try:
+            staged = fm.stage_archive_entry(full, entry)
+            info = fm.path_info(staged)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+        FileStreamsMixin.allow_user_path(staged)
+        info["entry"] = entry
+        return 200, info
+
+    def files_chm(self, match, query, body):
+        """CHM 帮助文档目录与章节 HTML 预览。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        page = str((query.get("page") or [""])[0] or "")
+        self._reject_read(full)
+        try:
+            return 200, fm.read_chm_preview(full, page=page)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def files_sqlite(self, match, query, body):
+        """SQLite 数据库只读预览：表清单 + 选中表网格数据。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        table = str((query.get("table") or [""])[0] or "")
+        self._reject_read(full)
+        try:
+            return 200, fm.read_sqlite_preview(full, table=table)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def files_cert(self, match, query, body):
+        """SSL / X.509 证书（PEM/DER）结构化预览。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        self._reject_read(full)
+        try:
+            return 200, fm.read_cert_preview(full)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def files_eml(self, match, query, body):
+        """邮件（EML / MSG）结构化预览。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        self._reject_read(full)
+        try:
+            return 200, fm.read_eml_preview(full)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def files_ipynb(self, match, query, body):
+        """Jupyter Notebook（.ipynb）单元格结构化预览。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        self._reject_read(full)
+        try:
+            return 200, fm.read_ipynb_preview(full)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def files_dxf(self, match, query, body):
+        """CAD 图纸（.dxf）分图层矢量 SVG 预览。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        self._reject_read(full)
+        try:
+            return 200, fm.render_dxf_preview(full)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def files_image_meta(self, match, query, body):
+        """图片尺寸与 EXIF 拍摄信息。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        self._reject_read(full)
+        try:
+            return 200, fm.read_image_meta(full)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def files_media_probe(self, match, query, body):
+        """FFmpeg 音视频流编码与时长探测。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        self._reject_read(full)
+        try:
+            return 200, fm.read_media_probe(full)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def files_dir_summary(self, match, query, body):
+        """文件夹快速概览（非递归，前 1000 项统计与速览）。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        self._reject_read(full)
+        try:
+            return 200, fm.read_dir_summary(full)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
+    def files_binary(self, match, query, body):
+        """未知二进制文件分页 Hex 视图与 PE 架构解析。"""
+        fm = self._fm()
+        full = self._clean_or_error((query.get("path") or [""])[0])
+        self._reject_read(full)
+        try:
+            offset = int((query.get("offset") or ["0"])[0])
+        except ValueError:
+            offset = 0
+        try:
+            return 200, fm.read_binary_preview(full, offset=offset)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+
     # ---------- 写操作 ----------
 
     def files_mkdir(self, match, query, body):
