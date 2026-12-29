@@ -13,6 +13,23 @@ export const RECENT_CHANGES = null;
 
 export const RELEASES = [
   {
+    version: '2.7.0-beta.2',
+    date: '2026-12-29',
+    title: 'AI 对话支持截图/文件粘贴与多模态自动降级 · SSH 与全局 AI 视觉统一 · 修复服务页签切换',
+    sections: [
+      { kind: 'new', items: [
+        '全局 AI Copilot 与 SSH 运维助手全面支持截图与本地文件附件：支持 Ctrl+V 直接粘贴截图或文件、拖放或点击选择 PNG/JPG/WebP 图片及代码/日志/PDF/Office 文档，支持缩略图点击大图预览与纯附件直接提问。',
+        '多模态图片智能兼容与本机 OCR 自动降级：后端自动压缩图片并同步执行本机离线 OCR 提取文字参考；当所选模型不支持视觉输入时，自动记忆并无缝降级为纯文本（携带本机 OCR 识别内容）重试，对话不中断。',
+      ] },
+      { kind: 'improve', items: [
+        '统一 SSH AI 运维面板与全局 AI Copilot 的视觉风格与输入舱交互（上方上下文/附件条 + 输入区 + 底部圆角发送/停止舱），协作模式下对注入的终端与文件内容提前脱敏，防止凭据外泄。',
+      ] },
+      { kind: 'fix', items: [
+        '修复 SSH「服务」面板在 Docker 与 Systemd 页签之间切换时被刷新重置及「仅看异常」筛选状态残留的问题。',
+      ] },
+    ],
+  },
+  {
     version: '2.7.0-beta.1',
     date: '2026-12-29',
     title: '开发者离线工具台（#/devtools）· 全局 AI Copilot（12 源本机知识库 + 实时查证 + 审批确认卡）· 全站代码块一键复制',

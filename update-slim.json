@@ -1,12 +1,12 @@
 {
-  "version": "2.7.0-beta.1",
+  "version": "2.7.0-beta.2",
   "channel": "slim",
-  "notes": "开发者离线工具台（#/devtools）· 全局 AI Copilot（12 源本机知识库 + 实时查证 + 审批确认卡）· 全站代码块一键复制",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.0-beta.1/DaymarkSetup-slim-2.7.0-beta.1.exe",
+  "notes": "AI 对话支持截图/文件粘贴与多模态自动降级 · SSH 与全局 AI 视觉统一 · 修复服务页签切换",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.0-beta.2/DaymarkSetup-slim-2.7.0-beta.2.exe",
   "fallback_urls": [
-    "https://gitee.com/duan_kangjia/vigil/releases/download/v2.7.0-beta.1/DaymarkSetup-slim-2.7.0-beta.1.exe"
+    "https://gitee.com/duan_kangjia/vigil/releases/download/v2.7.0-beta.2/DaymarkSetup-slim-2.7.0-beta.2.exe"
   ],
-  "size": 165843203,
+  "size": 182819971,
   "published_at": "2026-12-29",
-  "sha256": "417787cd0c766dbc3fd8dfcd43d442e43790f1adba73f7ef1bdbff6c9062f139"
+  "sha256": "d1c32123460f996031392663e4bd56c7f94746b8a610fe3628f1e4dab70a955a"
 }
