@@ -1,113 +1,63 @@
-/* 轻量知识关联图谱弹窗：纯 SVG 力导向布局展示笔记双链与所属项目脉络，支持拖拽/缩放/悬停高亮/点击跳转。 */
+/* 交互式知识关联图谱弹窗（Apache ECharts 5 Canvas 力导向 / 环形双布局）：
+   支持分组星群聚合、标签桥接、笔记双链箭头、项目节点、实时物理拖拽、滚轮缩放平移、
+   防标签重叠（labelLayout.hideOverlap）、悬停邻接聚光灯、图例交互筛选与 2x PNG 导出。 */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Empty, Modal, Select, Space, Spin, Switch, Tag } from 'antd';
+import { Button, Empty, Modal, Segmented, Select, Space, Spin, Switch, Tooltip, message } from 'antd';
 import {
-  ApartmentOutlined, AimOutlined, FolderOutlined, MinusOutlined,
-  PlusOutlined, ProjectOutlined, ReloadOutlined,
+  ApartmentOutlined, AimOutlined, DownloadOutlined, MinusOutlined,
+  PlusOutlined, ReloadOutlined,
 } from '@ant-design/icons';
 import SearchInput from '../../components/SearchInput.jsx';
 import { api } from '../../lib/api.js';
 
-const CANVAS_W = 920;
-const CANVAS_H = 540;
-const FOLDER_COLORS = ['#2563eb', '#7c5cfc', '#0aa5c2', '#16a34a', '#d97706', '#db2777', '#4f46e5', '#0d9488'];
+const PALETTE = [
+  '#3b82f6', '#8b5cf6', '#06b6d4', '#10b981', '#ec4899',
+  '#f97316', '#6366f1', '#14b8a6', '#84cc16', '#0ea5e9',
+];
+const PROJ_COLOR = '#f59e0b';
+const UNGROUPED_COLOR = '#64748b';
 
-function colorForFolder(folder) {
-  if (!folder) return '#64748b';
-  let h = 0;
-  for (let i = 0; i < folder.length; i += 1) h = (h * 31 + folder.charCodeAt(i)) | 0;
-  return FOLDER_COLORS[Math.abs(h) % FOLDER_COLORS.length];
+function escHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
-function runForceLayout(nodes, edges) {
-  if (!nodes.length) return new Map();
-  const cx = CANVAS_W / 2;
-  const cy = CANVAS_H / 2;
-  const pos = new Map();
-  const vel = new Map();
-  const n = nodes.length;
-
-  // 确定性初始分布：项目节点落内圈，笔记节点落外圈螺旋
-  const projList = nodes.filter((x) => x.kind === 'project');
-  const noteList = nodes.filter((x) => x.kind !== 'project');
-  projList.forEach((nd, i) => {
-    const a = (i / Math.max(1, projList.length)) * Math.PI * 2;
-    const r = projList.length === 1 ? 0 : 120;
-    pos.set(nd.id, { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
-    vel.set(nd.id, { vx: 0, vy: 0 });
-  });
-  noteList.forEach((nd, i) => {
-    const a = i * 2.39996; // 黄金角均匀分布
-    const r = 75 + Math.sqrt(i + 1) * 34;
-    pos.set(nd.id, { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
-    vel.set(nd.id, { vx: 0, vy: 0 });
-  });
-
-  const iters = n > 140 ? 85 : 130;
-  const repulse = n > 100 ? 1500 : 2400;
-  for (let step = 0; step < iters; step += 1) {
-    const cool = 1 - step / (iters + 10);
-    // 斥力
-    for (let i = 0; i < n; i += 1) {
-      const a = nodes[i].id;
-      const pa = pos.get(a);
-      const va = vel.get(a);
-      for (let j = i + 1; j < n; j += 1) {
-        const b = nodes[j].id;
-        const pb = pos.get(b);
-        const vb = vel.get(b);
-        let dx = pa.x - pb.x;
-        let dy = pa.y - pb.y;
-        const d2 = dx * dx + dy * dy + 25;
-        const dist = Math.sqrt(d2);
-        const f = repulse / d2;
-        dx = (dx / dist) * f;
-        dy = (dy / dist) * f;
-        va.vx += dx; va.vy += dy;
-        vb.vx -= dx; vb.vy -= dy;
-      }
-    }
-    // 边引力
-    for (const e of edges) {
-      const pa = pos.get(e.source);
-      const pb = pos.get(e.target);
-      if (!pa || !pb) continue;
-      const va = vel.get(e.source);
-      const vb = vel.get(e.target);
-      const dx = pb.x - pa.x;
-      const dy = pb.y - pa.y;
-      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-      const targetLen = e.kind === 'project' ? 92 : 108;
-      const pull = (dist - targetLen) * 0.045;
-      const fx = (dx / dist) * pull;
-      const fy = (dy / dist) * pull;
-      va.vx += fx; va.vy += fy;
-      vb.vx -= fx; vb.vy -= fy;
-    }
-    // 轻微向心 + 阻尼
-    for (const nd of nodes) {
-      const p = pos.get(nd.id);
-      const v = vel.get(nd.id);
-      v.vx = (v.vx + (cx - p.x) * 0.008) * 0.78 * cool;
-      v.vy = (v.vy + (cy - p.y) * 0.008) * 0.78 * cool;
-      p.x += Math.max(-24, Math.min(24, v.vx));
-      p.y += Math.max(-24, Math.min(24, v.vy));
-    }
-  }
-  return pos;
+function getThemeColors() {
+  const isDark = typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
+  return {
+    isDark,
+    text: isDark ? '#e2e8f0' : '#1e293b',
+    subText: isDark ? '#94a3b8' : '#64748b',
+    cardBg: isDark ? 'rgba(22, 27, 38, 0.96)' : 'rgba(255, 255, 255, 0.97)',
+    border: isDark ? '#2d3748' : '#e2e8f0',
+    nodeBorder: isDark ? '#0f172a' : '#ffffff',
+    canvasBg: isDark ? '#111622' : '#f8fafc',
+    linkColor: isDark ? '#60a5fa' : '#2563eb',
+    folderEdge: isDark ? 'rgba(148, 163, 184, 0.28)' : 'rgba(100, 116, 139, 0.26)',
+    tagEdge: isDark ? 'rgba(34, 211, 238, 0.45)' : 'rgba(8, 145, 178, 0.42)',
+  };
 }
 
 export default function NoteGraphModal({ open, onClose, onOpenNote, onOpenProject, activeNoteUid = '' }) {
   const [raw, setRaw] = useState(null);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
-  const [onlyLinked, setOnlyLinked] = useState(false);
   const [projectFilter, setProjectFilter] = useState('all');
-  const [hoveredId, setHoveredId] = useState('');
-  const [positions, setPositions] = useState(() => new Map());
-  const [cam, setCam] = useState({ x: 0, y: 0, scale: 1 });
-  const dragRef = useRef(null);
-  const svgRef = useRef(null);
+  const [layoutMode, setLayoutMode] = useState('force'); // 'force' | 'circular'
+  const [groupByFolder, setGroupByFolder] = useState(true);
+  const [showTagLinks, setShowTagLinks] = useState(true);
+  const [onlyLinked, setOnlyLinked] = useState(false);
+  const [themeRev, setThemeRev] = useState(0);
+
+  const chartHostRef = useRef(null);
+  const chartRef = useRef(null);
+  const zoomRef = useRef(1);
+  const nodeMetaRef = useRef(new Map());
+  const callbacksRef = useRef({ onClose, onOpenNote, onOpenProject });
+  callbacksRef.current = { onClose, onOpenNote, onOpenProject };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -122,19 +72,32 @@ export default function NoteGraphModal({ open, onClose, onOpenNote, onOpenProjec
   }, []);
 
   useEffect(() => {
-    if (open) { setHoveredId(''); setCam({ x: 0, y: 0, scale: 1 }); load(); }
+    if (open) {
+      zoomRef.current = 1;
+      load();
+    }
   }, [open, load]);
+
+  // 跟随全局深浅色主题实时刷新画布配色
+  useEffect(() => {
+    if (!open) return undefined;
+    const obs = new MutationObserver(() => setThemeRev((v) => v + 1));
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => obs.disconnect();
+  }, [open]);
 
   const projectOptions = useMemo(() => {
     const projs = (raw?.nodes || []).filter((n) => n.kind === 'project');
     return [{ value: 'all', label: '全部项目' }, ...projs.map((p) => ({ value: p.id, label: p.label }))];
   }, [raw]);
 
-  const { nodes, edges, neighborMap } = useMemo(() => {
+  // 组装用于 ECharts 的图谱数据（含分组星群中枢、标签桥接、双链与项目边）
+  const graphModel = useMemo(() => {
     const allNodes = raw?.nodes || [];
     const allEdges = raw?.edges || [];
-    const kw = query.trim().toLowerCase();
+    if (!allNodes.length) return { nodes: [], edges: [], categories: [], tagEdgeCount: 0, folderCount: 0 };
 
+    const kw = query.trim().toLowerCase();
     let keepIds = new Set(allNodes.map((n) => n.id));
     if (projectFilter !== 'all') {
       const linked = new Set([projectFilter]);
@@ -157,7 +120,6 @@ export default function NoteGraphModal({ open, onClose, onOpenNote, onOpenProjec
         const hay = `${nd.label || ''} ${nd.folder || ''} ${(nd.tags || []).join(' ')}`.toLowerCase();
         if (hay.includes(kw)) matched.add(nd.id);
       }
-      // 保留命中节点的一跳邻居以便看到上下文
       const expanded = new Set(matched);
       for (const e of allEdges) {
         if (matched.has(e.source) && keepIds.has(e.target)) expanded.add(e.target);
@@ -166,86 +128,409 @@ export default function NoteGraphModal({ open, onClose, onOpenNote, onOpenProjec
       keepIds = expanded;
     }
 
-    const fNodes = allNodes.filter((n) => keepIds.has(n.id));
-    const fEdges = allEdges.filter((e) => keepIds.has(e.source) && keepIds.has(e.target));
-    const nmap = new Map();
-    for (const nd of fNodes) nmap.set(nd.id, new Set([nd.id]));
-    for (const e of fEdges) {
-      nmap.get(e.source)?.add(e.target);
-      nmap.get(e.target)?.add(e.source);
-    }
-    return { nodes: fNodes, edges: fEdges, neighborMap: nmap };
-  }, [raw, query, onlyLinked, projectFilter]);
+    const baseNodes = allNodes.filter((n) => keepIds.has(n.id));
+    const baseEdges = allEdges.filter((e) => keepIds.has(e.source) && keepIds.has(e.target));
 
-  useEffect(() => {
-    setPositions(runForceLayout(nodes, edges));
-  }, [nodes, edges]);
-
-  const hoveredNode = useMemo(
-    () => nodes.find((n) => n.id === hoveredId) || null,
-    [nodes, hoveredId],
-  );
-  const activeSet = hoveredId ? (neighborMap.get(hoveredId) || null) : null;
-
-  const clientToWorld = (clientX, clientY) => {
-    const rect = svgRef.current?.getBoundingClientRect();
-    if (!rect) return { x: 0, y: 0 };
-    const sx = ((clientX - rect.left) / rect.width) * CANVAS_W;
-    const sy = ((clientY - rect.top) / rect.height) * CANVAS_H;
-    return { x: (sx - cam.x) / cam.scale, y: (sy - cam.y) / cam.scale };
-  };
-
-  const onCanvasPointerDown = (e) => {
-    if (e.target.closest?.('[data-node-id]')) return;
-    dragRef.current = { kind: 'pan', startX: e.clientX, startY: e.clientY, camX: cam.x, camY: cam.y, moved: false };
-  };
-
-  const onNodePointerDown = (e, nodeId) => {
-    e.stopPropagation();
-    const p = positions.get(nodeId);
-    if (!p) return;
-    const w = clientToWorld(e.clientX, e.clientY);
-    dragRef.current = { kind: 'node', nodeId, dx: p.x - w.x, dy: p.y - w.y, startX: e.clientX, startY: e.clientY, moved: false };
-  };
-
-  const onPointerMove = (e) => {
-    const d = dragRef.current;
-    if (!d) return;
-    if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 4) d.moved = true;
-    if (d.kind === 'pan') {
-      const rect = svgRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const ratioX = CANVAS_W / rect.width;
-      const ratioY = CANVAS_H / rect.height;
-      setCam((c) => ({ ...c, x: d.camX + (e.clientX - d.startX) * ratioX, y: d.camY + (e.clientY - d.startY) * ratioY }));
-    } else if (d.kind === 'node') {
-      const w = clientToWorld(e.clientX, e.clientY);
-      setPositions((prev) => {
-        const next = new Map(prev);
-        next.set(d.nodeId, { x: w.x + d.dx, y: w.y + d.dy });
-        return next;
-      });
-    }
-  };
-
-  const onPointerUp = (node) => {
-    const d = dragRef.current;
-    dragRef.current = null;
-    if (d && !d.moved && node) {
-      if (node.kind === 'project') {
-        onClose();
-        onOpenProject?.(node.project_id);
-      } else if (node.uid) {
-        onClose();
-        onOpenNote?.(node.uid);
+    // 分组集合与分类颜色映射
+    const folderCounts = new Map();
+    for (const nd of baseNodes) {
+      if (nd.kind === 'note') {
+        const fname = nd.folder || '未分组';
+        folderCounts.set(fname, (folderCounts.get(fname) || 0) + 1);
       }
     }
+    const folderNames = [...folderCounts.keys()].sort((a, b) => {
+      if (a === '未分组') return 1;
+      if (b === '未分组') return -1;
+      return (folderCounts.get(b) || 0) - (folderCounts.get(a) || 0);
+    });
+
+    const categories = [];
+    const catIndex = new Map();
+    const hasProj = baseNodes.some((n) => n.kind === 'project');
+    if (hasProj) {
+      catIndex.set('__project__', categories.length);
+      categories.push({ name: '项目', itemStyle: { color: PROJ_COLOR } });
+    }
+    folderNames.forEach((fname, idx) => {
+      const color = fname === '未分组' ? UNGROUPED_COLOR : PALETTE[idx % PALETTE.length];
+      catIndex.set(fname, categories.length);
+      categories.push({ name: fname, itemStyle: { color } });
+    });
+
+    const outNodes = [];
+    const outEdges = [];
+
+    // 1. 项目节点
+    for (const nd of baseNodes) {
+      if (nd.kind === 'project') {
+        outNodes.push({
+          ...nd,
+          category: catIndex.get('__project__') ?? 0,
+          color: PROJ_COLOR,
+        });
+      }
+    }
+
+    // 2. 分组中枢节点（开启分组聚合且有多于 1 个分组或有笔记时生成星群中心）
+    const activeFolders = groupByFolder ? folderNames.filter((f) => (folderCounts.get(f) || 0) > 0) : [];
+    for (const fname of activeFolders) {
+      const ci = catIndex.get(fname) ?? 0;
+      const col = categories[ci]?.itemStyle?.color || UNGROUPED_COLOR;
+      const cnt = folderCounts.get(fname) || 0;
+      outNodes.push({
+        id: `folder:${fname}`,
+        kind: 'folder',
+        folder: fname,
+        label: fname,
+        note_count: cnt,
+        degree: cnt,
+        category: ci,
+        color: col,
+      });
+    }
+
+    // 3. 笔记节点 + 分组归属边
+    const noteNodes = baseNodes.filter((n) => n.kind === 'note');
+    for (const nd of noteNodes) {
+      const fname = nd.folder || '未分组';
+      const ci = catIndex.get(fname) ?? 0;
+      const col = categories[ci]?.itemStyle?.color || UNGROUPED_COLOR;
+      outNodes.push({
+        ...nd,
+        category: ci,
+        color: col,
+      });
+      if (groupByFolder) {
+        outEdges.push({
+          source: `folder:${fname}`,
+          target: nd.id,
+          kind: 'folder',
+        });
+      }
+    }
+
+    // 4. 原始双链与项目归属边
+    for (const e of baseEdges) {
+      outEdges.push(e);
+    }
+
+    // 5. 可选同标签桥接边（每个标签最多串联前 10 篇，避免稠密成毛线球）
+    let tagEdgeCount = 0;
+    if (showTagLinks && noteNodes.length > 1) {
+      const byTag = new Map();
+      for (const nd of noteNodes) {
+        for (const t of nd.tags || []) {
+          if (!byTag.has(t)) byTag.set(t, []);
+          byTag.get(t).push(nd.id);
+        }
+      }
+      const seenPair = new Set(outEdges.map((e) => `${e.source}|${e.target}`));
+      for (const [tagName, uids] of byTag.entries()) {
+        if (uids.length < 2) continue;
+        const slice = uids.slice(0, 10);
+        // 链式连接同标签笔记（而不是全连接 N² 爆炸）
+        for (let i = 0; i < slice.length - 1; i += 1) {
+          const a = slice[i];
+          const b = slice[i + 1];
+          const k1 = `${a}|${b}`;
+          const k2 = `${b}|${a}`;
+          if (seenPair.has(k1) || seenPair.has(k2)) continue;
+          seenPair.add(k1);
+          outEdges.push({ source: a, target: b, kind: 'tag', tag: tagName });
+          tagEdgeCount += 1;
+        }
+      }
+    }
+
+    return {
+      nodes: outNodes,
+      edges: outEdges,
+      categories,
+      tagEdgeCount,
+      folderCount: folderNames.length,
+    };
+  }, [raw, query, projectFilter, onlyLinked, groupByFolder, showTagLinks]);
+
+  // 渲染与更新 ECharts 实例
+  useEffect(() => {
+    if (!open || loading || !graphModel.nodes.length) return undefined;
+    const host = chartHostRef.current;
+    if (!host) return undefined;
+
+    let alive = true;
+    let ro = null;
+
+    (async () => {
+      const [echarts, { GraphChart }, { TooltipComponent, LegendComponent }, { CanvasRenderer }] = await Promise.all([
+        import('echarts/core'),
+        import('echarts/charts'),
+        import('echarts/components'),
+        import('echarts/renderers'),
+      ]);
+      if (!alive || !host) return;
+      echarts.use([GraphChart, TooltipComponent, LegendComponent, CanvasRenderer]);
+
+      let inst = chartRef.current;
+      if (!inst || inst.isDisposed?.()) {
+        inst = echarts.init(host, null, { renderer: 'canvas' });
+        chartRef.current = inst;
+        inst.on('click', (params) => {
+          if (params.dataType !== 'node') return;
+          const meta = nodeMetaRef.current.get(params.data?.id);
+          if (!meta) return;
+          if (meta.kind === 'project' && meta.project_id) {
+            callbacksRef.current.onClose?.();
+            callbacksRef.current.onOpenProject?.(meta.project_id);
+          } else if (meta.kind === 'note' && meta.uid) {
+            callbacksRef.current.onClose?.();
+            callbacksRef.current.onOpenNote?.(meta.uid);
+          }
+        });
+        inst.on('graphRoam', (params) => {
+          if (typeof params.zoom === 'number') {
+            zoomRef.current = Math.max(0.28, Math.min(4.2, zoomRef.current * params.zoom));
+          }
+        });
+      }
+
+      const tc = getThemeColors();
+      const kw = query.trim().toLowerCase();
+      const metaMap = new Map();
+
+      const ecNodes = graphModel.nodes.map((nd) => {
+        metaMap.set(nd.id, nd);
+        const isProj = nd.kind === 'project';
+        const isFolder = nd.kind === 'folder';
+        const isCur = nd.kind === 'note' && nd.uid === activeNoteUid;
+        const isHit = kw && `${nd.label || ''} ${nd.folder || ''}`.toLowerCase().includes(kw);
+
+        let symbol = 'circle';
+        let symbolSize = Math.min(26, 12 + Math.sqrt(nd.degree || 0) * 3.2);
+        if (isProj) {
+          symbol = 'roundRect';
+          symbolSize = 34;
+        } else if (isFolder) {
+          symbol = 'diamond';
+          symbolSize = Math.min(34, 22 + Math.sqrt(nd.note_count || 1) * 2.6);
+        } else if (isCur) {
+          symbolSize = Math.max(symbolSize, 19);
+        }
+
+        const shortLabel = nd.label.length > 15 ? `${nd.label.slice(0, 15)}…` : nd.label;
+        return {
+          id: nd.id,
+          name: isFolder ? `${shortLabel} (${nd.note_count})` : shortLabel,
+          category: nd.category,
+          symbol,
+          symbolSize,
+          value: nd.degree || 0,
+          itemStyle: {
+            color: nd.color,
+            borderColor: isCur ? tc.linkColor : (isHit ? '#f59e0b' : tc.nodeBorder),
+            borderWidth: isCur ? 3.5 : (isProj || isFolder || isHit ? 2.5 : 1.8),
+            shadowBlur: isProj || isFolder || isCur ? 14 : 6,
+            shadowColor: isCur
+              ? 'rgba(37, 99, 235, 0.48)'
+              : (isProj ? 'rgba(245, 158, 11, 0.42)' : 'rgba(15, 23, 42, 0.16)'),
+          },
+          label: {
+            show: true,
+            position: layoutMode === 'circular' ? 'right' : 'bottom',
+            distance: isProj || isFolder ? 7 : 5,
+            fontSize: isProj || isFolder ? 12.5 : 11,
+            fontWeight: isProj || isFolder || isCur ? 600 : 400,
+            color: isProj || isFolder || isCur ? tc.text : tc.subText,
+          },
+        };
+      });
+      nodeMetaRef.current = metaMap;
+
+      const ecLinks = graphModel.edges.map((e) => {
+        if (e.kind === 'link') {
+          return {
+            source: e.source,
+            target: e.target,
+            symbol: ['none', 'arrow'],
+            symbolSize: [4, 8],
+            lineStyle: { color: tc.linkColor, width: 2, opacity: 0.78, curveness: 0.18 },
+          };
+        }
+        if (e.kind === 'project') {
+          return {
+            source: e.source,
+            target: e.target,
+            lineStyle: { color: PROJ_COLOR, width: 1.8, type: 'dashed', opacity: 0.72, curveness: 0.14 },
+          };
+        }
+        if (e.kind === 'tag') {
+          return {
+            source: e.source,
+            target: e.target,
+            lineStyle: { color: tc.tagEdge, width: 1.2, type: 'dotted', opacity: 0.75, curveness: 0.24 },
+          };
+        }
+        // folder 聚合边
+        return {
+          source: e.source,
+          target: e.target,
+          lineStyle: { color: tc.folderEdge, width: 1.15, opacity: 0.8, curveness: layoutMode === 'circular' ? 0.28 : 0.08 },
+        };
+      });
+
+      const nodeCount = ecNodes.length;
+      const option = {
+        backgroundColor: 'transparent',
+        animationDuration: 520,
+        animationDurationUpdate: 420,
+        animationEasingUpdate: 'cubicOut',
+        tooltip: {
+          trigger: 'item',
+          confine: true,
+          backgroundColor: tc.cardBg,
+          borderColor: tc.border,
+          borderWidth: 1,
+          padding: [10, 13],
+          extraCssText: 'border-radius:10px;box-shadow:0 10px 28px rgba(15,23,42,0.18);max-width:300px;white-space:normal;',
+          formatter: (params) => {
+            if (params.dataType !== 'node') return '';
+            const m = nodeMetaRef.current.get(params.data?.id);
+            if (!m) return '';
+            const badge = m.kind === 'project'
+              ? '<span style="background:rgba(245,158,11,0.16);color:#d97706;padding:1px 7px;border-radius:99px;font-size:11px;font-weight:600">项目</span>'
+              : m.kind === 'folder'
+                ? '<span style="background:rgba(37,99,235,0.14);color:#2563eb;padding:1px 7px;border-radius:99px;font-size:11px;font-weight:600">分组</span>'
+                : `<span style="background:rgba(100,116,139,0.15);color:${tc.subText};padding:1px 7px;border-radius:99px;font-size:11px">${escHtml(m.folder || '未分组')}</span>`;
+            const tagsHtml = m.tags?.length
+              ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">${m.tags.slice(0, 5).map(
+                (t) => `<span style="background:rgba(37,99,235,0.1);color:#3b82f6;padding:1px 6px;border-radius:4px;font-size:10.5px">#${escHtml(t)}</span>`,
+              ).join('')}</div>`
+              : '';
+            const excerptHtml = m.excerpt
+              ? `<div style="margin-top:6px;font-size:11.5px;line-height:1.5;color:${tc.subText};display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${escHtml(m.excerpt)}</div>`
+              : '';
+            const foot = m.kind === 'project'
+              ? `关联 ${m.degree || 0} 篇笔记 · 点击直达项目工作台`
+              : m.kind === 'folder'
+                ? `包含 ${m.note_count || 0} 篇笔记 · 拖拽可调整星群位置`
+                : `关联度 ${m.degree || 0} · 点击打开笔记`;
+            return (
+              `<div style="color:${tc.text}">`
+              + `<div style="display:flex;align-items:center;gap:8px;justify-content:space-between">`
+              + `<strong style="font-size:13px;line-height:1.35;word-break:break-word">${escHtml(m.label)}</strong>${badge}`
+              + `</div>`
+              + excerptHtml
+              + tagsHtml
+              + `<div style="margin-top:7px;padding-top:5px;border-top:1px solid ${tc.border};font-size:11px;color:${tc.subText}">${foot}</div>`
+              + `</div>`
+            );
+          },
+        },
+        legend: [{
+          type: 'scroll',
+          bottom: 8,
+          left: 14,
+          right: 14,
+          itemWidth: 10,
+          itemHeight: 10,
+          icon: 'circle',
+          textStyle: { color: tc.subText, fontSize: 11.5 },
+          pageIconColor: tc.text,
+          pageTextStyle: { color: tc.subText },
+          data: graphModel.categories.map((c) => c.name),
+        }],
+        series: [{
+          name: '知识关联图谱',
+          type: 'graph',
+          layout: layoutMode,
+          roam: true,
+          draggable: layoutMode === 'force',
+          scaleLimit: { min: 0.28, max: 4.2 },
+          zoom: zoomRef.current,
+          top: 28,
+          bottom: 46,
+          left: 24,
+          right: 24,
+          data: ecNodes,
+          links: ecLinks,
+          categories: graphModel.categories,
+          circular: { rotateLabel: true },
+          force: {
+            initLayout: 'circular',
+            repulsion: nodeCount > 100 ? 220 : 320,
+            gravity: 0.14,
+            edgeLength: groupByFolder ? [56, 118] : [75, 145],
+            friction: 0.62,
+            layoutAnimation: true,
+          },
+          labelLayout: { hideOverlap: true },
+          emphasis: {
+            focus: 'adjacency',
+            scale: 1.24,
+            label: { show: true, fontWeight: 600, color: tc.text },
+            lineStyle: { width: 2.6, opacity: 0.96 },
+          },
+          blur: {
+            itemStyle: { opacity: 0.16 },
+            lineStyle: { opacity: 0.06 },
+            label: { opacity: 0.12 },
+          },
+        }],
+      };
+
+      inst.setOption(option, { notMerge: true });
+      ro = new ResizeObserver(() => {
+        if (!inst.isDisposed?.()) inst.resize();
+      });
+      ro.observe(host);
+    })();
+
+    return () => {
+      alive = false;
+      ro?.disconnect();
+    };
+  }, [open, loading, graphModel, layoutMode, groupByFolder, activeNoteUid, query, themeRev]);
+
+  // 弹窗关闭时销毁 Canvas 释放显存
+  useEffect(() => {
+    if (!open && chartRef.current) {
+      try { chartRef.current.dispose(); } catch { /* ignore */ }
+      chartRef.current = null;
+    }
+  }, [open]);
+
+  useEffect(() => () => {
+    if (chartRef.current) {
+      try { chartRef.current.dispose(); } catch { /* ignore */ }
+      chartRef.current = null;
+    }
+  }, []);
+
+  const applyZoom = (factor) => {
+    const inst = chartRef.current;
+    if (!inst || inst.isDisposed?.()) return;
+    const next = Math.max(0.28, Math.min(4.2, zoomRef.current * factor));
+    zoomRef.current = next;
+    inst.setOption({ series: [{ zoom: next }] });
   };
 
-  const onWheel = (e) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    setCam((c) => ({ ...c, scale: Math.max(0.38, Math.min(2.4, c.scale * factor)) }));
+  const resetCamera = () => {
+    const inst = chartRef.current;
+    if (!inst || inst.isDisposed?.()) return;
+    zoomRef.current = 1;
+    inst.setOption({ series: [{ zoom: 1, center: null }] });
+  };
+
+  const exportPng = () => {
+    const inst = chartRef.current;
+    if (!inst || inst.isDisposed?.()) return;
+    const tc = getThemeColors();
+    const url = inst.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: tc.canvasBg });
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `daymark-knowledge-graph-${new Date().toISOString().slice(0, 10)}.png`;
+    a.click();
+    message.success('已导出高清知识图谱 PNG');
   };
 
   const stats = raw?.stats || {};
@@ -255,136 +540,84 @@ export default function NoteGraphModal({ open, onClose, onOpenNote, onOpenProjec
       open={open}
       onCancel={onClose}
       footer={null}
-      width={1020}
+      width={1080}
       className="note-graph-modal"
       title={
         <div className="note-graph-head">
           <span><ApartmentOutlined /> 知识关联图谱</span>
           <span className="note-graph-stats">
-            {stats.note_count ?? 0} 篇笔记 · {stats.project_count ?? 0} 个项目 · {stats.link_edge_count ?? 0} 条双链
+            {stats.note_count ?? 0} 篇笔记 · {graphModel.folderCount} 个分组 · {stats.project_count ?? 0} 个项目 · {stats.link_edge_count ?? 0} 条双链
+            {graphModel.tagEdgeCount > 0 ? ` · ${graphModel.tagEdgeCount} 条标签桥接` : ''}
           </span>
         </div>
       }
     >
       <div className="note-graph-bar">
         <SearchInput
-          style={{ width: 220 }}
+          style={{ width: 200 }}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索笔记或项目节点…"
+          placeholder="搜索笔记、分组或标签…"
+        />
+        <Segmented
+          size="small"
+          value={layoutMode}
+          onChange={setLayoutMode}
+          options={[
+            { label: '星图力导向', value: 'force' },
+            { label: '环形脉络', value: 'circular' },
+          ]}
         />
         {projectOptions.length > 1 && (
           <Select
             size="small"
-            style={{ width: 150 }}
+            style={{ width: 132 }}
             value={projectFilter}
             options={projectOptions}
             onChange={setProjectFilter}
           />
         )}
-        <label className="note-graph-toggle">
+        <label className="note-graph-toggle" title="用分组中枢节点聚合各分组笔记，形成清晰星群">
+          <Switch size="small" checked={groupByFolder} onChange={setGroupByFolder} />
+          <span>分组聚合</span>
+        </label>
+        <label className="note-graph-toggle" title="连接拥有相同标签的笔记">
+          <Switch size="small" checked={showTagLinks} onChange={setShowTagLinks} />
+          <span>标签桥接</span>
+        </label>
+        <label className="note-graph-toggle" title="仅保留已有双链或项目关联的笔记">
           <Switch size="small" checked={onlyLinked} onChange={setOnlyLinked} />
-          <span>仅看有关联节点</span>
+          <span>仅双链/项目</span>
         </label>
         <Space size={4} style={{ marginLeft: 'auto' }}>
-          <Button size="small" icon={<MinusOutlined />} onClick={() => setCam((c) => ({ ...c, scale: Math.max(0.38, c.scale * 0.85) }))} />
-          <Button size="small" icon={<PlusOutlined />} onClick={() => setCam((c) => ({ ...c, scale: Math.min(2.4, c.scale * 1.18) }))} />
-          <Button size="small" icon={<AimOutlined />} onClick={() => setCam({ x: 0, y: 0, scale: 1 })}>重置</Button>
-          <Button size="small" icon={<ReloadOutlined spin={loading} />} onClick={load} />
+          <Tooltip title="缩小"><Button size="small" icon={<MinusOutlined />} onClick={() => applyZoom(0.8)} /></Tooltip>
+          <Tooltip title="放大"><Button size="small" icon={<PlusOutlined />} onClick={() => applyZoom(1.25)} /></Tooltip>
+          <Tooltip title="重置视角"><Button size="small" icon={<AimOutlined />} onClick={resetCamera}>重置</Button></Tooltip>
+          <Tooltip title="导出高清 PNG"><Button size="small" icon={<DownloadOutlined />} onClick={exportPng} /></Tooltip>
+          <Tooltip title="刷新数据"><Button size="small" icon={<ReloadOutlined spin={loading} />} onClick={load} /></Tooltip>
         </Space>
       </div>
 
       <div className="note-graph-stage">
         {loading ? (
           <div className="note-graph-empty"><Spin /></div>
-        ) : !nodes.length ? (
+        ) : !graphModel.nodes.length ? (
           <div className="note-graph-empty">
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可展示的笔记节点，输入 [[ 建立双链或关联项目后会更丰富" />
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可展示的笔记节点，可关闭筛选或输入 [[ 建立双链" />
           </div>
         ) : (
-          <svg
-            ref={svgRef}
-            className="note-graph-svg"
-            viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
-            onPointerDown={onCanvasPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={() => onPointerUp(null)}
-            onPointerLeave={() => { dragRef.current = null; }}
-            onWheel={onWheel}
-          >
-            <g transform={`translate(${cam.x} ${cam.y}) scale(${cam.scale})`}>
-              {edges.map((e, idx) => {
-                const pa = positions.get(e.source);
-                const pb = positions.get(e.target);
-                if (!pa || !pb) return null;
-                const lit = !activeSet || (activeSet.has(e.source) && activeSet.has(e.target));
-                return (
-                  <line
-                    key={`${e.source}-${e.target}-${idx}`}
-                    x1={pa.x} y1={pa.y} x2={pb.x} y2={pb.y}
-                    className={`ng-edge is-${e.kind}${lit ? '' : ' is-dim'}`}
-                  />
-                );
-              })}
-
-              {nodes.map((nd) => {
-                const p = positions.get(nd.id);
-                if (!p) return null;
-                const isProj = nd.kind === 'project';
-                const isCur = !isProj && nd.uid === activeNoteUid;
-                const lit = !activeSet || activeSet.has(nd.id);
-                const radius = isProj ? 14 : Math.min(13, 6.5 + Math.sqrt(nd.degree || 0) * 2.1);
-                const fill = isProj ? '#f59e0b' : colorForFolder(nd.folder);
-                const label = nd.label.length > 14 ? `${nd.label.slice(0, 14)}…` : nd.label;
-                return (
-                  <g
-                    key={nd.id}
-                    data-node-id={nd.id}
-                    className={`ng-node${isProj ? ' is-proj' : ''}${isCur ? ' is-cur' : ''}${lit ? '' : ' is-dim'}`}
-                    transform={`translate(${p.x} ${p.y})`}
-                    onMouseEnter={() => setHoveredId(nd.id)}
-                    onMouseLeave={() => setHoveredId('')}
-                    onPointerDown={(ev) => onNodePointerDown(ev, nd.id)}
-                    onPointerUp={() => onPointerUp(nd)}
-                  >
-                    {isCur && <circle r={radius + 5} className="ng-cur-ring" />}
-                    {isProj ? (
-                      <rect x={-radius} y={-radius} width={radius * 2} height={radius * 2} rx={6} fill={fill} className="ng-shape" />
-                    ) : (
-                      <circle r={radius} fill={fill} className="ng-shape" />
-                    )}
-                    <text y={radius + 14} textAnchor="middle" className="ng-label">{label}</text>
-                  </g>
-                );
-              })}
-            </g>
-          </svg>
-        )}
-
-        {hoveredNode && (
-          <div className="note-graph-tip">
-            <div className="note-graph-tip-head">
-              {hoveredNode.kind === 'project' ? <ProjectOutlined /> : <FolderOutlined />}
-              <strong>{hoveredNode.label}</strong>
-              <Tag bordered={false} color={hoveredNode.kind === 'project' ? 'orange' : 'blue'}>
-                {hoveredNode.kind === 'project' ? '项目' : (hoveredNode.folder || '未分组')}
-              </Tag>
-            </div>
-            {hoveredNode.excerpt && <p>{hoveredNode.excerpt}</p>}
-            <div className="note-graph-tip-foot">
-              <span>{hoveredNode.degree || 0} 条关联</span>
-              <span>点击打开{hoveredNode.kind === 'project' ? '项目视图' : '笔记'}</span>
-            </div>
-          </div>
+          <div ref={chartHostRef} className="note-graph-canvas" />
         )}
       </div>
 
       <div className="note-graph-legend">
-        <span><i className="ng-lg-proj" /> 项目节点（点击直达项目视图）</span>
-        <span><i className="ng-lg-note" /> 笔记节点（按分组着色，大小随连接数增长）</span>
+        <span><i className="ng-lg-proj" /> 项目中枢</span>
+        <span><i className="ng-lg-folder" /> 分组星群</span>
+        <span><i className="ng-lg-note" /> 笔记（点击打开）</span>
         <span><i className="ng-lg-link" /> 笔记双链</span>
         <span><i className="ng-lg-plink" /> 项目归属</span>
-        <span className="note-graph-hint">拖拽节点调整布局 · 滚轮缩放 · 拖动空白平移</span>
+        <span><i className="ng-lg-tlink" /> 标签桥接</span>
+        <span className="note-graph-hint">滚轮缩放 · 拖拽节点实时联动 · 悬停高亮邻接 · 点击图例显隐分组</span>
       </div>
     </Modal>
   );

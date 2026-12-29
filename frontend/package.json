@@ -36,6 +36,7 @@
     "antd": "^5.21.0",
     "dayjs": "^1.11.11",
     "docx-preview": "^0.4.1",
+    "echarts": "^6.1.0",
     "hyparquet": "^1.35.3",
     "jszip": "^3.10.2",
     "liquid-gooey": "^0.2.2",

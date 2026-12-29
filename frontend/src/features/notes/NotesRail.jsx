@@ -218,6 +218,9 @@ export default function NotesRail({
   const activeNote = (items || []).find((n) => n.uid === selectedUid);
   const activeFolder = selectedFolder !== undefined ? selectedFolder : (activeNote?.folder || '');
   const autoExpandedRef = useRef('');
+  const lastScrolledKeyRef = useRef('');
+  const pendingExpandRef = useRef(null);
+  const sectionRefs = useRef(new Map());
 
   // 全库真实总数（不因筛选某个分组而变成该分组数量）
   const realTotal = useMemo(() => {
@@ -265,14 +268,57 @@ export default function NotesRail({
     });
   }, [selectedUid, activeFolder, activeNote, selectedFolder]);
 
+  // 仅在切换选中笔记或切回列表视图时定位当前笔记，避免手动展开其他分组时把滚动条拉回旧笔记
   useEffect(() => {
     if (!selectedUid || !activeNote || railMode !== 'list') return undefined;
+    const scrollKey = `${selectedUid}|${railMode}`;
+    if (lastScrolledKeyRef.current === scrollKey) return undefined;
+    lastScrolledKeyRef.current = scrollKey;
     const t = setTimeout(() => {
       document.getElementById(`focus-note-${selectedUid}`)
         ?.scrollIntoView({ block: 'nearest' });
     }, 80);
     return () => clearTimeout(t);
-  }, [selectedUid, collapsed, items, railMode, activeNote]);
+  }, [selectedUid, railMode, activeNote]);
+
+  // 手动展开分组后，平滑滚动视口并将焦点移到新展开的分组内容
+  useEffect(() => {
+    const targetName = pendingExpandRef.current;
+    if (targetName === null) return undefined;
+    pendingExpandRef.current = null;
+    if (railMode !== 'list') return undefined;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const container = bodyRef?.current;
+        const secEl = sectionRefs.current.get(targetName);
+        if (!container || !secEl) return;
+        const cRect = container.getBoundingClientRect();
+        const sRect = secEl.getBoundingClientRect();
+        const secTopInScroll = container.scrollTop + (sRect.top - cRect.top);
+        const viewH = container.clientHeight;
+        let nextTop = null;
+        if (sRect.height >= viewH - 8) {
+          nextTop = Math.max(0, secTopInScroll);
+        } else if (sRect.bottom > cRect.bottom - 8) {
+          const want = container.scrollTop + (sRect.bottom - cRect.bottom) + 12;
+          nextTop = Math.max(0, Math.min(secTopInScroll, want));
+        } else if (sRect.top < cRect.top) {
+          nextTop = Math.max(0, secTopInScroll);
+        }
+        if (nextTop !== null && Math.abs(nextTop - container.scrollTop) > 2) {
+          container.scrollTo({ top: nextTop, behavior: 'smooth' });
+        }
+        const focusTarget = secEl.querySelector('.note-row, .note-folder-empty-btn')
+          || secEl.querySelector('.note-folder-head');
+        focusTarget?.focus?.({ preventScroll: true });
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [collapsed, railMode, bodyRef]);
 
   const sections = useMemo(() => {
     const byFolder = new Map();
@@ -344,7 +390,13 @@ export default function NotesRail({
     hasSavedCollapseRef.current = true;
     setCollapsed((old) => {
       const next = new Set(old);
-      if (next.has(name)) next.delete(name); else next.add(name);
+      if (next.has(name)) {
+        next.delete(name);
+        pendingExpandRef.current = name;
+      } else {
+        next.add(name);
+        pendingExpandRef.current = null;
+      }
       saveCollapsed(next);
       return next;
     });
@@ -829,7 +881,14 @@ export default function NotesRail({
                 ? `共 ${sec.totalCount} 篇（已加载 ${sec.items.length} 篇）`
                 : `${sec.totalCount} 篇笔记`;
               return (
-                <section className="note-folder" key={sec.name || 'ungrouped'}>
+                <section
+                  className="note-folder"
+                  key={sec.name || 'ungrouped'}
+                  ref={(el) => {
+                    if (el) sectionRefs.current.set(sec.name, el);
+                    else sectionRefs.current.delete(sec.name);
+                  }}
+                >
                   <div
                     className={`note-folder-head${isActiveGroup ? ' active' : ''}`}
                     role="button"

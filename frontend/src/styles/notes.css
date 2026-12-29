@@ -387,7 +387,18 @@
 .note-dir-row:focus-within .note-folder-act.ant-btn,
 .notes-match-row:hover .note-folder-act.ant-btn { opacity: 1; }
 .note-folder-act.ant-btn:hover { color: var(--primary); background: var(--hover); }
-.note-folder-items { display: flex; flex-direction: column; gap: 1px; padding: 3px 6px 6px; }
+.note-folder-items {
+  display: flex; flex-direction: column; gap: 1px; padding: 3px 6px 6px;
+  animation: noteFolderUnfold 160ms var(--ease-out, cubic-bezier(.16, 1, .3, 1));
+}
+@keyframes noteFolderUnfold {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.note-row:focus-visible {
+  border-color: color-mix(in srgb, var(--primary) 55%, transparent);
+  background: color-mix(in srgb, var(--primary-weak) 55%, var(--card));
+}
 .note-folder-items.is-focused { padding-top: 6px; }
 .note-folder-empty { padding: 6px 12px 8px 26px; font-size: 11.5px; color: var(--text3); }
 .note-folder-empty-btn {
@@ -1600,10 +1611,12 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #1f1f1f; }
 }
 .note-graph-stage {
   position: relative;
-  height: min(62vh, 540px);
+  height: min(66vh, 580px);
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: var(--surface-2);
+  background-color: var(--surface-2);
+  background-image: radial-gradient(color-mix(in srgb, var(--text3) 20%, transparent) 1px, transparent 1px);
+  background-size: 20px 20px;
   overflow: hidden;
   user-select: none;
 }
@@ -1612,86 +1625,10 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #1f1f1f; }
   display: grid;
   place-items: center;
 }
-.note-graph-svg {
+.note-graph-canvas {
   width: 100%;
   height: 100%;
   display: block;
-  cursor: grab;
-}
-.note-graph-svg:active { cursor: grabbing; }
-.ng-edge {
-  stroke: color-mix(in srgb, var(--primary) 55%, var(--border));
-  stroke-width: 1.5;
-  transition: opacity var(--dur-fast) var(--ease);
-}
-.ng-edge.is-project {
-  stroke: color-mix(in srgb, var(--orange) 55%, var(--border));
-  stroke-dasharray: 4 3;
-}
-.ng-edge.is-dim { opacity: 0.1; }
-.ng-node {
-  cursor: pointer;
-  transition: opacity var(--dur-fast) var(--ease);
-}
-.ng-node.is-dim { opacity: 0.16; }
-.ng-shape {
-  stroke: var(--card);
-  stroke-width: 2;
-  transition: transform var(--dur-fast) var(--ease-spring);
-}
-.ng-node:hover .ng-shape { transform: scale(1.18); }
-.ng-cur-ring {
-  fill: none;
-  stroke: var(--primary);
-  stroke-width: 2;
-  stroke-dasharray: 3 2;
-}
-.ng-label {
-  font-size: 11px;
-  fill: var(--text);
-  pointer-events: none;
-  font-weight: 500;
-}
-.ng-node.is-proj .ng-label { font-weight: 700; }
-.note-graph-tip {
-  position: absolute;
-  left: 14px;
-  bottom: 14px;
-  width: min(320px, calc(100% - 28px));
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  box-shadow: var(--shadow-2);
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  animation: fadeIn var(--dur-fast) var(--ease) both;
-}
-.note-graph-tip-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--text);
-}
-.note-graph-tip-head .ant-tag { margin: 0 0 0 auto; font-size: 10.5px; line-height: 16px; }
-.note-graph-tip p {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--text2);
-  line-height: 1.5;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.note-graph-tip-foot {
-  display: flex;
-  justify-content: space-between;
-  font-size: 11px;
-  color: var(--text3);
 }
 .note-graph-legend {
   display: flex;
@@ -1704,7 +1641,9 @@ html[data-theme="dark"] .ne-vditor .vditor { --panel-backcolor: #1f1f1f; }
 }
 .note-graph-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .ng-lg-proj { width: 10px; height: 10px; border-radius: 3px; background: var(--orange); display: inline-block; }
-.ng-lg-note { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); display: inline-block; }
+.ng-lg-folder { width: 9px; height: 9px; transform: rotate(45deg); border-radius: 2px; background: var(--primary); display: inline-block; }
+.ng-lg-note { width: 10px; height: 10px; border-radius: 50%; background: #06b6d4; display: inline-block; }
 .ng-lg-link { width: 16px; height: 2px; background: var(--primary); display: inline-block; }
 .ng-lg-plink { width: 16px; height: 0; border-top: 2px dashed var(--orange); display: inline-block; }
+.ng-lg-tlink { width: 16px; height: 0; border-top: 2px dotted #0891b2; display: inline-block; }
 .note-graph-hint { margin-left: auto; }
