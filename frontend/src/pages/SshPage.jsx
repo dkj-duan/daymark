@@ -1318,8 +1318,6 @@ export default function SshPage({ go }) {
                   onEditHost={() => { const h = hosts.find((x) => belongsToHost(activeSess, x)); if (h) openHostModal(h); }}
                   onDisconnect={() => closeSession(activeId)}
                   onOpenForwards={() => openDock('fwd')}
-                  onOpenServices={() => openDock('svc')}
-                  onAskAi={askAiFromOps}
                   go={go}
                   onProjectLinksChanged={loadSshProjectLinks}
                 />

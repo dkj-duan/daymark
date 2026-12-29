@@ -46,7 +46,7 @@ export default function SshServicesCard({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [tab, setTab] = useState('docker');
-  const [tabPicked, setTabPicked] = useState(false);
+  const tabPickedRef = useRef(false);
   const [query, setQuery] = useState('');
   const [onlyIssue, setOnlyIssue] = useState(false);
   const [actingKey, setActingKey] = useState('');
@@ -70,7 +70,7 @@ export default function SshServicesCard({
       );
       if (!mountedRef.current) return;
       setData(d);
-      if (!tabPicked) {
+      if (!tabPickedRef.current) {
         const hasDocker = d?.docker?.available && (d.docker.total > 0 || d.docker.error);
         const hasSys = d?.systemd?.available;
         if (!hasDocker && hasSys) setTab('systemd');
@@ -82,16 +82,23 @@ export default function SshServicesCard({
     } finally {
       if (mountedRef.current) setLoading(false);
     }
-  }, [live, sessionId, tabPicked]);
+  }, [live, sessionId]);
 
   useEffect(() => {
     setData(null);
     setError('');
-    setTabPicked(false);
+    tabPickedRef.current = false;
+    setTab('docker');
     setQuery('');
     setOnlyIssue(false);
     if (live && sessionId) load(false);
   }, [live, sessionId, load]);
+
+  const switchTab = useCallback((next) => {
+    tabPickedRef.current = true;
+    setTab(next);
+    setOnlyIssue(false);
+  }, []);
 
   const fetchLogs = useCallback(async (kind, name, tail = 120) => {
     if (!live || !sessionId) return;
@@ -344,7 +351,7 @@ export default function SshServicesCard({
         <div className="ssh-svc-tabs" role="tablist">
           <button type="button" role="tab" aria-selected={tab === 'docker'}
             className={tab === 'docker' ? 'on' : ''}
-            onClick={() => { setTab('docker'); setTabPicked(true); }}>
+            onClick={() => switchTab('docker')}>
             <ContainerOutlined /> Docker
             {docker?.available && !docker.error && (
               <em>{docker.running}/{docker.total}</em>
@@ -352,7 +359,7 @@ export default function SshServicesCard({
           </button>
           <button type="button" role="tab" aria-selected={tab === 'systemd'}
             className={tab === 'systemd' ? 'on' : ''}
-            onClick={() => { setTab('systemd'); setTabPicked(true); }}>
+            onClick={() => switchTab('systemd')}>
             <SettingOutlined /> Systemd
             {systemd?.available && (
               systemd.failed > 0
@@ -369,7 +376,7 @@ export default function SshServicesCard({
               placeholder={tab === 'docker' ? '筛选容器名 / 镜像 / 端口…' : '筛选服务名 / 描述…'}
               className="ssh-svc-search" />
           )}
-          {issueCount > 0 && (
+          {(issueCount > 0 || onlyIssue) && (
             <button type="button" className={`ssh-svc-chip${onlyIssue ? ' on' : ''}`}
               onClick={() => setOnlyIssue((v) => !v)}>
               仅看异常 ({issueCount})

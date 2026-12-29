@@ -83,11 +83,22 @@ log = logging.getLogger("vigil.llm")
 
 
 def _msgs_brief(messages: list) -> str:
-    """请求消息摘要（条数/总字数）——内容正文不全量落日志，只留体量。"""
+    """请求消息摘要（条数/总字数/图片数）——内容正文与 base64 不全量落日志。"""
     n = 0
+    imgs = 0
     for m in messages or []:
-        n += len(str(m.get("content") or ""))
-    return f"msgs={len(messages or [])}/{n}字"
+        c = m.get("content") if isinstance(m, dict) else ""
+        if isinstance(c, list):
+            for p in c:
+                if not isinstance(p, dict):
+                    continue
+                if p.get("type") == "image_url":
+                    imgs += 1
+                else:
+                    n += len(str(p.get("text") or ""))
+        else:
+            n += len(str(c or ""))
+    return f"msgs={len(messages or [])}/{n}字" + (f"+{imgs}图" if imgs else "")
 
 
 def _tools_brief(tools) -> str:
@@ -380,9 +391,66 @@ def _has_key_or_local(cfg: dict) -> bool:
     return is_local_llm_url(cfg.get("base_url") or "")
 
 
+_VISION_REJECTED: set[tuple[str, str]] = set()
+
+
+def _has_image_parts(messages) -> bool:
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        c = m.get("content")
+        if isinstance(c, list) and any(
+            isinstance(p, dict) and p.get("type") == "image_url" for p in c
+        ):
+            return True
+    return False
+
+
+def _flatten_multimodal_messages(messages) -> list:
+    """将 OpenAI Vision 多模态 content 降级为纯文本（保留文本与本机 OCR 识别参考）。"""
+    out = []
+    for m in messages or []:
+        if not isinstance(m, dict):
+            out.append(m)
+            continue
+        c = m.get("content")
+        if not isinstance(c, list):
+            out.append(m)
+            continue
+        texts = []
+        img_cnt = 0
+        for p in c:
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") == "image_url":
+                img_cnt += 1
+            elif p.get("text"):
+                texts.append(str(p.get("text")))
+        joined = "\n\n".join(texts).strip()
+        if img_cnt:
+            hint = (
+                "（注：当前模型不支持直接视觉识图，已自动降级为纯文本发送；"
+                + ("以上包含本机 OCR 识别内容。" if "本机 OCR 识别参考" in joined
+                   else "未提取到图片文字，如需直接看图请切换支持视觉的模型如 GPT-4o / Gemini / Claude / Qwen-VL。")
+                + "）"
+            )
+            joined = f"{joined}\n\n{hint}" if joined else hint
+        out.append({**m, "content": joined})
+    return out
+
+
+def _looks_like_vision_error(raw: str) -> bool:
+    low = (raw or "").lower()
+    return any(tok in low for tok in (
+        "image_url", "multimodal", "vision", "unknown variant",
+        "expected a string", "invalid type: sequence", "does not support image",
+        "image input", "unsupported content", "content must be a string",
+    ))
+
+
 def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
-    """POST /chat/completions。带 thinking 被 400 拒绝时去掉该字段重试一次——
-    不同 provider 字段支持不同，不能让一个开关把整条调用链打死。"""
+    """POST /chat/completions。带 thinking / response_format / image_url 被网关拒绝时
+    自动做兼容降级重试——不同 provider 字段与视觉能力不同，不能让单个开关打断对话。"""
     def post(obj):
         req = urllib.request.Request(
             f"{base}/chat/completions", data=json.dumps(obj).encode("utf-8"),
@@ -390,15 +458,19 @@ def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
             headers=_auth_headers(cfg))
         return urllib.request.urlopen(req, timeout=timeout)
 
+    model_key = (base.rstrip("/"), str(body.get("model") or ""))
+    if model_key in _VISION_REJECTED and _has_image_parts(body.get("messages")):
+        body = {**body, "messages": _flatten_multimodal_messages(body.get("messages"))}
+
     try:
         return post(body)
     except urllib.error.HTTPError as e:
-        # 只在「可能与思考有关」时才读错误体：读一次就没了，而 _error_text 还要靠它
-        # 做友好文案（Max Tokens 超限等），无关的 400 原样抛出去。
+        has_img = _has_image_parts(body.get("messages"))
         spec = think_spec(cfg)
-        if e.code != 400 or not ("thinking" in body
-                                 or spec.get("echo_scope")
-                                 or "response_format" in body):
+        if e.code not in (400, 422) or not ("thinking" in body
+                                            or spec.get("echo_scope")
+                                            or "response_format" in body
+                                            or has_img):
             raise
         try:
             raw = e.read().decode("utf-8", "replace")
@@ -406,13 +478,22 @@ def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
             raw = ""
         try:
             e._dsh_body = raw        # 与 _http_body 的缓存约定对齐：上层照样能读到
-        except Exception as e:   # noqa: BLE001
-            log.debug("缓存错误体到异常对象失败（友好文案退化）：%s", e)
+        except Exception as cache_err:   # noqa: BLE001
+            log.debug("缓存错误体到异常对象失败（友好文案退化）：%s", cache_err)
+        # 纯文本模型拒绝 image_url：记住并自动降级为纯文本（含本机 OCR 识别内容）重试
+        if has_img and _looks_like_vision_error(raw):
+            _VISION_REJECTED.add(model_key)
+            logging.getLogger("vigil.llm").warning(
+                "当前模型 %s 不支持多模态图片输入，已自动降级为纯文本（含 OCR 参考）重试",
+                model_key[1],
+            )
+            return post({**body, "messages": _flatten_multimodal_messages(body.get("messages"))})
+        if e.code != 400:
+            raise
         # 网关不认 JSON 模式：记住它，去掉字段重试（下次这颗配置不再发）
         if "response_format" in body and ("response_format" in raw
                                           or "json_object" in raw):
-            _JSON_MODE_REJECTED.add((base.rstrip("/"),
-                                     str(body.get("model") or "")))
+            _JSON_MODE_REJECTED.add(model_key)
             logging.getLogger("vigil.llm").warning(
                 "接口不认 response_format，已去掉该字段重试（之后不再发）")
             return post({k: v for k, v in body.items()

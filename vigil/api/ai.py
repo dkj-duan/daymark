@@ -402,7 +402,10 @@ class AiApiMixin:
         from ..settings_contract import ai_scene_settings, llm_config
 
         b = body or {}
+        attachments = b.get("attachments") if isinstance(b.get("attachments"), list) else []
         question = str(b.get("question") or "").strip()[:_PROMPT_MAX]
+        if not question and attachments:
+            question = "请查看并分析我附带的图片或文件。"
         if not question:
             raise ApiError(400, "请输入你想提问的内容")
         scopes = b.get("scopes") if isinstance(b.get("scopes"), list) else None
@@ -413,7 +416,6 @@ class AiApiMixin:
         enable_tools = b.get("enable_tools", True) is not False
         attach_page = bool(b.get("attach_page"))
         active_page = b.get("active_page") if isinstance(b.get("active_page"), dict) else None
-        attachments = b.get("attachments") if isinstance(b.get("attachments"), list) else []
         page_context = str(b.get("page_context") or "").strip()[:120]
         history = b.get("history") if isinstance(b.get("history"), list) else []
 
@@ -551,7 +553,7 @@ class AiApiMixin:
         return 200, res
 
     def ai_history_qa_extract_file(self, match, query, body):
-        """解析拖入全局对话的临时本地文档（文本/代码/PDF/DOCX/XLSX/PPTX）。"""
+        """解析拖入/粘贴到 AI 对话的本地文件或图片（图片自动压缩 + 本机 OCR；文档抽纯文本并脱敏）。"""
         import base64
         from .. import history_qa
         b = body or {}
@@ -567,10 +569,11 @@ class AiApiMixin:
             raise ApiError(400, f"文件内容解码失败：{exc}") from exc
         if len(raw) > 10 * 1024 * 1024:
             raise ApiError(400, "单个附件不能超过 10 MB")
-        text = history_qa.extract_file_text_bytes(name, raw, max_chars=8000)
-        if not text:
-            raise ApiError(400, "未能从该文件提取到可读文本（不支持扫描图片 PDF 或二进制文件）")
-        return 200, {"ok": True, "name": name, "text": text, "chars": len(text)}
+        try:
+            res = history_qa.extract_attachment_bytes(name, raw, max_chars=8000)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, {"ok": True, **res}
 
     def ai_global_memory_list(self, match, query, body):
         from .. import history_qa

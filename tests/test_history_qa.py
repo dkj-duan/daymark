@@ -413,6 +413,121 @@ class HistoryQaEngineTest(unittest.TestCase):
         self.assertEqual(st_del, 200)
         self.assertEqual(m_del["items"], [])
 
+    def test_image_attachment_multimodal_and_text_only_fallback(self):
+        import base64
+        import io
+        import json
+        import urllib.error
+        from unittest import mock
+        from PIL import Image
+        from vigil import llm_usage, reports as reports_mod
+
+        # 生成一张测试 PNG 图片
+        buf = io.BytesIO()
+        Image.new("RGB", (320, 180), (30, 80, 160)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        api = Api(self.storage, None, None)
+        with mock.patch(
+            "vigil.tools.ocr_tools.ocr_image",
+            return_value={"ok": True, "text": "Nginx 502 error sk-1234567890abcdefghijklmnop", "engine": "mock"},
+        ):
+            st, res = api.handle("POST", "/api/ai/history-qa/extract-file", {}, {
+                "name": "截图-170900.png",
+                "data_base64": base64.b64encode(png_bytes).decode("ascii"),
+            })
+        self.assertEqual(st, 200)
+        self.assertEqual(res["kind"], "image")
+        self.assertEqual(res["width"], 320)
+        self.assertEqual(res["height"], 180)
+        self.assertTrue(res["data_url"].startswith("data:image/"))
+        self.assertIn("Nginx 502 error", res["ocr_text"])
+        self.assertNotIn("sk-1234567890abcdefghijklmnop", res["ocr_text"])
+
+        # 多模态消息构建 + token 估算不计 base64 长度
+        msgs = history_qa.build_qa_messages(
+            "帮我看看这张报错截图",
+            {"citations": [], "context": ""},
+            use_history=False,
+            attachments=[res],
+        )
+        last_content = msgs[-1]["content"]
+        self.assertIsInstance(last_content, list)
+        self.assertEqual(last_content[0]["type"], "text")
+        self.assertEqual(last_content[1]["type"], "image_url")
+        self.assertIn("+1图", reports_mod._msgs_brief(msgs))
+        self.assertLess(llm_usage.estimate_tokens(last_content), 500)
+
+        # 纯文本模型拒绝 image_url（HTTP 400）时，_open_chat 自动降级为纯文本并重试成功
+        reports_mod._VISION_REJECTED.discard(("https://mock.local/v1", "deepseek-text-only"))
+        captured = []
+
+        class _FakeResp:
+            def read(self):
+                return b'{"choices":[{"message":{"content":"ok"}}]}'
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        def _fake_urlopen(req, timeout=30):
+            payload = json.loads(req.data.decode("utf-8"))
+            captured.append(payload)
+            if len(captured) == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url, 400, "Bad Request", {},
+                    io.BytesIO(b'{"error":{"message":"unknown variant `image_url`, expected `text`"}}'),
+                )
+            return _FakeResp()
+
+        with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            resp = reports_mod._open_chat(
+                "https://mock.local/v1",
+                {"api_key": "k", "model": "deepseek-text-only"},
+                {"model": "deepseek-text-only", "messages": msgs},
+                30,
+            )
+            self.assertIsInstance(resp, _FakeResp)
+        self.assertEqual(len(captured), 2)
+        self.assertIsInstance(captured[0]["messages"][-1]["content"], list)
+        self.assertIsInstance(captured[1]["messages"][-1]["content"], str)
+        self.assertIn("Nginx 502 error", captured[1]["messages"][-1]["content"])
+        self.assertIn(("https://mock.local/v1", "deepseek-text-only"), reports_mod._VISION_REJECTED)
+        reports_mod._VISION_REJECTED.discard(("https://mock.local/v1", "deepseek-text-only"))
+
+        # SSH AI 端点支持图片 + 文档附件（无手打文字也可自动补默认提问）
+        seen_ssh_msgs = []
+        def _fake_ssh_stream(messages, cfg, **kwargs):
+            seen_ssh_msgs.extend(messages)
+            if kwargs.get("on_delta"):
+                kwargs["on_delta"]("已查看截图，定位为 502 超时。", "")
+            return "已查看截图，定位为 502 超时。", "", None
+
+        with mock.patch("vigil.settings_contract.llm_config", return_value={"api_key": "k", "model": "m"}), \
+             mock.patch("vigil.reports.llm_call_stream", side_effect=_fake_ssh_stream):
+            st_ssh, d_ssh = api.handle("POST", "/api/ssh/ai", {}, {
+                "prompt": "",
+                "mode": "advisor",
+                "attachments": [
+                    res,
+                    {"kind": "file", "name": "nginx.conf", "text": "proxy_read_timeout 60s;"},
+                ],
+            })
+            self.assertEqual(st_ssh, 200)
+            self.assertTrue(d_ssh["ok"])
+            jid = d_ssh["job_id"]
+            for _ in range(40):
+                _, r_ssh = api.handle("GET", "/api/ssh/ai/result", {"job_id": [jid]}, {})
+                if r_ssh["done"]:
+                    break
+                time.sleep(0.02)
+            self.assertTrue(r_ssh["done"])
+            self.assertIn("502 超时", r_ssh["text"])
+            self.assertTrue(seen_ssh_msgs)
+            self.assertIsInstance(seen_ssh_msgs[-1]["content"], list)
+            self.assertIn("nginx.conf", seen_ssh_msgs[-1]["content"][0]["text"])
+            self.assertEqual(seen_ssh_msgs[-1]["content"][1]["type"], "image_url")
+
 
 if __name__ == "__main__":
     unittest.main()

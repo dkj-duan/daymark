@@ -872,135 +872,183 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   .ssh-ai-panel.open { width: min(100%, 400px); margin-inline-start: 0; box-shadow: var(--shadow-3); }
 }
 
+/* ── 统一日迹 AI 对话视觉规范（与全局 AI 对话同源：平顶栏 / 无框编辑消息流 / 浅蓝用户气泡 / 一体化输入舱） ── */
 .ssh-ai-head {
   flex: none;
-  display: flex; align-items: center; gap: 8px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
-  background: var(--surface-2, rgba(128, 128, 128, 0.04));
+  height: 46px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 12px 0 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
   user-select: none;
 }
-.ssh-ai-avatar {
-  flex: none; width: 32px; height: 32px;
-  border-radius: 9px; display: grid; place-items: center;
-  background: var(--primary-weak); color: var(--primary); font-size: 17px;
+.ssh-ai-head-l {
+  display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;
 }
-.ssh-ai-title { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
-.ssh-ai-title b { font-size: 13px; font-weight: 700; }
+.ssh-ai-head-r {
+  display: flex; align-items: center; gap: 3px; flex-shrink: 0;
+}
+.ssh-ai-avatar {
+  flex: none; width: 24px; height: 24px;
+  border-radius: 7px; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--primary-weak); color: var(--primary); font-size: 13px;
+}
+.ssh-ai-title {
+  flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; line-height: 1.25;
+}
+.ssh-ai-title b { font-size: 13.5px; font-weight: 600; color: var(--text); white-space: nowrap; }
 .ssh-ai-title span {
-  font-size: 10.5px; color: var(--text3);
+  font-size: 11px; color: var(--muted, var(--text3));
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.ssh-ai-head .ant-btn { border-radius: 7px; color: var(--text3); }
-.ssh-ai-head .ant-btn:hover { color: var(--text); background: var(--hover); }
+.ssh-ai-ico-btn {
+  width: 28px; height: 28px;
+  border: 0; border-radius: 7px;
+  background: transparent; color: var(--text2);
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; flex-shrink: 0;
+  transition: background 0.12s, color 0.12s;
+}
+.ssh-ai-ico-btn:hover:not(:disabled) {
+  background: var(--hover, rgba(15, 23, 42, 0.06));
+  color: var(--text);
+}
+.ssh-ai-ico-btn.is-lit { color: var(--primary); }
+.ssh-ai-ico-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
-/* 消息流：384px 里 16/14 的边距 + 14 的行距偏挤，长回复（分点列表）
-   读起来发闷。收到 14/12 边距、12 行距——读宽多出 4px，同时行数没少。
-   底部多留一点，最后一条气泡不会贴住工具行。 */
+/* 消息流：对齐全局 AI 无框编辑流（宽裕呼吸感，彻底消除卡片套卡片） */
 .ssh-ai-list {
   flex: 1; min-height: 0;
-  display: flex; flex-direction: column; gap: 12px;
-  padding: 14px 12px 16px;
+  display: flex; flex-direction: column; gap: 18px;
+  padding: 16px 14px 28px;
+  overflow-x: hidden;
 }
-.bubble-row { display: flex; gap: 8px; align-items: flex-end; }
-.bubble-row.user { justify-content: flex-end; }
-/* 气泡：助手侧放宽到 84%（384px 栏里长句子少折两三行，是「更流畅」的主要来源）；
-   助手侧留出头像 30 + gap 8，故实际可用约 84%。用户侧仍是 78%——
-   短句右对齐时太宽反而失去「一句话」的形态。`overflow-wrap: anywhere` 保留不动。 */
-.bubble {
-  max-width: 84%;
-  padding: 9px 12px;
-  border-radius: 14px;
-  font-size: 13px;
-  line-height: 1.7;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.bubble-row { display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; }
+.bubble-row.user { align-items: flex-end; }
+.ssh-ai-user-col {
+  display: flex; flex-direction: column; align-items: flex-end; gap: 5px; max-width: 88%;
 }
-.bubble-row.user .bubble {
-  max-width: 78%;
-  background: var(--primary, #3b82f6);
-  color: #fff;
-  border-bottom-right-radius: 5px;
-}
-.bubble-row.user .txt { white-space: pre-wrap; }
-.bubble-row.assistant .bubble {
-  max-width: 100%; min-width: 0;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+.ssh-ai-user-bubble {
+  max-width: 100%;
+  padding: 9px 13px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--primary-weak);
   color: var(--text);
-  border-bottom-left-radius: 5px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
-.bubble-row.err .bubble {
-  background: var(--red-bg, #fef2f2);
-  border: 1px solid color-mix(in srgb, var(--red, #dc2626) 45%, transparent);
+
+.ssh-ai-msg-head {
+  display: flex; align-items: center; gap: 7px; font-size: 12px;
+}
+.ssh-ai-msg-avatar {
+  width: 22px; height: 22px; border-radius: 7px;
+  background: var(--primary-weak); color: var(--primary);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; flex-shrink: 0;
+}
+.ssh-ai-head-status {
+  display: inline-flex; align-items: center; gap: 5px;
+  color: var(--muted, var(--text3)); font-size: 12px;
+}
+.ssh-ai-head-status.is-busy { color: var(--primary); font-weight: 600; }
+.ssh-ai-inline-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 0; background: transparent; color: var(--text2);
+  font-size: 11.5px; cursor: pointer; padding: 2px 6px; border-radius: 5px;
+}
+.ssh-ai-inline-btn:hover {
+  background: var(--hover, rgba(15, 23, 42, 0.05));
+  color: var(--primary);
+}
+.ssh-ai-reasoning {
+  margin-left: 29px;
+  padding: 7px 10px;
+  border-left: 2px solid var(--border);
+  font-size: 12px; line-height: 1.6;
+  color: var(--muted, var(--text3));
+  white-space: pre-wrap;
+  max-height: 180px; overflow: auto;
+}
+.ssh-ai-err {
+  margin-left: 29px;
+  padding: 8px 11px; border-radius: 8px;
+  background: rgba(239, 68, 68, 0.08);
   color: var(--red, #dc2626);
+  font-size: 12.5px;
 }
-.bubble .txt { white-space: pre-wrap; }
-.bubble .cursor {
-  display: inline-block; margin-left: 2px; color: var(--primary);
-  animation: aiCursor 1s steps(2, start) infinite;
+.ssh-ai-msg-body {
+  padding-left: 29px;
+  min-width: 0; max-width: 100%;
 }
-@keyframes aiCursor { 50% { opacity: 0.15; } }
-
-/* 思考过程 chip */
-.bubble .think { margin: 0 0 6px; }
-.bubble .think summary {
-  cursor: pointer; font-size: 11px; color: var(--text3);
-  user-select: none; list-style: none;
+.ssh-ai-prose {
+  font-size: 13.5px; line-height: 1.72; color: var(--text);
+  overflow-wrap: anywhere; word-break: break-word;
 }
-.bubble .think summary::-webkit-details-marker { display: none; }
-.bubble .think[open] summary { color: var(--primary); margin-bottom: 4px; }
-.bubble .think-body {
-  font-size: 12px; color: var(--text3); font-style: italic;
-  white-space: pre-wrap; line-height: 1.65;
-  border-left: 2px solid var(--soft-border, rgba(128, 128, 128, 0.2));
-  padding-left: 8px;
+.ssh-ai-prose p:first-child { margin-top: 0; }
+.ssh-ai-prose p:last-child { margin-bottom: 0; }
+.ssh-ai-prose .md-code-wrap { max-width: 100%; }
+.ssh-ai-prose table {
+  display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse;
 }
-
-/* 代码卡：截图里命令卡是视觉重点，做成「一块可操作的对象」——
-   头部与代码区分明（头部实底 + 细分隔线）、命令区用面板底色留出层次、
-   横向滚动条对齐 .ssh-scroll 的 8px 细条写法（同宽同色同圆角），
-   操作按钮平时低调、hover 卡片或聚焦时才明显。 */
-.bubble .code-card {
+.ssh-ai-prose code {
+  font-family: ui-monospace, Consolas, monospace; font-size: 0.9em;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  padding: 1px 5px; border-radius: 5px;
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.ssh-ai-prose .code-card {
   margin: 8px 0;
-  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.16));
+  border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
-  background: var(--bg, #f7f8fa);
+  background: var(--surface, var(--bg, #f7f8fa));
 }
-.bubble .code-head {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 6px;
-  padding: 2px 6px 2px 10px;
-  background: var(--surface-3, rgba(128, 128, 128, 0.1));
-  border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+.ssh-ai-prose .code-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 3px 6px 3px 10px;
+  background: var(--surface-2, rgba(15, 23, 42, 0.04));
+  border-bottom: 1px solid var(--border);
 }
-.bubble .code-head .lang {
+.ssh-ai-prose .code-head .lang {
   font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase;
-  color: var(--text3);
+  color: var(--muted, var(--text3));
   font-family: ui-monospace, Consolas, monospace;
 }
-.bubble .code-head .ops { display: inline-flex; gap: 0; margin-left: auto; }
-/* 操作按钮：默认柔和，hover 卡片 / 聚焦时才变实——密集四键不抢命令的视线 */
-.bubble .code-head .ops .ant-btn {
+.ssh-ai-prose .code-head .ops { display: inline-flex; gap: 0; margin-left: auto; }
+.ssh-ai-prose .code-head .ops .ant-btn {
   color: var(--text3);
   transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
-.bubble .code-card:hover .code-head .ops .ant-btn { color: var(--text2); }
-.bubble .code-head .ops .ant-btn:hover { color: var(--primary); background: var(--hover); }
-.bubble .code-head .ops .ant-btn:disabled { color: var(--text3); }
-.bubble .code-card pre {
+.ssh-ai-prose .code-card:hover .code-head .ops .ant-btn { color: var(--text2); }
+.ssh-ai-prose .code-head .ops .ant-btn:hover { color: var(--primary); background: var(--hover); }
+.ssh-ai-prose .code-head .ops .ant-btn:disabled { color: var(--text3); }
+.ssh-ai-prose .code-card pre {
   margin: 0; padding: 10px 12px; overflow-x: auto;
   font-family: ui-monospace, Consolas, monospace;
   font-size: 12px; line-height: 1.65; color: var(--text);
   white-space: pre;
 }
-.bubble code, .bubble .txt code {
-  font-family: ui-monospace, Consolas, monospace; font-size: 0.92em;
-  background: color-mix(in srgb, var(--text) 8%, transparent);
-  padding: 1px 5px; border-radius: 5px;
+.ssh-ai-msg-acts {
+  padding-left: 29px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  opacity: 0.72; transition: opacity 0.14s;
 }
-.bubble.typing { display: flex; align-items: center; gap: 8px; color: var(--text3); }
+.bubble-row.assistant:hover .ssh-ai-msg-acts { opacity: 1; }
+.ssh-ai-act-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 0; background: transparent;
+  color: var(--muted, var(--text3));
+  font-size: 11.5px; padding: 3px 7px; border-radius: 6px;
+  cursor: pointer;
+}
+.ssh-ai-act-btn:hover {
+  background: var(--hover, rgba(15, 23, 42, 0.05));
+  color: var(--text);
+}
+
 .dot-pulse { display: inline-flex; gap: 3px; }
 .dot-pulse i {
   width: 5px; height: 5px; border-radius: 50%;
@@ -1010,70 +1058,176 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .dot-pulse i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes aiPulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 
-/* 会话空态与底部输入区 */
+/* 会话空态（与全局 AI .gchat-empty 同款居中视觉与推荐提示卡片） */
 .ssh-ai-welcome {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
-  padding: 12px 2px; color: var(--text);
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  padding: 28px 8px 12px; color: var(--text);
 }
 .ssh-ai-welcome .icon {
-  display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; border-radius: 13px;
   background: var(--primary-weak); color: var(--primary); font-size: 21px;
+  margin-bottom: 12px;
 }
-.ssh-ai-welcome p { font-weight: 700; margin: 0; }
+.ssh-ai-welcome h3 {
+  margin: 0 0 6px; font-size: 16px; font-weight: 700; color: var(--text);
+}
+.ssh-ai-welcome p {
+  margin: 0 0 18px; max-width: 340px;
+  font-size: 12.5px; line-height: 1.6; color: var(--text2);
+}
 .ssh-ai-starters {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; gap: 6px;
+  display: flex; flex-direction: column; width: 100%; gap: 7px;
 }
-.ssh-ai-starters .ant-btn {
-  height: auto; min-height: 33px; padding: 4px 7px; white-space: normal; font-size: 11px;
+.ssh-ai-starter-chip {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  padding: 9px 12px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--surface, transparent);
+  text-align: left; cursor: pointer;
+  transition: border-color 0.14s, background 0.14s;
 }
+.ssh-ai-starter-chip:hover:not(:disabled) {
+  border-color: var(--primary); background: var(--primary-weak);
+}
+.ssh-ai-starter-chip:disabled { opacity: 0.45; cursor: not-allowed; }
+.ssh-ai-starter-tag { font-size: 11px; font-weight: 700; color: var(--primary); }
+.ssh-ai-starter-text {
+  font-size: 12px; color: var(--text); line-height: 1.45;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+
+/* 底部一体化输入舱（与全局 AI .gchat-composer-wrap / .gchat-composer 同款） */
 .ssh-ai-input {
-  flex: none; padding: 8px 10px 10px;
-  background: var(--card); border-top: 1px solid var(--border);
+  flex: none; padding: 10px 12px 12px;
+  background: var(--card);
 }
 .ssh-ai-composer {
-  display: flex; flex-direction: column; min-width: 0; padding: 6px 7px 5px;
-  border: 1px solid var(--border); border-radius: 11px; background: var(--surface-2);
-  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  padding: 10px 10px 8px 12px;
+  border: 1px solid var(--border); border-radius: 14px;
+  background: var(--surface, rgba(15, 23, 42, 0.02));
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
 }
-.ssh-ai-composer:focus-within { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-weak); }
+.ssh-ai-composer:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary-weak);
+  background: var(--card);
+}
 .ssh-ai-composer textarea {
-  width: 100%; min-height: 47px; max-height: 132px; padding: 5px 6px;
+  width: 100%; min-height: 28px; max-height: 136px; padding: 0 2px;
   border: 0; outline: none; resize: none; field-sizing: content;
-  background: transparent; color: var(--text); font: inherit; font-size: 13px; line-height: 1.5;
+  background: transparent; color: var(--text); font: inherit; font-size: 13.5px; line-height: 1.55;
 }
-.ssh-ai-composer textarea::placeholder { color: var(--text3); }
-.ssh-ai-attachments, .ssh-ai-composer-actions {
-  display: flex; align-items: center; gap: 4px; min-width: 0;
+.ssh-ai-composer textarea::placeholder { color: var(--muted, var(--text3)); }
+.ssh-ai-attachments {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0;
 }
-.ssh-ai-attachments { flex-wrap: wrap; padding: 1px 3px 5px; }
+.ssh-ai-ctx-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 22px; padding: 0 8px; border-radius: 6px;
+  border: 1px dashed var(--border); background: transparent;
+  color: var(--muted, var(--text3)); font-size: 11px; cursor: pointer;
+  transition: all 0.12s;
+}
+.ssh-ai-ctx-chip.is-on {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
+  background: var(--primary-weak);
+  color: var(--primary); font-weight: 500;
+}
 .ssh-ai-attachment {
-  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0;
-  padding: 2px 4px 2px 6px; border-radius: 6px; background: var(--primary-weak);
-  color: var(--primary); font-size: 11px; line-height: 1.35;
+  display: inline-flex; align-items: center; gap: 5px; max-width: 180px; min-width: 0;
+  height: 22px; padding: 0 7px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--card);
+  color: var(--text); font-size: 11px; line-height: 1;
 }
 .ssh-ai-attachment > span:not(.anticon) {
-  max-width: 165px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 140px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .ssh-ai-attachment button {
-  display: grid; place-items: center; flex: none; width: 17px; height: 17px; padding: 0;
-  border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; font-size: 9px;
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  padding: 0; border: 0; background: transparent; color: var(--muted, var(--text3));
+  cursor: pointer; font-size: 10px;
 }
-.ssh-ai-attachment button:hover { background: var(--border); }
-.ssh-ai-screen-toggle {
-  min-height: 22px; padding: 2px 6px; border: 1px solid transparent; cursor: pointer;
+.ssh-ai-attachment button:hover { color: var(--red, #dc2626); }
+.ssh-ai-composer-actions {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
-.ssh-ai-screen-toggle[data-attached="false"] {
-  border-color: var(--border); background: var(--card); color: var(--text2);
+.ssh-ai-composer-l {
+  display: flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: nowrap;
 }
-.ssh-ai-screen-toggle[data-attached="false"]:hover { border-color: var(--primary); color: var(--primary); }
-.ssh-ai-screen-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-.ssh-ai-screen-remove { margin-inline-start: 1px; font-size: 9px; }
-.ssh-ai-composer-actions { padding: 5px 1px 0; border-top: 1px solid var(--border); }
-.ssh-ai-composer-hint { flex: 1; min-width: 0; padding-inline: 3px; color: var(--text3); font-size: 10.5px; }
-.ssh-ai-composer .ssh-ai-send { margin-inline-start: auto; border-radius: 7px; white-space: nowrap; }
+.ssh-ai-composer-l .ant-btn {
+  height: 26px !important; padding: 0 8px !important; border-radius: 7px !important;
+  font-size: 11.5px !important; color: var(--text2) !important;
+  background: transparent !important; border-color: var(--border) !important;
+  box-shadow: none !important;
+}
+.ssh-ai-composer-l .ant-btn:hover {
+  border-color: var(--primary) !important;
+  color: var(--primary) !important;
+  background: var(--primary-weak) !important;
+}
+.ssh-ai-composer-r {
+  display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+}
+.ssh-ai-send {
+  width: 28px; height: 28px; border: 0; border-radius: 8px;
+  background: var(--primary); color: #ffffff;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; flex-shrink: 0;
+  transition: transform 0.12s, opacity 0.14s, background 0.14s;
+}
+.ssh-ai-send:hover:not(:disabled) { transform: translateY(-1px); }
+.ssh-ai-send:disabled { opacity: 0.32; cursor: not-allowed; }
+.ssh-ai-send.is-stop { background: var(--red, #dc2626); }
+
 .ssh-ai-context-picker {
   display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
   width: min(288px, calc(100vw - 46px)); max-width: 100%; font-size: 12px;
+}
+.ssh-ai-ctx-hint { font-size: 11px; color: var(--text3); line-height: 1.4; }
+.ssh-ai-ctx-sep { width: 100%; height: 1px; background: var(--border); margin: 2px 0; }
+.ssh-ai-composer.is-drag {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+}
+.ssh-ai-attachment.is-img { height: 28px; padding: 2px 6px 2px 3px; gap: 5px; }
+.ssh-ai-att-thumb-btn {
+  display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent;
+  padding: 0; color: inherit; cursor: zoom-in; max-width: 145px; min-width: 0;
+}
+.ssh-ai-att-thumb {
+  width: 22px; height: 22px; object-fit: cover; border-radius: 4px;
+  border: 1px solid var(--border); flex: none;
+}
+.ssh-ai-att-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssh-ai-msg-atts {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px;
+}
+.ssh-ai-msg-img-btn {
+  border: 1px solid var(--border); border-radius: 8px; padding: 0;
+  overflow: hidden; background: var(--card); cursor: zoom-in; display: block;
+}
+.ssh-ai-msg-img-btn img {
+  display: block; max-width: 176px; max-height: 120px; object-fit: cover;
+}
+.ssh-ai-msg-file {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11px;
+  color: var(--text2); padding: 1px 7px; border-radius: 6px;
+  background: var(--surface, rgba(15, 23, 42, 0.04)); border: 1px solid var(--border);
+}
+.ssh-ai-img-modal { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+.ssh-ai-img-modal img {
+  max-width: 100%; max-height: 70vh; border-radius: 8px; border: 1px solid var(--border);
+}
+.ssh-ai-img-ocr { width: 100%; font-size: 12px; color: var(--text2); }
+.ssh-ai-img-ocr summary { cursor: pointer; user-select: none; color: var(--primary); }
+.ssh-ai-img-ocr pre {
+  margin: 6px 0 0; padding: 8px 10px; max-height: 180px; overflow: auto;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+  font-size: 11.5px; white-space: pre-wrap; word-break: break-word;
 }
 .ssh-ai-context-picker > label:not(.ant-checkbox-wrapper) { margin-top: 2px; color: var(--text2); }
 .ssh-ai-context-picker .ssh-ai-filepop { width: 100%; }

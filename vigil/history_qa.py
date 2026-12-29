@@ -326,6 +326,163 @@ def _extract_pdf_bytes(raw: bytes, max_chars: int) -> str:
         return ""
 
 
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+
+
+def is_image_filename(filename: str) -> bool:
+    ext = os.path.splitext(str(filename or ""))[1].lower()
+    return ext in IMAGE_EXTS
+
+
+def _sniff_image_bytes(raw: bytes) -> bool:
+    if not raw or len(raw) < 12:
+        return False
+    return (
+        raw.startswith(b"\x89PNG\r\n\x1a\n")
+        or raw.startswith(b"\xff\xd8\xff")
+        or raw.startswith(b"GIF87a")
+        or raw.startswith(b"GIF89a")
+        or raw.startswith(b"BM")
+        or (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")
+    )
+
+
+def _extract_image_attachment(
+    filename: str,
+    raw: bytes,
+    *,
+    max_edge: int = 1600,
+    max_ocr_chars: int = 4000,
+) -> dict:
+    """校验并适度压缩图片为轻量 data URL，同时尝试本机 OCR 抽取文字作为纯文本模型降级依据。"""
+    import base64
+    import io
+
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as exc:
+        raise ValueError("当前环境缺少 Pillow，无法处理图片附件") from exc
+
+    try:
+        with Image.open(io.BytesIO(raw)) as im0:
+            im = ImageOps.exif_transpose(im0)
+            orig_w, orig_h = im.size
+            if orig_w <= 0 or orig_h <= 0:
+                raise ValueError("图片尺寸无效")
+            if max(orig_w, orig_h) > max_edge:
+                ratio = max_edge / float(max(orig_w, orig_h))
+                new_size = (max(1, int(round(orig_w * ratio))), max(1, int(round(orig_h * ratio))))
+                im = im.resize(new_size, Image.Resampling.LANCZOS)
+            w, h = im.size
+
+            # OCR 优先用无损 PNG 字节，保证终端小字识别率
+            ocr_buf = io.BytesIO()
+            im.convert("RGB").save(ocr_buf, format="PNG")
+            ocr_png = ocr_buf.getvalue()
+
+            # 发给视觉模型的 data URL：保留轻量压缩，控制体积在几百 KB 内
+            out_buf = io.BytesIO()
+            has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+            if has_alpha and len(ocr_png) <= 900 * 1024:
+                im.convert("RGBA").save(out_buf, format="PNG", optimize=True)
+                mime = "image/png"
+            else:
+                rgb = im.convert("RGB")
+                rgb.save(out_buf, format="JPEG", quality=86, optimize=True)
+                mime = "image/jpeg"
+                if out_buf.tell() > 900 * 1024:
+                    out_buf = io.BytesIO()
+                    rgb.save(out_buf, format="JPEG", quality=72, optimize=True)
+            data_url = f"data:{mime};base64,{base64.b64encode(out_buf.getvalue()).decode('ascii')}"
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"无法识别图片格式或文件已损坏：{exc}") from exc
+
+    ocr_text = ""
+    try:
+        from .tools import ocr_tools
+        res = ocr_tools.ocr_image(ocr_png)
+        raw_ocr = str((res or {}).get("text") or "").strip()
+        if raw_ocr:
+            ocr_text = redact_secrets(raw_ocr)[:max_ocr_chars].strip()
+    except Exception as exc:  # noqa: BLE001 - 本机无 OCR 或识字失败时仍可走视觉模型
+        log.debug("图片附件本机 OCR 跳过（%s）：%s", filename, exc)
+
+    return {
+        "kind": "image",
+        "name": str(filename or "image.png")[:200],
+        "mime": mime,
+        "width": w,
+        "height": h,
+        "data_url": data_url,
+        "ocr_text": ocr_text,
+        "text": ocr_text,
+        "chars": len(ocr_text),
+    }
+
+
+def extract_attachment_bytes(filename: str, raw: bytes, *, max_chars: int = 8000) -> dict:
+    """统一解析 AI 对话附件：支持图片（压缩 data URL + OCR）与文本/代码/Office/PDF 文档。"""
+    if is_image_filename(filename) or _sniff_image_bytes(raw):
+        return _extract_image_attachment(filename, raw)
+    text = extract_file_text_bytes(filename, raw, max_chars=max_chars)
+    if not text:
+        raise ValueError("未能从该文件提取到可读文本（不支持扫描图片 PDF 或未知二进制文件）")
+    return {
+        "kind": "file",
+        "name": str(filename or "附件")[:200],
+        "text": text,
+        "chars": len(text),
+    }
+
+
+def build_multimodal_user_content(
+    text_prompt: str,
+    attachments: list[dict] | None,
+    *,
+    include_files: bool = True,
+) -> str | list[dict]:
+    """把文档与图片附件装配为纯文本或 OpenAI Vision 兼容的多模态 content。
+
+    - 无图片附件：返回纯 str，与传统模型 100% 一致；
+    - 含图片附件：返回 [{"type": "text", ...}, {"type": "image_url", ...}]，
+      并把本机 OCR 结果作为辅助参考写入文本块（纯文本模型降级时也能读懂截图内容）。
+    """
+    extra_sections: list[str] = []
+    image_parts: list[dict] = []
+
+    for att in (attachments or [])[:4]:
+        if not isinstance(att, dict):
+            continue
+        name = str(att.get("name") or "附件")[:120]
+        kind = str(att.get("kind") or "").strip().lower()
+        data_url = str(att.get("data_url") or "").strip()
+        is_img = kind == "image" or data_url.startswith("data:image/")
+        if is_img:
+            ocr_text = redact_secrets(str(att.get("ocr_text") or att.get("text") or ""))[:4000].strip()
+            w = int(att.get("width") or 0)
+            h = int(att.get("height") or 0)
+            dim = f"（{w}x{h}）" if w > 0 and h > 0 else ""
+            if ocr_text:
+                extra_sections.append(
+                    f"【用户附带图片：{name}{dim}｜本机 OCR 识别参考（请结合图片原貌核实）】\n{ocr_text}"
+                )
+            else:
+                extra_sections.append(f"【用户附带图片：{name}{dim}】")
+            if data_url.startswith("data:image/") and len(data_url) <= 3 * 1024 * 1024:
+                image_parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        elif include_files:
+            atext = redact_secrets(str(att.get("text") or ""))[:6000].strip()
+            if atext:
+                extra_sections.append(f"【用户附带文件：{name}】\n{atext}")
+
+    combined = "\n\n".join(extra_sections + ([text_prompt] if text_prompt else []))
+    if image_parts:
+        return [{"type": "text", "text": combined}, *image_parts]
+    return combined
+
+
 def extract_file_text_bytes(filename: str, raw: bytes, *, max_chars: int = 12000) -> str:
     """从文本/代码/DOCX/PPTX/XLSX/PDF 字节流中安全抽取可读文本并脱敏。"""
     ext = os.path.splitext(str(filename or ""))[1].lower()
@@ -1499,6 +1656,10 @@ def build_qa_messages(question: str, retrieval: dict,
         sections.append(f"【当前正在查看的页面内容：{page_doc.get('label', '')}】\n{page_doc['content']}")
     if attachments:
         for att in attachments[:4]:
+            if not isinstance(att, dict):
+                continue
+            if str(att.get("kind") or "").lower() == "image" or str(att.get("data_url") or "").startswith("data:image/"):
+                continue
             aname = str(att.get("name") or "附件")[:120]
             atext = redact_secrets(str(att.get("text") or ""))[:6000]
             if atext:
@@ -1509,7 +1670,7 @@ def build_qa_messages(question: str, retrieval: dict,
             sections.append(
                 f"【检索到的历史资料（共 {len(retrieval.get('citations') or [])} 条）】\n{ctx}"
             )
-        elif not sections:
+        elif not sections and not attachments:
             sections.append("【检索到的历史资料】\n（本次在所选范围的本机历史记录中未命中相关片段）")
 
     if sections:
@@ -1517,5 +1678,6 @@ def build_qa_messages(question: str, retrieval: dict,
     else:
         user_msg = question
 
-    messages.append({"role": "user", "content": user_msg})
+    content = build_multimodal_user_content(user_msg, attachments, include_files=False)
+    messages.append({"role": "user", "content": content})
     return messages

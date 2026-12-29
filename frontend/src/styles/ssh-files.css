@@ -52,11 +52,24 @@
 .ssh-ai-panel .ssh-ai-title { min-width: 0; }
 .ssh-ai-panel .ssh-ai-title b { white-space: nowrap; }
 .sf-ai-tools {
-  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 7px 12px; border-bottom: 1px solid var(--border);
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px;
+  padding: 7px 14px; border-bottom: 1px solid var(--border); background: var(--card);
 }
-.sf-ai-tools .ant-btn { border-radius: 7px; color: var(--text2); font-size: 12px; }
-.sf-ai-tools > .ant-btn:first-child { max-width: calc(100% - 90px); }
+.sf-ai-tools-right {
+  display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: auto;
+}
+.sf-ai-tools > .ant-btn:first-child {
+  flex: 0 1 auto; min-width: 0; max-width: 152px;
+  height: 26px !important; padding: 0 9px !important;
+  border-radius: 8px !important; font-size: 12px !important;
+  color: var(--text2) !important; background: transparent !important;
+  border-color: var(--border) !important; box-shadow: none !important;
+}
+.sf-ai-tools > .ant-btn:first-child:hover {
+  border-color: var(--primary) !important;
+  color: var(--primary) !important;
+  background: var(--primary-weak) !important;
+}
 .sf-ai-tools .ant-space, .sf-ai-tools .ant-space-item:last-child {
   min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }

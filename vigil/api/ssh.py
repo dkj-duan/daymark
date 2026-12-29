@@ -301,9 +301,13 @@ class SshApiMixin:
     def ssh_ai(self, match, query, body):
         """AI 运维助手：服务器排查问答（复用「AI 设置」的 OpenAI 兼容配置）。
         可附带终端最近输出作为上下文；对话历史由前端传入（服务端不存）。"""
-        from .. import reports as reports_mod
+        from .. import history_qa, reports as reports_mod
         body = body or {}
+        raw_atts = body.get("attachments")
+        attachments = [a for a in raw_atts if isinstance(a, dict)][:4] if isinstance(raw_atts, list) else []
         prompt = str(body.get("prompt") or "").strip()
+        if not prompt and attachments:
+            prompt = "请查看并分析我附带的图片或文件，结合当前运维上下文给出结论与排查建议。"
         if not prompt:
             raise ApiError(400, "请输入问题")
         history = body.get("history")
@@ -402,9 +406,19 @@ class SshApiMixin:
             content = str(item.get("content") or "")[:SSH_CONTENT_MAX]
             if role in ("user", "assistant") and content:
                 hist.append({"role": role, "content": content})
-        # 上下文预算：屏幕输出/快照/文件这些固定开销一起算，越过临界就把最早的
+        # 协作模式下对注入上下文先脱敏，避免密码/私钥发给大模型
+        if mode == "collab":
+            screen = ssh_ai_agent.redact_secrets(ssh_ai_agent.strip_ansi(screen)) if screen else ""
+            snapshot = ssh_ai_agent.redact_secrets(ssh_ai_agent.strip_ansi(snapshot)) if snapshot else ""
+            ftext = ssh_ai_agent.redact_secrets(ftext) if ftext else ""
+
+        # 上下文预算：屏幕输出/快照/文件/附件文本这些固定开销一起算，越过临界就把最早的
         # 几轮压成摘要（摘要拼进 system；口径唯一实现在 context_budget）
-        side = "\n".join(x for x in (screen, snapshot[:12000], ftext, prompt) if x)
+        att_overhead = "\n".join(
+            str(a.get("ocr_text") or a.get("text") or "")[:4000]
+            for a in attachments
+        )
+        side = "\n".join(x for x in (screen, snapshot[:12000], ftext, att_overhead, prompt) if x)
         kept, summary = fit_history(
             hist, cfg=cfg, storage=self.storage, tag="SSH 会话",
             cache_key=f"ssh:{host_key}:{chat_sid or sid}",
@@ -427,13 +441,8 @@ class SshApiMixin:
                 "content": (f"以下是文件 {fpath} 的开头内容（可能截断）\n" if fpath
                             else "以下是用户确认的文件片段（可能已编辑或截断）\n")
                            + ftext})
-        messages.append({"role": "user", "content": prompt})
-
-        # 协作模式下对注入上下文先脱敏，避免密码/私钥发给大模型
-        if mode == "collab":
-            screen = ssh_ai_agent.redact_secrets(ssh_ai_agent.strip_ansi(screen)) if screen else ""
-            snapshot = ssh_ai_agent.redact_secrets(ssh_ai_agent.strip_ansi(snapshot)) if snapshot else ""
-            ftext = ssh_ai_agent.redact_secrets(ftext) if ftext else ""
+        user_content = history_qa.build_multimodal_user_content(prompt, attachments)
+        messages.append({"role": "user", "content": user_content})
 
         # 流式 job：立即返回 job_id，产出经 /api/ssh/ai/result 增量拉取
         job_id = uuid.uuid4().hex

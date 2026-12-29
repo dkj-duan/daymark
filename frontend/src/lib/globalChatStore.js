@@ -4,6 +4,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { api } from './api.js';
+import { attachmentToPayload } from './aiAttachments.js';
 
 const STORAGE_KEY = 'daymark_global_chat_v1';
 const WIDTH_KEY = 'daymark_global_chat_width';
@@ -333,7 +334,10 @@ export async function sendGlobalChatMessage(
   const sessionId = session.id;
   const turnId = makeId('turn');
   const useHistory = localOnly ? true : state.useHistory;
-  const cleanAtts = (attachments || []).filter((a) => a && a.text).slice(0, 4);
+  const cleanAtts = (attachments || []).filter((a) => a && (a.text || a.data_url)).slice(0, 4);
+  const imagePreviews = cleanAtts
+    .filter((a) => a.data_url)
+    .map((a) => ({ name: a.name, data_url: a.data_url, ocr_text: a.ocr_text || '', width: a.width || 0, height: a.height || 0 }));
 
   const historyPayload = [];
   for (const t of session.turns.slice(-6)) {
@@ -348,6 +352,7 @@ export async function sendGlobalChatMessage(
     useHistory,
     pageDocLabel: '',
     attachmentNames: cleanAtts.map((a) => a.name),
+    attachmentPreviews: imagePreviews,
     loading: true,
     streaming: !localOnly,
     answer: '',
@@ -408,7 +413,7 @@ export async function sendGlobalChatMessage(
       enable_tools: state.enableTools !== false,
       attach_page: !!state.attachPage && !!activePage,
       active_page: activePage || undefined,
-      attachments: cleanAtts.map((a) => ({ name: a.name, text: a.text })),
+      attachments: cleanAtts.map(attachmentToPayload).filter(Boolean),
       page_context: pageContext,
       history: historyPayload,
     });

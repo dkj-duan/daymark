@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Button } from 'antd';
-import { BookOutlined, InboxOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
+import { App as AntApp, Modal } from 'antd';
+import {
+  BookOutlined, BulbOutlined, CopyOutlined, DownOutlined, InboxOutlined,
+  LoadingOutlined, PaperClipOutlined, RightOutlined, RobotOutlined,
+  SafetyCertificateOutlined,
+} from '@ant-design/icons';
 import { SshAiActionList } from './SshAiCollabCards.jsx';
 import SshCommandCards from '../../components/SshCommandCards.jsx';
 
@@ -14,11 +18,11 @@ export function SshAiStreamBar({ label, startedAt }) {
     return () => clearInterval(timer);
   }, [startedAt]);
   return (
-    <div className="ssh-stream-bar" role="status">
-      <span className="dot-pulse"><i /><i /><i /></span>
-      <span className="ssh-stream-txt">{label || '正在分析…'}</span>
+    <span className="ssh-ai-head-status is-busy" role="status">
+      <LoadingOutlined spin />
+      <span>{label || '正在分析…'}</span>
       {startedAt ? <span className="ssh-stream-sec">{sec}s</span> : null}
-    </div>
+    </span>
   );
 }
 
@@ -26,6 +30,10 @@ const SshAiMessage = React.memo(function SshAiMessage({
   item, sendToTerminal, terminalReady, onRunAnalyze, onAskImpact, onRemember, onSaveInbox,
   linkedMonitor, onReportMonitor,
 }) {
+  const { message } = AntApp.useApp();
+  const [zoomImg, setZoomImg] = useState(null);
+  const [reasonOpen, setReasonOpen] = useState(false);
+
   if (item.role === 'exec') {
     return (
       <div className="exec-row">
@@ -39,20 +47,105 @@ const SshAiMessage = React.memo(function SshAiMessage({
       </div>
     );
   }
+
+  const atts = Array.isArray(item.attachments) ? item.attachments : [];
+  const showReason = reasonOpen || (!!item.streaming && !item.content && !!item.reasoning);
+
+  const copyContent = async () => {
+    if (!item.content) return;
+    try {
+      await navigator.clipboard.writeText(item.content);
+      message.success('已复制回答');
+    } catch {
+      message.warning('复制失败');
+    }
+  };
+
+  if (item.role === 'user') {
+    return (
+      <div className="bubble-row user">
+        <div className="ssh-ai-user-col">
+          {atts.length > 0 && (
+            <div className="ssh-ai-msg-atts">
+              {atts.map((a, idx) => (
+                a.kind === 'image' && a.data_url ? (
+                  <button
+                    key={a.id || `${a.name}-${idx}`}
+                    type="button"
+                    className="ssh-ai-msg-img-btn"
+                    title={`点击查看大图：${a.name}`}
+                    onClick={() => setZoomImg(a)}
+                  >
+                    <img src={a.data_url} alt={a.name} />
+                  </button>
+                ) : (
+                  <span key={a.id || `${a.name}-${idx}`} className="ssh-ai-msg-file">
+                    <PaperClipOutlined /> {a.name}
+                  </span>
+                )
+              ))}
+            </div>
+          )}
+          <div className="ssh-ai-user-bubble">{item.content}</div>
+        </div>
+        <Modal
+          open={!!zoomImg}
+          onCancel={() => setZoomImg(null)}
+          footer={null}
+          title={zoomImg ? zoomImg.name : ''}
+          width={760}
+          centered
+        >
+          {zoomImg && (
+            <div className="ssh-ai-img-modal">
+              <img src={zoomImg.data_url} alt={zoomImg.name} />
+            </div>
+          )}
+        </Modal>
+      </div>
+    );
+  }
+
   return (
-    <div className={`bubble-row ${item.role}${item.error ? ' err' : ''}`}>
-      <div className="bubble">
-        {item.reasoning ? (
-          <details className="think" open={!!item.streaming && !item.content}>
-            <summary>思考过程 ▸</summary>
-            <div className="think-body">{item.reasoning}</div>
-          </details>
-        ) : null}
-        {item.actions?.length > 0 && (
-          <SshAiActionList actions={item.actions} streaming={!!item.streaming} />
+    <div className={`bubble-row assistant${item.error ? ' err' : ''}`}>
+      <div className="ssh-ai-msg-head">
+        <span className="ssh-ai-msg-avatar"><RobotOutlined /></span>
+        {item.streaming ? (
+          <SshAiStreamBar
+            label={item.statusLabel || (item.content ? '正在输出…' : '正在分析…')}
+            startedAt={item.startedAt}
+          />
+        ) : (
+          <span className="ssh-ai-head-status">AI 运维助手</span>
         )}
-        {item.role === 'assistant' && item.content
-          ? <SshCommandCards
+        {item.reasoning ? (
+          <button
+            type="button"
+            className="ssh-ai-inline-btn"
+            onClick={() => setReasonOpen((v) => !v)}
+          >
+            <BulbOutlined />
+            <span>思考过程</span>
+            {showReason ? <DownOutlined /> : <RightOutlined />}
+          </button>
+        ) : null}
+      </div>
+
+      {item.reasoning && showReason && (
+        <div className="ssh-ai-reasoning">{item.reasoning}</div>
+      )}
+
+      {item.actions?.length > 0 && (
+        <div className="ssh-ai-msg-body">
+          <SshAiActionList actions={item.actions} streaming={!!item.streaming} />
+        </div>
+      )}
+
+      {item.error ? (
+        <div className="ssh-ai-err">{item.content}</div>
+      ) : item.content ? (
+        <div className="ssh-ai-msg-body ssh-ai-prose">
+          <SshCommandCards
             text={item.content}
             streaming={!!item.streaming}
             sendToTerminal={sendToTerminal}
@@ -60,29 +153,42 @@ const SshAiMessage = React.memo(function SshAiMessage({
             onRunAnalyze={terminalReady && !item.streaming && !item.error ? onRunAnalyze : undefined}
             onAskImpact={onAskImpact}
           />
-          : item.role !== 'assistant'
-            ? <span className="txt">{item.content}</span>
-            : null}
-        {item.streaming && (
-          <SshAiStreamBar label={item.statusLabel || (item.content ? '正在输出…' : '正在分析…')} startedAt={item.startedAt} />
-        )}
-        {item.role === 'assistant' && !item.streaming && !item.error
-          && String(item.content || '').trim() && (
-          <div className="bubble-acts">
-            <Button size="small" type="text" icon={<BookOutlined />}
-              title="把这条结论记入主机画像，之后问答自动带上"
-              onClick={() => onRemember(item.content)}>记入画像</Button>
-            <Button size="small" type="text" icon={<InboxOutlined />}
-              title="存入统一收件箱稍后整理"
-              onClick={() => onSaveInbox?.(item.content)}>收件箱</Button>
-            {linkedMonitor?.id && (
-              <Button size="small" type="text" icon={<SafetyCertificateOutlined />}
-                title={`将此结论回传到站点监控「${linkedMonitor.name || linkedMonitor.id}」并复核证书`}
-                onClick={() => onReportMonitor?.(item.content)}>回传监控</Button>
-            )}
-          </div>
-        )}
-      </div>
+        </div>
+      ) : null}
+
+      {!item.streaming && !item.error && String(item.content || '').trim() && (
+        <div className="ssh-ai-msg-acts">
+          <button type="button" className="ssh-ai-act-btn" onClick={copyContent}>
+            <CopyOutlined /> 复制
+          </button>
+          <button
+            type="button"
+            className="ssh-ai-act-btn"
+            title="把这条结论记入主机画像，之后问答自动带上"
+            onClick={() => onRemember(item.content)}
+          >
+            <BookOutlined /> 记入画像
+          </button>
+          <button
+            type="button"
+            className="ssh-ai-act-btn"
+            title="存入统一收件箱稍后整理"
+            onClick={() => onSaveInbox?.(item.content)}
+          >
+            <InboxOutlined /> 收件箱
+          </button>
+          {linkedMonitor?.id && (
+            <button
+              type="button"
+              className="ssh-ai-act-btn"
+              title={`将此结论回传到站点监控「${linkedMonitor.name || linkedMonitor.id}」并复核证书`}
+              onClick={() => onReportMonitor?.(item.content)}
+            >
+              <SafetyCertificateOutlined /> 回传监控
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 });

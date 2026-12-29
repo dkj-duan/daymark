@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Input, Popconfirm, Popover } from 'antd';
+import { App as AntApp, Button, Input, Popconfirm, Popover, Tooltip } from 'antd';
 import {
   ArrowDownOutlined, BookOutlined, CloseOutlined, CodeOutlined, DeleteOutlined, ExportOutlined,
-  HistoryOutlined, InboxOutlined, PlusOutlined, RobotOutlined, SafetyCertificateOutlined, StopOutlined,
+  HistoryOutlined, PlusOutlined, RobotOutlined, SafetyCertificateOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
+import { attachmentToPayload, extractAiAttachments } from '../lib/aiAttachments.js';
 import SshAiComposer from '../features/ssh/SshAiComposer.jsx';
 import { SshAiApprovalCard } from '../features/ssh/SshAiCollabCards.jsx';
 import SshAiMessage from '../features/ssh/SshAiMessage.jsx';
@@ -29,6 +30,8 @@ export default function SshAiPanel({
   const [showJump, setShowJump] = useState(false);
   const [pendingApproval, setPendingApproval] = useState(null);
   const [approvalBusy, setApprovalBusy] = useState(false);
+  const [localAtts, setLocalAtts] = useState([]);
+  const [extractingAtts, setExtractingAtts] = useState(false);
   const activeJobRef = useRef('');
   const [aiCtx, setAiCtx] = useState(() => drafts?.current.get(sessionId)?.screen ?? true);
   useEffect(() => {
@@ -166,6 +169,7 @@ export default function SshAiPanel({
     historyRequest.current++;
     setAiFile('');
     setAiSnap(false);
+    setLocalAtts([]);
     setChat([]);
     setChatSid(null);
     setView('chat');
@@ -426,9 +430,34 @@ export default function SshAiPanel({
     }
   };
 
+  const handleAddLocalFiles = useCallback(async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    setExtractingAtts(true);
+    try {
+      const parsed = await extractAiAttachments(files, {
+        maxCount: 4,
+        onWarning: (msg) => message.warning(msg),
+        onError: (msg) => message.error(msg),
+      });
+      if (parsed.length) {
+        setLocalAtts((prev) => [...prev, ...parsed].slice(-4));
+      }
+    } finally {
+      setExtractingAtts(false);
+    }
+  }, [message]);
+
+  const handleRemoveLocalAtt = useCallback((key) => {
+    setLocalAtts((prev) => prev.filter((a) => (a.id || a.name) !== key));
+  }, []);
+
   const sendAi = async (quick) => {
     const opt = typeof quick === 'string' ? { prompt: quick } : (quick || {});
-    const prompt = (opt.prompt ?? aiInput).trim();
+    const reviewing = opt.excerpt != null;
+    const attsToSend = (!reviewing && opt.prompt == null) ? localAtts : [];
+    const rawPrompt = (opt.prompt ?? aiInput).trim();
+    const prompt = rawPrompt || (attsToSend.length ? '请查看并分析我附带的图片或文件，给出结论与排查建议。' : '');
     const snap = opt.snap ?? aiSnap;            // 快捷提问可临时指定体检快照
     const fpath = opt.file ?? aiFile;
     if (!prompt || sending.current) return;
@@ -438,19 +467,25 @@ export default function SshAiPanel({
     // 条数上限与后端 SSH_HISTORY_MAX 对齐：谁该退出上下文由「设置 → AI 设置 →
     // 会话上下文」的预算决定（超临界会压成摘要），别在这里再掐一次小的
     historyRequest.current++;
-    const reviewing = opt.excerpt != null;
     const history = reviewing ? [] : chat.filter((m) => !m.error && m.role !== 'exec').slice(-60)
       .map((m) => ({ role: m.role, content: m.content }));
     const reply = { role: 'assistant', content: '', reasoning: '', streaming: true, startedAt: Date.now() };
     const updateReply = patch => setChat(prev => prev.map(m => m.streaming ? { ...m, ...patch } : m));
-    setChat((prev) => [...(reviewing ? [] : prev), { role: 'user', content: prompt }, reply]);
+    setChat((prev) => [
+      ...(reviewing ? [] : prev),
+      { role: 'user', content: prompt, attachments: attsToSend.length ? attsToSend : undefined },
+      reply,
+    ]);
     if (reviewing) { setAiFile(''); setAiSnap(false); setAiCtx(false); }
-    if (opt.prompt == null) setAiInput('');
+    if (opt.prompt == null) { setAiInput(''); setLocalAtts([]); }
     sending.current = true;
     setAiBusy(true);
     stickRef.current = true;   // 主动提问后恢复贴底跟滚
-    // 存档用户消息（首条消息会建会话拿回 session_id）；流式中间态不落库
-    let sid = await saveMsg(reviewing ? null : chatSid, { role: 'user', content: prompt });
+    // 存档用户消息（首条消息会建会话拿回 session_id）；不存 base64，只记简短附件名
+    const attTag = attsToSend.length
+      ? `${attsToSend.map((a) => `[${a.kind === 'image' ? '图片' : '文件'}: ${a.name}]`).join(' ')}\n`
+      : '';
+    let sid = await saveMsg(reviewing ? null : chatSid, { role: 'user', content: `${attTag}${prompt}` });
     setChatSid(sid);
     try {
       const useMode = (!reviewing && aiMode === 'collab' && sessionId && !sessionDown) ? 'collab' : 'advisor';
@@ -466,6 +501,7 @@ export default function SshAiPanel({
         include_snapshot: !reviewing && snap && !!sessionId,
         include_file: !reviewing && fpath && sessionId ? fpath : undefined,
         file_excerpt: opt.excerpt,
+        attachments: attsToSend.length ? attsToSend.map(attachmentToPayload).filter(Boolean) : undefined,
       });
       activeJobRef.current = d.job_id;
       // 流式轮询 job：增量刷新最后一条 assistant 消息（正文 + 思考过程 + 协作动作与审批）
@@ -576,60 +612,81 @@ export default function SshAiPanel({
         path={review} busy={aiBusy} onCancel={() => setReview('')}
         onSend={(prompt, excerpt) => { setReview(''); sendAi({ prompt, excerpt }); }} />}
       <div className="ssh-ai-head">
-        <span className="ssh-ai-avatar">
-          <RobotOutlined />
-        </span>
-        <div className="ssh-ai-title">
-          <b>AI 运维助手</b>
-          <span title={sessionLabel || '未连接终端'}>{sessionLabel || '未连接终端'}</span>
+        <div className="ssh-ai-head-l">
+          <span className="ssh-ai-avatar">
+            <RobotOutlined />
+          </span>
+          <div className="ssh-ai-title">
+            <b>AI 运维助手</b>
+            {sessionLabel && <span title={sessionLabel}>{sessionLabel}</span>}
+          </div>
         </div>
-        <Popover trigger="click" placement="bottomRight" content={memPopover}
-          onOpenChange={(visible) => { if (visible) loadMemory(); }}>
-          <Button size="small" type="text" icon={<BookOutlined />} title="主机画像和全局偏好" aria-label="主机画像和全局偏好" />
-        </Popover>
-        <Button size="small" type="text" icon={<ExportOutlined />} disabled={!chat.length}
-          title="导出排障报告" aria-label="导出排障报告" onClick={exportReport} />
-        <Button size="small" type="text" className={view === 'hist' ? 'on' : ''}
-          icon={<HistoryOutlined />} onClick={toggleHist}
-          title={view === 'hist' ? '返回聊天' : '会话记录'}
-          aria-label={view === 'hist' ? '返回聊天' : '会话记录'} />
-        <Button size="small" type="text" className="x"
-          icon={<CloseOutlined />} onClick={() => onOpenChange(false)}
-          title="关闭 AI 助手" aria-label="关闭 AI 助手" />
+        <div className="ssh-ai-head-r">
+          <Popover trigger="click" placement="bottomRight" content={memPopover}
+            onOpenChange={(visible) => { if (visible) loadMemory(); }}>
+            <Tooltip title="主机画像与全局偏好">
+              <button type="button" className={`ssh-ai-ico-btn${memory.length ? ' is-lit' : ''}`}
+                aria-label="主机画像和全局偏好">
+                <BookOutlined />
+              </button>
+            </Tooltip>
+          </Popover>
+          <Tooltip title="导出排障报告">
+            <button type="button" className="ssh-ai-ico-btn" disabled={!chat.length}
+              aria-label="导出排障报告" onClick={exportReport}>
+              <ExportOutlined />
+            </button>
+          </Tooltip>
+          <Tooltip title={view === 'hist' ? '返回聊天' : '会话记录'}>
+            <button type="button" className={`ssh-ai-ico-btn${view === 'hist' ? ' is-lit' : ''}`}
+              onClick={toggleHist} aria-label={view === 'hist' ? '返回聊天' : '会话记录'}>
+              <HistoryOutlined />
+            </button>
+          </Tooltip>
+          <Tooltip title="新对话">
+            <button type="button" className="ssh-ai-ico-btn" disabled={aiBusy}
+              onClick={newChat} aria-label="新对话">
+              <PlusOutlined />
+            </button>
+          </Tooltip>
+          <Tooltip title="关闭 AI 助手">
+            <button type="button" className="ssh-ai-ico-btn"
+              onClick={() => onOpenChange(false)} aria-label="关闭 AI 助手">
+              <CloseOutlined />
+            </button>
+          </Tooltip>
+        </div>
       </div>
       {view === 'chat' && <div className="sf-ai-tools">
         <AiModelControl scene="ssh" size="small" />
-        <div className="ssh-ai-mode" role="group" aria-label="SSH AI 模式">
-          <button
-            type="button"
-            className={aiMode === 'advisor' ? 'on' : ''}
-            onClick={() => { setAiMode('advisor'); localStorage.setItem('vigil_ssh_ai_mode', 'advisor'); }}
-            title="顾问模式：仅分析并给命令卡，不自动操作终端"
-          >顾问</button>
-          <button
-            type="button"
-            className={aiMode === 'collab' ? 'on is-collab' : ''}
-            onClick={() => { setAiMode('collab'); localStorage.setItem('vigil_ssh_ai_mode', 'collab'); }}
-            title="安全协作模式：只读排查自动跑，变更与高危操作必须人工确认"
-          ><SafetyCertificateOutlined /> 协作</button>
+        <div className="sf-ai-tools-right">
+          <div className="ssh-ai-mode" role="group" aria-label="SSH AI 模式">
+            <button
+              type="button"
+              className={aiMode === 'advisor' ? 'on' : ''}
+              onClick={() => { setAiMode('advisor'); localStorage.setItem('vigil_ssh_ai_mode', 'advisor'); }}
+              title="顾问模式：仅分析并给命令卡，不自动操作终端"
+            >顾问</button>
+            <button
+              type="button"
+              className={aiMode === 'collab' ? 'on is-collab' : ''}
+              onClick={() => { setAiMode('collab'); localStorage.setItem('vigil_ssh_ai_mode', 'collab'); }}
+              title="安全协作模式：只读排查自动跑，变更与高危操作必须人工确认"
+            ><SafetyCertificateOutlined /> 协作</button>
+          </div>
+          {aiMode === 'collab' && (
+            <button
+              type="button"
+              className={`ssh-ai-sync-pill${echoTerm ? ' on' : ''}`}
+              onClick={() => {
+                const next = !echoTerm;
+                setEchoTerm(next);
+                localStorage.setItem('vigil_ssh_ai_echo', next ? '1' : '0');
+              }}
+              title="将 AI 执行的命令与实时输出同步回显到 SSH 终端窗口（不干扰交互输入）"
+            ><CodeOutlined /> 同步终端</button>
+          )}
         </div>
-        {aiMode === 'collab' && (
-          <button
-            type="button"
-            className={`ssh-ai-sync-pill${echoTerm ? ' on' : ''}`}
-            onClick={() => {
-              const next = !echoTerm;
-              setEchoTerm(next);
-              localStorage.setItem('vigil_ssh_ai_echo', next ? '1' : '0');
-            }}
-            title="将 AI 执行的命令与实时输出同步回显到 SSH 终端窗口（不干扰交互输入）"
-          ><CodeOutlined /> 同步终端</button>
-        )}
-        {aiBusy && activeJobRef.current && aiMode === 'collab' && (
-          <Button size="small" danger type="text" icon={<StopOutlined />}
-            onClick={handleStopCollab} title="立即停止 AI 协作并接管终端">停止</Button>
-        )}
-        <Button size="small" type="text" icon={<PlusOutlined />} disabled={aiBusy} onClick={newChat}>新对话</Button>
       </div>}
       {view === 'chat' && linkedMonitor?.id && (
         <div style={{
@@ -691,10 +748,21 @@ export default function SshAiPanel({
             {!chat.length && (
               <div className="ssh-ai-welcome">
                 <span className="icon"><RobotOutlined /></span>
-                <p>从一个排查问题开始</p>
+                <h3>AI 运维助手</h3>
+                <p>结合当前终端输出、远程文件或粘贴的报错截图，快速定位故障并安全协作排障。</p>
                 <div className="ssh-ai-starters">
-                  {AI_CHIPS.map((item) => <Button key={item.label} size="small"
-                    disabled={aiBusy || llmHasKey === false} onClick={() => sendAi(item)}>{item.label}</Button>)}
+                  {AI_CHIPS.map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      className="ssh-ai-starter-chip"
+                      disabled={aiBusy || llmHasKey === false}
+                      onClick={() => sendAi(item)}
+                    >
+                      <span className="ssh-ai-starter-tag">{item.label}</span>
+                      <span className="ssh-ai-starter-text">{item.prompt}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
@@ -743,8 +811,10 @@ export default function SshAiPanel({
             )}
             </div>
             {showJump && (
-              <button type="button" className="ssh-ai-jump" onClick={jumpBottom}>
-                <ArrowDownOutlined /> 回到最新
+              <button type="button" className={`ssh-ai-jump${aiBusy ? ' is-streaming' : ''}`} onClick={jumpBottom}>
+                {aiBusy && <span className="ssh-ai-jump-dot" />}
+                <ArrowDownOutlined />
+                <span>{aiBusy ? '正在生成 · 回到底部' : '返回最新消息'}</span>
               </button>
             )}
           </div>
@@ -755,10 +825,14 @@ export default function SshAiPanel({
             onStop={handleStopCollab}
           />
           <SshAiComposer inputRef={aiInputRef} value={aiInput} onInput={setAiInput}
-            onSend={() => sendAi()} busy={aiBusy} disabled={llmHasKey === false} connected={!!sessionId}
+            onSend={() => sendAi()}
+            onStop={aiBusy && activeJobRef.current && aiMode === 'collab' ? handleStopCollab : undefined}
+            busy={aiBusy} disabled={llmHasKey === false} connected={!!sessionId}
             attached={{ screen: aiCtx, snapshot: aiSnap, file: aiFile }}
             onChange={{ screen: setAiCtx, snapshot: setAiSnap, file: setAiFile }}
-            onQuote={quoteSelection} preview={preview} onPreview={loadCtx} />
+            onQuote={quoteSelection} preview={preview} onPreview={loadCtx}
+            localAtts={localAtts} extracting={extractingAtts}
+            onAddFiles={handleAddLocalFiles} onRemoveAtt={handleRemoveLocalAtt} />
         </>
       )}
     </aside>

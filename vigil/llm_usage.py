@@ -13,7 +13,17 @@ def bind_usage_storage(storage) -> None:
     _USAGE_STORAGE = storage
 
 
-def estimate_tokens(text: str) -> int:
+def estimate_tokens(text) -> int:
+    if isinstance(text, list):
+        total = 0
+        for part in text:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "image_url":
+                total += 256
+            else:
+                total += estimate_tokens(part.get("text") or "")
+        return total
     s = str(text or "")
     if not s:
         return 0

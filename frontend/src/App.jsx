@@ -535,24 +535,26 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           </div>
         )}
       </Modal>
-      {/* 右下角产品 Logo 全局 AI 对话悬浮入口（无白框，平滑显隐） */}
-      <Tooltip
-        placement="left"
-        title={globalChat.busyJobId
-          ? 'AI 正在后台生成回复，点击展开查看 (Ctrl+Shift+L)'
-          : '日迹 AI 对话 (Ctrl+Shift+L)'}
-      >
-        <button
-          type="button"
-          className={`gchat-fab${globalChat.busyJobId ? ' is-busy' : ''}${globalChat.open ? ' is-hidden' : ''}`}
-          onClick={onToggleGlobalChat}
-          aria-label="打开日迹 AI 对话"
-          tabIndex={globalChat.open ? -1 : 0}
+      {/* 右下角产品 Logo 全局 AI 对话悬浮入口（SSH 页自带专属 AI 运维助手，隐藏全局浮标避免混淆与遮挡） */}
+      {page !== 'ssh' && (
+        <Tooltip
+          placement="left"
+          title={globalChat.busyJobId
+            ? 'AI 正在后台生成回复，点击展开查看 (Ctrl+Shift+L)'
+            : '日迹 AI 对话 (Ctrl+Shift+L)'}
         >
-          <BrandMark size={42} />
-          {globalChat.busyJobId && <span className="gchat-fab-dot" aria-hidden="true" />}
-        </button>
-      </Tooltip>
+          <button
+            type="button"
+            className={`gchat-fab${globalChat.busyJobId ? ' is-busy' : ''}${globalChat.open ? ' is-hidden' : ''}`}
+            onClick={onToggleGlobalChat}
+            aria-label="打开日迹 AI 对话"
+            tabIndex={globalChat.open ? -1 : 0}
+          >
+            <BrandMark size={42} />
+            {globalChat.busyJobId && <span className="gchat-fab-dot" aria-hidden="true" />}
+          </button>
+        </Tooltip>
+      )}
       {/* 全局上传进度浮层：任意页面可见，切菜单进度不丢 */}
       <UploadProgressOverlay />
     </div>

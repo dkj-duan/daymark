@@ -5,7 +5,7 @@
  * 答完一键存笔记 / 转待办 / 进收件箱、会话搜索/置顶/导出与智能流式滚底。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Button, Input, Popover, Select, Switch, Tooltip } from 'antd';
+import { App as AntApp, Button, Input, Modal, Popover, Select, Switch, Tooltip } from 'antd';
 import {
   ArrowDownOutlined, ArrowRightOutlined, ArrowUpOutlined, BookOutlined, BorderOutlined,
   BulbOutlined, CheckSquareOutlined, CloseOutlined, CodeOutlined, CompressOutlined,
@@ -17,6 +17,7 @@ import {
   SettingOutlined, SnippetsOutlined, StarOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
+import { AI_ATTACHMENT_ACCEPT, clipboardFilesFromEvent, extractAiAttachments } from '../lib/aiAttachments.js';
 import { Markdown } from '../lib/markdown.jsx';
 import { PAGES } from '../lib/routes.js';
 import {
@@ -119,19 +120,6 @@ function buildActivePageInfo(route) {
   return null;
 }
 
-function fileToBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = String(reader.result || '');
-      const idx = res.indexOf(',');
-      resolve(idx >= 0 ? res.slice(idx + 1) : res);
-    };
-    reader.onerror = () => reject(new Error('读取文件失败'));
-    reader.readAsDataURL(file);
-  });
-}
-
 export default function GlobalAiChat({ route = null, currentPage = 'home', go }) {
   const { message } = AntApp.useApp();
   const chat = useGlobalChat();
@@ -150,6 +138,7 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
   const [attachments, setAttachments] = useState([]);
   const [extracting, setExtracting] = useState(false);
   const [draggingFile, setDraggingFile] = useState(false);
+  const [imgPreview, setImgPreview] = useState(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [hoverCite, setHoverCite] = useState(null);
   const [resizing, setResizing] = useState(false);
@@ -338,40 +327,37 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
     });
   };
 
-  // 拖入或选择本地临时文件解析
+  // 粘贴、拖入或选择本地图片/文档解析
   const handleFiles = useCallback(async (fileList) => {
-    const files = Array.from(fileList || []).slice(0, 4);
+    const files = Array.from(fileList || []);
     if (!files.length) return;
     setExtracting(true);
     try {
-      for (const file of files) {
-        if (file.size > 10 * 1024 * 1024) {
-          message.warning(`「${file.name}」超过 10 MB，已跳过`);
-          continue;
-        }
-        try {
-          const b64 = await fileToBase64(file);
-          const res = await api('POST', '/api/ai/history-qa/extract-file', {
-            name: file.name,
-            data_base64: b64,
-          });
-          setAttachments((prev) => [
-            ...prev.filter((a) => a.name !== res.name),
-            { name: res.name, text: res.text, chars: res.chars },
-          ].slice(-4));
-        } catch (err) {
-          message.error(`解析「${file.name}」失败：${err.message}`);
-        }
+      const parsed = await extractAiAttachments(files, {
+        maxCount: 4,
+        onWarning: (msg) => message.warning(msg),
+        onError: (msg) => message.error(msg),
+      });
+      if (parsed.length) {
+        setAttachments((prev) => [...prev, ...parsed].slice(-4));
       }
     } finally {
       setExtracting(false);
     }
   }, [message]);
 
+  const handlePaste = useCallback((e) => {
+    const files = clipboardFilesFromEvent(e);
+    if (!files.length) return;
+    e.preventDefault();
+    handleFiles(files);
+  }, [handleFiles]);
+
   const handleSend = useCallback((rawText, localOnly = false) => {
-    const text = String(rawText ?? input).trim();
-    if (!text) return;
+    const raw = String(rawText ?? input).trim();
     const attsToSend = attachments;
+    const text = raw || (!localOnly && attsToSend.length ? '请查看并分析我附带的图片或文件。' : '');
+    if (!text) return;
     setInput('');
     setAttachments([]);
     if (inputRef.current) inputRef.current.style.height = 'auto';
@@ -942,12 +928,25 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
                       <div key={turn.id} className="gchat-turn">
                         <div className="gchat-user-row">
                           <div className="gchat-user-col">
-                            {(turn.pageDocLabel || turn.attachmentNames?.length > 0) && (
+                            {(turn.pageDocLabel || turn.attachmentNames?.length > 0 || turn.attachmentPreviews?.length > 0) && (
                               <div className="gchat-user-ctx">
                                 {turn.pageDocLabel && <span><FileTextOutlined /> {turn.pageDocLabel}</span>}
-                                {(turn.attachmentNames || []).map((n) => (
-                                  <span key={n}><PaperClipOutlined /> {n}</span>
+                                {(turn.attachmentPreviews || []).map((img, idx) => (
+                                  <button
+                                    key={`${img.name}-${idx}`}
+                                    type="button"
+                                    className="gchat-user-img-btn"
+                                    title={`点击查看大图：${img.name}`}
+                                    onClick={() => setImgPreview(img)}
+                                  >
+                                    <img src={img.data_url} alt={img.name} />
+                                  </button>
                                 ))}
+                                {(turn.attachmentNames || [])
+                                  .filter((n) => !(turn.attachmentPreviews || []).some((p) => p.name === n))
+                                  .map((n) => (
+                                    <span key={n}><PaperClipOutlined /> {n}</span>
+                                  ))}
                               </div>
                             )}
                             <div className="gchat-user-bubble">{turn.question}</div>
@@ -1264,21 +1263,42 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
                   </Tooltip>
                 )}
                 {attachments.map((att) => (
-                  <span key={att.name} className="gchat-att-chip">
-                    <PaperClipOutlined />
-                    <span className="gchat-att-name">{att.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => setAttachments((p) => p.filter((x) => x.name !== att.name))}
-                      aria-label="移除附件"
-                    >
-                      <CloseOutlined />
-                    </button>
-                  </span>
+                  att.kind === 'image' && att.data_url ? (
+                    <span key={att.id || att.name} className="gchat-att-chip is-img">
+                      <button
+                        type="button"
+                        className="gchat-att-thumb-btn"
+                        title={`点击放大预览：${att.name}${att.ocr_text ? '（已提取 OCR 文字）' : ''}`}
+                        onClick={() => setImgPreview(att)}
+                      >
+                        <img src={att.data_url} alt={att.name} className="gchat-att-thumb" />
+                        <span className="gchat-att-name">{att.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAttachments((p) => p.filter((x) => (x.id || x.name) !== (att.id || att.name)))}
+                        aria-label="移除图片"
+                      >
+                        <CloseOutlined />
+                      </button>
+                    </span>
+                  ) : (
+                    <span key={att.id || att.name} className="gchat-att-chip">
+                      <PaperClipOutlined />
+                      <span className="gchat-att-name">{att.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setAttachments((p) => p.filter((x) => (x.id || x.name) !== (att.id || att.name)))}
+                        aria-label="移除附件"
+                      >
+                        <CloseOutlined />
+                      </button>
+                    </span>
+                  )
                 ))}
                 {extracting && (
                   <span className="gchat-att-chip">
-                    <LoadingOutlined spin /> 正在解析文件…
+                    <LoadingOutlined spin /> 正在解析附件…
                   </span>
                 )}
               </div>
@@ -1290,6 +1310,7 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
               rows={1}
               value={input}
               onChange={handleTextareaChange}
+              onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (slashItems.length > 0) {
                   if (e.key === 'ArrowDown') {
@@ -1315,12 +1336,12 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
                 }
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) {
                   e.preventDefault();
-                  if (!isBusy) handleSend(input, false);
+                  if (!isBusy && !extracting) handleSend(input, false);
                 }
               }}
               placeholder={chat.useHistory
-                ? '提问、输入 / 呼出指令，或拖入本地文件分析…'
-                : '输入问题或 / 呼出指令…（Enter 发送，Shift+Enter 换行）'}
+                ? '提问、输入 / 指令，或 Ctrl+V 粘贴截图 / 拖入文件分析…'
+                : '输入问题、Ctrl+V 粘贴截图或拖入文件…（Enter 发送，Shift+Enter 换行）'}
             />
 
             <input
@@ -1328,7 +1349,7 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
               type="file"
               hidden
               multiple
-              accept=".txt,.md,.json,.yaml,.yml,.csv,.log,.sql,.xml,.html,.py,.js,.jsx,.ts,.tsx,.go,.rs,.java,.sh,.ps1,.docx,.xlsx,.pptx,.pdf"
+              accept={AI_ATTACHMENT_ACCEPT}
               onChange={(e) => {
                 handleFiles(e.target.files);
                 e.target.value = '';
@@ -1358,12 +1379,12 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
               </div>
 
               <div className="gchat-composer-r">
-                <Tooltip title="附加本地文档（支持文本 / 代码 / PDF / Word / Excel / PPT）">
+                <Tooltip title="附加图片或文档（支持 Ctrl+V 粘贴截图、拖入图片 / PDF / Word / Excel / 代码）">
                   <button
                     type="button"
                     className="gchat-ico-btn"
                     onClick={() => fileInputRef.current?.click()}
-                    aria-label="附加文档"
+                    aria-label="附加图片或文档"
                   >
                     <PaperClipOutlined />
                   </button>
@@ -1397,7 +1418,7 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
                     <button
                       type="button"
                       className="gchat-send-btn"
-                      disabled={!input.trim()}
+                      disabled={extracting || (!input.trim() && !attachments.length)}
                       onClick={() => handleSend(input, false)}
                       aria-label="发送"
                     >
@@ -1410,6 +1431,26 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
           </div>
         </footer>
       </div>
+      <Modal
+        open={!!imgPreview}
+        onCancel={() => setImgPreview(null)}
+        footer={null}
+        title={imgPreview ? `${imgPreview.name}${imgPreview.width ? ` (${imgPreview.width}×${imgPreview.height})` : ''}` : ''}
+        width={760}
+        centered
+      >
+        {imgPreview && (
+          <div className="gchat-img-modal">
+            <img src={imgPreview.data_url} alt={imgPreview.name} />
+            {imgPreview.ocr_text && (
+              <details className="gchat-img-ocr">
+                <summary>本机 OCR 识别参考（{imgPreview.ocr_text.length} 字）</summary>
+                <pre>{imgPreview.ocr_text}</pre>
+              </details>
+            )}
+          </div>
+        )}
+      </Modal>
     </aside>
   );
 }
