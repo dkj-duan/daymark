@@ -1,10 +1,10 @@
 {
-  "version": "2.6.0-beta.2",
+  "version": "2.6.0",
   "channel": "slim",
-  "notes": "全能文件预览与压缩包目录浏览 · 笔记双链图谱与模板 · SSH 定时巡检与配置回滚 · Beta 更新通道",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.6.0-beta.2/DaymarkSetup-slim-2.6.0-beta.2.exe",
+  "notes": "全能文件预览与压缩包目录浏览 · 全局项目视角 · 笔记 ECharts 知识图谱与模板 · SSH 批量/定时巡检与回滚 · Beta 更新通道",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.6.0/DaymarkSetup-slim-2.6.0.exe",
   "fallback_urls": [],
-  "size": 165594084,
+  "size": 165755031,
   "published_at": "2026-12-29",
-  "sha256": "9e54685f827dbcf80cfdba7210ddf51e4378cde48da983fb277ca38405e5a69c"
+  "sha256": "ea204aed1cb0ac18b02bf23a8ca48980fd49eb61a9c3ca358c47781f67defa7f"
 }
