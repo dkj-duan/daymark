@@ -208,6 +208,9 @@
 | `vigil/process_mgr.py` | 进程列表（CPU/内存差分）、TCP 连接聚合、结束进程 | PowerShell |
 | `vigil/translate.py` | 一次性 AI 翻译（识字结果窗等共用） | LLM 可选 |
 | `vigil/cal_tools.py` | 节假日/调休抓取缓存 + 本地黄历 | `lunar_python` 可选 |
+| `vigil/history_qa.py` | 全局 AI 对话 12 源本地检索增强（核心 6 源 + 扩展 6 源 + 按项目过滤 + 富文档抽取 + 当前页感知 + 长期记忆） | 标准库 / LLM 可选 |
+| `vigil/global_copilot.py` | 全局 AI Copilot 引擎：6 项只读实时查证工具 + 5 项带审批确认卡片写操作提案与安全白名单执行（不支持 tools 自动回落流式） | 标准库 / LLM 可选 |
+| `frontend/src/pages/DevToolsPage.jsx` | 开发者离线工具台（`#/devtools`）：编解码 / JWT / 正则 / Cron / 哈希与 HMAC / UUID·ULID·密钥 / 色值转换 | 零新依赖（纯前端 + Web Crypto） |
 
 ---
 
@@ -450,7 +453,7 @@
 | `SearchInput` / `TabSearch` | 搜索输入 / 带结果下拉的页内搜索 |
 | `TiptapEditor` + `NoteCodeBlock` | Markdown 编辑器；代码块 lowlight 高亮 + Mermaid 渲染 |
 | `AiText` / `AiProgress` / `AiTimeline` / `AiChatBubble` | AI 正文渲染（Markdown）、进度、工具轨迹、对话气泡 |
-| `AiContextPicker` / `PromptSnippetPicker` / `AiModelControl` | 全站 `@` 上下文选择、跨场景 Prompt 片段库、模型切换条 |
+| `AiContextPicker` / `PromptSnippetPicker` / `AiModelControl` / `GlobalAiChat` | 全站 `@` 上下文选择、跨场景 Prompt 片段库、模型切换条、全局常驻右侧栏 / 宽屏多会话 AI 对话（支持本机知识库 `[1]` 溯源与纯对话） |
 | `GlobalDropOverlay` / `ShortcutsModal` / `TimelineDrawer` | 全局文件拖放分流、`Shift+?` 快捷键速查、当日跨模块时间线 |
 | `ReportDiffConfirm` | LLM 润色稿的左右对照确认（确认后才落库） |
 | `BackToTop` / `useSkeleton` / `PageEmpty` | 返回顶部、延迟骨架屏、空态 |

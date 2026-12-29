@@ -1,0 +1,1132 @@
+"""全局 AI 个人 Copilot 引擎：只读实时查证工具 + 带审批确认的写操作提案与执行。
+
+安全底线：
+1. 对话轮次内**绝不直接写入业务库**：所有写操作（建待办、存笔记、存收件箱、记日报、
+   标记待办完成）只能通过 propose_* 工具生成结构化提案卡片，必须由用户在前端显式勾选
+   并点击「确认执行」后，经 POST /api/ai/copilot/execute 白名单校验后才真正落库；
+2. 只读工具严格限定在本机非敏感状态（端口监听、站点监控与证书到期、今日/近期提交与
+   待办统计、项目/笔记分组列表、本机知识库检索），绝不读取密码库、SSH 凭据或系统密钥；
+3. 模型不支持 function calling（tools）时，首轮无缝自动回落普通流式对话，不中断体验；
+4. 严格轮次/步数上限（最多 5 轮、10 次工具调用），支持随时停止。
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import logging
+import re
+import time
+import uuid
+
+from . import history_qa, inbox as inbox_mod, ports as ports_mod
+
+log = logging.getLogger("vigil.global_copilot")
+
+MAX_AGENT_ROUNDS = 5
+MAX_TOOL_CALLS = 10
+
+TOOL_LABELS = {
+    "check_local_ports": "检查本机端口监听",
+    "query_work_summary": "统计工作与提交进展",
+    "check_site_monitors": "检查站点监控与证书",
+    "list_todos": "查询待办清单",
+    "search_local_knowledge": "深度检索本机知识库",
+    "list_projects_and_groups": "读取项目与笔记分组",
+    "propose_create_todos": "起草待办创建确认卡",
+    "propose_create_note": "起草笔记保存确认卡",
+    "propose_save_inbox": "起草收件箱保存确认卡",
+    "propose_save_daily_entry": "起草日报记录确认卡",
+    "propose_complete_todos": "起草待办完成确认卡",
+}
+
+COPILOT_TOOLS: list[dict] = [
+    # ── 只读实时查证工具（自动安全执行） ──
+    {
+        "type": "function",
+        "function": {
+            "name": "check_local_ports",
+            "description": "实时查看本机当前 TCP/UDP 监听端口、占用进程名与 PID。当用户问某个端口被谁占用、或查看本机监听服务时调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "port": {"type": "integer", "description": "可选，按端口号精确筛选，例如 8080"},
+                    "query": {"type": "string", "description": "可选，按进程名或地址模糊筛选，例如 python / node / nginx"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "query_work_summary",
+            "description": "实时统计今天或最近 N 天的 Git 提交数、日报随手记、开发日志字数，以及当前待办总数、高优先级与逾期数量。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "days": {"type": "integer", "description": "统计天数（1=今天，7=近一周，30=近一月），默认 1"},
+                    "project": {"type": "string", "description": "可选，按项目名称筛选"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "check_site_monitors",
+            "description": "实时查询站点监控列表、最新探测状态、近期故障告警，以及 SSL 证书/域名即将到期的站点。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "only_issues": {"type": "boolean", "description": "是否仅返回故障、降级或证书快到期的站点"},
+                    "expiry_within_days": {"type": "integer", "description": "筛选多少天内到期的证书/域名，默认 30"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_todos",
+            "description": "实时查询用户的待办事项（含 ID、标题、优先级、截止日期、标签与完成状态）。当用户要查看待办或想把某条待办标为已完成前先调用此工具拿到精确 ID。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "enum": ["pending", "done", "all"], "description": "默认 pending"},
+                    "priority": {"type": "integer", "description": "可选：0 低 / 1 中 / 2 高"},
+                    "keyword": {"type": "string", "description": "可选，关键词过滤"},
+                    "project": {"type": "string", "description": "可选，按关联项目名过滤"},
+                    "limit": {"type": "integer", "description": "最多返回条数，默认 20"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_local_knowledge",
+            "description": "在本机 12 类知识库（笔记/开发日志/周期报告/收件箱/待办/Git/GitHub收藏/SSH运维/剪贴板/监控/屏幕记忆/本机文档）中执行二次精准检索。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "检索关键词或短语"},
+                    "scopes": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "可选数据源列表，如 ['notes','ssh_ops','devlog']",
+                    },
+                    "days": {"type": "integer", "description": "可选，仅查近 N 天"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_projects_and_groups",
+            "description": "读取用户已有的 Git 项目名和笔记分组名，用于在起草写操作前对齐准确的分组与项目归属。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    # ── 带审批确认的写操作提案工具（仅生成确认卡，绝不直接落库） ──
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_create_todos",
+            "description": "起草一条或多条新建待办的确认卡片（不直接写库，等待用户勾选确认）。当用户要求「建待办 / 加到待办 / 把上面几点拆成任务」时调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "description": "待创建的待办数组（1~15 条）",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string", "description": "待办标题（简洁清晰）"},
+                                "notes": {"type": "string", "description": "可选备注说明"},
+                                "priority": {"type": "integer", "description": "0 低 / 1 中 / 2 高，默认 1"},
+                                "due_date": {"type": "string", "description": "可选截止日期，格式 YYYY-MM-DD"},
+                                "tags": {"type": "string", "description": "可选逗号分隔标签"},
+                                "project": {"type": "string", "description": "可选关联项目名称"},
+                            },
+                            "required": ["title"],
+                        },
+                    },
+                },
+                "required": ["items"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_create_note",
+            "description": "起草新建笔记的确认卡片（不直接写库，等待用户确认）。当用户要求「存成笔记 / 整理保存到某分组」时调用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "笔记标题"},
+                    "body": {"type": "string", "description": "完整 Markdown 正文"},
+                    "folder": {"type": "string", "description": "可选分组名（如 工作问题记录）"},
+                    "tags": {"type": "string", "description": "可选逗号分隔标签"},
+                    "project": {"type": "string", "description": "可选关联项目名"},
+                },
+                "required": ["title", "body"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_save_inbox",
+            "description": "起草存入统一收件箱的确认卡片（等待用户确认）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "摘要标题"},
+                    "text": {"type": "string", "description": "要收进收件箱的完整内容"},
+                },
+                "required": ["text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_save_daily_entry",
+            "description": "起草写入今日（或指定日期）日报随手记的确认卡片（等待用户确认）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "description": "日报记录内容"},
+                    "title": {"type": "string", "description": "可选简短标题"},
+                    "day": {"type": "string", "description": "可选日期 YYYY-MM-DD，默认今天"},
+                    "project": {"type": "string", "description": "可选关联项目名"},
+                },
+                "required": ["content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_complete_todos",
+            "description": "起草将指定待办标记为已完成的确认卡片（等待用户确认）。调用前应先用 list_todos 查出真实 todo_id。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "todo_ids": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": "要标为已完成的待办 ID 列表",
+                    },
+                },
+                "required": ["todo_ids"],
+            },
+        },
+    },
+]
+
+
+def _parse_due_date_ms(due_date: str | None) -> tuple[str, int | None]:
+    """把 YYYY-MM-DD 解析为当天 23:59:00 本地毫秒时间戳。"""
+    s = str(due_date or "").strip()
+    if not s:
+        return "", None
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", s)
+    if not m:
+        return "", None
+    try:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        dt = _dt.datetime(y, mo, d, 23, 59, 0)
+        return f"{y:04d}-{mo:02d}-{d:02d}", int(dt.timestamp() * 1000)
+    except ValueError:
+        return "", None
+
+
+def _resolve_project_id(storage, name: str) -> tuple[int, str]:
+    clean = str(name or "").strip()
+    if not clean:
+        return 0, ""
+    low = clean.lower()
+    with storage._lock:
+        rows = storage._db.execute("SELECT id, name FROM report_projects ORDER BY id ASC").fetchall()
+    for r in rows:
+        if str(r["name"] or "").lower() == low:
+            return int(r["id"]), str(r["name"])
+    for r in rows:
+        if low in str(r["name"] or "").lower():
+            return int(r["id"]), str(r["name"])
+    return 0, clean
+
+
+# ── 只读查证工具实现 ────────────────────────────────────────────────
+
+def _tool_check_local_ports(args: dict) -> dict:
+    port = args.get("port")
+    query = str(args.get("query") or "").strip().lower()
+    try:
+        snap = ports_mod.port_snapshot(force=True)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"端口采集失败：{exc}"}
+
+    rows = snap.get("ports") or []
+    matched = []
+    for r in rows:
+        if port is not None:
+            try:
+                if int(r.get("port") or 0) != int(port):
+                    continue
+            except (TypeError, ValueError):
+                pass
+        if query:
+            hay = f"{r.get('name', '')} {r.get('process', '')} {r.get('addr', '')} {r.get('port', '')}".lower()
+            if query not in hay:
+                continue
+        matched.append({
+            "proto": r.get("proto"),
+            "port": r.get("port"),
+            "addr": r.get("addr"),
+            "pid": r.get("pid"),
+            "process": r.get("name") or r.get("process") or "",
+        })
+    return {
+        "ok": True,
+        "total_listening": len(rows),
+        "matched_count": len(matched),
+        "items": matched[:30],
+    }
+
+
+def _tool_query_work_summary(storage, args: dict) -> dict:
+    days = max(1, min(90, int(args.get("days") or 1)))
+    proj_name = str(args.get("project") or "").strip()
+    proj_id, resolved_proj = _resolve_project_id(storage, proj_name) if proj_name else (0, "")
+
+    today = _dt.date.today()
+    since_day = (today - _dt.timedelta(days=days - 1)).isoformat()
+    now_ms = int(time.time() * 1000)
+    today_end_ms = int(_dt.datetime(today.year, today.month, today.day, 23, 59, 59).timestamp() * 1000)
+
+    with storage._lock:
+        db = storage._db
+        if proj_id:
+            entries = db.execute(
+                "SELECT e.day, e.source, e.title, e.content, p.name AS project_name "
+                "FROM report_entries e LEFT JOIN report_projects p ON p.id = e.project_id "
+                "WHERE e.day >= ? AND e.project_id = ? ORDER BY e.day DESC, e.id DESC LIMIT 60",
+                (since_day, proj_id),
+            ).fetchall()
+        else:
+            entries = db.execute(
+                "SELECT e.day, e.source, e.title, e.content, p.name AS project_name "
+                "FROM report_entries e LEFT JOIN report_projects p ON p.id = e.project_id "
+                "WHERE e.day >= ? ORDER BY e.day DESC, e.id DESC LIMIT 60",
+                (since_day,),
+            ).fetchall()
+
+        git_commits = [e for e in entries if e["source"] == "git"]
+        manual_entries = [e for e in entries if e["source"] != "git"]
+
+        devlogs = db.execute(
+            "SELECT day, title, word_count FROM devlogs WHERE day >= ? ORDER BY day DESC LIMIT 15",
+            (since_day,),
+        ).fetchall()
+
+        pending_todos = db.execute(
+            "SELECT id, title, priority, due_at, tags FROM todos WHERE done = 0 "
+            "ORDER BY priority DESC, (due_at IS NULL) ASC, due_at ASC LIMIT 50"
+        ).fetchall()
+        done_recent = db.execute(
+            "SELECT COUNT(*) FROM todos WHERE done = 1 AND completed_at >= ?",
+            (int((time.time() - days * 86400) * 1000),),
+        ).fetchone()[0]
+
+    high_todos = [t for t in pending_todos if int(t["priority"] or 1) == 2]
+    overdue_todos = [t for t in pending_todos if t["due_at"] and int(t["due_at"]) < now_ms]
+    due_today = [t for t in pending_todos if t["due_at"] and now_ms <= int(t["due_at"]) <= today_end_ms]
+
+    return {
+        "ok": True,
+        "range": f"{since_day} 至 {today.isoformat()}（共 {days} 天）",
+        "project_filter": resolved_proj or "",
+        "git_commits_count": len(git_commits),
+        "manual_entries_count": len(manual_entries),
+        "recent_commits": [
+            {
+                "day": e["day"],
+                "project": e["project_name"] or "",
+                "title": e["title"] or str(e["content"] or "").splitlines()[0][:80],
+            }
+            for e in git_commits[:12]
+        ],
+        "devlogs": [
+            {"day": d["day"], "title": d["title"] or f"{d['day']} 开发日志", "word_count": d["word_count"]}
+            for d in devlogs[:7]
+        ],
+        "todos": {
+            "pending_total": len(pending_todos),
+            "high_priority_count": len(high_todos),
+            "overdue_count": len(overdue_todos),
+            "due_today_count": len(due_today),
+            "completed_in_range": int(done_recent or 0),
+            "high_priority_items": [
+                {
+                    "id": t["id"],
+                    "title": t["title"],
+                    "due": history_qa._fmt_date_ms(t["due_at"]),
+                }
+                for t in high_todos[:8]
+            ],
+        },
+    }
+
+
+def _tool_check_site_monitors(storage, args: dict) -> dict:
+    only_issues = bool(args.get("only_issues"))
+    expiry_days = max(1, min(365, int(args.get("expiry_within_days") or 30)))
+    now_ms = int(time.time() * 1000)
+
+    monitors = storage.list_monitors() or []
+    exp_map = storage.expiry_map(now_ms) or {}
+    status_names = {0: "故障(DOWN)", 1: "正常(UP)", 2: "降级(DEGRADED)"}
+
+    items = []
+    with storage._lock:
+        db = storage._db
+        for m in monitors:
+            mid = int(m["id"])
+            hb = db.execute(
+                "SELECT status, latency, msg, time FROM heartbeats "
+                "WHERE monitor_id = ? ORDER BY time DESC LIMIT 1", (mid,),
+            ).fetchone()
+            open_inc = db.execute(
+                "SELECT start_time, message FROM incidents "
+                "WHERE monitor_id = ? AND end_time IS NULL ORDER BY start_time DESC LIMIT 1",
+                (mid,),
+            ).fetchone()
+            exp = exp_map.get(mid) or {}
+            days_left = round(float(exp["days"]), 1) if "days" in exp else None
+            st_code = int(hb["status"]) if hb else -1
+            has_issue = (
+                st_code in (0, 2)
+                or open_inc is not None
+                or (days_left is not None and days_left <= expiry_days)
+            )
+            if only_issues and not has_issue:
+                continue
+            items.append({
+                "id": mid,
+                "name": m.get("name") or m.get("target"),
+                "type": m.get("type"),
+                "target": m.get("target"),
+                "active": bool(m.get("active")),
+                "status": status_names.get(st_code, "未探测"),
+                "latency_ms": round(float(hb["latency"]), 1) if hb and hb["latency"] else 0,
+                "last_msg": str(hb["msg"] or "")[:120] if hb else "",
+                "open_incident": str(open_inc["message"] or "故障持续中") if open_inc else "",
+                "expiry_days_left": days_left,
+                "expiry_date": history_qa._fmt_date_ms(exp.get("expire_at")) if exp.get("expire_at") else "",
+                "has_issue": has_issue,
+            })
+
+    items.sort(key=lambda x: (
+        not x["has_issue"],
+        x["expiry_days_left"] if x["expiry_days_left"] is not None else 9999,
+    ))
+    return {
+        "ok": True,
+        "total_monitors": len(monitors),
+        "expiry_threshold_days": expiry_days,
+        "items": items[:30],
+    }
+
+
+def _tool_list_todos(storage, args: dict) -> dict:
+    status = str(args.get("status") or "pending").lower()
+    priority = args.get("priority")
+    keyword = str(args.get("keyword") or "").strip().lower()
+    proj_name = str(args.get("project") or "").strip()
+    limit = max(1, min(40, int(args.get("limit") or 20)))
+
+    proj_id, _ = _resolve_project_id(storage, proj_name) if proj_name else (0, "")
+    proj_todo_ids = None
+    with storage._lock:
+        db = storage._db
+        if proj_id:
+            proj_todo_ids = {
+                int(r[0]) for r in db.execute(
+                    "SELECT todo_id FROM project_todo_links WHERE project_id = ?", (proj_id,)
+                ).fetchall()
+            }
+        sql = "SELECT id, title, notes, done, priority, tags, due_at FROM todos WHERE 1=1"
+        params: list = []
+        if status == "pending":
+            sql += " AND done = 0"
+        elif status == "done":
+            sql += " AND done = 1"
+        if priority in (0, 1, 2):
+            sql += " AND priority = ?"
+            params.append(int(priority))
+        sql += " ORDER BY done ASC, priority DESC, (due_at IS NULL) ASC, due_at ASC, updated_at DESC LIMIT 120"
+        rows = db.execute(sql, params).fetchall()
+
+    out = []
+    for r in rows:
+        tid = int(r["id"])
+        if proj_todo_ids is not None and tid not in proj_todo_ids:
+            continue
+        if keyword:
+            hay = f"{r['title']} {r['notes']} {r['tags']}".lower()
+            if keyword not in hay:
+                continue
+        out.append({
+            "id": tid,
+            "title": r["title"],
+            "done": bool(r["done"]),
+            "priority": int(r["priority"] or 1),
+            "priority_label": history_qa.PRIORITY_LABELS.get(int(r["priority"] or 1), "中优先"),
+            "due_date": history_qa._fmt_date_ms(r["due_at"]),
+            "tags": r["tags"] or "",
+            "notes": str(r["notes"] or "")[:120],
+        })
+        if len(out) >= limit:
+            break
+    return {"ok": True, "count": len(out), "items": out}
+
+
+def _tool_list_projects_and_groups(storage) -> dict:
+    with storage._lock:
+        db = storage._db
+        projects = [
+            {"id": int(r["id"]), "name": str(r["name"] or ""), "category": str(r["category"] or "work")}
+            for r in db.execute("SELECT id, name, category FROM report_projects WHERE active = 1 ORDER BY id ASC").fetchall()
+        ]
+        folders = set()
+        for r in db.execute("SELECT name FROM note_groups").fetchall():
+            if r[0]:
+                folders.add(str(r[0]))
+        for r in db.execute("SELECT DISTINCT folder FROM notes WHERE deleted_at IS NULL AND folder != ''").fetchall():
+            if r[0]:
+                folders.add(str(r[0]))
+    return {
+        "ok": True,
+        "today": _dt.date.today().isoformat(),
+        "weekday": ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][_dt.date.today().weekday()],
+        "projects": projects[:30],
+        "note_folders": sorted(folders)[:40],
+    }
+
+
+def _tool_search_local_knowledge(storage, args: dict, extra_citations: list[dict], filters=None) -> dict:
+    q = str(args.get("query") or "").strip()
+    if not q:
+        return {"ok": False, "error": "缺少检索关键词"}
+    filters = filters or {}
+    if not filters.get("enabled", True):
+        return {"ok": False, "error": "本轮未启用历史检索"}
+    allowed = filters.get("scopes") or history_qa.CORE_SCOPES
+    requested = args.get("scopes")
+    scopes = [s for s in allowed if s in history_qa.VALID_SCOPES
+              and (not isinstance(requested, list) or not requested or s in requested)]
+    if not scopes:
+        return {"ok": False, "error": "所选范围没有可检索的来源"}
+    limits = [n for n in (int(args.get("days") or 0), int(filters.get("days") or 0)) if n > 0]
+    res = history_qa.retrieve_history(storage, q, scopes=scopes, days=min(limits, default=0),
+                                      project_id=int(filters.get("project_id") or 0),
+                                      limit=6, budget_chars=5500)
+
+    # 多条日志可能共用一个页面。按实际片段去重，工具只返回全局编号，不夹带局部编号。
+    def identity(c):
+        return tuple(c.get(k) or "" for k in ("source", "href", "file_path", "title", "date", "snippet"))
+
+    refs = {identity(c): c["index"] for c in extra_citations}
+    next_idx = max(refs.values(), default=0) + 1
+    items = []
+    for c in res.get("citations") or []:
+        key = identity(c)
+        idx = refs.get(key, next_idx)
+        hit = {"ref": f"[{idx}]", "source": c["source_label"], "title": c["title"],
+               "date": c["date"], "snippet": c["snippet"]}
+        # 工具消息最长 8000 字符，不能登记未传给模型的片段。
+        if len(json.dumps(items + [hit], ensure_ascii=False)) > 7800:
+            continue
+        items.append(hit)
+        if key not in refs:
+            extra_citations.append({**c, "index": idx})
+            refs[key] = idx
+            next_idx += 1
+    return {"ok": True, "matched": len(items), "items": items}
+
+
+# ── 带审批确认的写操作提案工具（只生成提案，绝不写库） ──────────────────
+
+def _make_action_id() -> str:
+    return "act-" + uuid.uuid4().hex[:10]
+
+
+def _propose_create_todos(storage, args: dict, proposals_out: list[dict]) -> dict:
+    raw_items = args.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        return {"ok": False, "error": "items 必须是非空数组"}
+    added = []
+    for raw in raw_items[:15]:
+        if not isinstance(raw, dict):
+            continue
+        title = str(raw.get("title") or "").strip()[:200]
+        if not title:
+            continue
+        try:
+            prio = int(raw.get("priority", 1))
+        except (TypeError, ValueError):
+            prio = 1
+        prio = prio if prio in (0, 1, 2) else 1
+        due_str, _ = _parse_due_date_ms(raw.get("due_date"))
+        proj_id, proj_name = _resolve_project_id(storage, raw.get("project") or "")
+        act = {
+            "id": _make_action_id(),
+            "kind": "create_todo",
+            "label": "新建待办",
+            "title": title,
+            "notes": str(raw.get("notes") or "").strip()[:1500],
+            "priority": prio,
+            "due_date": due_str,
+            "tags": str(raw.get("tags") or "").strip()[:120],
+            "project_id": proj_id,
+            "project_name": proj_name if proj_id else "",
+        }
+        proposals_out.append(act)
+        added.append(act["title"])
+    if not added:
+        return {"ok": False, "error": "没有有效的待办标题"}
+    return {
+        "ok": True,
+        "queued_for_approval": True,
+        "count": len(added),
+        "summary": f"已生成 {len(added)} 条「新建待办」确认卡片，请提示用户在下方卡片勾选并点击「确认执行」。",
+    }
+
+
+def _propose_create_note(storage, args: dict, proposals_out: list[dict]) -> dict:
+    title = str(args.get("title") or "").strip()[:120]
+    body = str(args.get("body") or "").strip()[:24000]
+    if not title or not body:
+        return {"ok": False, "error": "笔记标题和正文均不能为空"}
+    folder = str(args.get("folder") or "").strip()[:60]
+    tags = str(args.get("tags") or "").strip()[:120]
+    proj_id, proj_name = _resolve_project_id(storage, args.get("project") or "")
+    act = {
+        "id": _make_action_id(),
+        "kind": "create_note",
+        "label": "新建笔记",
+        "title": title,
+        "body": body,
+        "folder": folder,
+        "tags": tags,
+        "project_id": proj_id,
+        "project_name": proj_name if proj_id else "",
+    }
+    proposals_out.append(act)
+    return {
+        "ok": True,
+        "queued_for_approval": True,
+        "summary": f"已生成「新建笔记：《{title}》」确认卡片（分组：{folder or '未分组'}），请提示用户在下方卡片确认保存。",
+    }
+
+
+def _propose_save_inbox(args: dict, proposals_out: list[dict]) -> dict:
+    title = str(args.get("title") or "").strip()[:120]
+    text = str(args.get("text") or "").strip()[:12000]
+    if not text:
+        return {"ok": False, "error": "收件内容不能为空"}
+    act = {
+        "id": _make_action_id(),
+        "kind": "save_inbox",
+        "label": "存入收件箱",
+        "title": title or text.splitlines()[0][:50],
+        "text": f"{title}\n\n{text}" if title and not text.startswith(title) else text,
+    }
+    proposals_out.append(act)
+    return {
+        "ok": True,
+        "queued_for_approval": True,
+        "summary": f"已生成「存入收件箱：《{act['title']}》」确认卡片，等待用户确认。",
+    }
+
+
+def _propose_save_daily_entry(storage, args: dict, proposals_out: list[dict]) -> dict:
+    content = str(args.get("content") or "").strip()[:4000]
+    if not content:
+        return {"ok": False, "error": "日报内容不能为空"}
+    title = str(args.get("title") or "").strip()[:120]
+    day = str(args.get("day") or "").strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+        day = _dt.date.today().isoformat()
+    proj_id, proj_name = _resolve_project_id(storage, args.get("project") or "")
+    act = {
+        "id": _make_action_id(),
+        "kind": "save_daily_entry",
+        "label": "记入日报",
+        "title": title or content.splitlines()[0][:50],
+        "content": content,
+        "day": day,
+        "project_id": proj_id,
+        "project_name": proj_name if proj_id else "",
+    }
+    proposals_out.append(act)
+    return {
+        "ok": True,
+        "queued_for_approval": True,
+        "summary": f"已生成「记入 {day} 日报」确认卡片，等待用户确认。",
+    }
+
+
+def _propose_complete_todos(storage, args: dict, proposals_out: list[dict]) -> dict:
+    ids = args.get("todo_ids")
+    if not isinstance(ids, list) or not ids:
+        return {"ok": False, "error": "todo_ids 不能为空"}
+    found = []
+    for raw_id in ids[:15]:
+        try:
+            tid = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        todo = storage.get_todo(tid)
+        if not todo or todo.get("done"):
+            continue
+        act = {
+            "id": _make_action_id(),
+            "kind": "complete_todo",
+            "label": "完成待办",
+            "todo_id": tid,
+            "title": str(todo.get("title") or f"待办 #{tid}"),
+        }
+        proposals_out.append(act)
+        found.append(act["title"])
+    if not found:
+        return {"ok": False, "error": "未找到对应的未完成待办，请先调用 list_todos 确认 ID"}
+    return {
+        "ok": True,
+        "queued_for_approval": True,
+        "count": len(found),
+        "summary": f"已生成 {len(found)} 条「标记待办完成」确认卡片，等待用户确认。",
+    }
+
+
+def execute_tool_call(storage, name: str, raw_args: str | dict,
+                      proposals_out: list[dict],
+                      extra_citations: list[dict], *, history_filter=None) -> dict:
+    """分派执行单个工具调用（只读工具真查，写提案工具仅入待审批列表）。"""
+    if isinstance(raw_args, str):
+        try:
+            args = json.loads(raw_args) if raw_args.strip() else {}
+        except ValueError:
+            args = {}
+    elif isinstance(raw_args, dict):
+        args = raw_args
+    else:
+        args = {}
+    if not isinstance(args, dict):
+        args = {}
+
+    if name == "check_local_ports":
+        return _tool_check_local_ports(args)
+    if name == "query_work_summary":
+        return _tool_query_work_summary(storage, args)
+    if name == "check_site_monitors":
+        return _tool_check_site_monitors(storage, args)
+    if name == "list_todos":
+        return _tool_list_todos(storage, args)
+    if name == "list_projects_and_groups":
+        return _tool_list_projects_and_groups(storage)
+    if name == "search_local_knowledge":
+        return _tool_search_local_knowledge(storage, args, extra_citations, history_filter)
+    if name == "propose_create_todos":
+        return _propose_create_todos(storage, args, proposals_out)
+    if name == "propose_create_note":
+        return _propose_create_note(storage, args, proposals_out)
+    if name == "propose_save_inbox":
+        return _propose_save_inbox(args, proposals_out)
+    if name == "propose_save_daily_entry":
+        return _propose_save_daily_entry(storage, args, proposals_out)
+    if name == "propose_complete_todos":
+        return _propose_complete_todos(storage, args, proposals_out)
+    return {"ok": False, "error": f"未知工具：{name}"}
+
+
+# ── 用户确认后真正执行写操作（严格白名单） ───────────────────────────
+
+def execute_approved_actions(storage, actions: list[dict], *, scheduler=None) -> dict:
+    """执行用户在前端确认卡片上勾选批准的操作，逐条返回结果与直达链接。"""
+    if not isinstance(actions, list) or not actions:
+        raise ValueError("没有可执行的已确认操作")
+
+    results: list[dict] = []
+    ok_count = 0
+
+    for raw in actions[:20]:
+        if not isinstance(raw, dict):
+            continue
+        aid = str(raw.get("id") or _make_action_id())
+        kind = str(raw.get("kind") or "").strip()
+
+        try:
+            if kind == "create_todo":
+                title = str(raw.get("title") or "").strip()[:200]
+                if not title:
+                    raise ValueError("待办标题不能为空")
+                prio = int(raw.get("priority", 1))
+                prio = prio if prio in (0, 1, 2) else 1
+                due_str, due_at = _parse_due_date_ms(raw.get("due_date"))
+                tid = storage.add_todo(
+                    title=title,
+                    notes=str(raw.get("notes") or "")[:2000],
+                    priority=prio,
+                    tags=str(raw.get("tags") or "")[:200],
+                    due_at=due_at,
+                    source="copilot",
+                )
+                proj_id = int(raw.get("project_id") or 0)
+                if proj_id > 0:
+                    with storage._lock:
+                        storage._db.execute(
+                            "INSERT OR IGNORE INTO project_todo_links (project_id, todo_id) VALUES (?, ?)",
+                            (proj_id, tid),
+                        )
+                        storage._db.commit()
+                ok_count += 1
+                results.append({
+                    "id": aid, "ok": True, "kind": kind,
+                    "title": title, "href": f"#/todo?focus={tid}",
+                    "detail": f"已创建待办" + (f"（截止 {due_str}）" if due_str else ""),
+                })
+
+            elif kind == "create_note":
+                title = str(raw.get("title") or "").strip()[:120]
+                body = str(raw.get("body") or "").strip()[:30000]
+                if not title or not body:
+                    raise ValueError("笔记标题与正文不能为空")
+                folder = str(raw.get("folder") or "").strip()[:60]
+                if folder:
+                    with storage._lock:
+                        storage._db.execute(
+                            "INSERT OR IGNORE INTO note_groups (name, created_at) VALUES (?, ?)",
+                            (folder, int(time.time() * 1000)),
+                        )
+                        storage._db.commit()
+                note = storage.add_note(
+                    title=title,
+                    body=body,
+                    tags=str(raw.get("tags") or "")[:200],
+                    folder=folder,
+                )
+                uid = note["uid"]
+                proj_id = int(raw.get("project_id") or 0)
+                if proj_id > 0:
+                    with storage._lock:
+                        storage._db.execute(
+                            "INSERT OR IGNORE INTO project_note_links (project_id, note_uid) VALUES (?, ?)",
+                            (proj_id, uid),
+                        )
+                        storage._db.commit()
+                ok_count += 1
+                results.append({
+                    "id": aid, "ok": True, "kind": kind,
+                    "title": title, "href": f"#/notes/{uid}",
+                    "detail": f"已保存至「{folder or '未分组'}」",
+                })
+
+            elif kind == "save_inbox":
+                text = str(raw.get("text") or "").strip()
+                if not text:
+                    raise ValueError("收件内容不能为空")
+                item = inbox_mod.capture_text(storage, text)
+                if scheduler is not None and hasattr(scheduler, "fire_event"):
+                    scheduler.fire_event("inbox.created", {
+                        "id": item.get("id"),
+                        "source": "quick",
+                        "title": item.get("title") or "",
+                        "body": str(item.get("body") or "")[:400],
+                    })
+                ok_count += 1
+                results.append({
+                    "id": aid, "ok": True, "kind": kind,
+                    "title": item.get("title") or "收件记录",
+                    "href": f"#/inbox/{item.get('id')}",
+                    "detail": "已存入统一收件箱",
+                })
+
+            elif kind == "save_daily_entry":
+                content = str(raw.get("content") or "").strip()[:4000]
+                if not content:
+                    raise ValueError("日报内容不能为空")
+                title = str(raw.get("title") or "").strip()[:120]
+                day = str(raw.get("day") or "").strip()
+                if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+                    day = _dt.date.today().isoformat()
+                proj_id = int(raw.get("project_id") or 0) or None
+                eid = storage.add_entry(
+                    day=day, content=content, title=title,
+                    source="manual", project_id=proj_id,
+                )
+                ok_count += 1
+                results.append({
+                    "id": aid, "ok": True, "kind": kind,
+                    "title": title or content.splitlines()[0][:50],
+                    "href": f"#/records?tab=daily&day={day}&focus=entry-{eid}",
+                    "detail": f"已记入 {day} 日报",
+                })
+
+            elif kind == "complete_todo":
+                tid = int(raw.get("todo_id") or 0)
+                todo = storage.get_todo(tid)
+                if not todo:
+                    raise ValueError(f"待办 #{tid} 不存在")
+                if not todo.get("done"):
+                    storage.toggle_todo(tid)
+                ok_count += 1
+                results.append({
+                    "id": aid, "ok": True, "kind": kind,
+                    "title": str(todo.get("title") or f"待办 #{tid}"),
+                    "href": f"#/todo?focus={tid}",
+                    "detail": "已标记为完成",
+                })
+
+            else:
+                raise ValueError(f"不支持的操作类型：{kind}")
+
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Copilot 动作执行失败 kind=%s: %s", kind, exc)
+            results.append({
+                "id": aid, "ok": False, "kind": kind,
+                "title": str(raw.get("title") or kind),
+                "error": str(exc),
+            })
+
+    return {
+        "ok": ok_count > 0 or not results,
+        "executed": ok_count,
+        "total": len(results),
+        "results": results,
+    }
+
+
+def _looks_like_tools_unsupported(err: str) -> bool:
+    low = str(err or "").lower()
+    return any(k in low for k in (
+        "tool", "function", "unsupported", "not support", "invalid_request_error", "400", "422",
+    ))
+
+
+def inject_copilot_system_guide(messages: list[dict]) -> list[dict]:
+    """在 system prompt 末尾追加 Copilot 工具使用与安全审批规范。"""
+    today = _dt.date.today()
+    wk = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][today.weekday()]
+    guide = (
+        f"\n\n【本机实时工具与行动审批规范（今天是 {today.isoformat()} {wk}）】\n"
+        "1. 当用户询问本机实时状态（如端口占用、今日/近期提交数、待办清单、站点监控/证书到期）时，"
+        "主动调用对应的只读查证工具拿到真实数据后再回答，不要靠猜测。\n"
+        "2. 当用户明确要求执行写入操作（建待办、批量拆任务、存笔记到指定分组、存收件箱、记日报、把某待办标为完成）时，"
+        "务必调用对应的 propose_* 工具生成确认卡片，并用简短清晰的话告诉用户「已在下方生成待确认卡片，勾选确认后即写入」；"
+        "若涉及具体分组或项目且不确定准确名称，可先调 list_projects_and_groups 查核；若要完成待办，先调 list_todos 拿到精确 ID。\n"
+        "3. 对于普通知识问答或无需工具的闲聊，直接流式作答即可，不要多余调用工具。"
+    )
+    out = [dict(m) for m in messages]
+    if out and out[0].get("role") == "system":
+        out[0]["content"] = str(out[0].get("content") or "") + guide
+    else:
+        out.insert(0, {"role": "system", "content": guide.strip()})
+    return out
+
+
+def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: dict, *,
+                    temperature: float = 0.25, max_tokens=None) -> None:
+    """在后台线程运行带只读工具循环 + 审批提案的流式 Copilot 任务。"""
+    work_msgs = inject_copilot_system_guide(messages)
+    proposals: list[dict] = []
+    with job["lock"]:
+        citations_ref = list((job.get("meta") or {}).get("citations") or [])
+        job["events"] = []
+        job["activity"] = None
+
+    total_calls = 0
+    reasoning_acc: list[str] = []
+
+    def _stopped() -> bool:
+        with job["lock"]:
+            return bool(job.get("stop"))
+
+    def _run_plain_fallback() -> None:
+        def on_delta(text, reasoning):
+            with job["lock"]:
+                job["text"] = text
+                job["reasoning"] = reasoning
+
+        try:
+            _, _, err = reports_mod.llm_call_stream(
+                messages, cfg,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                on_delta=on_delta,
+                usage_scene="history_qa",
+            )
+        except TypeError:
+            _, _, err = reports_mod.llm_call_stream(
+                messages, cfg,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                on_delta=on_delta,
+            )
+        with job["lock"]:
+            if err and not job["text"]:
+                job["error"] = err
+
+    try:
+        for round_idx in range(MAX_AGENT_ROUNDS):
+            if _stopped():
+                break
+
+            round_content = ""
+            round_reason = ""
+
+            def _on_content(txt):
+                nonlocal round_content
+                round_content = txt
+                with job["lock"]:
+                    job["text"] = txt
+                    job["touch"] = time.time()
+
+            def _on_reasoning(txt):
+                nonlocal round_reason
+                round_reason = txt
+                merged = "\n".join(x for x in (*reasoning_acc, txt) if x)
+                with job["lock"]:
+                    job["reasoning"] = merged
+                    job["touch"] = time.time()
+
+            msg, err = reports_mod.llm_tool_turn(
+                work_msgs, cfg,
+                tools=COPILOT_TOOLS,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                on_content=_on_content,
+                on_reasoning=_on_reasoning,
+                checkpoint=lambda: not _stopped(),
+            )
+
+            if _stopped():
+                break
+
+            if err or not msg:
+                # 首轮且未跑过任何工具，如模型不支持 tools 则无缝回落普通流式对话
+                if round_idx == 0 and total_calls == 0 and _looks_like_tools_unsupported(err or ""):
+                    log.info("模型不支持 tools，自动回落普通流式对话：%s", err)
+                    _run_plain_fallback()
+                    return
+                with job["lock"]:
+                    if err and not job["text"]:
+                        job["error"] = err
+                return
+
+            if round_reason:
+                reasoning_acc.append(round_reason)
+
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                with job["lock"]:
+                    if msg.get("content"):
+                        job["text"] = msg["content"]
+                    job["activity"] = None
+                    job["meta"]["proposals"] = proposals
+                    job["meta"]["citations"] = citations_ref
+                return
+
+            # 有工具调用：把 assistant message 入历史并逐个执行
+            assistant_msg: dict = {"role": "assistant", "content": msg.get("content") or "", "tool_calls": tool_calls}
+            if msg.get("reasoning_content"):
+                assistant_msg["reasoning_content"] = msg["reasoning_content"]
+            work_msgs.append(assistant_msg)
+
+            for tc in tool_calls:
+                if _stopped() or total_calls >= MAX_TOOL_CALLS:
+                    break
+                total_calls += 1
+                fn = tc.get("function") or {}
+                tname = str(fn.get("name") or "")
+                targs = fn.get("arguments") or "{}"
+                tlabel = TOOL_LABELS.get(tname, tname)
+                is_proposal = tname.startswith("propose_")
+                ev_id = uuid.uuid4().hex[:8]
+                t0 = time.monotonic()
+
+                with job["lock"]:
+                    job["activity"] = {"text": f"正在{tlabel}…", "at": time.time()}
+                    job["events"].append({
+                        "id": ev_id,
+                        "tool": tname,
+                        "label": tlabel,
+                        "kind": "proposal" if is_proposal else "read",
+                        "status": "running",
+                    })
+
+                res = execute_tool_call(storage, tname, targs, proposals, citations_ref,
+                                        history_filter=job.get("history_filter"))
+                ms = int((time.monotonic() - t0) * 1000)
+                ok = bool(res.get("ok", True))
+
+                # 简短可读摘要供前端过程折叠条展示
+                if not ok:
+                    brief = str(res.get("error") or "执行失败")[:90]
+                elif res.get("summary"):
+                    brief = str(res["summary"])[:90]
+                elif "matched_count" in res:
+                    brief = f"匹配 {res['matched_count']} 条（共监听 {res.get('total_listening', 0)} 个端点）"
+                elif "git_commits_count" in res:
+                    brief = f"提交 {res['git_commits_count']} · 待办 {res['todos']['pending_total']}"
+                elif "total_monitors" in res:
+                    brief = f"共 {res['total_monitors']} 站 · 返回 {len(res.get('items') or [])} 条"
+                elif "count" in res:
+                    brief = f"共 {res['count']} 条"
+                elif "matched" in res:
+                    brief = f"召回 {res['matched']} 条"
+                else:
+                    brief = "完成"
+
+                with job["lock"]:
+                    for ev in job["events"]:
+                        if ev["id"] == ev_id:
+                            ev["status"] = "ok" if ok else "error"
+                            ev["ms"] = ms
+                            ev["summary"] = brief
+                            break
+                    job["meta"]["proposals"] = list(proposals)
+                    job["meta"]["citations"] = list(citations_ref)
+                    job["touch"] = time.time()
+
+                work_msgs.append({
+                    "role": "tool",
+                    "tool_call_id": tc.get("id") or f"call_{total_calls}",
+                    "content": json.dumps(res, ensure_ascii=False)[:8000],
+                })
+
+            with job["lock"]:
+                job["activity"] = {"text": "正在整理答复…", "at": time.time()}
+
+        # 若用完轮次还未吐出正文但已有提案，给出兜底提示
+        with job["lock"]:
+            if not job["text"] and proposals:
+                job["text"] = f"已为你准备好 {len(proposals)} 项待确认操作，请在下方卡片核对后点击「确认执行」。"
+            job["activity"] = None
+            job["meta"]["proposals"] = proposals
+            job["meta"]["citations"] = citations_ref
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Global Copilot 任务线程异常")
+        with job["lock"]:
+            if not job["text"]:
+                job["error"] = f"对话任务异常终止：{exc}"
+            job["activity"] = None
+    finally:
+        with job["lock"]:
+            job["done"] = True
+            job["activity"] = None

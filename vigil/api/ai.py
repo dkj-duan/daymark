@@ -290,6 +290,10 @@ class AiApiMixin:
                    # 切页回来重新挂上时用来定位与决定怎么落地结果
                    "meta": job.get("meta") or {},
                    "body_writes": int(job.get("body_writes") or 0)}
+        if out["meta"].get("scene") == "history_qa":
+            from ..history_qa import answer_citations
+            pool = out["meta"].get("citations") or []
+            out["meta"] = {**out["meta"], "source_checked": True, "citations": answer_citations(out["text"], pool)}
         return 200, {"ok": True, **out}
 
     def ai_chat_stop(self, match, query, body):
@@ -364,3 +368,223 @@ class AiApiMixin:
     def ai_prompts_delete(self, match, query, body):
         from .. import ai_prompts
         return 200, ai_prompts.delete_snippet(self.storage, match.group(1))
+
+    # ---------- 全站「向你的历史提问」AI 知识问答（本地检索增强） ----------
+
+    def ai_history_qa_retrieve(self, match, query, body):
+        """仅执行本地多源检索，即时返回命中片段（无 AI Key 时同样可用）。"""
+        from .. import history_qa
+        b = body or {}
+        question = str(b.get("question") or "").strip()[:_PROMPT_MAX]
+        if not question:
+            raise ApiError(400, "请输入你想提问的内容")
+        scopes = b.get("scopes") if isinstance(b.get("scopes"), list) else None
+        days = int(b.get("days") or 0)
+        project_id = int(b.get("project_id") or 0)
+        limit = int(b.get("limit") or 10)
+        res = history_qa.retrieve_history(
+            self.storage, question, scopes=scopes, days=days,
+            project_id=project_id, limit=limit,
+        )
+        return 200, {
+            "ok": True,
+            "query": res["query"],
+            "terms": res["terms"],
+            "citations": res["citations"],
+            "total_scanned": res["total_scanned"],
+            "total_matched": res["total_matched"],
+            "project_name": res.get("project_name") or "",
+        }
+
+    def ai_history_qa_ask(self, match, query, body):
+        """本地多路召回 + 启动流式全局 Copilot 任务（支持只读工具查证与写操作确认提案）。"""
+        from .. import global_copilot, history_qa, reports as reports_mod
+        from ..settings_contract import ai_scene_settings, llm_config
+
+        b = body or {}
+        question = str(b.get("question") or "").strip()[:_PROMPT_MAX]
+        if not question:
+            raise ApiError(400, "请输入你想提问的内容")
+        scopes = b.get("scopes") if isinstance(b.get("scopes"), list) else None
+        days = int(b.get("days") or 0)
+        project_id = int(b.get("project_id") or 0)
+        limit = int(b.get("limit") or 8)
+        use_history = b.get("use_history", True) is not False
+        enable_tools = b.get("enable_tools", True) is not False
+        attach_page = bool(b.get("attach_page"))
+        active_page = b.get("active_page") if isinstance(b.get("active_page"), dict) else None
+        attachments = b.get("attachments") if isinstance(b.get("attachments"), list) else []
+        page_context = str(b.get("page_context") or "").strip()[:120]
+        history = b.get("history") if isinstance(b.get("history"), list) else []
+
+        if use_history:
+            retrieval = history_qa.retrieve_history(
+                self.storage, question, scopes=scopes, days=days,
+                project_id=project_id, limit=limit,
+            )
+        else:
+            retrieval = {
+                "query": question, "terms": [], "citations": [],
+                "context": "", "total_scanned": 0, "total_matched": 0,
+                "project_name": "",
+            }
+
+        page_doc = history_qa.build_page_context(self.storage, active_page) if attach_page else None
+        memories = history_qa.list_global_memory(self.storage)
+
+        cfg = llm_config(self.storage, "notes")
+        cfg["enabled"] = True
+        if not cfg.get("api_key"):
+            return 200, {
+                "ok": True,
+                "no_ai_key": True,
+                "citations": retrieval["citations"],
+                "terms": retrieval["terms"],
+                "total_scanned": retrieval["total_scanned"],
+                "total_matched": retrieval["total_matched"],
+                "message": "尚未配置 AI 模型 Key" + (
+                    "，已为你先展示本地检索命中的历史记录；配置后即可直接流式对话。"
+                    if use_history else "，请到「设置 → AI 设置」添加模型连接后即可对话。"
+                ),
+            }
+
+        scene_cfg = ai_scene_settings(self.storage, "notes")
+        messages = history_qa.build_qa_messages(
+            question, retrieval, history=history,
+            use_history=use_history, page_context=page_context,
+            page_doc=page_doc, attachments=attachments, memories=memories,
+        )
+        temperature = scene_cfg.get("temperature")
+        eff_temp = temperature if temperature is not None and temperature >= 0 else 0.25
+
+        job_id = uuid.uuid4().hex
+        job = {
+            "text": "",
+            "reasoning": "",
+            "done": False,
+            "error": None,
+            "stop": False,
+            "created": time.time(),
+            "lock": threading.Lock(),
+            "events": [],
+            "activity": None,
+            "history_filter": {"enabled": use_history, "scopes": scopes, "days": days, "project_id": project_id},
+            "meta": {
+                "scene": "history_qa",
+                "citations": retrieval["citations"],
+                "proposals": [],
+                "terms": retrieval["terms"],
+                "total_scanned": retrieval["total_scanned"],
+                "total_matched": retrieval["total_matched"],
+                "model": cfg.get("model") or "",
+            },
+        }
+        self._ai_jobs()[job_id] = job
+
+        def _work():
+            if enable_tools:
+                global_copilot.run_copilot_job(
+                    self.storage, reports_mod, job, messages, cfg,
+                    temperature=eff_temp,
+                    max_tokens=scene_cfg.get("max_tokens"),
+                )
+                return
+
+            def on_delta(text, reasoning):
+                with job["lock"]:
+                    job["text"] = text
+                    job["reasoning"] = reasoning
+
+            try:
+                _, _, err = reports_mod.llm_call_stream(
+                    messages, cfg,
+                    temperature=eff_temp,
+                    max_tokens=scene_cfg.get("max_tokens"),
+                    on_delta=on_delta,
+                    usage_scene="history_qa",
+                )
+            except TypeError:
+                try:
+                    _, _, err = reports_mod.llm_call_stream(
+                        messages, cfg,
+                        temperature=eff_temp,
+                        max_tokens=scene_cfg.get("max_tokens"),
+                        on_delta=on_delta,
+                    )
+                except Exception as exc:   # noqa: BLE001
+                    log.exception("History QA job %s 异常", job_id[:8])
+                    err = f"问答任务异常终止：{exc}"
+            except Exception as exc:   # noqa: BLE001
+                log.exception("History QA job %s 异常", job_id[:8])
+                err = f"问答任务异常终止：{exc}"
+            with job["lock"]:
+                if err and not job["text"]:
+                    job["error"] = err
+                job["done"] = True
+
+        job["thread"] = threading.Thread(target=_work, name=f"qa-{job_id[:6]}", daemon=True)
+        job["thread"].start()
+        return 200, {
+            "ok": True,
+            "job_id": job_id,
+            "citations": [],
+            "terms": retrieval["terms"],
+            "total_scanned": retrieval["total_scanned"],
+            "total_matched": retrieval["total_matched"],
+            "page_doc_label": page_doc["label"] if page_doc else "",
+            "model": cfg.get("model") or "",
+        }
+
+    def ai_copilot_execute(self, match, query, body):
+        """执行用户在全局 AI 对话确认卡片中勾选批准的本地写操作。"""
+        from .. import global_copilot
+        b = body or {}
+        actions = b.get("actions")
+        if not isinstance(actions, list) or not actions:
+            raise ApiError(400, "请先勾选至少一项待确认操作")
+        try:
+            res = global_copilot.execute_approved_actions(
+                self.storage, actions, scheduler=getattr(self, "scheduler", None),
+            )
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, res
+
+    def ai_history_qa_extract_file(self, match, query, body):
+        """解析拖入全局对话的临时本地文档（文本/代码/PDF/DOCX/XLSX/PPTX）。"""
+        import base64
+        from .. import history_qa
+        b = body or {}
+        name = str(b.get("name") or "").strip()[:200]
+        raw_b64 = str(b.get("data_base64") or "").strip()
+        if not name or not raw_b64:
+            raise ApiError(400, "缺少文件名或内容")
+        if len(raw_b64) > 14 * 1024 * 1024:
+            raise ApiError(400, "单个附件不能超过 10 MB")
+        try:
+            raw = base64.b64decode(raw_b64)
+        except Exception as exc:
+            raise ApiError(400, f"文件内容解码失败：{exc}") from exc
+        if len(raw) > 10 * 1024 * 1024:
+            raise ApiError(400, "单个附件不能超过 10 MB")
+        text = history_qa.extract_file_text_bytes(name, raw, max_chars=8000)
+        if not text:
+            raise ApiError(400, "未能从该文件提取到可读文本（不支持扫描图片 PDF 或二进制文件）")
+        return 200, {"ok": True, "name": name, "text": text, "chars": len(text)}
+
+    def ai_global_memory_list(self, match, query, body):
+        from .. import history_qa
+        return 200, {"items": history_qa.list_global_memory(self.storage)}
+
+    def ai_global_memory_add(self, match, query, body):
+        from .. import history_qa
+        b = body or {}
+        try:
+            res = history_qa.add_global_memory(self.storage, b.get("text") or "")
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, {"ok": True, **res}
+
+    def ai_global_memory_delete(self, match, query, body):
+        from .. import history_qa
+        return 200, history_qa.delete_global_memory(self.storage, match.group(1))

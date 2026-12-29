@@ -48,6 +48,7 @@ const ACTIONS = [
   { id: 'go-countdown', title: '打开倒数日', sub: '纪念日 / 倒数日 · 封面与提醒', icon: <CalendarOutlined />, href: '#/countdown' },
   { id: 'go-life', title: '打开人生进度', sub: '一年一格 · 今天 / 本周 / 本月 / 本年', icon: <HourglassOutlined />, href: '#/life' },
   { id: 'go-json', title: '打开 JSON 处理', sub: '格式化 · 查询 · 转换 · 结构对比 · 全程本地', icon: <CodeOutlined />, href: '#/json' },
+  { id: 'go-devtools', title: '打开开发者离线工具台', sub: '编解码 · JWT · 正则 · Cron · 哈希 · UUID · 色值', icon: <CodeOutlined />, href: '#/devtools' },
   { id: 'go-passwords', title: '打开密码管理', sub: '主密码 · 本地加密保存账号密码', icon: <LockOutlined />, href: '#/passwords' },
   { id: 'go-mshare', title: '打开手机传文件', sub: '扫码局域网直传，不经云端', icon: <MobileOutlined />, href: '#/mshare' },
   { id: 'go-lan', title: '打开局域网传输', sub: '配对码互认 · 电脑之间直传文件', icon: <ShareAltOutlined />, href: '#/lan' },
@@ -74,7 +75,8 @@ const ACTIONS = [
 ];
 
 export default function CommandPalette({
-  open, onClose, go, themeMode = 'light', onToggleTheme, dnd, onSetDnd, onOpenShortcuts,
+  open, onClose, go, themeMode = 'light', onToggleTheme, dnd, onSetDnd,
+  onOpenShortcuts, onOpenHistoryQa,
 }) {
   const { message } = AntApp.useApp();
   const [q, setQ] = useState('');
@@ -86,6 +88,14 @@ export default function CommandPalette({
   const searchRequest = useRef(null);
 
   const instantActions = useMemo(() => [
+    {
+      id: 'cmd-history-qa',
+      type: 'action',
+      title: '打开全局 AI 对话（结合本机知识库）',
+      sub: '右侧常驻可调宽对话栏 + 宽屏多会话，支持本机笔记/日志/报告溯源',
+      icon: <RobotOutlined />,
+      run: () => onOpenHistoryQa?.(''),
+    },
     {
       id: 'cmd-theme',
       type: 'action',
@@ -134,7 +144,7 @@ export default function CommandPalette({
       icon: <RocketOutlined />,
       run: () => openUpdateModal({ check: true }),
     },
-  ], [themeMode, onToggleTheme, dnd?.active, onSetDnd, onOpenShortcuts]);
+  ], [themeMode, onToggleTheme, dnd?.active, onSetDnd, onOpenShortcuts, onOpenHistoryQa]);
 
   const buildCaptureItems = useCallback((rawText) => {
     const text = rawText.trim();
@@ -214,6 +224,16 @@ export default function CommandPalette({
       const d = await api('GET', `/api/search?q=${encodeURIComponent(key)}`, undefined, { signal });
       if (signal.aborted) return;
       const out = [];
+      if (key.length >= 2) {
+        out.push({
+          id: `ask-history-${key}`,
+          type: 'action',
+          title: `问全局 AI：「${key.slice(0, 48)}」`,
+          sub: '在右侧常驻对话栏发起提问，自动召回本机笔记/日志/报告并附来源引用',
+          icon: <RobotOutlined />,
+          run: () => onOpenHistoryQa?.(key),
+        });
+      }
       const hit = (s) => String(s || '').toLowerCase().includes(key.toLowerCase());
       for (const a of instantActions) {
         if (hit(a.title) || hit(a.sub)) out.push({ ...a, detail: '' });

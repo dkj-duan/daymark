@@ -57,6 +57,7 @@ export const PAGES = {
   life: { hash: '#/life', label: '人生', tip: '人生进度', icon: ico(HourglassOutlined) },
   files: { hash: '#/files', label: '文件', tip: '文件管理', icon: ico(FolderOpenOutlined) },
   json: { hash: '#/json', label: 'JSON', tip: 'JSON 处理', icon: ico(CodeOutlined) },
+  devtools: { hash: '#/devtools', label: '开发', tip: '开发者离线工具台', icon: ico(CodeOutlined) },
   passwords: { hash: '#/passwords', label: '密码', tip: '密码管理', icon: ico(LockOutlined) },
   audio: { hash: '#/audio', label: '音频处理', icon: ico(AudioOutlined) },
   mshare: { hash: '#/mshare', label: '手机传文件', icon: ico(MobileOutlined) },
@@ -158,6 +159,10 @@ export const TOOLBOX_GROUPS = [
       {
         key: 'json', title: 'JSON 处理', tone: 'teal',
         desc: '格式化 / 压缩 / 校验、树视图编辑、JSONPath 查询、YAML / CSV / TS / Schema 转换、结构对比与批量处理，全程本地',
+      },
+      {
+        key: 'devtools', title: '开发者离线工具台', tone: 'indigo',
+        desc: 'Base64 / URL / Unicode / HTML 编解码、JWT 过期解析、正则高亮实验室、Cron 中文翻译与触发预览、MD5 / SHA / HMAC 哈希、UUID / ULID / 密钥与色值转换',
       },
     ],
   },
@@ -333,6 +338,11 @@ export function parseHashRoute() {
   if (dcm) {
     const sp = new URLSearchParams(dcm[1] || '');
     return { page: 'decision', tool: sp.get('tool') };   // #/decision?tool=dice 直达某个签
+  }
+  const dtm = h.match(/^#\/devtools(?:\?(.*))?$/);
+  if (dtm) {
+    const sp = new URLSearchParams(dtm[1] || '');
+    return { page: 'devtools', tool: sp.get('tool') || null };
   }
   if (h.startsWith('#/mshare')) return { page: 'mshare' };
   if (h.startsWith('#/lan')) return { page: 'lan' };

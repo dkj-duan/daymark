@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef, Suspense, lazy } from 'react';
-import { App as AntApp, Button, Modal } from 'antd';
+import { App as AntApp, Button, Modal, Tooltip } from 'antd';
 import { ArrowLeftOutlined, CloseOutlined, StarFilled } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './lib/api.js';
 import { onDomainChange } from './lib/bus.js';
@@ -62,8 +62,12 @@ const LanPage = lazy(() => import('./pages/LanPage.jsx'));
 const IpPage = lazy(() => import('./pages/IpPage.jsx'));
 const SshPage = lazy(() => import('./pages/SshPage.jsx'));
 const TrendingPage = lazy(() => import('./pages/TrendingPage.jsx'));
+import { openGlobalChat, toggleGlobalChat, useGlobalChat } from './lib/globalChatStore.js';
+import BrandMark from './components/BrandMark.jsx';
 const AudioPage = lazy(() => import('./pages/AudioPage.jsx'));
 const ChangelogPage = lazy(() => import('./pages/ChangelogPage.jsx'));
+const DevToolsPage = lazy(() => import('./pages/DevToolsPage.jsx'));
+const GlobalAiChat = lazy(() => import('./components/GlobalAiChat.jsx'));
 
 export default function App({ themeMode = 'light', onToggleTheme }) {
   const { message } = AntApp.useApp();
@@ -86,6 +90,40 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   const [appVersion, setAppVersion] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [qaSeen, setQaSeen] = useState(false);
+  const globalChat = useGlobalChat();
+  const openHistoryQa = useCallback((question = '') => {
+    setQaSeen(true);
+    openGlobalChat({ question: String(question || '') });
+  }, []);
+  const onToggleGlobalChat = useCallback(() => {
+    setQaSeen(true);
+    toggleGlobalChat();
+  }, []);
+  useEffect(() => {
+    const onOpenQa = (ev) => openHistoryQa(ev?.detail?.question || '');
+    const onKeyQa = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key || '').toLowerCase() === 'l') {
+        e.preventDefault();
+        onToggleGlobalChat();
+      }
+    };
+    window.addEventListener('vigil-open-history-qa', onOpenQa);
+    window.addEventListener('keydown', onKeyQa);
+    const checkHashAsk = () => {
+      if (location.hash.includes('ask=1')) {
+        openHistoryQa('');
+        try { history.replaceState(null, '', '#/'); } catch { /* ignore */ }
+      }
+    };
+    checkHashAsk();
+    window.addEventListener('hashchange', checkHashAsk);
+    return () => {
+      window.removeEventListener('vigil-open-history-qa', onOpenQa);
+      window.removeEventListener('keydown', onKeyQa);
+      window.removeEventListener('hashchange', checkHashAsk);
+    };
+  }, [openHistoryQa, onToggleGlobalChat]);
   const [paletteHotkey, setPaletteHotkey] = useState('ctrl+k');
   const [paletteHotkeyOn, setPaletteHotkeyOn] = useState(true);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('vigil_side_collapsed') === '1');
@@ -319,7 +357,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     || page === 'record' || page === 'memory' || page === 'pdf2cad'
     || page === 'pdftools' || page === 'qr' || page === 'audio' || page === 'files'
     || page === 'decision' || page === 'countdown' || page === 'life' || page === 'json'
-    || page === 'passwords'
+    || page === 'devtools' || page === 'passwords'
     || page === 'mshare' || page === 'ssh' || page === 'trending' || page === 'ip'
     || page === 'lan'
     || page === 'auto';
@@ -336,6 +374,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           dnd={badges.dnd}
           onSetDnd={setDnd}
           onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenHistoryQa={openHistoryQa}
         />
         <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} go={go} />
         <UpdateModal go={go} />
@@ -418,6 +457,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
             {page === 'countdown' && <CountdownPage />}
             {page === 'life' && <LifePage profile={profile} onProfileSaved={refreshProfile} go={go} />}
             {page === 'json' && <JsonPage initialIn={route.in} initialIns={route.ins} />}
+            {page === 'devtools' && <DevToolsPage initialTool={route.tool} go={go} />}
             {page === 'passwords' && <PasswordsPage />}
             {page === 'files' && <FilesPage go={go} />}
             {page === 'audio' && <AudioPage initialIns={route.ins} />}
@@ -447,6 +487,11 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           <span>本地存储 <span className="footer-sep">|</span> v{appVersion || '…'}</span>
         </footer>
         </div>
+        {qaSeen && (
+          <Suspense fallback={null}>
+            <GlobalAiChat route={route} currentPage={page} go={go} />
+          </Suspense>
+        )}
       </div>
       <Modal
         className="settings-about-modal"
@@ -490,6 +535,24 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
           </div>
         )}
       </Modal>
+      {/* 右下角产品 Logo 全局 AI 对话悬浮入口（无白框，平滑显隐） */}
+      <Tooltip
+        placement="left"
+        title={globalChat.busyJobId
+          ? 'AI 正在后台生成回复，点击展开查看 (Ctrl+Shift+L)'
+          : '日迹 AI 对话 (Ctrl+Shift+L)'}
+      >
+        <button
+          type="button"
+          className={`gchat-fab${globalChat.busyJobId ? ' is-busy' : ''}${globalChat.open ? ' is-hidden' : ''}`}
+          onClick={onToggleGlobalChat}
+          aria-label="打开日迹 AI 对话"
+          tabIndex={globalChat.open ? -1 : 0}
+        >
+          <BrandMark size={42} />
+          {globalChat.busyJobId && <span className="gchat-fab-dot" aria-hidden="true" />}
+        </button>
+      </Tooltip>
       {/* 全局上传进度浮层：任意页面可见，切菜单进度不丢 */}
       <UploadProgressOverlay />
     </div>

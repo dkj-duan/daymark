@@ -31,3 +31,57 @@
   border: 1.5px solid #c6ccd8; background: var(--surface);
 }
 .md-view .md-box.done { background: var(--primary); border-color: var(--primary); }
+
+/* 带语言标签与一键复制的代码块（全局对话 / AI 文本 / 报告通用） */
+.md-code-wrap {
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--surface-2, rgba(15, 23, 42, 0.03));
+}
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface, rgba(15, 23, 42, 0.03));
+  font-size: 11px;
+}
+.md-code-lang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--muted);
+  text-transform: lowercase;
+}
+.md-code-copy {
+  border: 0;
+  background: transparent;
+  color: var(--text2);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.md-code-copy:hover {
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+.md-code-wrap pre {
+  margin: 0 !important;
+  padding: 10px 12px;
+  overflow-x: auto;
+  background: transparent !important;
+  border-radius: 0 !important;
+}
+.md-code-wrap pre code {
+  background: none !important;
+  border: 0 !important;
+  padding: 0 !important;
+  color: var(--text);
+  font-family: 'Cascadia Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre;
+}

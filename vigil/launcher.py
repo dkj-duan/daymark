@@ -199,6 +199,10 @@ def safe_open_app(path: str) -> dict:
 ACTIONS = [
     {"id": "act-home", "kind": "page", "title": "打开首页", "sub": "工作台",
      "href": "#/"},
+    {"id": "act-history-qa", "kind": "page", "title": "向你的历史提问", "sub": "AI 检索笔记、开发日志、周期报告与收件箱并附来源引用",
+     "href": "#/?ask=1"},
+    {"id": "act-devtools", "kind": "page", "title": "打开开发者离线工具台", "sub": "编解码 / JWT / 正则 / Cron / 哈希 / UUID / 色值",
+     "href": "#/devtools"},
     {"id": "act-project-workspace", "kind": "page", "title": "打开项目视图", "sub": "项目提交、关联待办和笔记",
      "href": "#/git?view=project"},
     {"id": "act-closeout", "kind": "page", "title": "今日收尾", "sub": "整理今天的素材并保存日报",
