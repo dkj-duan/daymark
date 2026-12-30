@@ -18,18 +18,18 @@
 | 统一收件箱 | `#/inbox` | `api/inbox.py`、`inbox.py` | `inbox_items`、`inbox_assets` | 标准库 |
 | 后台任务中心 | `#/media-tasks` | `api/media_tasks.py`、`media_tasks.py` | `media_tasks` | 标准库 |
 | 待办 | `#/todo` | `api/todo.py` | `todos` | 标准库 |
-| 自动化 | `#/auto` | `api/auto.py`、`auto_engine.py`、`auto_graph.py`、`auto_tools.py`、`auto_sql.py` | `auto_tasks`、`auto_runs`、`auto_chat_*` | 标准库 / LLM 可选 |
+| 自动化 | `#/auto` | `api/auto.py`、`auto_engine.py`（+`auto_executors.py` / `auto_compile.py`）、`auto_graph.py`、`auto_tools.py`、`auto_sql.py` | `auto_tasks`、`auto_runs`、`auto_chat_*` | 标准库 / LLM 可选 |
 | Git 仓库 | `#/git` | `api/report.py` | `report_projects` | git 命令 |
 | 热榜 | `#/trending` | `api/trending.py`、`trending.py` | `gh_trending`、`gh_favs`、`gh_desc_i18n`、`gh_read_repos`、`gh_starred_cache` | 标准库 / LLM 可选 |
 | 站点监听 | `#/sites` | `api/monitor.py`、`checker.py`、`monitor_rules.py`、`ssl_renew.py` | `monitors`、`monitor_expiry`、`heartbeats`、`incidents` | 标准库 / paramiko 可选 |
 | 网络抓包 | `#/proxy` | `api/proxy.py`、`tools/proxy_*.py` | `proxy_rules`、`proxy_sessions` | `mitmproxy` 可选 |
-| SSH | `#/ssh` | `api/ssh.py`、`ssh_tools.py`、`ssh_transfer.py`、`ssh_ai_agent.py` | `ssh_*` | paramiko 可选 |
-| 截图 OCR | `#/screenshot` | `api/ocr.py`、`tools/ocr_tools.py`、`desktop/pin_window.py` | — | Pillow / RapidOCR 可选 |
+| SSH | `#/ssh` | `api/ssh.py`、`api/ssh_ext.py`、`ssh_tools.py`、`ssh_config.py`、`ssh_transcript.py`、`ssh_edit_watch.py`、`ssh_transfer.py`、`ssh_ai_agent.py` | `ssh_*` | paramiko 可选 |
+| 截图 OCR | `#/screenshot` | `api/ocr.py`、`tools/ocr_tools.py`（+`ocr_draw.py`）、`desktop/pin_window.py` | — | Pillow / RapidOCR 可选 |
 | 屏幕录制 | `#/record` | `api/record.py`、`record_tools/` | `captures` | ffmpeg 可选 |
 | 屏幕记忆 | `#/memory` | `api/memory.py`、`memory_tools.py` | `screen_frames`、`activity_events` | Pillow / OCR 可选 |
 | 剪贴板 | 小窗 / `#/clipboard` | `api/clipboard.py`、`clipboard.py`、`clipboard_merge.py` | `clipboard_items` | Pillow 可选 |
 | 启动器 | 小窗 `quick` | `api/launcher.py`、`launcher.py`、`launcher_content.py` | `launcher_usage` | 标准库 |
-| 文件管理 | `#/files` | `api/files.py`、`tools/file_manager.py`、`file_index.py`、`peek.py` | `file_usage`、独立索引库 | pypinyin / PyMuPDF / comtypes 可选 |
+| 文件管理 | `#/files` | `api/files.py`、`tools/file_manager.py`（+`fm_*.py`）、`tools/preview_extra.py`（+`preview_*.py`）、`file_index.py`、`peek.py` | `file_usage`、独立索引库 | pypinyin / PyMuPDF / comtypes 可选 |
 | 图片 / 视频 / 音频 | `#/images` `#/videos` `#/audio` | `api/images.py` `api/video.py` `api/audio.py` `tools/separate_tools.py` | `uploads` 等 | Pillow / ffmpeg / onnxruntime 可选 |
 | PDF / PDF→CAD | `#/pdftools` `#/pdf2cad` | `api/pdfs.py` `api/pdf2cad.py` | — | PyMuPDF / ezdxf 可选 |
 | 对比 | `#/compare` | `api/compare.py`、`tools/compare.py` | — | Pillow / PyMuPDF 可选 |
@@ -171,7 +171,7 @@
 ## D1. 自动化任务（AI 编译节点图）
 
 - `vigil/auto_graph.py`：**节点类型注册表**（13 类 `NODE_TYPES`，含零 Token 规则分支 `rule_branch`、数据处理 `transform`、批量循环 `batch_loop` 以及免 SQL 预设 `local_fetch` 与写入闭环 `create_todo` / `append_note` / `write_inbox`）——校验、编译提示词、前端表单与变量模板（`{{today}}` / `{{n1.json.x}}`）统一生效。
-- `vigil/auto_engine.py`：`compile_graph()`（支持先探后编对话 → 节点图与 Token 统计）、`run_task()`（按图执行与变量插值）。
+- `vigil/auto_engine.py`（门面与执行期）+ `vigil/auto_executors.py`（确定性 I/O 与本地/Shell/脚本/HTTP/通知/落库执行器）+ `vigil/auto_compile.py`（AI 图编译、自愈与对话编排）：`compile_graph()`（支持先探后编对话 → 节点图与 Token 统计）、`run_task()`（按图执行与变量插值）。
 - `vigil/auto_tools.py` + `vigil/auto_sql.py`：提供 11 个只读查证工具（含表结构 / 业务表只读查询 / 文件与 Git 状态 / 环境变量 / 本地模块只读预览），**AI 只能读业务数据，看不到凭据**；`auto_sql` 另开只读连接，不复用 `Storage`。
 - 节点类型：取数 / 本地命令 / 脚本 / AI 生成 / 条件分支 / HTTP / 写文件 / 通知等。
 - 安全：`auto_graph.command_reject_reason` 是危险命令判定的**唯一实现**，落图与执行两道门都调它；工作目录拒写凭据区与日迹数据目录。
@@ -208,7 +208,7 @@
 | `vigil/process_mgr.py` | 进程列表（CPU/内存差分）、TCP 连接聚合、结束进程 | PowerShell |
 | `vigil/translate.py` | 一次性 AI 翻译（识字结果窗等共用） | LLM 可选 |
 | `vigil/cal_tools.py` | 节假日/调休抓取缓存 + 本地黄历 | `lunar_python` 可选 |
-| `vigil/history_qa.py` | 全局 AI 对话 12 源本地检索增强（核心 6 源 + 扩展 6 源 + 按项目过滤 + 富文档抽取 + 当前页感知 + 长期记忆） | 标准库 / LLM 可选 |
+| `vigil/history_qa.py` + `vigil/history_attachments.py` | 全局 AI 对话 12 源本地检索增强（核心 6 源 + 扩展 6 源 + 按项目过滤 + 富文档/图片 OCR 抽取 + 多模态组装 + 当前页感知 + 长期记忆） | 标准库 / LLM 可选 |
 | `vigil/global_copilot.py` | 全局 AI Copilot 引擎：6 项只读实时查证工具 + 5 项带审批确认卡片写操作提案与安全白名单执行（不支持 tools 自动回落流式） | 标准库 / LLM 可选 |
 | `frontend/src/pages/DevToolsPage.jsx` | 开发者离线工具台（`#/devtools`）：编解码 / JWT / 正则 / Cron / 哈希与 HMAC / UUID·ULID·密钥 / 色值转换 | 零新依赖（纯前端 + Web Crypto） |
 
@@ -218,7 +218,11 @@
 
 ## E1. SSH 运维
 
-- `vigil/ssh_tools.py`：paramiko 会话（`invoke_shell` PTY）、终端输出长轮询、SFTP、端口转发（本地/远程）、主机密钥 TOFU。
+- `vigil/ssh_tools.py`：paramiko 会话（`invoke_shell` PTY）、跳板机 `direct-tcpip` 链式隧道、终端输出长轮询、SFTP（含跨机流式直传）、端口转发（本地/远程）、主机密钥 TOFU。
+- `vigil/ssh_config.py`：环境标签归一化、`~/.ssh/config` 只读扫描解析与跳板机链环路检测。
+- `vigil/ssh_transcript.py`：OSC 7 / 提示符 `cwd` 跟踪、ANSI 清理与敏感信息脱敏、单会话自动日志落盘。
+- `vigil/ssh_edit_watch.py`：SFTP 远端文件下载到本机编辑时的回传监听线程与状态。
+- `vigil/api/ssh_ext.py`：`~/.ssh/config` 扫描导入、排障日志导出/记录/保存、多机命令派发与跨机 SFTP 对比/直传 API。
 - 终端字节流：`bytearray + Condition`，API 用 `since` 增量拉；全屏/Ctrl+R 走原始字节，Tab 补全走 shell。
 - 会话只在内存；关闭即断；保活 `set_keepalive(30)`。
 - 前端 `features/ssh/` 包含主机库、多标签双窗格终端、SFTP 面板、转发表单和 AI 助手（`ssh_ai_*` 三张表记会话与记忆）。
@@ -229,11 +233,12 @@
 - 远端文件编辑：双击 = 内置编辑器（CodeMirror，Ctrl+S 写回）；右键 = 系统编辑器打开 + 保存自动回传。只接 UTF-8 文本 / 2MB 内，写回带 mtime 冲突检测、临时文件 + posix-rename 原子替换并保留权限；系统编辑器由 `sftp-edit-watch` 线程监听本地副本（稳定一拍再传），前端轮询 `edit/watches` 提示。
 - `vigil/ssh_ai_agent.py`：SSH AI 运维助手实现「顾问 / 安全协作操控」双模式——只读命令自动执行，变更与高危操作走审批卡片、SFTP 写前 Diff 与 `.daymark-bak-*` 自动备份，命令输出经 `redact_secrets` 脱敏并回显到绑定终端窗格，随时可停止接管。
 - 快捷终端小窗 `SshQuick.jsx`（`Ctrl+Alt+S`）：支持多会话标签栏（`Ctrl+1..9` 切换）与 `+` 快速连接、`Ctrl+Shift+F` 终端输出搜索（`TerminalSearchBar`）、侧滑 SFTP 抽屉（`features/ssh/SshQuickSftp.jsx`，浏览/上传/下载/插路径/`cd`）、文件拖放进终端直接 SFTP 上传、带 `AiModelControl`/`AiContextPicker`/`PromptSnippetPicker` 的 AI 诊断条与底部实时遥测条（延迟/CPU/内存/磁盘/OS）。
+- `vigil/reports.py` 的 `format_http_error` 与前端 `lib/aiErrors.js` + `components/AiErrorBox.jsx` 统一将 AI `429`（RPM/TPM 限流、余额不足）、`401`/`403`/`404`/`500~504` 与超时翻译为简洁中文提示（保留可折叠原始详情）。
 - 数据：`ssh_hosts` `ssh_snips` `ssh_ai_sessions` `ssh_ai_messages` `ssh_ai_memory` `ssh_forwards`。
 
 ## E2. 截图 OCR 与桌面钉图
 
-- `vigil/tools/ocr_tools.py`：截屏（Pillow ImageGrab）、微信式自由截图（压暗 + 亮区框选 + 8 手柄 + 悬浮工具条）、标注、取色、钉图（tkinter 置顶）、识字结果窗。
+- `vigil/tools/ocr_tools.py` + `vigil/tools/ocr_draw.py`：截屏（Pillow ImageGrab）、微信式自由截图（压暗 + 亮区框选 + 8 手柄 + 悬浮工具条）、标注 RGBA 渲染、取色、钉图（tkinter 置顶）、识字结果窗。
 - 桌面启动后预载截图依赖，呼出时先显示遮罩，再绘制鼠标下的窗口亮块。`tools/snip_preview.py` 提供逐像素等价的暗化及大选区位图复用，位图随该次截图在 Tk 线程释放。
 - 敏感信息遮挡：截图工具栏支持实心矩形遮挡；本地 RapidOCR 加规则检测手机号、邮箱、IPv4 和 18 位身份证候选，展示候选框并经用户确认后遮挡整行，导出时最后绘制遮挡层。检测可能漏检，用户需自行复查。
 - 滚动长截图：`tools/snip_scroll.py` 维护采集状态、重叠定位和内存上限；`tools/snip_scroll_match.py` 使用 Pillow 检测滚动位移，OpenCV 可用时同时检测固定区域。`tools/snip_scroll_compose.py` 从重叠画面修补固定区域，`tools/snip_scroll_window.py` 跟随滚动并在后台合成，`tools/snip_scroll_preview.py` 维护选区遮罩和有尺寸上限的增量缩略预览。只处理向下滚动，无法确认重叠时可回滚重试或确认导出已拼接部分。控制条和预览优先放在选区外，放不下时从采集中排除或暂时隐藏。固定区域最终修补以导出结果为准，可能残留的遮挡通过工具栏随导出状态提示。已加标注或正在显示译文时不能进入，避免遮挡被漏掉。
@@ -338,10 +343,10 @@
 ## F6. 文件管理与本地搜索索引
 
 - 文件页、空格 Quick Look 小窗与全盘搜索小窗（`search-quick`，`Ctrl+Alt+F`，`1180×760` 可调尺寸双栏布局）共用 `features/files/PreviewFrame.jsx`、`FmPreview.jsx`、`PreviewRichPanes.jsx`、`PreviewMediaExtra.jsx` 与 `SheetGrid.jsx`。搜索小窗点击即实时预览全格式（自动调 `/api/paths/allow` 签发单文件只读授权），支持全宽预览切换，`/api/files/recent` 补全 `size`/`mtime`/`is_dir`。切换时立即更新标题，连续操作停下 80 毫秒后加载目标内容，关闭或换页取消未完成请求。
-- `vigil/tools/preview_data.py` 与 `vigil/tools/preview_extra.py` 提供全格式有界只读预览：文本首尾 512 KiB（含 HTML 沙箱渲染、Diff 彩色视图）、CSV/TSV/JSONL/Parquet 网格、图片 EXIF / HEIC / 单反 RAW 内嵌图 / TIFF / PSD / TGA / SVG 图码双切、PDF / EPUB / XPS / CBZ 分页、Office 新旧全家桶（`.docx`/`.xlsx`/`.pptx`/`.xls`/`.ods`/`.odt`/`.odp`/`.rtf`/`.doc`）、SQLite 只读数据库浏览、字体 `FontFace` 实时样张、SSL 证书（PEM/DER）检查、EML/MSG 邮件、Jupyter Notebook、DXF 分图层矢量 SVG、Three.js 3D 模型（`.stl`/`.obj`/`.glb`/`.gltf`）、非浏览器音视频 FFmpeg 流探测与 3×2 关键帧拼图、压缩包（ZIP/JAR/APK/WHL/TAR/7Z/RAR）及包内文件点击在线预览、文件夹速览与二进制分页 Hex/PE 解析。
+- `vigil/tools/preview_data.py` 与 `vigil/tools/preview_extra.py`（门面，按格式族拆分为 `preview_common.py` / `preview_docs.py` / `preview_archive.py` / `preview_media.py`）提供全格式有界只读预览：文本首尾 512 KiB（含 HTML 沙箱渲染、Diff 彩色视图）、CSV/TSV/JSONL/Parquet 网格、图片 EXIF / HEIC / 单反 RAW 内嵌图 / TIFF / PSD / TGA / SVG 图码双切、PDF / EPUB / XPS / CBZ 分页、Office 新旧全家桶（`.docx`/`.xlsx`/`.pptx`/`.xls`/`.ods`/`.odt`/`.odp`/`.rtf`/`.doc`）、SQLite 只读数据库浏览、字体 `FontFace` 实时样张、SSL 证书（PEM/DER）检查、EML/MSG 邮件、Jupyter Notebook、DXF 分图层矢量 SVG、Three.js 3D 模型（`.stl`/`.obj`/`.glb`/`.gltf`）、非浏览器音视频 FFmpeg 流探测与 3×2 关键帧拼图、压缩包（ZIP/JAR/APK/WHL/TAR/7Z/RAR）及包内文件点击在线预览、文件夹速览与二进制分页 Hex/PE 解析。
 - `vigil/peek.py` 优先使用多选列表，单选时按目录修改时间缓存排序结果。目录超过 2 万项时跳过同目录翻阅，仍可多选预览。读取授权只授予实际预览的文件。
 
-- `vigil/tools/file_manager.py`：目录浏览 / 预览读取 / 新建 / 改名 / 复制 / 移动 / 回收站删除（业务层，不含 HTTP 与放行名单）。
+- `vigil/tools/file_manager.py`（门面，辅以 `fm_rename.py` 批量重命名纯规则、`fm_clipboard.py` Windows `CF_HDROP` 剪贴板、`fm_dupes.py` 内容摘录与重复扫描）：目录浏览 / 预览读取 / 新建 / 改名 / 复制 / 移动 / 回收站删除（业务层，不含 HTTP 与放行名单）。
 - `vigil/file_index.py`：目录扫描 / 增量同步 / 中文拼音 / 语法查询（`ext:` `size:` `mtime:` `path:` `内容:`）；扫描单飞（`try_begin_scan/end_scan`）避免并发全盘扫。
 - 索引库独立（见 A3）；正文索引按根开关 + 字节预算（`content_roots` / `content_budget_mb`），到顶显式报告，不静默。
 - 敏感路径（凭据区、日迹数据目录）拒写；删除默认进回收站。

@@ -3,6 +3,7 @@ import { App as AntApp, Button, Input } from 'antd';
 import { DeleteOutlined, HistoryOutlined, SendOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { guardedSend } from '../features/ssh/sshGuard.js';
+import { isProdEnv } from '../features/ssh/sshEnv.js';
 
 const HKEY = 'vigil_ssh_cmdhist';
 const HMAX = 50;
@@ -20,7 +21,10 @@ const loadHist = () => {
  * **只点「历史」才出面板**（聚焦不自动弹，避免抢输入）；点条目填入，
  * Esc 关闭；面板开着时 ↑↓ 移动、Enter 填入、输入即过滤。
  */
-export default function SshCommandBar({ sessionId, sessionName, drafts, snips = [], sendToTerminal, broadcastCount = 0 }) {
+export default function SshCommandBar({
+  sessionId, sessionName, drafts, snips = [], sendToTerminal, broadcastCount = 0, envTag = '',
+}) {
+  const isProd = isProdEnv(envTag);
   const { message, modal } = AntApp.useApp();
   const [val, setValue] = useState(() => drafts?.current.get(sessionId) || '');
   const current = useRef(true);
@@ -61,9 +65,11 @@ export default function SshCommandBar({ sessionId, sessionName, drafts, snips = 
     const t = val.replace(/\n+$/, '');
     if (!t.trim()) return;
     if (!sessionId) { message.warning('请先连接服务器'); return; }
-    // 危险命令护栏：命中给确认弹窗（与 AI 命令卡同一套）
+    // 危险命令护栏：命中给确认弹窗（生产环境升级为强确认）
     guardedSend({
       api, modal, command: t,
+      isProd,
+      hostLabel: sessionName || '',
       send: (cmd) => {
         if (!current.current) {
           message.warning('会话已切换，命令未发送');
@@ -177,9 +183,10 @@ export default function SshCommandBar({ sessionId, sessionName, drafts, snips = 
   };
 
   return (
-    <div className={`ssh-cmdbar${broadcastCount > 1 ? ' is-broadcast' : ''}`} ref={barRef} onBlur={onBarBlur}
-      title="辅助输入：适合粘贴长命令、中文输入；终端里直接打字、Tab 补全与控制键照常">
+    <div className={`ssh-cmdbar${broadcastCount > 1 ? ' is-broadcast' : ''}${isProd ? ' is-prod' : ''}`} ref={barRef} onBlur={onBarBlur}
+      title={isProd ? '当前是生产环境会话，请谨慎执行变更命令' : '辅助输入：适合粘贴长命令、中文输入；终端里直接打字、Tab 补全与控制键照常'}>
       <span className="prompt">{broadcastCount > 1 ? '⇄' : '❯'}</span>
+      {isProd && <span className="ssh-cmdbar-prod">生产</span>}
       <Input.TextArea
         ref={inputRef}
         value={val}

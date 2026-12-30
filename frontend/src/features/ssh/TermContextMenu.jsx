@@ -1,18 +1,15 @@
 import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { detectSelectionTarget } from './sshEnv.js';
 
 /**
- * 主窗终端右键菜单：复制 / 粘贴 / 问 AI / 解释这段。
- *
- * 坐标来自 contextmenu 的 clientX/clientY，菜单用 position: fixed；
- * 贴右边/底边时往回收，避免被视口裁掉。点击菜单外、Esc、滚轮、窗口
- * 失焦都关闭（终端滚动时菜单跟着旧位置悬空最让人迷惑）。
+ * 主窗终端右键菜单：复制 / 粘贴 / 智能识别（URL/IP/路径/端口）/ 问 AI / 解释这段。
  */
-const MENU_W = 148;
-const MENU_H = 166;
+const MENU_W = 188;
+const MENU_H = 228;
 
 export default function TermContextMenu({
-  menu, onClose, onCopy, onPaste, onAsk, onExplain,
+  menu, onClose, onCopy, onPaste, onAsk, onExplain, onSmartAction,
 }) {
   const boxRef = useRef(null);
 
@@ -41,8 +38,13 @@ export default function TermContextMenu({
 
   if (!menu) return null;
   const hasSel = !!menu.selection;
+  const target = hasSel ? detectSelectionTarget(menu.selection) : null;
   const x = Math.max(8, Math.min(menu.x, window.innerWidth - MENU_W - 8));
   const y = Math.max(8, Math.min(menu.y, window.innerHeight - MENU_H - 8));
+  const smartLabel = target?.kind === 'url' ? '打开链接'
+    : target?.kind === 'path' ? '在 SFTP 定位路径'
+      : target?.kind === 'ip' ? '查站点监控'
+        : target?.kind === 'port' ? `新建端口转发 (${target.value})` : '';
   return createPortal(
     <div ref={boxRef} className="ssh-ctx-menu" role="menu"
       style={{ left: x, top: y }}
@@ -53,6 +55,19 @@ export default function TermContextMenu({
       <button type="button" role="menuitem" onClick={onPaste}>
         粘贴
       </button>
+      {target && onSmartAction && (
+        <>
+          <div className="ssh-ctx-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="is-smart"
+            onClick={() => onSmartAction(target)}
+          >
+            {smartLabel}
+          </button>
+        </>
+      )}
       <div className="ssh-ctx-sep" />
       <button type="button" role="menuitem" disabled={!hasSel} onClick={onAsk}>
         问 AI

@@ -213,6 +213,18 @@ class ReasoningEchoRetryTest(unittest.TestCase):
         self.assertIn("Param Incorrect",
                       reports._error_text(cm.exception))
 
+    def test_format_http_error_translates_common_codes(self):
+        rpm = reports.format_http_error(
+            429,
+            '{"error":{"message":"RPM rate limit, limit: 3","type":"rate_limit_error"}}',
+        )
+        self.assertIn("限流", rpm)
+        self.assertIn("3 次", rpm)
+        self.assertIn("余额不足", reports.format_http_error(429, '{"error":"insufficient_quota"}'))
+        self.assertIn("API Key", reports.format_http_error(401, "Unauthorized"))
+        self.assertIn("模型不存在", reports.format_http_error(404, "not found"))
+        self.assertIn("暂时繁忙", reports.format_http_error(503, "busy"))
+
 
 if __name__ == "__main__":
     unittest.main()

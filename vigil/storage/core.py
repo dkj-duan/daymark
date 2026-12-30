@@ -245,9 +245,11 @@ class Storage(
         # 心跳存结构化探测结果（证书/域名到期等）：老库补列，历史心跳没有 info，
         # 读取端一律按 '{}' 处理，不能假设每条都有
         self._add_column("heartbeats", "info", "TEXT NOT NULL DEFAULT '{}'")
-        # SSH 主机分组与系统徽标：老库补列
+        # SSH 主机分组、系统徽标、环境标签与跳板机：老库幂等补列
         self._add_column("ssh_hosts", "group_name", "TEXT NOT NULL DEFAULT ''")
         self._add_column("ssh_hosts", "os", "TEXT NOT NULL DEFAULT ''")
+        self._add_column("ssh_hosts", "env_tag", "TEXT NOT NULL DEFAULT ''")
+        self._add_column("ssh_hosts", "jump_host_id", "INTEGER NOT NULL DEFAULT 0")
         # SSH 转发方向与公网绑定（内网穿透 -R）：老库补列
         self._add_column("ssh_forwards", "direction", "TEXT NOT NULL DEFAULT 'L'")
         self._add_column("ssh_forwards", "public", "INTEGER NOT NULL DEFAULT 0")

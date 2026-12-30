@@ -111,14 +111,15 @@ API 门面        vigil/api/__init__.py（路由表 + Api 组装）
 `notes.py`（笔记）、`note_export.py`、`note_links.py`、`inbox.py`（统一收件箱）、`ai_context.py`（跨模块上下文聚合）、
 `sync.py`（OSS / WebDAV 云同步）+ `cloud.py` + `cloud_webdav.py`、`data_snapshots.py`（迁移与周备份）、`workspace_bundle.py`（工作区迁移包）、
 `checker.py`（站点/端口探测）、`monitor_rules.py`、`ssl_renew.py`（SSH 联动证书探测/续签/Nginx 发现与故障快照）、`scheduler.py`（定时循环）、
-`notify.py`（通知渠道）、`auto_engine.py` + `auto_graph.py` + `auto_tools.py` + `auto_sql.py`（自动化节点图、免 SQL 预设、工作区/项目/只读工具面）、
+`notify.py`（通知渠道）、`auto_engine.py`（门面与执行期）+ `auto_executors.py`（确定性 I/O 与本地/Shell/脚本/HTTP/通知/落库执行器）+ `auto_compile.py`（AI 图编译/自愈/对话编排）+ `auto_graph.py` + `auto_tools.py` + `auto_sql.py`（自动化节点图、免 SQL 预设、工作区/项目/只读工具面）、
 `file_index.py`（本地文件索引）、`peek.py`（Quick Look 预览列表与授权）、`passwords.py`（AES-GCM 密码库、安全体检与 CSV/加密备份）、
 `launcher.py` + `launcher_content.py`（全局启动器）、`pinyin_text.py`（拼音工具）、`json_utils.py`、
 `trending.py` / `trending_search.py` / `github_repos.py` / `github_workspace.py` / `github_workspace_ext.py`（GitHub 热榜与个人仓库全栈工作台）、`life.py`（人生进度）、`countdowns.py`（倒数日）、
 `clipboard.py` + `clipboard_merge.py`、`ocr_format.py` + `ocr_notes.py`、`memory_tools.py`、`record_tools/`、`media_tasks.py`、
+`history_qa.py` + `history_attachments.py`（全局 AI 12 源本地检索与附件/多模态解析）、`global_copilot.py`（全局 AI 查证与审批执行）、
 `hotkey.py`、`autostart.py`、`updater.py`、`ip_tools.py`、`ports.py`、`ssh_tools.py` + `ssh_transfer.py` + `ssh_ai_agent.py`（SSH AI 安全协作操控）、
 `cal_tools.py`、`translate.py`、`context_budget.py`（长会话上下文压缩）、
-`lan_share.py`（手机传文件）+ `lan_transfer.py`（局域网设备直传）、`process_mgr.py`，以及 `vigil/tools/*`（图片 / 视频 / 音频 / 源分离 / OCR / PDF / 对比 / JSON / 网络抓包 `proxy_*.py` / 像素化 / 拼豆等重依赖工具）。
+`lan_share.py`（手机传文件）+ `lan_transfer.py`（局域网设备直传）、`process_mgr.py`，以及 `vigil/tools/*`（图片 / 视频 / 音频 / 源分离 / OCR 与 `ocr_draw.py` 标注渲染 / 全格式预览门面 `preview_extra.py` 与 `preview_{common,docs,archive,media}.py` / 文件管理门面 `file_manager.py` 与 `fm_{rename,clipboard,dupes}.py` / PDF / 对比 / JSON / 网络抓包 `proxy_*.py` / 像素化 / 拼豆等重依赖工具）。
 
 ### 4.5 存储层（`vigil/storage/`）
 
@@ -161,15 +162,16 @@ frontend/
     │   ├── reportPeriod.js  周期展示口径（与后端 report_period 对齐）
     │   ├── launcherInstant.js  启动器本地 0ms 即时工具（算术/时间戳/色值/快捷前缀）
     │   ├── api.js        fetch 封装（含未授权处理）
+    │   ├── aiErrors.js   统一 AI HTTP/429 限流报错翻译（配合 AiErrorBox.jsx）
     │   ├── markdown.jsx  Markdown 渲染（lowlight / mermaid）
     │   ├── search.jsx    搜索高亮组件
     │   └── ui.jsx        通用 UI（骨架屏 / 空态 / 返回顶部 / 加载占位）
-    ├── pages/            页面组件（每个页面自持状态，重要状态同步到 hash）
+    ├── pages/            页面组件（每个页面自持状态；ImagesPage/FilesPage/NotesTab/SshPage 等大页已按子目录拆薄）
     ├── features/         域内逻辑与组件：notes / ssh / files / json / life / reports /
     │                     compare / todo / passwords / trending / inbox / media / ai / …
     ├── components/       跨页复用组件（PageHead / SideNav / TopBar / TiptapEditor / SegTabs /
-    │                     AiContextPicker / PromptSnippetPicker / GlobalDropOverlay / ShortcutsModal / …）
-    ├── styles/           样式与设计令牌：base.css（令牌）/ dark.css（暗色）/ 各域 css
+    │                     AiContextPicker / AiErrorBox / PromptSnippetPicker / GlobalDropOverlay / ShortcutsModal / …）
+    ├── styles/           样式与设计令牌：base.css（令牌）/ dark.css（暗色）/ 各域 css（ssh.css 与 notes.css 已按功能域拆为 @import 子文件）
     ├── hooks/            自定义 hook
     └── entries/          10 个小窗的独立入口
 ```
@@ -193,7 +195,7 @@ frontend/
 | | `#/ssh` | 终端 | SSH 会话 / SFTP / 转发 / AI 助手 |
 | | `#/sites` | 站点 | HTTP / TCP / Ping 监听与告警 |
 | | `#/toolbox` | 工具 | 工具箱首页（卡片由 `TOOLBOX_GROUPS` 派生） |
-| 工具箱内页 | `#/images` `#/videos` `#/audio` `#/compare` `#/pdftools` `#/pdf2cad` `#/qr` `#/files` `#/json` `#/passwords` `#/proxy` `#/ip` `#/ports` `#/mshare` `#/lan` `#/clipboard` `#/countdown` `#/life` `#/decision` `#/upload` `#/screenshot` `#/record` `#/memory` | — | 低频工具页（统一在工具箱内，不进侧栏） |
+| 工具箱内页 | `#/images` `#/videos` `#/audio` `#/compare` `#/devtools` `#/pdftools` `#/pdf2cad` `#/qr` `#/files` `#/json` `#/passwords` `#/proxy` `#/ip` `#/ports` `#/mshare` `#/lan` `#/clipboard` `#/countdown` `#/life` `#/decision` `#/upload` `#/screenshot` `#/record` `#/memory` | — | 低频工具页（统一在工具箱内，不进侧栏） |
 | 底部 | `#/settings?section=` | 设置 | 分组设置页（AI 设置只登记厂商连接与模型目录；功能页配置自己的模型和生成参数） |
 | | `#/changelog` | 更新日志 | 版本更新记录（顶栏历史图标进入） |
 | | `#/about` | 关于 | 版本与开源信息 |

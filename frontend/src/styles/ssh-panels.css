@@ -1,0 +1,614 @@
+/* ---------- 底部命令输入栏 ---------- */
+.ssh-cmdbar {
+  position: relative;                    /* 联想面板的定位锚（绝对定位浮在命令栏之上） */
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  background: var(--card);
+}
+.ssh-cmdbar .prompt { color: var(--primary); font-weight: 700; padding-bottom: 6px; }
+.ssh-cmdbar .ant-input { flex: 1; }
+
+/* 命令中心联想面板：仅点「历史」弹出（聚焦不自动开）；高度与行距刻意压紧 */
+.ssh-cmdsug {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 40;
+  display: flex; flex-direction: column; max-height: min(46vh, 340px);
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+  transform-origin: bottom center;
+  animation: sshCmdsugIn var(--dur) var(--ease-out) both;
+}
+/* 向上展开的小位移（--enter-y 唯一一档），别用大位移 */
+@keyframes sshCmdsugIn {
+  from { opacity: 0; transform: translateY(var(--enter-y)); }
+  to { opacity: 1; transform: translateY(0); }
+}
+/* 减少动效偏好下关掉进场（base.css 的全局兜底要保得住） */
+@media (prefers-reduced-motion: reduce) {
+  .ssh-cmdsug { animation: none; }
+}
+
+.ssh-cmdsug .sug-body { min-height: 0; overflow-y: auto; padding: 2px 4px; }
+
+/* 分组标题＝分隔条：细线 + 小字重，两段之间视觉分明；右上角带计数 */
+.ssh-cmdsug .grp {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 10px; font-weight: 600; letter-spacing: .02em; color: var(--text3);
+  padding: 3px 6px 2px;
+  border-bottom: 1px solid var(--soft-border);
+}
+.ssh-cmdsug .grp > span { flex: none; }
+.ssh-cmdsug .grp > b {
+  flex: none; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--text3); background: var(--hover);
+  border-radius: 999px; padding: 0 5px; line-height: 14px; font-size: 10px;
+}
+.ssh-cmdsug .sug-sec + .sug-sec { margin-top: 2px; }
+
+.ssh-cmdsug .row {
+  display: flex; align-items: center; gap: 4px;
+  min-height: 22px;
+  border-radius: 6px;
+  transition: background var(--dur-fast) var(--ease);
+}
+/* 悬停 / 键盘高亮同一套语言：--hover 底 + 左侧主色条 */
+.ssh-cmdsug .row:hover,
+.ssh-cmdsug .row.on {
+  background: var(--hover);
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+/* 历史序号列：固定宽度 + 等宽数字，长短命令不会左右跳 */
+.ssh-cmdsug .idx {
+  flex: none; width: 18px; text-align: center;
+  font-size: 10px; color: var(--text3);
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, Consolas, monospace;
+}
+.ssh-cmdsug .pick {
+  flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px;
+  border: none; background: none; cursor: pointer; font: inherit; text-align: left;
+  padding: 1px 6px; line-height: 18px; border-radius: 6px;
+  transition: color var(--dur-fast) var(--ease);
+}
+.ssh-cmdsug .pick:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.ssh-cmdsug .nm {
+  flex: none; max-width: 96px; font-size: 11px; font-weight: 600; color: var(--text2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ssh-cmdsug .cmdt {
+  flex: 1; min-width: 0; font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+  color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ssh-cmdsug .row:hover .cmdt,
+.ssh-cmdsug .row.on .cmdt { color: var(--text2); }
+/* 删除：只在行悬停/键盘聚焦时显现，别一直占视觉；仍是 text+danger 行内小操作 */
+.ssh-cmdsug .row .ant-btn.ant-btn-dangerous {
+  flex: none;
+  opacity: 0; pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.ssh-cmdsug .row:hover .ant-btn.ant-btn-dangerous,
+.ssh-cmdsug .row:focus-within .ant-btn.ant-btn-dangerous {
+  opacity: 1; pointer-events: auto;
+}
+/* 触摸/键盘用户拿不到 hover：聚焦到删除键时也要看得见 */
+.ssh-cmdsug .row .ant-btn.ant-btn-dangerous:focus-visible { opacity: 1; pointer-events: auto; }
+
+/* 空态：整块不渲染会更让人以为坏掉，给一行居中说明 */
+.ssh-cmdsug .sug-empty {
+  padding: 8px 10px; text-align: center;
+  font-size: 11px; color: var(--text3);
+}
+
+/* 底部提示行：只写真正实现的三个键（↑↓ / Enter / Esc） */
+.ssh-cmdsug .sug-foot {
+  flex: none; border-top: 1px solid var(--soft-border);
+  padding: 3px 8px; font-size: 10px; color: var(--text3);
+}
+
+/* 坞内仪表（信息/文件/转发）的未连接空态 */
+.ssh-dock-empty { padding: 32px 14px; text-align: center; color: var(--text3); font-size: 12.5px; line-height: 2; }
+.ssh-dock-empty b { color: var(--primary); }
+
+/* ---------- 右栏：信息卡 / 快捷命令 / 连接统计 ---------- */
+.ssh-pcard {
+  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.ssh-pcard .head { display: flex; align-items: center; gap: 10px; }
+.ssh-pcard .head .ico {
+  width: 38px; height: 38px; border-radius: 10px; flex: none;
+  display: grid; place-items: center; font-size: 18px;
+  /* 实色，不用渐变（2026-11 用户明确：信息卡不要渐变背景） */
+  background: var(--primary-weak);
+  color: var(--primary);
+}
+.ssh-pcard .head .t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ssh-pcard .head .t b {
+  font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ssh-pcard .st { font-size: 11px; color: var(--text3); display: flex; align-items: center; gap: 4px; }
+.ssh-pcard .st i {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--border, #c9ced6);
+}
+.ssh-pcard .st.on { color: var(--green, #16a34a); }
+.ssh-pcard .st.on i { background: var(--green, #16a34a); }
+.ssh-pcard .card-head { display: flex; align-items: center; gap: 8px; position: relative; }
+.ssh-pcard .card-head b { flex: 1; min-width: 0; font-size: 12.5px; }
+/* 「N 秒前更新」：小圆点 + 相对时间；数据新鲜时点是绿的 */
+.ssh-pcard .upd {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ssh-pcard .upd i {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--text3); opacity: 0.5;
+}
+.ssh-pcard .upd i.live { background: var(--green, #16a34a); opacity: 1; }
+.ssh-pcard .upd.bad { color: var(--orange, #d97706); }
+.ssh-pcard .upd i.bad { background: var(--orange, #d97706); opacity: 1; }
+/* 刷新心跳线：贴卡头下沿，走满一个自动刷新周期（15s）就归零重来。
+   存在的意义是让「它在自动更新」这件事可见，不必等数值变化才知道。 */
+.ssh-pcard .upd-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -8px;
+  height: 1.5px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text3) 9%, transparent);
+}
+.ssh-pcard .upd-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--primary);
+  opacity: 0.38;
+  transition: width 1s linear;
+}
+.ssh-pcard .upd-bar.bad i { background: var(--orange, #d97706); opacity: 0.7; }
+.kv-rows { display: flex; flex-direction: column; gap: 7px; }
+/* 统计卡用两列：时长/延迟、上传/下载 —— 一列一条会把卡撑得又高又空 */
+.kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+.kv-grid .kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 11.5px;
+}
+.kv-grid .kv span { color: var(--text3); }
+.kv-grid .kv b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kv-rows .kv { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.kv-rows .kv span { color: var(--text3); flex: none; }
+.kv-rows .kv b {
+  font-weight: 600; text-align: right; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 服务器系统信息：可视化仪表（CPU/内存/交换/磁盘）+ 负载/运行芯片 */
+.meters {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.meter { display: flex; flex-direction: column; gap: 4px; }
+.meter-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text3);
+}
+.meter-top b {
+  font-size: 11.5px; font-weight: 600; color: var(--text2);
+  font-variant-numeric: tabular-nums;
+}
+.meter-bar {
+  height: 6px;
+  border-radius: 4px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.10));
+  overflow: hidden;
+}
+.meter-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  transition: width 0.7s var(--ease-out),
+              background var(--dur-slow) var(--ease);
+}
+.meter-bar i.cool { background: #10b981; }
+.meter-bar i.warm { background: #f59e0b; }
+.meter-bar i.hot  { background: #dc2626; }
+.sys-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sys-chips .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text2);
+  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.14));
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.04));
+}
+.sys-chips .chip b {
+  font-weight: 600; color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.sys-chips .chip.grp b { margin-left: 2px; }
+.sys-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px 10px;
+}
+.sys-kv {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sys-kv span { font-size: 10.5px; color: var(--text3); }
+.sys-kv b {
+  font-size: 12px; font-weight: 600; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sys-kv.na b { color: var(--text3); font-weight: 400; }
+.sys-loading {
+  font-size: 11.5px;
+  color: var(--text3);
+  text-align: center;
+  padding: 8px 0 4px;
+}
+/* 「命令」「转发」页签：卡片占满整页签高度，列表内滚 */
+.ssh-dock-pane .snip-list { max-height: none; flex: 1; min-height: 0; overflow-y: auto; }
+.ssh-dock-pane .ssh-pcard:has(> .snip-list),
+.ssh-fwd-card {
+  flex: 1;
+  min-height: 0;
+}
+.ssh-fwd-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ssh-fwd-card .fwd-list { flex: 1; min-height: 0; overflow-y: auto; }
+
+/* ---------- 表单体系（新建连接 / 转发表单） ---------- */
+.ssh-form {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 2px 0 4px;
+}
+.ssh-form-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.ssh-form-item > label {
+  font-size: 12px;
+  color: var(--text3);
+  line-height: 1.3;
+}
+.ssh-form-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+}
+.ssh-form-row .grow { flex: 1; min-width: 0; }
+.ssh-form-item.port { width: 96px; flex: none; }
+/* 转发方向行：本地 → 远端 */
+.fwd-direction {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fwd-direction .ant-input-number { width: 108px; flex: none; }
+.fwd-direction .ant-input { flex: 1; min-width: 0; }
+.fwd-arrow {
+  flex: none;
+  color: var(--primary, #2563eb);
+  font-weight: 700;
+  font-size: 15px;
+}
+.fwd-hint {
+  font-size: 11px;
+  color: var(--text3);
+  line-height: 1.4;
+}
+/* 转发新建/编辑弹窗（SshForwardFormModal）：开关行 + 实时链路预览 */
+.fwdf-switch { display: flex; align-items: center; gap: 8px; }
+.fwdf-preview {
+  display: flex; align-items: center; gap: 8px;
+  border: 1px dashed var(--border, #c9ced6); border-radius: 10px;
+  padding: 9px 12px; background: var(--soft, transparent);
+}
+.fwdf-tag {
+  flex: none; font-size: 11px; font-weight: 700; border-radius: 999px;
+  padding: 2px 8px; background: var(--primary-weak, #eef4ff); color: var(--primary, #2563eb);
+}
+.fwdf-tag.r { background: var(--purple-bg, #f1edff); color: var(--purple, #7c5cfc); }
+.fwdf-flow {
+  min-width: 0; font-size: 12px; color: var(--text2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.snip-list { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
+.snip-row { display: flex; align-items: center; gap: 4px; }
+.snip-row .pick {
+  flex: 1; min-width: 0; text-align: left;
+  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  background: none; cursor: pointer;
+  border-radius: 9px; padding: 6px 9px;
+}
+.snip-row .pick:hover:not(:disabled) { background: var(--hover); }
+.snip-row .pick:disabled { opacity: 0.5; cursor: default; }
+.snip-row .pick b { display: block; font-size: 12px; color: var(--text); }
+.snip-row .pick span {
+  display: block; font-size: 11px; color: var(--text3);
+  font-family: ui-monospace, Consolas, monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.snip-row .acts { display: none; }
+.snip-row:hover .acts { display: inline-flex; }
+.stats-spark { display: block; margin: 2px 0; }
+.stats-spark.empty {
+  height: 48px; display: grid; place-items: center;
+  border: 1px dashed var(--soft-border, rgba(128, 128, 128, 0.2));
+  border-radius: 8px;
+  color: var(--text3); font-size: 11px;
+}
+.fwd-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+
+/* 转发分组：内网穿透（紫，对外暴露）/ 本地转发（蓝，访问远端） */
+.fwd-group { margin-bottom: 14px; }
+.fwd-group:last-child { margin-bottom: 0; }
+.fwd-group-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 2px 8px;
+  font-size: 12px;
+}
+.fwd-group-head b { color: var(--text2); font-size: 12.5px; }
+.fwd-group-head .sub { color: var(--text3); font-size: 11px; flex: 1;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fwd-group-head .cnt {
+  font-size: 10.5px; color: var(--text3);
+  border: 1px solid var(--soft-border); border-radius: 8px; padding: 0 6px;
+}
+.fwd-dir-tag {
+  flex: none;
+  font-size: 10px; font-weight: 700; letter-spacing: 1px;
+  padding: 1px 6px; border-radius: 4px;
+}
+.dir-R .fwd-dir-tag { background: var(--purple-bg, #f1edff); color: var(--purple, #7c5cfc); }
+.dir-L .fwd-dir-tag { background: var(--primary-weak, #eef4ff); color: var(--primary, #2563eb); }
+.fwd-group-empty { color: var(--text3); font-size: 11.5px; padding: 4px 2px 8px; }
+
+/* 行：两行结构——头部（状态点 + 名称 + 状态 + 操作）+ 全宽链路（数据流轨道） */
+.dir-R .fwd-row { border-left: 3px solid var(--purple, #7c5cfc); }
+.dir-L .fwd-row { border-left: 3px solid var(--primary, #2563eb); }
+.fwd-row {
+  display: flex; flex-direction: column; gap: 7px;
+  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  border-radius: 10px; padding: 9px 11px;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.fwd-row.err { border-color: var(--red, #dc2626); }
+/* 运行中：绿描边淡绿底；启动/停止中：主色描边 */
+.fwd-row.live {
+  border-color: color-mix(in srgb, var(--green, #16a34a) 45%, transparent);
+  background: color-mix(in srgb, var(--green, #16a34a) 5%, transparent);
+}
+.fwd-row.starting { border-color: color-mix(in srgb, var(--primary, #2563eb) 45%, transparent); }
+
+.fwd-head { display: flex; align-items: center; gap: 8px; }
+.fwd-head .nm {
+  flex: 1; min-width: 0; font-size: 12.5px; font-weight: 700; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 状态标签固定不抢宽，超长（错误原文）截断 + title 看全文 */
+.fwd-head .ant-tag {
+  flex: none; max-width: 116px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* 链路行：全宽拓扑（等宽字体）+ 底部「数据流」虚线轨道 */
+.fwd-flowline {
+  position: relative; padding: 1px 2px 6px;
+  font-size: 11px; color: var(--text3);
+  font-family: ui-monospace, Consolas, monospace;
+}
+.fwd-flowline .flow { word-break: break-word; }
+.fwd-row.live .fwd-flowline::after,
+.fwd-row.starting .fwd-flowline::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  border-radius: 2px; background-size: 28px 2px;
+  animation: fwdFlow 1s linear infinite;
+}
+.fwd-row.live .fwd-flowline::after {
+  background-image: repeating-linear-gradient(90deg,
+    color-mix(in srgb, var(--green, #16a34a) 70%, transparent) 0 6px,
+    transparent 6px 14px);
+}
+.fwd-row.starting .fwd-flowline::after {
+  background-image: repeating-linear-gradient(90deg,
+    color-mix(in srgb, var(--primary, #2563eb) 55%, transparent) 0 6px,
+    transparent 6px 14px);
+  animation-duration: 1.6s;
+}
+
+/* ---- 状态点：停止灰 / 运行绿（呼吸光环）/ 过渡主色闪烁 ---- */
+.fwd-row .dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--border, #c9ced6);
+  flex: none; position: relative;
+}
+.fwd-row .dot.on { background: var(--green, #16a34a); }
+.fwd-row .dot.on::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%;
+  background: var(--green, #16a34a);
+  animation: fwdPing 2s var(--ease) infinite;
+}
+.fwd-row .dot.starting {
+  background: var(--primary, #2563eb);
+  animation: fwdBlink .9s ease infinite;
+}
+
+@keyframes fwdPing {
+  0% { transform: scale(1); opacity: .5; }
+  70%, 100% { transform: scale(2.8); opacity: 0; }
+}
+@keyframes fwdBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .25; }
+}
+@keyframes fwdFlow {
+  from { background-position: 0 0; }
+  to { background-position: 28px 0; }
+}
+.ssh-ai-filepop { display: flex; gap: 6px; width: 320px; }
+.ssh-ai-filepop .ant-input { flex: 1; min-width: 0; }
+
+.ssh-ai-mem { width: 320px; }
+.ssh-ai-mem .mem-list {
+  max-height: 240px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.ssh-ai-mem .mem-item {
+  display: flex; gap: 6px; align-items: flex-start;
+  font-size: 12px; padding: 5px 6px; border-radius: 8px; background: var(--soft);
+}
+.ssh-ai-mem .mem-item em {
+  flex: none; font-style: normal; font-size: 10px; padding: 1px 5px;
+  border-radius: 4px; background: var(--primary-weak); color: var(--primary);
+}
+.ssh-ai-mem .mem-item span {
+  flex: 1; min-width: 0; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.ssh-ai-mem .mem-empty {
+  color: var(--text3); font-size: 12px; padding: 10px; text-align: center;
+}
+.ssh-ai-mem .mem-add { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.ssh-ai-mem .mem-add-acts { display: flex; gap: 6px; justify-content: flex-end; }
+
+.bubble-acts { margin-top: 4px; }
+
+/* ---- 执行记录行 / 断线灰条 / 命令卡执行状态 ---- */
+.exec-row {
+  display: flex; align-items: center; gap: 8px; margin: 6px 0;
+  padding: 5px 10px; border-radius: 8px;
+  background: var(--soft, rgba(128, 128, 128, .08));
+  font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--text2);
+}
+.exec-row .cmd {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.exec-row .st { flex: none; color: var(--text3); }
+.exec-row .st.err { color: var(--red, #dc2626); }
+.sys-row {
+  margin: 8px 0; padding: 6px 10px; border-radius: 8px; text-align: center;
+  font-size: 11px; color: var(--text3);
+  background: var(--surface-2, rgba(128, 128, 128, .08));
+}
+.code-head .run-st { flex: none; font-size: 10px; color: var(--primary); }
+.code-head .run-st.err { color: var(--red, #dc2626); }
+
+/* ---- AI 视野预览弹层（透明化：AI 这次会看到什么） ---- */
+.ssh-ai-ctx { width: min(360px, calc(100vw - 46px)); max-height: 320px; overflow-y: auto; }
+.ssh-ai-ctx > strong { display: block; margin-bottom: 8px; }
+.ssh-ai-ctx .ctx-sec { margin-bottom: 8px; }
+.ssh-ai-ctx .ctx-sec b {
+  display: block; font-size: 11px; color: var(--text3); margin-bottom: 3px;
+}
+.ssh-ai-ctx pre {
+  margin: 0; padding: 6px 8px; border-radius: 8px; max-height: 130px; overflow: auto;
+  background: var(--surface-2, rgba(128, 128, 128, .1));
+  font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; line-height: 1.5;
+  white-space: pre-wrap; word-break: break-all;
+}
+.ssh-ai-ctx .ctx-empty {
+  color: var(--text3); font-size: 12px; padding: 10px; text-align: center;
+}
+.ssh-ai-ctx .ctx-foot {
+  font-size: 10.5px; color: var(--text3);
+  border-top: 1px solid var(--soft-border, rgba(128, 128, 128, .12)); padding-top: 6px;
+}
+
+/* ---- 报错感知提示条 ---- */
+.ssh-ai-alert {
+  position: absolute; right: 18px; bottom: 96px; z-index: 60;
+  display: flex; align-items: center; gap: 8px; max-width: 380px;
+  padding: 8px 10px; border-radius: 12px;
+  background: var(--card); border: 1px solid var(--red, #dc2626);
+  box-shadow: var(--shadow-2, 0 10px 28px rgba(0, 0, 0, .16));
+  font-size: 12px;
+  animation: fadeUp var(--dur) var(--ease-out) both;
+}
+.ssh-ai-alert.shift { right: calc(var(--ssh-ai-width) + 15px); }
+@media (max-width: 1100px) { .ssh-ai-alert.shift { display: none; } }
+.ssh-ai-alert .txt { min-width: 0; color: var(--text); }
+.ssh-ai-alert .txt em {
+  display: block; margin-top: 2px; font-style: normal; font-size: 10.5px;
+  color: var(--text3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* ---------- 终端右键菜单（复制 / 粘贴 / 问 AI / 解释这段） ---------- */
+.ssh-ctx-menu {
+  position: fixed; z-index: 1200; min-width: 148px;
+  padding: 4px; background: var(--card);
+  border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: var(--shadow-2, 0 6px 20px rgba(16, 24, 40, .06));
+  animation: popIn var(--dur-fast) var(--ease-out) both;
+  transform-origin: top left;
+}
+.ssh-ctx-menu button {
+  display: block; width: 100%; border: none; background: none; cursor: pointer;
+  text-align: left; font: inherit; font-size: 12.5px; color: var(--text);
+  padding: 7px 10px; border-radius: 7px;
+}
+.ssh-ctx-menu button:hover:not(:disabled) {
+  background: var(--primary-weak); color: var(--primary);
+}
+.ssh-ctx-menu button:disabled {
+  color: var(--text3); opacity: .5; cursor: default;
+}
+.ssh-ctx-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+
+

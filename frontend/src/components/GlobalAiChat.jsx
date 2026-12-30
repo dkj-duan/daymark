@@ -29,6 +29,7 @@ import {
   updateGlobalChatProposalState, useGlobalChat,
 } from '../lib/globalChatStore.js';
 import AiModelControl from './AiModelControl.jsx';
+import AiErrorBox from './AiErrorBox.jsx';
 import CopilotActionCard from './CopilotActionCard.jsx';
 
 const CORE_SCOPE_ITEMS = [
@@ -1051,7 +1052,7 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
                             </div>
                           )}
 
-                          {turn.error && <div className="gchat-err">{turn.error}</div>}
+                          {turn.error && <AiErrorBox text={turn.error} className="gchat-err" />}
 
                           {turn.noAiKey && (
                             <div className="gchat-nokey">

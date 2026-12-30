@@ -87,9 +87,11 @@ def _transfer_file_snapshot(items, results, current="", current_bytes=0,
         })
     return files
 
-_EDIT_WATCHES: dict[str, dict] = {}
-_EDIT_WATCH_LOCK = threading.Lock()
-_EDIT_WATCHER: dict = {"thread": None}
+from .ssh_edit_watch import (  # noqa: E402, F401
+    _EDIT_WATCHER,
+    _EDIT_WATCHES,
+    _EDIT_WATCH_LOCK,
+)
 
 
 def ssh_stage_root(data_dir: str) -> str:
@@ -312,16 +314,29 @@ class SshSession:
         self.browse_retry_at = 0.0
         self.host_fp = ""      # 主连接握手时记录，浏览连接复验用
         self._browse_dial = None   # 用同一套凭据重连的闭包（只在内存）
+        self.cwd = ""          # 最新跟踪的远端工作目录（OSC 7 / 提示符 / cd）
+        self.env_tag = ""      # 环境标签（prod / staging / test / dev）
+        self.jump_host_id = 0  # 跳板机 ID（0 = 直连）
+        self.transcript_recorder = None
+        self._jump_clients = []
 
     def append(self, data: bytes) -> None:
+        from .ssh_transcript import extract_cwd_from_bytes
         with self.cond:
             self.buffer.extend(data)
             self.bytes_in += len(data)
+            # 用缓冲尾部解析，避免提示符被拆成多个 PTY 数据块时漏匹配
+            detected_cwd = extract_cwd_from_bytes(bytes(self.buffer[-600:]))
+            if detected_cwd:
+                self.cwd = detected_cwd
             if len(self.buffer) > BUFFER_MAX:
                 drop = len(self.buffer) - BUFFER_MAX
                 del self.buffer[:drop]
                 self._trimmed += drop
+            recorder = self.transcript_recorder
             self.cond.notify_all()
+        if recorder is not None:
+            recorder.write(data)
         # 广播到 manager 级活动条件：多路复用长轮询（read_multi）靠它
         # 一次性等所有会话，浏览器只需一条连接
         act = getattr(self, "_activity", None)
@@ -364,6 +379,11 @@ class SshSession:
             raise SshError(410, "连接已断开") from e
         with self.lock:
             self.bytes_out += len(encoded)
+            if "\r" in data or "\n" in data:
+                from .ssh_transcript import track_cwd_from_input
+                next_cwd = track_cwd_from_input(self.cwd, data.strip())
+                if next_cwd:
+                    self.cwd = next_cwd
 
     def resize(self, cols: int, rows: int) -> None:
         try:
@@ -392,10 +412,23 @@ class SshSession:
                 browse.close()
             except Exception as e:   # noqa: BLE001
                 log.debug("关闭浏览连接失败（收尾兜底）：%s", e)
+        recorder = getattr(self, "transcript_recorder", None)
+        self.transcript_recorder = None
+        if recorder is not None:
+            try:
+                recorder.close()
+            except Exception as e:   # noqa: BLE001
+                log.debug("关闭会话日志失败（收尾兜底）：%s", e)
         try:
             self.client.close()
         except Exception as e:   # noqa: BLE001
             log.debug("关闭 SSH client 失败（收尾兜底）：%s", e)
+        for jc in reversed(getattr(self, "_jump_clients", None) or []):
+            try:
+                jc.close()
+            except Exception as e:   # noqa: BLE001
+                log.debug("关闭跳板机连接失败（收尾兜底）：%s", e)
+        self._jump_clients = []
 
     # ---------- 端口转发（本地 -L 隧道 + 内网穿透 -R 隧道） ----------
 
@@ -729,14 +762,11 @@ class SshSessionManager:
     # ---- 连接 ----
 
     @staticmethod
-    def _dial_client(host: str, port: int, username: str, auth_type: str,
-                     password: str, key_path: str, key_passphrase: str,
-                     timeout: float = 12):
-        """建立一条已认证的 SSHClient（主连接与专用浏览连接共用）。"""
-        paramiko = _require_paramiko()
+    def _dial_single(paramiko, host: str, port: int, username: str,
+                     auth_type: str, password: str, key_path: str,
+                     key_passphrase: str, timeout: float = 12,
+                     sock=None, label_prefix: str = ""):
         client = paramiko.SSHClient()
-        # 主机密钥信任不走 paramiko 的 known_hosts（Reject 会让首连必失败），
-        # 由我们自己的指纹表做 TOFU：AutoAdd 接受后立刻比对 ssh_hosts.host_key
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         try:
             client.connect(
@@ -744,38 +774,117 @@ class SshSessionManager:
                 password=password or None if auth_type == "password" else None,
                 pkey=(_load_pkey(paramiko, key_path, key_passphrase)
                       if auth_type == "key" else None),
+                sock=sock,
                 look_for_keys=False, allow_agent=False,
                 timeout=timeout, banner_timeout=timeout,
                 auth_timeout=timeout)
         except paramiko.AuthenticationException as e:
             client.close()
-            # 403 而非 401：401 被前端当作「应用会话过期」弹登录页，
-            # 远端凭据错误是业务错误，必须与会话门的状态码区分开
-            raise SshError(403, "认证失败：用户名、密码或私钥不正确") from e
+            raise SshError(403, f"{label_prefix}认证失败：用户名、密码或私钥不正确") from e
         except paramiko.SSHException as e:
             client.close()
-            raise SshError(502, f"SSH 连接失败：{e}") from e
+            raise SshError(502, f"{label_prefix}SSH 连接失败：{e}") from e
         except OSError as e:
             client.close()
-            raise SshError(502, f"无法连接 {host}:{port}（{e}）") from e
+            raise SshError(502, f"{label_prefix}无法连接 {host}:{port}（{e}）") from e
         return client
+
+    @staticmethod
+    def _dial_client(host: str, port: int, username: str, auth_type: str,
+                     password: str, key_path: str, key_passphrase: str,
+                     timeout: float = 12, jump_chain: list[dict] | None = None,
+                     jump_clients_out: list | None = None):
+        """建立一条已认证的 SSHClient（支持可选 ProxyJump 跳板机链）。
+
+        jump_chain 按由外到内排序：[outer_bastion, ..., inner_bastion]。
+        如果传入 jump_clients_out，成功后会把跳板机客户端追加进去供会话关闭时统一回收；
+        未传入时挂载到 client._vigil_jump_clients，close() 时不会静默泄漏。
+        """
+        paramiko = _require_paramiko()
+        jumps: list = []
+        sock = None
+        try:
+            for hop in (jump_chain or []):
+                hname = hop.get("name") or f"{hop.get('username')}@{hop.get('host')}"
+                jc = SshSessionManager._dial_single(
+                    paramiko,
+                    host=str(hop["host"]), port=int(hop.get("port") or 22),
+                    username=str(hop.get("username") or "root"),
+                    auth_type=str(hop.get("auth_type") or "password"),
+                    password=str(hop.get("password") or ""),
+                    key_path=str(hop.get("key_path") or ""),
+                    key_passphrase=str(hop.get("key_passphrase") or ""),
+                    timeout=timeout, sock=sock,
+                    label_prefix=f"跳板机「{hname}」",
+                )
+                jumps.append(jc)
+                tr = jc.get_transport()
+                if tr is None:
+                    raise SshError(502, f"跳板机「{hname}」传输通道建立失败")
+                tr.set_keepalive(KEEPALIVE_SEC)
+                try:
+                    sock = tr.open_channel(
+                        "direct-tcpip", (str(host), int(port)), ("127.0.0.1", 0), timeout=timeout
+                    ) if len(jumps) == len(jump_chain) else tr.open_channel(
+                        "direct-tcpip",
+                        (str(jump_chain[len(jumps)]["host"]), int(jump_chain[len(jumps)].get("port") or 22)),
+                        ("127.0.0.1", 0), timeout=timeout,
+                    )
+                except Exception as exc:
+                    raise SshError(502, f"经跳板机「{hname}」打通隧道失败：{exc}") from exc
+            client = SshSessionManager._dial_single(
+                paramiko, host=host, port=int(port), username=username,
+                auth_type=auth_type, password=password, key_path=key_path,
+                key_passphrase=key_passphrase, timeout=timeout, sock=sock,
+            )
+            if jumps:
+                if jump_clients_out is not None:
+                    jump_clients_out.extend(jumps)
+                else:
+                    orig_close = client.close
+
+                    def _close_with_jumps():
+                        try:
+                            orig_close()
+                        finally:
+                            for _jc in reversed(jumps):
+                                try:
+                                    _jc.close()
+                                except Exception as _exc:
+                                    log.debug("关闭跳板机连接失败：%s", _exc)
+
+                    client.close = _close_with_jumps
+            return client
+        except Exception:
+            for _jc in reversed(jumps):
+                try:
+                    _jc.close()
+                except Exception as _exc:
+                    log.debug("清理失败跳板机连接失败：%s", _exc)
+            raise
 
     def connect(self, host: str, port: int, username: str, auth_type: str,
                 password: str = "", key_path: str = "",
                 key_passphrase: str = "", label: str = "",
                 stored_host_key: str = "", cols: int = 100, rows: int = 30,
-                on_host_key=None) -> dict:
-        """建立 SSH 会话。on_host_key(fingerprint) 在 TOFU 首次记录时被调用。"""
+                on_host_key=None, jump_chain: list[dict] | None = None,
+                env_tag: str = "", jump_host_id: int = 0) -> dict:
+        """建立 SSH 会话（支持 ProxyJump 跳板链）。on_host_key(fingerprint) 在 TOFU 首次记录时被调用。"""
         paramiko = _require_paramiko()
         harden_paramiko_send()
         if not host or not username:
             raise SshError(400, "主机与用户名不能为空")
+        jump_clients: list = []
         client = self._dial_client(host, port, username, auth_type,
-                                   password, key_path, key_passphrase)
+                                   password, key_path, key_passphrase,
+                                   jump_chain=jump_chain,
+                                   jump_clients_out=jump_clients)
 
         # 从握手到终端成功创建前，任何一步失败都不能留下后台连接。
         with ExitStack() as cleanup:
             cleanup.callback(client.close)
+            for jc in reversed(jump_clients):
+                cleanup.callback(jc.close)
             transport = client.get_transport()
             fp = fingerprint_of_key(transport.get_remote_server_key())
             if stored_host_key and stored_host_key != fp:
@@ -792,6 +901,9 @@ class SshSessionManager:
             except (paramiko.SSHException, OSError, EOFError) as exc:
                 raise SshError(502, f"终端初始化失败：{exc}") from exc
             session = SshSession(client, channel, label or f"{username}@{host}")
+            session._jump_clients = jump_clients
+            session.env_tag = str(env_tag or "")
+            session.jump_host_id = int(jump_host_id or 0)
             cleanup.pop_all()
         session.host_fp = fp
         # 专用浏览连接用同一套凭据重连（闭包只在内存，不落任何日志/接口）。
@@ -799,7 +911,8 @@ class SshSessionManager:
         # 不值得让第一次打开目录干等 12 秒。
         session._browse_dial = lambda: self._dial_client(
             host, int(port), username, auth_type,
-            password, key_path, key_passphrase, timeout=6)
+            password, key_path, key_passphrase, timeout=6,
+            jump_chain=jump_chain)
         session._probe_target = (host, int(port))
         session._activity = self.activity
         session._manager_ref = self   # send() 写死时收尸用
@@ -852,7 +965,89 @@ class SshSessionManager:
             items = list(self.sessions.values())
         return [{"id": s.id, "label": s.label, "closed": s.closed,
                  "created_at": s.created_at,
-                 "host_key": getattr(s, "host_key", "")} for s in items]
+                 "host_key": getattr(s, "host_key", ""),
+                 "cwd": getattr(s, "cwd", ""),
+                 "env_tag": getattr(s, "env_tag", ""),
+                 "jump_host_id": int(getattr(s, "jump_host_id", 0) or 0),
+                 "recording": bool(getattr(s, "transcript_recorder", None))} for s in items]
+
+    def get_transcript(self, sid: str, max_chars: int = 200_000) -> dict:
+        from .ssh_transcript import sanitize_transcript
+        session = self.get(sid)
+        with session.cond:
+            raw = bytes(session.buffer)
+        text = sanitize_transcript(raw, max_chars=max_chars)
+        rec = getattr(session, "transcript_recorder", None)
+        return {
+            "text": text,
+            "cwd": getattr(session, "cwd", ""),
+            "label": session.label,
+            "recording": rec.info() if rec else {"recording": False, "path": "", "bytes": 0},
+        }
+
+    def start_transcript(self, sid: str, log_dir: str) -> dict:
+        from .ssh_transcript import SessionTranscriptRecorder
+        session = self.get(sid)
+        with session.cond:
+            if session.transcript_recorder is not None:
+                return session.transcript_recorder.info()
+            rec = SessionTranscriptRecorder(log_dir, session.label)
+            session.transcript_recorder = rec
+            existing = bytes(session.buffer)
+        if existing:
+            rec.write(existing)
+        return rec.info()
+
+    def stop_transcript(self, sid: str) -> dict:
+        session = self.get(sid)
+        with session.cond:
+            rec = session.transcript_recorder
+            session.transcript_recorder = None
+        if rec is None:
+            return {"recording": False, "path": "", "bytes": 0}
+        return rec.close()
+
+    def sftp_transfer_between(self, src_sid: str, src_path: str,
+                              dst_sid: str, dst_dir: str) -> dict:
+        """在两个活跃 SSH 会话之间流式中转单个文件（不污染本地下载目录）。"""
+        import posixpath
+        import stat as _stat
+
+        if src_sid == dst_sid:
+            raise SshError(400, "源主机和目标主机不能是同一个会话")
+        src = self.get(src_sid)
+        dst = self.get(dst_sid)
+        src_p = str(src_path or "").strip()
+        dst_d = str(dst_dir or "").strip() or "/"
+        if not src_p:
+            raise SshError(400, "请指定要中转的源文件路径")
+        base_name = posixpath.basename(src_p.rstrip("/"))
+        if not base_name:
+            raise SshError(400, "无效的源文件路径")
+        dst_p = posixpath.join(dst_d, base_name)
+        max_bytes = 256 * 1024 * 1024
+        with self._browse_channel(src) as (ssftp, _), self._browse_channel(dst) as (dsftp, _):
+            try:
+                st = ssftp.stat(src_p)
+            except OSError as exc:
+                raise SshError(404, f"源文件不可读：{exc}") from exc
+            if _stat.S_ISDIR(st.st_mode or 0):
+                raise SshError(400, "跨机直传暂仅支持单个文件（文件夹请先打包或下载后再传）")
+            total = int(st.st_size or 0)
+            if total > max_bytes:
+                raise SshError(400, "跨机直传单文件上限 256MB，更大文件请先下载到本地")
+            copied = 0
+            try:
+                with ssftp.open(src_p, "rb") as rf, dsftp.open(dst_p, "wb") as wf:
+                    while True:
+                        chunk = rf.read(65536)
+                        if not chunk:
+                            break
+                        wf.write(chunk)
+                        copied += len(chunk)
+            except OSError as exc:
+                raise SshError(502, f"跨机传输失败：{exc}") from exc
+        return {"ok": True, "src_path": src_p, "dst_path": dst_p, "size": copied}
 
     def get(self, sid: str) -> SshSession:
         session = self.sessions.get(str(sid or ""))
@@ -1119,6 +1314,13 @@ class SshSessionManager:
         with self._browse_channel(session) as (sftp, _dedicated):
             try:
                 path = path or "."
+                if path == "~" or path.startswith("~/"):
+                    try:
+                        home = sftp.normalize(".")
+                        rest = path[2:].lstrip("/") if path.startswith("~/") else ""
+                        path = f"{home.rstrip('/')}/{rest}" if rest else home
+                    except (IOError, AttributeError) as error:
+                        log.warning("SFTP 展开 ~ 目录失败：%s", error)
                 if not path.startswith("/") or any(part in (".", "..") for part in path.split("/")):
                     try:
                         path = sftp.normalize(path)
@@ -2035,145 +2237,12 @@ class SshSessionManager:
                 s.probe_latency()
 
 
-# ---------- 系统编辑器自动回传：监视线程与本地副本命名 ----------
-
-def _edit_local_name(remote_path: str) -> str:
-    """远端 basename → Windows 本地临时副本文件名（去非法字符，保留扩展名）。"""
-    name = os.path.basename(str(remote_path or "").replace("\\", "/"))
-    name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", name).rstrip(" .")[:120]
-    return name or "remote.txt"
-
-
-def _drop_edit_watch(watch_id: str, reason: str, remove_local: bool = False) -> None:
-    with _EDIT_WATCH_LOCK:
-        w = _EDIT_WATCHES.get(watch_id)
-        if w is None:
-            return
-        w["status"] = "closed"
-        w["manager"] = None
-        if not w["error"]:
-            w["error"] = reason
-        w["closed_at"] = time.time()
-    if remove_local:
-        try:
-            os.remove(w["local_path"])
-        except OSError as e:
-            log.info("删除编辑临时副本失败（%s）：%s", w["local_path"], e)
-
-
-def _prune_edit_watches():
-    """在锁内按需清理，最后一个任务结束后不再常驻轮询。"""
-    cutoff = time.time() - 600
-    for wid, watch in list(_EDIT_WATCHES.items()):
-        if watch.get("closed_at", float("inf")) < cutoff:
-            _EDIT_WATCHES.pop(wid)
-
-
-def _stop_session_watches(sid):
-    with _EDIT_WATCH_LOCK:
-        for watch in _EDIT_WATCHES.values():
-            if watch["sid"] == sid and watch["status"] == "watching":
-                watch.update(status="closed", closed_at=time.time(), manager=None,
-                             error="会话结束，已停止自动回传并保留本地副本")
-                log.info("会话结束，保留编辑副本 %s", watch["local_path"])
-
-
-def _ensure_edit_watcher() -> None:
-    """确保进程内只有一个监视线程（所有 watch 共用，1s 一拍）。
-
-    不吃某个 manager 实例：watch 里自带创建它的 manager（生产只有一个，
-    测试里每个用例一个），线程按 watch 分派，别把第一台 manager 钉死。"""
-    with _EDIT_WATCH_LOCK:
-        th = _EDIT_WATCHER.get("thread")
-        if th is not None and th.is_alive():
-            return
-        th = threading.Thread(target=_edit_watch_loop,
-                              name="sftp-edit-watch", daemon=True)
-        _EDIT_WATCHER["thread"] = th
-        th.start()
-
-
-def _pending_edit_signature(watch, now):
-    """等到两次快照一致才写回，过期前再核对一次实际内容。"""
-    try:
-        st = os.stat(watch["local_path"])
-    except OSError as exc:
-        log.warning("无法检查编辑副本 %s：%s", watch["local_path"], exc)
-        _drop_edit_watch(watch["id"], "本地副本已被删除或不可读")
-        return None
-    sig = [int(st.st_mtime_ns), int(st.st_size)]
-    if sig == watch["local_sig"]:
-        # Windows 同一时钟刻度内等长改写可能保留 mtime。
-        expired = now - max(watch["saved_at"], watch["created"]) > SSH_EDIT_WATCH_TTL
-        if not expired and now < watch["verify_at"] and watch["pending_sig"] is None:
-            return None
-        try:
-            with open(watch["local_path"], "rb") as stream:
-                digest = hashlib.sha256(stream.read(SSH_EDIT_MAX_BYTES + 1)).digest()
-        except OSError as exc:
-            log.warning("编辑副本暂不可读：%s", exc)
-            return None
-        if digest == watch["digest"]:
-            watch.update(pending_sig=None, verify_at=now + 15)
-            if expired:
-                _drop_edit_watch(watch["id"], "编辑已闲置到期", remove_local=True)
-            return None
-        sig.append(digest)
-    if sig != watch["pending_sig"]:
-        watch["pending_sig"] = sig
-        return None
-    return sig[:2]
-
-
-def _edit_watch_loop() -> None:
-    """系统编辑器保存 → 本地文件签名稳定一拍 → sftp_write_file 回传。
-
-    只认「签名变化且连续两拍相同」的改动：VS Code 走原子替换、记事本就地写，
-    都会在保存过程中出现中间态；稳定后才是完整内容。回传失败（远端被改 /
-    断线）把 watch 标成 error 并记原因，由前端轮询提示，不静默重试。
-    """
-    while True:
-        time.sleep(SSH_EDIT_WATCH_POLL)
-        now = time.time()
-        with _EDIT_WATCH_LOCK:
-            watches = [w for w in _EDIT_WATCHES.values()
-                       if w["status"] == "watching"]
-            if not watches:
-                _EDIT_WATCHER["thread"] = None
-                return
-        for w in watches:
-            sig = _pending_edit_signature(w, now)
-            if sig is None or w["status"] != "watching":
-                continue
-            try:
-                with open(w["local_path"], "rb") as f:
-                    raw = f.read(SSH_EDIT_MAX_BYTES + 1)
-                if len(raw) > SSH_EDIT_MAX_BYTES:
-                    raise ValueError("文件超过 2MB 在线编辑上限，已停止回传")
-                if b"\x00" in raw:
-                    raise ValueError("保存后不是文本文件，已停止回传")
-                text = raw.decode("utf-8")
-                manager = w.get("manager")
-                if manager is None:
-                    raise ValueError("监视线程已丢失会话管理器")
-                r = manager.sftp_write_file(
-                    w["sid"], w["remote_path"], text,
-                    expect_mtime=w["expect_mtime"])
-            except Exception as exc:
-                # 第三方客户端也可能抛 EOFError/SSHException，不让一个任务结束整个监听器。
-                with _EDIT_WATCH_LOCK:
-                    w.update(status="error", error=str(exc) or type(exc).__name__,
-                             closed_at=time.time(), pending_sig=None, manager=None)
-                log.exception("自动回传失败，保留本地副本 %s", w["local_path"])
-                continue
-            with _EDIT_WATCH_LOCK:
-                cur = _EDIT_WATCHES.get(w["id"])
-                if cur is None or cur["status"] != "watching":
-                    continue
-                cur.update(local_sig=sig, pending_sig=None, digest=hashlib.sha256(raw).digest(),
-                           expect_mtime=r["mtime"], rev=cur["rev"] + 1,
-                           saved_at=time.time(), status="watching", error="")
-            log.info("系统编辑器保存已回传：%s（%s 字节）",
-                     w["remote_path"], r["size"])
-        with _EDIT_WATCH_LOCK:
-            _prune_edit_watches()
+from .ssh_edit_watch import (  # noqa: E402, F401
+    _drop_edit_watch,
+    _edit_local_name,
+    _edit_watch_loop,
+    _ensure_edit_watcher,
+    _pending_edit_signature,
+    _prune_edit_watches,
+    _stop_session_watches,
+)

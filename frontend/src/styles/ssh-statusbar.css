@@ -1,0 +1,126 @@
+/* ---------- 页面底部状态栏（连接 / 目录 / 快捷键） ---------- */
+.ssh-statusbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 12px;
+  border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
+  background: var(--bg);
+  font-size: 11px;
+  color: var(--text3);
+}
+.ssh-screen:not(.no-dock) .ssh-statusbar {
+  border: 1px solid var(--border); border-radius: 0 0 12px 12px; background: var(--surface-2);
+}
+.ssh-statusbar .sb-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text3);
+}
+.ssh-statusbar .sb-dot.on {
+  background: var(--green, #16a34a);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green, #16a34a) 14%, transparent);
+}
+.ssh-statusbar .sb-name { color: var(--text2); font-weight: 600; white-space: nowrap; }
+.ssh-statusbar .sb-path {
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, Consolas, monospace;
+}
+.ssh-statusbar .sb-spacer { flex: 1; }
+.ssh-statusbar .sb-meta { white-space: nowrap; }
+.ssh-statusbar .sb-hint { white-space: nowrap; color: var(--text3); }
+.ssh-statusbar kbd {
+  display: inline-block;
+  min-width: 16px;
+  padding: 0 4px;
+  margin: 0 1px;
+  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.2));
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+/* 窄屏：目录树让位（终端优先） */
+@media (max-width: 1180px) {
+  .ssh-fm-tree-wrap { width: 168px; }
+  .ssh-fm-thead,
+  .ssh-fm-row { grid-template-columns: minmax(0, 1fr) 70px 68px 84px; }
+  .ssh-fm-thead .c-mode,
+  .ssh-fm-row .c-mode { display: none; }
+}
+
+/* AI 助手展开时，按文件面板自己的宽度排版，给文件名留下空间。 */
+@container sftp-pane (max-width: 850px) {
+  .ssh-fm-tree-wrap { width: min(160px, 26%); }
+  .ssh-fm-thead, .ssh-fm-row { grid-template-columns: minmax(0, 1fr) 64px 72px 88px; }
+  .ssh-fm-thead .c-mode, .ssh-fm-row .c-mode { display: none; }
+}
+@container sftp-pane (max-width: 640px) {
+  .ssh-fm-thead, .ssh-fm-row { grid-template-columns: minmax(0, 1fr) 64px 86px; }
+  .ssh-fm-thead .c-type, .ssh-fm-row .c-type { display: none; }
+}
+@container sftp-pane (max-width: 460px) {
+  .ssh-fm-tree-wrap { display: none; }
+}
+
+/* 信息页签窄屏：先并到两栏（连接+统计同行、系统卡换行），再窄就单列 */
+@media (max-width: 1180px) {
+  .ssh-pcards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ssh-pcards > .ssh-pcard:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (max-width: 760px) {
+  .ssh-pcards { grid-template-columns: minmax(0, 1fr); }
+  .ssh-pcards > .ssh-pcard:nth-child(2) { grid-column: auto; grid-row: auto; }
+}
+
+
+
+/* ---------- 远端文件内置编辑器（双击 SFTP 文件打开，Ctrl+S 写回） ---------- */
+.ssh-edit-loading { padding: 40px 0; text-align: center; color: var(--text2); }
+.ssh-edit-title { display: flex; gap: 9px; align-items: baseline; padding-inline-end: 22px; overflow-wrap: anywhere; }
+.ssh-edit-title .anticon { color: var(--primary); flex: none; }
+.ssh-edit-meta {
+  display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 4px 7px 4px 9px;
+  margin-bottom: 8px; font-size: 12px; color: var(--text3);
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+}
+.ssh-edit-meta .path {
+  flex: 1 1 130px; min-width: 0; overflow: hidden; font-family: ui-monospace, Consolas, monospace;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.ssh-edit-meta .size { flex: none; }
+.ssh-edit-tools, .ssh-edit-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ssh-edit-tools { margin-inline-start: auto; }
+.ssh-edit-tools [aria-pressed="true"] { background: var(--primary-weak); color: var(--primary); }
+.ssh-edit-notice { margin-bottom: 8px; }
+.ssh-edit-notice .ant-alert-action { flex-shrink: 0; }
+.ssh-edit-body {
+  height: min(58vh, 660px);
+  border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+}
+.ssh-file-editor.is-expanded .ssh-edit-body { height: min(72vh, calc(100dvh - 190px)); }
+/* @uiw 在外壳与 .cm-editor 之间还包一层 .cm-theme-*（height:auto）——
+   不给它定高，.cm-editor 的 100% 就没有参照，长文件把编辑器撑到全文高、
+   被 .ssh-edit-body 裁掉，滚轮失效（与 files.css .fm-code 同一坑） */
+.ssh-edit-body > .cm-theme-dark, .ssh-edit-body > .cm-theme-light { height: 100%; }
+.ssh-edit-body .cm-editor { height: 100%; }
+.ssh-edit-body .cm-scroller { overflow: auto; }
+.ssh-edit-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.ssh-edit-status { margin-inline-end: auto; color: var(--text2); font-size: 12px; }
+.ssh-edit-status[data-dirty="true"] { color: var(--orange); }
+.ssh-edit-hint { color: var(--text3); font-size: 11px; white-space: nowrap; }
+@media (max-width: 620px) {
+  .ssh-edit-notice { flex-wrap: wrap; }
+  .ssh-edit-notice .ant-alert-action { margin-inline-start: auto; }
+}
+

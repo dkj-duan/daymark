@@ -240,6 +240,9 @@ class NoteEditorCodeContractTest(unittest.TestCase):
 
     def test_notes_css_has_highlight_and_mermaid(self):
         css = read("frontend", "src", "styles", "notes.css")
+        imports = re.findall(r"@import\s+['\"]\./([^'\"]+)['\"]", css)
+        for name in imports:
+            css += "\n" + read("frontend", "src", "styles", name)
         for token in (".ntt-codeblock", ".hljs-keyword", ".ntt-mermaid"):
             self.assertIn(token, css, token)
 

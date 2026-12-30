@@ -439,6 +439,11 @@ def _inspect_one_host(storage, manager, profile: dict[str, Any], *,
             client = sess.client
             base["reused_session"] = True
         else:
+            from .ssh_config import resolve_jump_chain
+            try:
+                jump_chain = resolve_jump_chain(storage, profile)
+            except ValueError as exc:
+                raise SshError(400, str(exc)) from exc
             temp_client = manager._dial_client(
                 host=profile["host"],
                 port=int(profile["port"]),
@@ -448,6 +453,7 @@ def _inspect_one_host(storage, manager, profile: dict[str, Any], *,
                 key_path=profile.get("key_path") or "",
                 key_passphrase=profile.get("key_passphrase") or "",
                 timeout=min(10.0, float(timeout)),
+                jump_chain=jump_chain or None,
             )
             tr = temp_client.get_transport()
             if tr is not None:

@@ -98,11 +98,26 @@ class SshApiMixin:
                     os.path.expanduser(key_path.strip('"'))):
                 raise ApiError(400, f"私钥文件不存在：{key_path}")
         hid = body.get("id")
+        from ..ssh_config import normalize_env_tag, resolve_jump_chain
+        env_tag = normalize_env_tag(body.get("env_tag"))
+        try:
+            jump_host_id = max(0, int(body.get("jump_host_id") or 0))
+        except (TypeError, ValueError) as e:
+            raise ApiError(400, "跳板机 ID 无效") from e
+        if jump_host_id:
+            if hid and jump_host_id == int(hid):
+                raise ApiError(400, "不能选择自身作为跳板机")
+            try:
+                resolve_jump_chain(self.storage, {"id": int(hid) if hid else 0, "jump_host_id": jump_host_id})
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from exc
         fields = {
             "name": name, "host": host, "port": port, "username": username,
             "auth_type": auth_type,
             "key_path": os.path.expanduser(key_path) if key_path else "",
             "group_name": str(body.get("group_name") or "").strip()[:60],
+            "env_tag": env_tag,
+            "jump_host_id": jump_host_id,
             # None = 保持不变（编辑时密码留空不会清掉已保存的凭据）
             "password": body.get("password") or None,
             "key_passphrase": body.get("key_passphrase") or None,
@@ -118,7 +133,9 @@ class SshApiMixin:
             password=str(body.get("password") or ""),
             key_path=fields["key_path"],
             key_passphrase=str(body.get("key_passphrase") or ""),
-            group_name=fields["group_name"])
+            group_name=fields["group_name"],
+            env_tag=env_tag,
+            jump_host_id=jump_host_id)
         return 200, {"ok": True, "id": int(new_id), "hosts": self.storage.list_ssh_hosts()}
 
     def ssh_host_delete(self, match, query, body):
@@ -141,7 +158,12 @@ class SshApiMixin:
             profile = self.storage.get_ssh_host(int(hid))
             if not profile:
                 raise ApiError(404, "主机配置不存在")
-            r = self._ssh_call(manager.connect, 
+            from ..ssh_config import resolve_jump_chain
+            try:
+                jump_chain = resolve_jump_chain(self.storage, profile)
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from exc
+            r = self._ssh_call(manager.connect,
                 host=profile["host"], port=profile["port"],
                 username=profile["username"], auth_type=profile["auth_type"],
                 password=profile["password"], key_path=profile["key_path"],
@@ -149,10 +171,15 @@ class SshApiMixin:
                 label=profile["name"] or
                       f"{profile['username']}@{profile['host']}",
                 stored_host_key=profile.get("host_key") or "",
+                jump_chain=jump_chain or None,
+                env_tag=profile.get("env_tag") or "",
+                jump_host_id=int(profile.get("jump_host_id") or 0),
                 on_host_key=lambda fp: self.storage.update_ssh_host(
                     int(hid), {"host_key": fp}))
             self.storage.touch_ssh_host(int(hid))
             host_key = f"h{int(hid)}"
+            env_tag = profile.get("env_tag") or ""
+            jump_host_id = int(profile.get("jump_host_id") or 0)
         else:
             r = self._ssh_call(
                 manager.connect,
@@ -164,9 +191,11 @@ class SshApiMixin:
             host_key = (f"{str(body.get('username') or 'root')}@"
                         f"{str(body.get('host') or '')}:"
                         f"{int(body.get('port') or 22)}")
+            env_tag = ""
+            jump_host_id = 0
         # 聊天存档按主机分组：把分组键挂到会话对象，list_sessions 一并返回
         self._ssh_call(manager.get, r["id"]).host_key = host_key
-        return 200, {"ok": True, "host_key": host_key, **r}
+        return 200, {"ok": True, "host_key": host_key, "env_tag": env_tag, "jump_host_id": jump_host_id, **r}
 
     def ssh_output(self, match, query, body):
         def q(k, d=""):

@@ -482,6 +482,8 @@ CREATE TABLE IF NOT EXISTS ssh_hosts (
     host_key    TEXT NOT NULL DEFAULT '',   -- TOFU：首次连接记录的指纹
     group_name TEXT NOT NULL DEFAULT '',
     os         TEXT NOT NULL DEFAULT '',
+    env_tag    TEXT NOT NULL DEFAULT '',    -- 生产/预发/测试/开发：''/prod/staging/test/dev
+    jump_host_id INTEGER NOT NULL DEFAULT 0, -- ProxyJump 跳板机 ssh_hosts.id，0 = 直连
     created_at INTEGER NOT NULL,
     last_connected_at INTEGER NOT NULL DEFAULT 0
 );

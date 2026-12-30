@@ -2,12 +2,13 @@ import React, { useMemo, useState } from 'react';
 import { Button, Dropdown, Empty, Select, Tag, Tooltip } from 'antd';
 import {
   AppstoreOutlined, ArrowRightOutlined, CloudServerOutlined, CodeOutlined, CopyOutlined,
-  DeleteOutlined, EditOutlined, FolderOutlined, HistoryOutlined, KeyOutlined, LinkOutlined,
+  DeleteOutlined, EditOutlined, FolderOutlined, HistoryOutlined, ImportOutlined, KeyOutlined, LinkOutlined,
   LockOutlined, MoreOutlined, PlusOutlined, StarFilled, StarOutlined,
 } from '@ant-design/icons';
 import SearchInput from '../../components/SearchInput.jsx';
 import { fmtAgo, fmtDay } from '../../lib/util.js';
 import { belongsToHost } from './session.js';
+import { envMeta } from './sshEnv.js';
 import { groupOf, hostRows, readPref, writePref } from './workspace.js';
 
 function address(h) {
@@ -16,7 +17,7 @@ function address(h) {
 }
 
 export default function HostLibrary({ hosts, sessions, connecting, onConnect, onNew, onEdit, onDelete,
-  onNewWindow, ready, installing, onInstall, error, onReload, projectMeta, go }) {
+  onNewWindow, onImportConfig, ready, installing, onInstall, error, onReload, projectMeta, go }) {
   const [filter, setFilter] = useState('all');
   const [projectFilter, setProjectFilter] = useState('');
   const [sort, setSort] = useState('recent');
@@ -67,7 +68,12 @@ export default function HostLibrary({ hosts, sessions, connecting, onConnect, on
       <span className="sh-start-icon"><CodeOutlined /></span>
       <h2>{error ? '暂时无法读取主机库' : '添加第一台主机'}</h2>
       <p>使用密码或私钥连接服务器，在同一个工作区里管理终端、文件和端口转发。</p>
-      <Button type="primary" icon={<PlusOutlined />} onClick={() => onNew()}>新建主机</Button>
+      <div style={{ display: 'flex', gap: 10 }}>
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => onNew()}>新建主机</Button>
+        {onImportConfig && (
+          <Button icon={<ImportOutlined />} onClick={onImportConfig}>导入 ~/.ssh/config</Button>
+        )}
+      </div>
     </div> : <div className="sh-browser">
       <nav aria-label="主机分类" className="sh-nav ssh-scroll">
         {sections.map(nav)}
@@ -91,6 +97,11 @@ export default function HostLibrary({ hosts, sessions, connecting, onConnect, on
           <Select value={sort} onChange={setSort} aria-label="主机排序" options={[
             { value: 'recent', label: '最近连接优先' }, { value: 'name', label: '名称排序' },
           ]} />
+          {onImportConfig && (
+            <Button icon={<ImportOutlined />} onClick={onImportConfig} title="从 ~/.ssh/config 批量导入主机">
+              导入 Config
+            </Button>
+          )}
         </div>
         <div className="sh-host-scroll ssh-scroll">
           {!!recent.length && <>
@@ -125,6 +136,18 @@ export default function HostLibrary({ hosts, sessions, connecting, onConnect, on
                     title={address(h)} onClick={() => onConnect(h)}>
                     <b>
                       {h.name}
+                      {(() => {
+                        const em = envMeta(h.env_tag);
+                        return em.short ? <Tag className={`ssh-env-tag is-${em.tone}`} style={{ marginInlineStart: 6, marginInlineEnd: 0 }}>{em.short}</Tag> : null;
+                      })()}
+                      {Number(h.jump_host_id) > 0 && (() => {
+                        const jh = hosts.find((x) => Number(x.id) === Number(h.jump_host_id));
+                        return (
+                          <Tooltip title={`经由跳板机：${jh ? jh.name : `#${h.jump_host_id}`}`}>
+                            <Tag style={{ marginInlineStart: 6, marginInlineEnd: 0, fontSize: 10.5, lineHeight: '16px' }}>跳板</Tag>
+                          </Tooltip>
+                        );
+                      })()}
                       {count > 0 && <em>已连接{count > 1 && ' ×' + count}</em>}
                       {(projectMeta?.map?.[String(h.id)] || []).map((pid) => {
                         const p = projectById.get(pid);

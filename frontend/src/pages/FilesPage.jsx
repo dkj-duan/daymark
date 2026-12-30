@@ -1,15 +1,10 @@
 /* 文件管理工作台（多标签 / 前进后退 / 可编辑地址栏 / 三态视图 / 右侧检视栏 /
    拖拽投放 / 单一共享右键菜单 / 撤销重做 / 新建文件 / 压缩包解压 / 索引秒搜）。 */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { App as AntApp, Button, Dropdown, Input, Modal, Segmented, Select, Tooltip } from 'antd';
+import { App as AntApp, Button, Tooltip } from 'antd';
 import {
-  AppstoreOutlined, CloseOutlined, DatabaseOutlined, DeleteOutlined,
-  DiffOutlined, DownOutlined, EditOutlined, EyeInvisibleOutlined, EyeOutlined,
-  FileAddOutlined, FilePdfOutlined, FilterOutlined, FolderAddOutlined,
-  FolderOpenOutlined, FolderOutlined, InfoCircleOutlined, MoreOutlined,
-  PieChartOutlined, ReloadOutlined, RobotOutlined, SearchOutlined, SortAscendingOutlined,
-  TableOutlined, UndoOutlined, UnorderedListOutlined,
+  DatabaseOutlined, FileAddOutlined, FolderAddOutlined, FolderOutlined,
+  InfoCircleOutlined, ReloadOutlined, UndoOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { allowUserPath } from '../lib/util.js';
@@ -17,7 +12,6 @@ import PageHead from '../components/PageHead.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
 import SearchInput from '../components/SearchInput.jsx';
 import { useSkeleton, BackToTop } from '../lib/ui.jsx';
-import PreviewFrame, { previewProfile } from '../features/files/PreviewFrame.jsx';
 import FmRenameModal from '../features/files/FmRenameModal.jsx';
 import FmAnalysisModal from '../features/files/FmAnalysisModal.jsx';
 import {
@@ -26,8 +20,10 @@ import {
 } from '../features/files/fmShared.jsx';
 import {
   isExtractable, loadFmPrefs, matchesTypeFilter, samePath, saveFmPrefs,
-  SORT_LABELS, sortArrow, TYPE_FILTERS,
 } from './files/fmPrefs.js';
+import { buildSendMenuItems, countByKind } from './files/fmMenuUtils.js';
+import { FmStatusBar, FmToolbar } from './files/FmToolbar.jsx';
+import FmSimpleModals from './files/FmSimpleModals.jsx';
 import FmContextMenu from './files/FmContextMenu.jsx';
 import FmTabsBar from './files/FmTabsBar.jsx';
 import FmAddressBar from './files/FmAddressBar.jsx';
@@ -949,38 +945,8 @@ export default function FilesPage({ go }) {
   const isMarkedPath = useCallback((path) => !!path && marks.some((m) => samePath(m.path, path)), [marks]);
   const marked = !!loc?.path && isMarkedPath(loc.path);
 
-  const countBy = useCallback((list) => {
-    const files = list.filter((e) => !e.is_dir);
-    const pdf = files.filter((e) => e.kind === 'pdf').length;
-    const img = files.filter((e) => e.kind === 'image').length;
-    return {
-      files: files.length,
-      img,
-      pdfAll: pdf + img,
-      audio: files.filter((e) => e.kind === 'audio').length,
-      video: files.filter((e) => e.kind === 'video').length,
-      json: files.filter((e) => /\.(json|jsonl|ndjson|jsonc)$/i.test(e.name || e.path || '')).length,
-    };
-  }, []);
-
-  const withCount = (label, n, unit) => (n > 1 ? `${label}（${n} ${unit}）` : label);
-  const sendMenuItems = useCallback((s) => {
-    const out = [];
-    if (s.img) {
-      out.push({ key: 'to-images', label: withCount('发去图片处理', s.img, '张') });
-      out.push({ key: 'to-qr', label: '发去二维码识别' });
-    }
-    if (s.json) out.push({ key: 'to-json', label: withCount('发去 JSON 处理', s.json, '个') });
-    if (s.pdfAll) out.push({ key: 'to-pdf', label: withCount('发去 PDF 工具', s.pdfAll, '个') });
-    if (s.audio) out.push({ key: 'to-audio', label: withCount('发去音频处理', s.audio, '个') });
-    if (s.video) out.push({ key: 'to-video', label: withCount('发去视频处理', s.video, '个') });
-    if (s.files) {
-      out.push({ key: 'to-compare', label: withCount('发去内容对比', s.files, '个') });
-      out.push({ key: 'to-lan', label: '发去局域网传输' });
-      out.push({ key: 'to-upload', label: '发去文件上传 (OSS)' });
-    }
-    return out;
-  }, []);
+  const countBy = useCallback((list) => countByKind(list), []);
+  const sendMenuItems = useCallback((s) => buildSendMenuItems(s), []);
 
   const buildRowMenu = useCallback((entry, multiList, isSearch = false, listForPreview = visibleFiles) => {
     const sendItems = sendMenuItems(countBy(multiList));
@@ -1307,89 +1273,24 @@ export default function FilesPage({ go }) {
                 onAddTab={() => addTab(loc?.path || '')}
               />
 
-              <div className="fm-bar">
-                <Dropdown menu={createMenu} trigger={['click']}>
-                  <Button type="primary" size="small" className="fm-btn-new" icon={<FolderAddOutlined />}>
-                    新建 <DownOutlined />
-                  </Button>
-                </Dropdown>
-                <span className="fm-bar-sep" />
-                <div className="fm-bar-group">
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={<RobotOutlined />}
-                    disabled={!sel.size}
-                    onClick={() => { setBatchItems(selectedEntries); setBatchMode('ai'); setBatchOpen(true); }}
-                  >
-                    AI 重命名
-                  </Button>
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={<EditOutlined />}
-                    disabled={!sel.size}
-                    onClick={() => {
-                      if (sel.size === 1 && one) startRename(one);
-                      else { setBatchItems(selectedEntries); setBatchMode('template'); setBatchOpen(true); }
-                    }}
-                  >
-                    重命名
-                  </Button>
-                  <Button
-                    type="text"
-                    size="small"
-                    danger
-                    icon={<DeleteOutlined />}
-                    disabled={!sel.size}
-                    onClick={() => doDelete(selectedEntries)}
-                  >
-                    删除
-                  </Button>
-                  <Dropdown menu={moreMenu} trigger={['click']} disabled={!sel.size}>
-                    <Button type="text" size="small" icon={<MoreOutlined />} disabled={!sel.size}>
-                      更多{sel.size > 1 ? ` (${sel.size})` : ''} <DownOutlined />
-                    </Button>
-                  </Dropdown>
-                </div>
-                <span className="fm-bar-sep" />
-                <Button type="text" size="small" icon={<PieChartOutlined />} onClick={() => setAnalysisOpen(true)}>
-                  分析
-                </Button>
-
-                <span className="fm-spacer" />
-
-                <div className="fm-bar-right">
-                  <Select
-                    size="small"
-                    variant="filled"
-                    className="fm-type-select"
-                    value={typeFilter}
-                    onChange={setTypeFilter}
-                    suffixIcon={<FilterOutlined />}
-                    options={TYPE_FILTERS.map((tf) => ({ value: tf.key, label: tf.label }))}
-                  />
-                  <Tooltip title={showHidden ? '当前显示隐藏项（点击隐藏）' : '显示隐藏 / 系统文件'}>
-                    <Button
-                      size="small"
-                      type={showHidden ? 'primary' : 'text'}
-                      ghost={showHidden}
-                      icon={showHidden ? <EyeOutlined /> : <EyeInvisibleOutlined />}
-                      onClick={() => setShowHidden((v) => !v)}
-                    />
-                  </Tooltip>
-                  <Segmented
-                    size="small"
-                    value={viewMode}
-                    onChange={setViewMode}
-                    options={[
-                      { value: 'list', icon: <UnorderedListOutlined />, title: '双行列表' },
-                      { value: 'detail', icon: <TableOutlined />, title: '详情表格' },
-                      { value: 'grid', icon: <AppstoreOutlined />, title: '缩略图网格' },
-                    ]}
-                  />
-                </div>
-              </div>
+              <FmToolbar
+                createMenu={createMenu}
+                moreMenu={moreMenu}
+                selSize={sel.size}
+                onAiRename={() => { setBatchItems(selectedEntries); setBatchMode('ai'); setBatchOpen(true); }}
+                onRename={() => {
+                  if (sel.size === 1 && one) startRename(one);
+                  else { setBatchItems(selectedEntries); setBatchMode('template'); setBatchOpen(true); }
+                }}
+                onDelete={() => doDelete(selectedEntries)}
+                onOpenAnalysis={() => setAnalysisOpen(true)}
+                typeFilter={typeFilter}
+                onTypeFilterChange={setTypeFilter}
+                showHidden={showHidden}
+                onToggleHidden={() => setShowHidden((v) => !v)}
+                viewMode={viewMode}
+                onViewModeChange={setViewMode}
+              />
 
               <div className="fm-listwrap">
                 {listSkel ? (
@@ -1425,35 +1326,14 @@ export default function FilesPage({ go }) {
                 )}
               </div>
 
-              <div className="fm-status">
-                <span>共 {visible.length} 项</span>
-                {sel.size ? <span> · 已选 {sel.size} 项</span> : null}
-                <Dropdown
-                  trigger={['click']}
-                  menu={{
-                    selectable: true,
-                    selectedKeys: [sortKey],
-                    items: Object.keys(SORT_LABELS).map((k) => ({
-                      key: k,
-                      label: `${SORT_LABELS[k]}${sortKey === k ? ` ${sortArrow(sortDir)}` : ''}`,
-                    })),
-                    onClick: ({ key }) => handleSort(key),
-                  }}
-                >
-                  <button type="button" className="fm-sort-btn">
-                    <SortAscendingOutlined /> {SORT_LABELS[sortKey]} {sortArrow(sortDir)}
-                  </button>
-                </Dropdown>
-                {loc.truncated ? <span className="fm-warn"> · 已截断前 5000 项</span> : null}
-                <span className="fm-spacer" />
-                <span className="fm-status-tip fm-keys">
-                  <span><kbd>拖拽</kbd>移动（Ctrl复制）</span>
-                  <span><kbd>空格</kbd>预览</span>
-                  <span><kbd>Alt+←/→</kbd>前进后退</span>
-                  <span><kbd>Ctrl+L</kbd>地址栏</span>
-                  <span><kbd>Alt+P</kbd>检视栏</span>
-                </span>
-              </div>
+              <FmStatusBar
+                visibleCount={visible.length}
+                selSize={sel.size}
+                sortKey={sortKey}
+                sortDir={sortDir}
+                onSort={handleSort}
+                truncated={!!loc.truncated}
+              />
             </>
           ) : (
             <FmHome
@@ -1483,76 +1363,34 @@ export default function FilesPage({ go }) {
 
       <FmContextMenu state={ctxMenu} onClose={closeCtx} />
 
-      {viewer != null && viewerList[viewer] ? createPortal(
-        <div className="fm-viewer" onMouseDown={(e) => { if (e.target === e.currentTarget) setViewer(null); }}>
-          <div className={`fm-viewer-card${previewExpanded ? ' pv-wide' : ''}`}
-            data-pv-kind={previewProfile(viewerList[viewer])}>
-            <PreviewFrame
-              file={viewerList[viewer]}
-              position={viewer + 1}
-              total={viewerList.length}
-              onRefresh={refreshPreview}
-              onStep={(delta) => setViewer((v) => Math.max(0, Math.min(viewerList.length - 1, v + delta)))}
-              onOpen={enterOrOpen}
-              onReveal={doReveal}
-              onCopyPath={doCopyPath}
-              expanded={previewExpanded}
-              onExpand={() => setPreviewExpanded((v) => !v)}
-              onClose={() => setViewer(null)}
-            />
-          </div>
-        </div>,
-        document.body,
-      ) : null}
-
-      <Modal
-        title={createDlg?.kind === 'dir' ? '新建文件夹' : (createDlg?.kind === 'md' ? '新建 Markdown' : '新建文本文档')}
-        open={!!createDlg}
-        onOk={doCreate}
-        confirmLoading={busy}
-        okText="创建"
-        cancelText="取消"
-        onCancel={() => setCreateDlg(null)}
-      >
-        <Input
-          value={createDlg?.name || ''}
-          onChange={(e) => setCreateDlg((d) => ({ ...d, name: e.target.value }))}
-          maxLength={200}
-          onPressEnter={doCreate}
-          autoFocus
-        />
-      </Modal>
-
-      <Modal
-        title={destOp?.op === 'move' ? '移动到…' : '复制到…'}
-        open={!!destOp}
-        onOk={async () => {
-          if (!destOp || !String(destDir || '').trim()) return;
-          await runTransfer(destOp.op, destOp.entries || [], String(destDir).trim());
-          setDestOp(null); setDestDir('');
-        }}
-        confirmLoading={busy}
-        okText={destOp?.op === 'move' ? '移动' : '复制'}
-        cancelText="取消"
-        onCancel={() => { setDestOp(null); setDestDir(''); }}
-      >
-        <div className="fm-confirm">
-          <div className="fm-confirm-row">已选 {destOp?.entries?.length || 0} 项</div>
-          <div className="fm-dest-row">
-            <Input value={destDir} onChange={(e) => setDestDir(e.target.value)} placeholder="目标文件夹绝对路径" />
-            <Button
-              icon={<FolderOpenOutlined />}
-              onClick={async () => {
-                const dir = await window.pywebview?.api?.pick_folder?.(destDir || loc?.path || '');
-                if (dir) setDestDir(dir);
-              }}
-            >
-              选择
-            </Button>
-          </div>
-          <div className="fm-confirm-note">重名时自动加「 (2)」后缀，不会覆盖现有文件</div>
-        </div>
-      </Modal>
+      <FmSimpleModals
+        viewer={viewer}
+        viewerList={viewerList}
+        setViewer={setViewer}
+        previewExpanded={previewExpanded}
+        setPreviewExpanded={setPreviewExpanded}
+        refreshPreview={refreshPreview}
+        enterOrOpen={enterOrOpen}
+        doReveal={doReveal}
+        doCopyPath={doCopyPath}
+        createDlg={createDlg}
+        setCreateDlg={setCreateDlg}
+        doCreate={doCreate}
+        busy={busy}
+        destOp={destOp}
+        setDestOp={setDestOp}
+        destDir={destDir}
+        setDestDir={setDestDir}
+        locPath={loc?.path || ''}
+        runTransfer={runTransfer}
+        slotNotice={slotNotice}
+        slotDismissed={slotDismissed}
+        setSlotDismissed={setSlotDismissed}
+        pdfNotice={pdfNotice}
+        pdfDismissed={pdfDismissed}
+        setPdfDismissed={setPdfDismissed}
+        go={go}
+      />
 
       <FmIndexModal
         open={rootsOpen}
@@ -1635,27 +1473,6 @@ export default function FilesPage({ go }) {
         }}
       />
       <FmAnalysisModal open={analysisOpen} initialDir={loc?.path || ''} onClose={() => setAnalysisOpen(false)} onNavigate={(p) => navigate(p)} />
-
-      {(slotNotice || pdfNotice) ? (
-        <div className="fm-notices">
-          {slotNotice && slotDismissed !== slotNotice.fp ? (
-            <div className="fm-cmp-notice">
-              <DiffOutlined className="fm-cmp-notice-ico" />
-              <span>内容对比 {slotNotice.n}/2 · {slotNotice.label}{slotNotice.ready ? ' · 已就位' : ''}</span>
-              {slotNotice.ready ? <Button size="small" type="primary" onClick={() => go('#/compare')}>去对比</Button> : null}
-              <Button size="small" type="text" icon={<CloseOutlined />} onClick={() => setSlotDismissed(slotNotice.fp)} />
-            </div>
-          ) : null}
-          {pdfNotice && pdfDismissed !== `pdf-${pdfNotice.total}` ? (
-            <div className="fm-cmp-notice">
-              <FilePdfOutlined className="fm-cmp-notice-ico" />
-              <span>PDF 工具：{pdfNotice.pdf ? `${pdfNotice.pdf} 个 PDF` : ''}{pdfNotice.pdf && pdfNotice.img ? ' · ' : ''}{pdfNotice.img ? `${pdfNotice.img} 张图片` : ''}</span>
-              <Button size="small" type="primary" onClick={() => go('#/pdftools')}>去处理</Button>
-              <Button size="small" type="text" icon={<CloseOutlined />} onClick={() => setPdfDismissed(`pdf-${pdfNotice.total}`)} />
-            </div>
-          ) : null}
-        </div>
-      ) : null}
     </div>
   );
 }

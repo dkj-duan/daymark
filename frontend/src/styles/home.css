@@ -159,68 +159,148 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 7px 14px 7px 7px;
-  border-radius: 17px;
-  background: var(--primary-weak);
-  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, .08);
+  padding: 7px 14px 7px 12px;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
   cursor: pointer;
   animation: hmDateSettle var(--dur-slow) var(--ease-out) both;
-  transition: box-shadow var(--dur) var(--ease), transform var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .hm-date:hover {
   transform: translateY(-1px);
-  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, .20), 0 8px 20px rgba(37, 99, 235, .10);
+  border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
+  box-shadow: 0 6px 18px rgba(37, 99, 235, .08);
 }
 .hm-date:active { transform: translateY(0) scale(.985); }
 .hm-date:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--primary) 45%, transparent);
   outline-offset: 2px;
 }
+.hm-date-side {
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
 .hm-cal-ico { margin-left: 2px; font-size: 12px; color: var(--text3); transition: color var(--dur-fast) var(--ease); }
 .hm-date:hover .hm-cal-ico { color: var(--primary); }
 @keyframes hmDateSettle {
-  from { transform: scale(.965); }
-  to { transform: none; }
+  from { opacity: .6; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
 }
 
-/* 翻页时钟（components/FlipClock.jsx 复用原类名） */
-.fc { display: flex; align-items: center; gap: 4px; perspective: 300px; }
-.fc-pair { display: inline-flex; gap: 3px; }
-.fc-digit {
-  position: relative;
-  overflow: hidden;
-  width: 25px;
-  height: 36px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  background: var(--primary);
-  color: #fff;
-  font-size: 21px;
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: -0.02em;
+/* 极简模拟表盘 + 滚轮数字时钟（方案 B，components/FlipClock.jsx） */
+.fc {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 3px 8px rgba(37, 99, 235, .20);
-  transform-origin: 50% 0;
-  animation: fcFlip var(--dur-slow) var(--ease-out) both;
+  user-select: none;
 }
-.fc-digit::after {
-  content: '';
+.fc-dial {
+  flex: none;
+  display: block;
+  overflow: visible;
+}
+.fc-dial-face {
+  fill: var(--surface-2, #f8fafc);
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.fc-dial-tick {
+  stroke: var(--text3);
+  stroke-width: 1;
+  stroke-linecap: round;
+  opacity: .55;
+}
+.fc-dial-tick.is-major {
+  stroke: var(--text2);
+  stroke-width: 1.4;
+  opacity: .85;
+}
+.fc-hand {
+  transform-origin: 20px 20px;
+  stroke-linecap: round;
+}
+.fc-hand-hr {
+  stroke: var(--text);
+  stroke-width: 2.2;
+  transition: transform 360ms var(--ease-out);
+}
+.fc-hand-min {
+  stroke: var(--text);
+  stroke-width: 1.6;
+  transition: transform 360ms var(--ease-out);
+}
+.fc-hand-sec {
+  stroke: var(--primary);
+  stroke-width: 1.15;
+  transition: transform 280ms cubic-bezier(.34, 1.38, .64, 1);
+}
+.fc-dial-hub { fill: var(--text); }
+.fc-dial-pin { fill: var(--primary); }
+.fc-digital {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+.fc-pair {
+  display: inline-flex;
+  align-items: center;
+}
+.fc-reel {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+  text-align: center;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+}
+.fc-reel-lg {
+  width: 0.64em;
+  height: 1.32em;
+  line-height: 1.32em;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text);
+}
+.fc-glyph {
+  display: block;
+  width: 100%;
+  height: 100%;
+  will-change: transform, opacity;
+}
+.fc-glyph.fc-in {
+  animation: fcRollIn 360ms cubic-bezier(.22, 1, .36, 1) both;
+}
+.fc-glyph.fc-out {
   position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 1px;
-  background: rgba(15, 23, 42, .22);
+  inset: 0;
+  pointer-events: none;
+  animation: fcRollOut 320ms cubic-bezier(.22, 1, .36, 1) both;
 }
-.fc-digit-n { display: block; animation: fcNum var(--dur-slow) var(--ease-out) both; }
-.fc-colon { font-size: 18px; font-weight: 800; color: var(--primary); padding: 0 1px; line-height: 1; }
-@keyframes fcFlip { from { transform: rotateX(-88deg); } to { transform: none; } }
-@keyframes fcNum {
-  from { opacity: 0; transform: translateY(-45%); }
-  55% { opacity: 1; }
-  to { opacity: 1; transform: none; }
+.fc-colon {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text3);
+  margin: 0 1px 2px;
+  animation: fcColonPulse 2s ease-in-out infinite;
+}
+@keyframes fcRollIn {
+  from { opacity: 0; transform: translateY(68%); filter: blur(1.5px); }
+  55%  { opacity: 1; }
+  to   { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
+@keyframes fcRollOut {
+  from { opacity: 1; transform: translateY(0); filter: blur(0); }
+  65%  { opacity: 0; }
+  to   { opacity: 0; transform: translateY(-68%); filter: blur(1.5px); }
+}
+@keyframes fcColonPulse {
+  0%, 100% { opacity: .88; }
+  50% { opacity: .28; }
 }
 
 .hm-date-top { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--text); }
@@ -1249,8 +1329,11 @@
 @media (max-height: 760px) {
   .app-content:has(.home-v5) { padding: 8px 16px 6px; }
   .home-v5 { --hm-gap: 8px; }
-  .hm-date { padding: 5px 11px 5px 6px; gap: 9px; }
-  .fc-digit { width: 22px; height: 32px; font-size: 18px; }
+  .hm-date { padding: 5px 11px 5px 9px; gap: 10px; }
+  .hm-date-side { padding-left: 10px; }
+  .fc-dial { width: 32px; height: 32px; }
+  .fc-reel-lg { font-size: 20px; }
+  .fc-colon { font-size: 17px; }
   .hm-capture { padding: 4px 6px 4px 5px; }
   .hm-cap-input { height: 30px; }
   .hm-panel { padding: 9px 12px; }
@@ -1296,7 +1379,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .home-v5 .hm-enter, .hm-skel-blk, .hm-date, .hm-weekpips i, .fc-digit, .fc-digit-n {
+  .home-v5 .hm-enter, .hm-skel-blk, .hm-date, .hm-weekpips i, .fc-glyph, .fc-colon, .fc-hand {
     animation: none !important;
     transition: none !important;
     opacity: 1 !important;

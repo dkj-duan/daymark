@@ -323,18 +323,45 @@ def _max_tokens_cap(err: Exception):
     return int(m.group(1)) if m else None
 
 
+def format_http_error(code: int, body: str = "", fallback: str = "") -> str:
+    """把厂商 HTTP 状态码与 JSON 错误体翻译成可操作的中文提示。"""
+    text = str(body or "").strip()
+    low = text.lower()
+    if code == 400:
+        m = re.search(r"max_tokens is too large.*?at most (\d+)", text)
+        if m:
+            return (f"Max Tokens 超出该模型的输出上限（最多 {m.group(1)}）："
+                    "请到 设置 → AI 设置 调小后重试")
+    if code == 429:
+        if "insufficient" in low or "quota" in low or "balance" in low or "exceeded your current" in low:
+            return "额度或余额不足（HTTP 429）：请检查服务商账户余额，或切换到其他 AI 连接"
+        m = re.search(r"limit:\s*(\d+)", text, re.I)
+        limit_hint = f"（当前每分钟上限 {m.group(1)} 次）" if m else ""
+        if "tpm" in low or "token" in low:
+            return f"触发 Token 速率限制{limit_hint}（HTTP 429）：请稍等片刻再试，或切换并发更高的模型"
+        return f"请求过于频繁，触发限流{limit_hint}（HTTP 429）：请稍候 1 分钟再试，或升级账户层级 / 切换其他模型"
+    if code == 401:
+        hint = "API Key 无效或已过期（HTTP 401）：请到 设置 → AI 设置 核对密钥"
+        return f"{hint}（{text[:160]}）" if text else hint
+    if code == 403:
+        hint = "没有调用权限（HTTP 403）：请检查 API Key 权限或账户实名/地区限制"
+        return f"{hint}（{text[:160]}）" if text else hint
+    if code == 404:
+        hint = "接口地址或模型不存在（HTTP 404）：请核对 Base URL 与模型名称"
+        return f"{hint}（{text[:160]}）" if text else hint
+    if code in (500, 502, 503, 504):
+        return f"AI 服务暂时繁忙或不可用（HTTP {code}）：请稍后重试或切换其他模型"
+    if text:
+        return f"HTTP {code}：{text[:400]}"
+    return fallback or f"HTTP {code}"
+
+
 def _error_text(err: Exception) -> str:
-    """调用失败 → 人话：HTTP 状态码没有诊断价值，要把 provider 的错误体带出来。"""
+    """调用失败 → 人话：HTTP 状态码没有诊断价值，要把 provider 的错误体翻译成可操作提示。"""
     if not isinstance(err, urllib.error.HTTPError):
         return str(err) or type(err).__name__
     body = _http_body(err)
-    m = re.search(r"max_tokens is too large.*?at most (\d+)", body)
-    if m:
-        return (f"Max Tokens 超出该模型的输出上限（最多 {m.group(1)}）："
-                "请到 设置 → AI 设置 调小后重试")
-    if body:
-        return f"HTTP {err.code}：{body[:400]}"
-    return f"HTTP {err.code}: {err}"
+    return format_http_error(err.code, body, fallback=f"HTTP {err.code}: {err}")
 
 
 def _thinking_block(cfg: dict) -> dict:
@@ -506,14 +533,7 @@ def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
                                                 or "temperature" in cur
                                                 or has_img):
                 raise
-            try:
-                raw = e.read().decode("utf-8", "replace")
-            except Exception:   # noqa: BLE001
-                raw = ""
-            try:
-                e._dsh_body = raw        # 与 _http_body 的缓存约定对齐：上层照样能读到
-            except Exception as cache_err:   # noqa: BLE001
-                log.debug("缓存错误体到异常对象失败（友好文案退化）：%s", cache_err)
+            raw = _http_body(e)
             # 1. 模型限定 temperature（如 Kimi k2.5 只允许 temperature=1，或推理模型禁止传 temperature）
             if "temperature" in cur:
                 temp_hit, temp_val = _parse_temp_fix(raw)

@@ -37,6 +37,7 @@ from .ip import IpApiMixin
 from .json_tools import JsonToolsApiMixin
 from .lan import LanApiMixin, LanTransferApiMixin
 from .ssh import SshApiMixin
+from .ssh_ext import SshExtApiMixin
 from .launcher import LauncherApiMixin
 from .life import LifeApiMixin
 from .memory import MemoryApiMixin
@@ -111,6 +112,7 @@ class Api(
     LanTransferApiMixin,
     AiApiMixin,
     SshApiMixin,
+    SshExtApiMixin,
     TrendingApiMixin,
     IpApiMixin,
 ):
@@ -682,6 +684,14 @@ class Api(
             ("GET", re.compile(r"^/api/ssh/forward/status$"), self.ssh_forward_status),
             ("GET", re.compile(r"^/api/ssh/stats$"), self.ssh_stats),
             ("GET", re.compile(r"^/api/ssh/sessions$"), self.ssh_sessions),
+            ("GET", re.compile(r"^/api/ssh/config/scan$"), self.ssh_config_scan),
+            ("POST", re.compile(r"^/api/ssh/config/import$"), self.ssh_config_import),
+            ("GET", re.compile(r"^/api/ssh/transcript$"), self.ssh_transcript),
+            ("POST", re.compile(r"^/api/ssh/transcript/record$"), self.ssh_transcript_record),
+            ("POST", re.compile(r"^/api/ssh/transcript/save$"), self.ssh_transcript_save),
+            ("POST", re.compile(r"^/api/ssh/dispatch$"), self.ssh_dispatch_command),
+            ("POST", re.compile(r"^/api/ssh/sftp/transfer-between$"), self.ssh_sftp_transfer_between),
+            ("POST", re.compile(r"^/api/ssh/sftp/compare-pair$"), self.ssh_sftp_compare_pair),
             ("GET", re.compile(r"^/api/ssh/sftp/list$"), self.ssh_sftp_list),
             ("POST", re.compile(r"^/api/ssh/sftp/download$"), self.ssh_sftp_download),
             ("GET", re.compile(r"^/api/ssh/sftp/download/status$"),

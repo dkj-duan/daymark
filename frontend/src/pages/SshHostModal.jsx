@@ -1,16 +1,23 @@
 import React from 'react';
-import { Input, InputNumber, Modal, Radio } from 'antd';
+import { Input, InputNumber, Modal, Radio, Select } from 'antd';
 import ProjectTagPicker from '../components/ProjectTagPicker.jsx';
+import { ENV_OPTIONS } from '../features/ssh/sshEnv.js';
 
 /* 主机新建/编辑弹窗。表单状态在父级（hostModal），这里纯受控渲染：
    编辑时密码留空 = 保留原密码（后端约定，见 api_ssh.ssh_host_save）。
-   布局约定：必填在上（名称 / 主机:端口 / 用户名:认证 / 凭据），可选靠后（分组）。 */
+   布局约定：必填在上（名称 / 主机:端口 / 用户名:认证 / 凭据），可选靠后（环境/跳板机/分组/项目）。 */
 export default function SshHostModal({ form, hosts, onChange, onSave, onClose }) {
+  const jumpOptions = [
+    { value: 0, label: '直连（不使用跳板机）' },
+    ...hosts
+      .filter((h) => !form?.id || h.id !== form.id)
+      .map((h) => ({ value: h.id, label: `${h.name || h.host}（${h.username}@${h.host}:${h.port}）` })),
+  ];
   return (
     <Modal title={form?.id ? '编辑连接' : '新建连接'}
       open={!!form} onOk={onSave} onCancel={onClose}
       okText="保存" cancelText="取消" zIndex={1100} destroyOnClose
-      width={460}>
+      width={480}>
       {form && (
         <div className="ssh-form">
           <div className="ssh-form-item">
@@ -59,17 +66,37 @@ export default function SshHostModal({ form, hosts, onChange, onSave, onClose })
                 onChange={(e) => onChange((f) => ({ ...f, key_path: e.target.value }))} />
             </div>
           )}
+          <div className="ssh-form-row">
+            <div className="ssh-form-item" style={{ width: 150, flex: 'none' }}>
+              <label>环境标签</label>
+              <Select
+                value={form.env_tag || ''}
+                onChange={(v) => onChange((f) => ({ ...f, env_tag: v || '' }))}
+                options={ENV_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+              />
+            </div>
+            <div className="ssh-form-item grow">
+              <label>分组（可选）</label>
+              <Input list="ssh-group-names" placeholder="如：生产环境"
+                value={form.group_name || ''}
+                onChange={(e) => onChange((f) => ({ ...f, group_name: e.target.value }))} />
+              <datalist id="ssh-group-names">
+                {[...new Set(hosts.map((h) => (h.group_name || '').trim())
+                  .filter(Boolean))].map((g) => (
+                  <option key={g} value={g} />
+                ))}
+              </datalist>
+            </div>
+          </div>
           <div className="ssh-form-item">
-            <label>分组（可选）</label>
-            <Input list="ssh-group-names" placeholder="如：生产环境"
-              value={form.group_name || ''}
-              onChange={(e) => onChange((f) => ({ ...f, group_name: e.target.value }))} />
-            <datalist id="ssh-group-names">
-              {[...new Set(hosts.map((h) => (h.group_name || '').trim())
-                .filter(Boolean))].map((g) => (
-                <option key={g} value={g} />
-              ))}
-            </datalist>
+            <label>通过跳板机连接（ProxyJump，可选）</label>
+            <Select
+              showSearch
+              optionFilterProp="label"
+              value={Number(form.jump_host_id || 0)}
+              onChange={(v) => onChange((f) => ({ ...f, jump_host_id: Number(v || 0) }))}
+              options={jumpOptions}
+            />
           </div>
           <div className="ssh-form-item">
             <label>所属项目（可选）</label>

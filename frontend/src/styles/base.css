@@ -779,3 +779,47 @@ html[data-theme="dark"] .ant-btn-ghost { background: rgba(31, 31, 31, .55) !impo
 
 /* 卡片标题图标 */
 .card-title .ico { transition: transform var(--dur) var(--ease); }
+
+/* 统一 AI 错误提示框：中文友好摘要 + 可折叠原始详情 */
+.ai-err-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ai-err-summary {
+  line-height: 1.5;
+}
+.ai-err-toggle {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: .72;
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.ai-err-toggle:hover { opacity: 1; }
+.ai-err-raw {
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  max-height: 140px;
+  overflow: auto;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.06);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+[data-theme="dark"] .ai-err-raw {
+  background: rgba(255, 255, 255, 0.07);
+}

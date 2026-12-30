@@ -168,7 +168,8 @@ class JsonWorkspaceContractTest(unittest.TestCase):
         self.assertIn("JSON 处理", about)
 
     def test_file_manager_send_entry(self):
-        files = read("frontend", "src", "pages", "FilesPage.jsx")
+        files = read("frontend", "src", "pages", "FilesPage.jsx") + "\n" + read(
+            "frontend", "src", "pages", "files", "fmMenuUtils.js")
         self.assertIn("to-json", files)
         self.assertIn("发去 JSON 处理", files)
         self.assertIn("json: files.filter", files)

@@ -25,6 +25,7 @@ const RUN_ST = {
  */
 export default function SshCommandCards({
   text, sendToTerminal, terminalReady, onAskImpact, onRunAnalyze, streaming = false,
+  isProd = false, hostLabel = '',
 }) {
   const { message, modal } = AntApp.useApp();
   const [runState, setRunState] = useState({});   // {块序号: 状态}
@@ -87,7 +88,7 @@ export default function SshCommandCards({
                 <Button size="small" type="text" icon={<PlayCircleOutlined />}
                   disabled={!terminalReady}
                   onClick={() => guardedSend({
-                    api, modal, command: cmd,
+                    api, modal, command: cmd, isProd, hostLabel,
                     send: (t) => {
                       if (sendToTerminal(t) !== false) message.success('已发送到终端');
                     },
@@ -98,7 +99,7 @@ export default function SshCommandCards({
                   <Button size="small" type="text" icon={<ThunderboltOutlined />}
                     disabled={!terminalReady || (st && st !== 'done' && st !== 'error')}
                     onClick={() => guardedSend({
-                      api, modal, command: cmd,
+                      api, modal, command: cmd, isProd, hostLabel,
                       send: () => runAnalyze(i, cmd),
                     })} />
                 </Tooltip>

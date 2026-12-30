@@ -20,6 +20,7 @@ export default function SshAiPanel({
   open, onOpenChange, sessionId, sessionLabel,
   hostKey, hostLabel, llmHasKey, sendToTerminal, go, getSelection,
   askReq, linkedMonitor, onClearMonitor, sessionDown, drafts, terminalVisible = true,
+  onNotify, isProd = false,
 }) {
   const { message } = AntApp.useApp();
   const [chat, setChat] = useState([]);                // [{role, content, reasoning?, error?, streaming?}]
@@ -57,6 +58,10 @@ export default function SshAiPanel({
   const rememberRef = useRef(null);
   const sendAiRef = useRef(null);
   const runAnalyzeRef = useRef(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
   const stickRef = useRef(true);                       // 贴底自动滚动
 
   const AI_CHIPS = [
@@ -549,8 +554,10 @@ export default function SshAiPanel({
             content: finalText, reasoning: finalReason, error: finalErr,
             actions: finalActions, statusLabel: r.status_label || '', streaming: false,
           });
+          if (!openRef.current) onNotifyRef.current?.(finalErr ? 'error' : 'done');
           break;
         }
+        if (r.pending_approval && !openRef.current) onNotifyRef.current?.('approval');
         setPendingApproval(r.pending_approval || null);
         updateReply({
           content: r.text || '', reasoning: r.reasoning || '',
@@ -805,6 +812,8 @@ export default function SshAiPanel({
                 onRunAnalyze={runAnalyzeMessage}
                 onAskImpact={askImpact}
                 onRemember={rememberMessage}
+                isProd={isProd}
+                hostLabel={sessionLabel || hostLabel}
                 linkedMonitor={linkedMonitor}
                 onReportMonitor={async (content) => {
                   if (!linkedMonitor?.id) return;

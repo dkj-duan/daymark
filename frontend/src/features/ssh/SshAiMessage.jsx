@@ -7,6 +7,7 @@ import {
 } from '@ant-design/icons';
 import { SshAiActionList } from './SshAiCollabCards.jsx';
 import SshCommandCards from '../../components/SshCommandCards.jsx';
+import AiErrorBox from '../../components/AiErrorBox.jsx';
 
 export function SshAiStreamBar({ label, startedAt }) {
   const [sec, setSec] = useState(0);
@@ -28,7 +29,7 @@ export function SshAiStreamBar({ label, startedAt }) {
 
 const SshAiMessage = React.memo(function SshAiMessage({
   item, sendToTerminal, terminalReady, onRunAnalyze, onAskImpact, onRemember, onSaveInbox,
-  linkedMonitor, onReportMonitor,
+  linkedMonitor, onReportMonitor, isProd = false, hostLabel = '',
 }) {
   const { message } = AntApp.useApp();
   const [zoomImg, setZoomImg] = useState(null);
@@ -142,7 +143,7 @@ const SshAiMessage = React.memo(function SshAiMessage({
       )}
 
       {item.error ? (
-        <div className="ssh-ai-err">{item.content}</div>
+        <AiErrorBox text={item.content} className="ssh-ai-err" />
       ) : item.content ? (
         <div className="ssh-ai-msg-body ssh-ai-prose">
           <SshCommandCards
@@ -152,6 +153,8 @@ const SshAiMessage = React.memo(function SshAiMessage({
             terminalReady={terminalReady && !item.streaming && !item.error}
             onRunAnalyze={terminalReady && !item.streaming && !item.error ? onRunAnalyze : undefined}
             onAskImpact={onAskImpact}
+            isProd={isProd}
+            hostLabel={hostLabel}
           />
         </div>
       ) : null}
