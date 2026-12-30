@@ -219,11 +219,63 @@ class SshExtApiMixin:
             raise ApiError(400, "请选择源会话和目标会话")
         if not src_path:
             raise ApiError(400, "请选择要传输的源文件")
+        if body.get("async"):
+            from .. import ssh_sftp_jobs
+            return 200, self._ssh_call(
+                ssh_sftp_jobs.start_cross_transfer,
+                self._ssh_manager(), src_sid, src_path, dst_sid, dst_dir,
+            )
         res = self._ssh_call(
             self._ssh_manager().sftp_transfer_between,
             src_sid, src_path, dst_sid, dst_dir,
         )
         return 200, res
+
+    def ssh_sftp_cross_status(self, match, query, body):
+        from .. import ssh_sftp_jobs
+        jid = (query.get("job_id") or [""])[0]
+        return 200, self._ssh_call(ssh_sftp_jobs.get_cross_transfer, jid)
+
+    def ssh_sftp_cross_cancel(self, match, query, body):
+        from .. import ssh_sftp_jobs
+        jid = str((body or {}).get("job_id") or "").strip()
+        return 200, self._ssh_call(ssh_sftp_jobs.cancel_cross_transfer, jid)
+
+    def ssh_log_tail_start(self, match, query, body):
+        from .. import ssh_sftp_jobs
+        b = body or {}
+        return 200, self._ssh_call(
+            ssh_sftp_jobs.start_log_tail,
+            self._ssh_manager(),
+            str(b.get("session_id") or "").strip(),
+            str(b.get("path") or "").strip(),
+            int(b.get("lines") or 120),
+        )
+
+    def ssh_log_tail_read(self, match, query, body):
+        from .. import ssh_sftp_jobs
+        tid = (query.get("tail_id") or [""])[0]
+        since = int((query.get("since") or ["0"])[0] or 0)
+        kw = (query.get("keyword") or [""])[0]
+        return 200, self._ssh_call(ssh_sftp_jobs.read_log_tail, tid, since, kw)
+
+    def ssh_log_tail_stop(self, match, query, body):
+        from .. import ssh_sftp_jobs
+        tid = str((body or {}).get("tail_id") or "").strip()
+        return 200, self._ssh_call(ssh_sftp_jobs.stop_log_tail, tid)
+
+    def ssh_sftp_search(self, match, query, body):
+        from .. import ssh_sftp_jobs
+        b = body or {}
+        return 200, self._ssh_call(
+            ssh_sftp_jobs.search_remote_files,
+            self._ssh_manager(),
+            str(b.get("session_id") or "").strip(),
+            str(b.get("base_dir") or "/").strip(),
+            str(b.get("query") or "").strip(),
+            str(b.get("mode") or "name").strip(),
+            int(b.get("max_results") or 60),
+        )
 
     def ssh_sftp_compare_pair(self, match, query, body):
         """从两个活跃会话各读取一个文本文件，写入对比草稿并返回供 #/compare 使用的内容。"""

@@ -20,6 +20,7 @@ export default function SshCrossHostModal({
   sessions,
   onClose,
   onTransferred,
+  onCrossJobStarted,
   onOpenCompare,
 }) {
   const { message } = AntApp.useApp();
@@ -227,10 +228,17 @@ export default function SshCrossHostModal({
           src_path: target.path,
           dst_session_id: dstSid,
           dst_dir: dstPath || browseDir || '/',
+          async: !!onCrossJobStarted,
         });
-        message.success(`已直传到 ${res.dst_path}（${fmtSize(res.size)}）`);
-        onTransferred?.(dstSid);
-        onClose();
+        if (onCrossJobStarted && res?.job_id) {
+          onCrossJobStarted(res);
+          message.info('已转入后台跨机直传，可在右上角「文件传输」查看进度与速度');
+          onClose();
+        } else {
+          message.success(`已直传到 ${res.dst_path}（${fmtSize(res.size)}）`);
+          onTransferred?.(dstSid);
+          onClose();
+        }
       } else {
         const rightPath = dstPath || (browseDir && srcName ? joinRemote(browseDir, srcName) : target.path);
         const res = await api('POST', '/api/ssh/sftp/compare-pair', {

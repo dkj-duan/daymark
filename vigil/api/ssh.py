@@ -111,6 +111,7 @@ class SshApiMixin:
                 resolve_jump_chain(self.storage, {"id": int(hid) if hid else 0, "jump_host_id": jump_host_id})
             except ValueError as exc:
                 raise ApiError(400, str(exc)) from exc
+        vault_item_id = str(body.get("vault_item_id") or "").strip()[:64]
         fields = {
             "name": name, "host": host, "port": port, "username": username,
             "auth_type": auth_type,
@@ -118,24 +119,26 @@ class SshApiMixin:
             "group_name": str(body.get("group_name") or "").strip()[:60],
             "env_tag": env_tag,
             "jump_host_id": jump_host_id,
-            # None = 保持不变（编辑时密码留空不会清掉已保存的凭据）
-            "password": body.get("password") or None,
+            "vault_item_id": vault_item_id,
+            # 引用密码库时不拷贝明文密码；编辑时密码留空保持不变
+            "password": "" if vault_item_id else (body.get("password") or None),
             "key_passphrase": body.get("key_passphrase") or None,
         }
         if hid:
             if not self.storage.update_ssh_host(int(hid), fields):
                 raise ApiError(404, "主机不存在")
             return 200, {"ok": True, "id": int(hid), "hosts": self.storage.list_ssh_hosts()}
-        if auth_type == "password" and not (body.get("password") or ""):
-            raise ApiError(400, "密码认证需要填写密码")
+        if auth_type == "password" and not (body.get("password") or "") and not vault_item_id:
+            raise ApiError(400, "密码认证需要填写密码或引用密码库条目")
         new_id = self.storage.add_ssh_host(
             name, host, port, username, auth_type,
-            password=str(body.get("password") or ""),
+            password="" if vault_item_id else str(body.get("password") or ""),
             key_path=fields["key_path"],
             key_passphrase=str(body.get("key_passphrase") or ""),
             group_name=fields["group_name"],
             env_tag=env_tag,
-            jump_host_id=jump_host_id)
+            jump_host_id=jump_host_id,
+            vault_item_id=vault_item_id)
         return 200, {"ok": True, "id": int(new_id), "hosts": self.storage.list_ssh_hosts()}
 
     def ssh_host_delete(self, match, query, body):
@@ -158,6 +161,28 @@ class SshApiMixin:
             profile = self.storage.get_ssh_host(int(hid))
             if not profile:
                 raise ApiError(404, "主机配置不存在")
+            resolved_password = profile["password"]
+            resolved_username = profile["username"]
+            vault_item_id = str(profile.get("vault_item_id") or "").strip()
+            if vault_item_id and profile["auth_type"] == "password":
+                from .. import passwords as pw_mod
+                try:
+                    entry = pw_mod.get_entry(self.storage, vault_item_id)
+                except pw_mod.PasswordError as exc:
+                    if exc.code == "locked":
+                        raise ApiError(
+                            423,
+                            "该主机引用了密码库凭据，请先前往「密码管理」解锁主密码后再连接",
+                        ) from exc
+                    if exc.code == "not_found":
+                        raise ApiError(
+                            404,
+                            "关联的密码库条目不存在或已被删除，请重新编辑主机配置",
+                        ) from exc
+                    raise ApiError(exc.status, exc.message) from exc
+                resolved_password = str(entry.get("password") or "")
+                if not resolved_username and entry.get("username"):
+                    resolved_username = str(entry["username"])
             from ..ssh_config import resolve_jump_chain
             try:
                 jump_chain = resolve_jump_chain(self.storage, profile)
@@ -165,11 +190,11 @@ class SshApiMixin:
                 raise ApiError(400, str(exc)) from exc
             r = self._ssh_call(manager.connect,
                 host=profile["host"], port=profile["port"],
-                username=profile["username"], auth_type=profile["auth_type"],
-                password=profile["password"], key_path=profile["key_path"],
+                username=resolved_username, auth_type=profile["auth_type"],
+                password=resolved_password, key_path=profile["key_path"],
                 key_passphrase=profile["key_passphrase"],
                 label=profile["name"] or
-                      f"{profile['username']}@{profile['host']}",
+                      f"{resolved_username}@{profile['host']}",
                 stored_host_key=profile.get("host_key") or "",
                 jump_chain=jump_chain or None,
                 env_tag=profile.get("env_tag") or "",

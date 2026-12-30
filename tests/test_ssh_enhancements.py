@@ -124,6 +124,33 @@ class SshTranscriptTests(unittest.TestCase):
             ssh_transcript.extract_cwd_from_bytes(b"\x1b[?2004h\x1b[01;32mweida@vm\x1b[00m:\x1b[01;34m~/app/\x1b[00m$ "),
             "~/app",
         )
+        # CentOS / Conda 短目录名提示符 + 回显 cd 命令（含退格/CSI 光标擦除/Tab 响铃 \x07）
+        for raw_cd in (
+            b"cd /home/j\x08\x1b[Kl\x07og/",
+            b"cd /home/j\x1b[1D\x1b[Kl\x07og/",
+            b"cd /home/j\x08\x1b[1Pl\x07og/",
+            b"cd /home/j\x08 \x08l\x07og/",
+        ):
+            buf_t = b"(base) [root@VM-12-9-centos ~]# " + raw_cd + b"\r\n(base) [root@VM-12-9-centos log]# "
+            got, _ = ssh_transcript.extract_cwd_stateful(buf_t, current_cwd="~", total_len=len(buf_t), last_cd_pos=-1)
+            self.assertEqual(got, "/home/log")
+
+        buf = b"Last login: Wed Dec 30 16:16:36 2026\r\n(base) [root@VM-12-9-centos ~]# cd /home/loog\x08 \x08\x08 \x08g/\r\n(base) [root@VM-12-9-centos log]# "
+        cwd1, pos1 = ssh_transcript.extract_cwd_stateful(buf, current_cwd="~", total_len=len(buf), last_cd_pos=-1)
+        self.assertEqual(cwd1, "/home/log")
+        # 后续按键或重复扫描不应重复触发同一条 cd
+        buf_typing = buf + b"l"
+        cwd_dup, pos_dup = ssh_transcript.extract_cwd_stateful(buf_typing, current_cwd=cwd1, total_len=len(buf_typing), last_cd_pos=pos1)
+        self.assertIsNone(cwd_dup)
+        self.assertEqual(pos_dup, pos1)
+        # 相对 cd .. 正确返回上级且仅执行一次
+        buf2 = buf + b"cd ..\r\n(base) [root@VM-12-9-centos home]# "
+        cwd2, pos2 = ssh_transcript.extract_cwd_stateful(buf2, current_cwd=cwd1, prev_cwd="~", total_len=len(buf2), last_cd_pos=pos1)
+        self.assertEqual(cwd2, "/home")
+        # cd 失败（中间有报错行）不应改动 cwd
+        buf_err = buf2 + b"cd /nope\r\n-bash: cd: /nope: No such file or directory\r\n(base) [root@VM-12-9-centos home]# "
+        cwd_err, _ = ssh_transcript.extract_cwd_stateful(buf_err, current_cwd=cwd2, total_len=len(buf_err), last_cd_pos=pos2)
+        self.assertIsNone(cwd_err)
 
     def test_track_cwd_from_input(self):
         self.assertEqual(ssh_transcript.track_cwd_from_input("/var/log", "cd nginx"), "/var/log/nginx")

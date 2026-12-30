@@ -222,6 +222,11 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
         setPaletteOpen((v) => !v);
         return;
       }
+      if (e.key === '/' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
       if (e.key === '?' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {

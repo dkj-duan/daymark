@@ -1,12 +1,12 @@
 {
-  "version": "2.7.0-beta.3",
+  "version": "2.7.0-beta.4",
   "channel": "slim",
-  "notes": "SSH 堡垒机直连与三级复用通道 · 跳板机/跨机对比直传 · 全局 AI 持久化 · 首页时钟与 AI 错误优化",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.0-beta.3/DaymarkSetup-slim-2.7.0-beta.3.exe",
+  "notes": "SSH 跨机异步直传与日志尾随/搜索 · 密码库凭据联动 · 抓包发包器与剪贴板脱敏模板 · 收件箱智能分流与自动化 AI 诊断",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.0-beta.4/DaymarkSetup-slim-2.7.0-beta.4.exe",
   "fallback_urls": [
-    "https://gitee.com/duan_kangjia/vigil/releases/download/v2.7.0-beta.3/DaymarkSetup-slim-2.7.0-beta.3.exe"
+    "https://gitee.com/duan_kangjia/vigil/releases/download/v2.7.0-beta.4/DaymarkSetup-slim-2.7.0-beta.4.exe"
   ],
-  "size": 165941738,
+  "size": 152685640,
   "published_at": "2026-12-30",
-  "sha256": "2363673bc46b866a279f5d33effd8095a605335db94951a0066e827a899bc6ef"
+  "sha256": "0a774f999402a683bd27310654ca6638a98983e6e1f533f28f73dcdfc8b95d64"
 }

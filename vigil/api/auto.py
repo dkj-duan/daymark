@@ -131,6 +131,8 @@ def _merge_deliver(old, incoming) -> dict:
             if key == "notify" and value not in _NOTIFY_MODES:
                 value = "failure"          # 非法值回落默认：失败才提醒
             base[key] = value
+    if "ai_diagnose" in incoming and incoming["ai_diagnose"] is not None:
+        base["ai_diagnose"] = bool(incoming["ai_diagnose"])
     if "headers" in incoming:
         old_headers = base.get("headers")
         old_headers = old_headers if isinstance(old_headers, dict) else {}
@@ -749,6 +751,21 @@ class AutoApiMixin:
         if not run:
             raise ApiError(404, "执行记录不存在")
         return 200, {"run": run}
+
+    def auto_run_diagnose(self, match, query, body):
+        """对一次失败的自动化执行做 AI 根因诊断，返回结论与修复建议。"""
+        from .. import scheduler_auto
+        run_id = int(match.group(1))
+        run = self.storage.get_auto_run(run_id)
+        if not run:
+            raise ApiError(404, "执行记录不存在")
+        task = self.storage.get_auto_task(run["task_id"])
+        if not task:
+            raise ApiError(404, "所属自动化任务不存在")
+        res = scheduler_auto.diagnose_auto_failure(self.storage, task, run)
+        if not res.get("ok") or not res.get("diagnosis"):
+            raise ApiError(400, res.get("error") or "AI 诊断不可用，请先在「设置 → AI」配置模型 Key")
+        return 200, {"ok": True, "run_id": run_id, "diagnosis": res["diagnosis"]}
 
     # ---------- 数据源预览 ----------
 

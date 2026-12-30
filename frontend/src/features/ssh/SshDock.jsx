@@ -2,7 +2,7 @@ import React from 'react';
 import { Button } from 'antd';
 import {
   AimOutlined, CloseOutlined, CompressOutlined, DownloadOutlined, ExpandOutlined,
-  RobotOutlined, SwapOutlined,
+  FileSearchOutlined, RobotOutlined, SearchOutlined, SwapOutlined,
 } from '@ant-design/icons';
 import SshSidePanel from '../../pages/SshSidePanel.jsx';
 import SshServicesCard from './SshServicesCard.jsx';
@@ -65,6 +65,8 @@ export default function SshDock({
   onToggleFollowCwd,
   onFollowCwdNow,
   onCrossHost,
+  onTailFile,
+  onRemoteSearch,
   otherLiveCount = 0,
 }) {
   return (
@@ -114,6 +116,26 @@ export default function SshDock({
               onDoubleClick={onFollowCwdNow}
             >
               {followCwd ? '跟随中' : '跟随终端'}
+            </Button>
+            <Button
+              type="text"
+              size="small"
+              icon={<SearchOutlined />}
+              title="在远端当前目录下按文件名或内容搜索（只读）"
+              disabled={!live || sftpBusy}
+              onClick={() => onRemoteSearch?.()}
+            >
+              搜远端
+            </Button>
+            <Button
+              type="text"
+              size="small"
+              icon={<FileSearchOutlined />}
+              title="对选中文件开启实时日志尾随（tail -f）"
+              disabled={!live || sftpBusy || sftpSelectedEntries.length !== 1 || sftpSelectedEntries[0].is_dir}
+              onClick={() => onTailFile?.(sftpSelectedEntries[0])}
+            >
+              尾随日志
             </Button>
             <Button
               type="text"

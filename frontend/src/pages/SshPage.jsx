@@ -29,11 +29,12 @@ import SshConfigImportModal from '../features/ssh/SshConfigImportModal.jsx';
 import SshSnipVarsModal from '../features/ssh/SshSnipVarsModal.jsx';
 import SshDispatchModal from '../features/ssh/SshDispatchModal.jsx';
 import SshCrossHostModal from '../features/ssh/SshCrossHostModal.jsx';
+import SshLogTailModal from '../features/ssh/SshLogTailModal.jsx';
 import { envMeta, extractSnipVars, isProdEnv, nextReconnectDelay } from '../features/ssh/sshEnv.js';
 import { guardedSend } from '../features/ssh/sshGuard.js';
 import SshHostPicker from '../features/ssh/SshHostPicker.jsx';
 import SshDock from '../features/ssh/SshDock.jsx';
-import { SshErrorAlert, SshStatusBar } from '../features/ssh/SshStatusBar.jsx';
+import { SshStatusBar } from '../features/ssh/SshStatusBar.jsx';
 import { fetchEntityProjectIds, saveEntityProjects } from '../components/ProjectTagPicker.jsx';
 import TermContextMenu from '../features/ssh/TermContextMenu.jsx';
 import { readClipboardText, writeClipboard } from '../features/ssh/termCopy.js';
@@ -107,6 +108,12 @@ export default function SshPage({ go }) {
   const uploadPollFnRef = useRef(null);
   const [downloadJobs, setDownloadJobs] = useState([]);
   const downloadPollRef = useRef(new Map());
+  const [crossJobs, setCrossJobs] = useState([]);
+  const crossPollRef = useRef(new Map());
+  const [logTailTarget, setLogTailTarget] = useState(null);
+  const [vaultUnlockReq, setVaultUnlockReq] = useState(null); // { payload, key, splitFrom, opts }
+  const [vaultMaster, setVaultMaster] = useState('');
+  const [vaultUnlocking, setVaultUnlocking] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiBadge, setAiBadge] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -153,7 +160,6 @@ export default function SshPage({ go }) {
     useSftpListing(activeId, !browsing && dockOpen && dockTab === 'sftp' && !termFocused);
   useEffect(() => {
     setTermSearchId('');
-    setErrAlert(null);
     setTermMenu(null);
   }, [activeId, browsing]);
   useEffect(() => {
@@ -168,7 +174,6 @@ export default function SshPage({ go }) {
 
   /* 底坞高度：拖分隔条改高度（逻辑在 features/ssh/useDockResize.js），记忆到 localStorage */
   const [dockH, dockDragging, onDockResizeStart] = useDockResize(screenRef);
-  const [errAlert, setErrAlert] = useState(null);      // 报错感知提示 {text}
   const [askReq, setAskReq] = useState(null);
   const [linkedMonitor, setLinkedMonitor] = useState(null);
   const pendingHandoffRef = useRef(null);
@@ -544,17 +549,6 @@ export default function SshPage({ go }) {
         t.term.write(bytes);
       }
     }
-    // 报错感知：活动会话输出里扫到典型错误标记 → 浮出「要 AI 分析吗」
-    if (bytes.length && sid === activeIdRef.current) {
-      const text = new TextDecoder('utf-8').decode(bytes);
-      if (/\b(error|failed|failure|fatal|panic|traceback|exception|refused|denied)\b|失败|错误|拒绝/i.test(text)) {
-        const now = Date.now();
-        if (now - errScanAtRef.current > 60000) {
-          errScanAtRef.current = now;
-          setErrAlert({ text: text.replace(/\s+/g, ' ').trim().slice(-160) });
-        }
-      }
-    }
   }, []);
 
   // 从前端会话表摘除（服务端 gone/closed 或主动关闭）。同步改 ref：
@@ -728,10 +722,32 @@ export default function SshPage({ go }) {
       setDockOpen(false);             // 终端优先：连上即把舞台还给终端
       return d.id;
     } catch (e) {
+      if (e.status === 423 || /密码库/.test(String(e.message || '')) && /解锁/.test(String(e.message || ''))) {
+        setVaultMaster('');
+        setVaultUnlockReq({ payload, key, splitFrom, opts });
+        return '';
+      }
       message.error(e.message || '连接失败', 5);
       return '';
     } finally {
       markConnecting(key, false);
+    }
+  };
+
+  const submitVaultUnlockAndConnect = async () => {
+    if (!vaultUnlockReq) return;
+    if (!vaultMaster) { message.warning('请输入密码库主密码'); return; }
+    setVaultUnlocking(true);
+    try {
+      await api('POST', '/api/passwords/unlock', { master: vaultMaster });
+      const req = vaultUnlockReq;
+      setVaultUnlockReq(null);
+      setVaultMaster('');
+      await doConnect(req.payload, req.key, req.splitFrom, req.opts);
+    } catch (e) {
+      message.error(e.message || '主密码不正确');
+    } finally {
+      setVaultUnlocking(false);
     }
   };
 
@@ -832,7 +848,7 @@ export default function SshPage({ go }) {
     if (exist && !opts.newWindow) {
       focusSession(exist.id); return;
     }
-    if (host.auth_type === 'password' && !host.has_password) {
+    if (host.auth_type === 'password' && !host.has_password && !host.vault_item_id) {
       message.warning('该主机未保存密码，请先编辑补全'); return;
     }
     doConnect({ host_id: host.id }, host.id, opts.splitFrom);   // 在途防重：连点不会连开两个
@@ -849,10 +865,11 @@ export default function SshPage({ go }) {
       group_name: host.group_name || '',
       env_tag: host.env_tag || '',
       jump_host_id: Number(host.jump_host_id || 0),
+      vault_item_id: host.vault_item_id || '',
       project_ids: [],
     } : { name: '', host: '', port: 22, username: 'root',
           auth_type: 'password', key_path: '', group_name: '',
-          env_tag: '', jump_host_id: 0, project_ids: [] });
+          env_tag: '', jump_host_id: 0, vault_item_id: '', project_ids: [] });
     if (host?.id) {
       fetchEntityProjectIds('ssh', host.id)
         .then((ids) => setHostModal((cur) => (cur && cur.id === host.id ? { ...cur, project_ids: ids } : cur)))
@@ -968,6 +985,62 @@ export default function SshPage({ go }) {
     downloadPollRef.current.forEach((timer) => clearTimeout(timer));
     downloadPollRef.current.clear();
   }, []);
+
+  const stopCrossPoll = useCallback(() => {
+    crossPollRef.current.forEach((timer) => clearTimeout(timer));
+    crossPollRef.current.clear();
+  }, []);
+
+  const pollCrossJob = useCallback((jobId) => {
+    const polls = crossPollRef.current;
+    const update = (patch) => setCrossJobs((jobs) => jobs.map((j) => (
+      j.job_id === jobId ? { ...j, ...patch } : j
+    )));
+    const tick = async () => {
+      try {
+        const d = await api('GET', `/api/ssh/sftp/cross/status?job_id=${encodeURIComponent(jobId)}`);
+        if (!polls.has(jobId)) return;
+        update(d);
+        if (d.status === 'running') {
+          polls.set(jobId, setTimeout(tick, 450));
+          return;
+        }
+        polls.delete(jobId);
+        if (d.status === 'done') {
+          message.success(`跨机直传完成：${d.dst_path}`);
+          if (d.dst_session_id) refreshSftp(d.dst_session_id, { onlyLoaded: true });
+        } else if (d.status === 'error') {
+          message.error(`跨机直传失败：${d.error || '未知错误'}`);
+        } else if (d.status === 'cancelled') {
+          message.info('跨机直传已取消');
+        }
+      } catch (e) {
+        if (!polls.has(jobId)) return;
+        polls.delete(jobId);
+        update({ status: 'error', error: e.message || '状态查询失败' });
+      }
+    };
+    polls.set(jobId, setTimeout(tick, 350));
+  }, [message, refreshSftp]);
+
+  const startCrossJob = useCallback((job) => {
+    if (!job?.job_id) return;
+    setCrossJobs((prev) => [...prev, { ...job, localId: `cross-${job.job_id}`, kind: 'cross' }]);
+    pollCrossJob(job.job_id);
+  }, [pollCrossJob]);
+
+  const cancelCrossJob = async (job, dismiss) => {
+    if (dismiss || job.status !== 'running') {
+      setCrossJobs((jobs) => jobs.filter((x) => x.job_id !== job.job_id));
+      return;
+    }
+    try {
+      await api('POST', '/api/ssh/sftp/cross/cancel', { job_id: job.job_id });
+      message.info('正在取消跨机直传…');
+    } catch (e) {
+      message.warning(e.message || '取消失败');
+    }
+  };
 
   const pollDownloadJob = useCallback((jobId) => {
     const polls = downloadPollRef.current;
@@ -1272,8 +1345,9 @@ export default function SshPage({ go }) {
       transfersMounted.current = false;
       stopUploadPoll();
       stopDownloadPoll();
+      stopCrossPoll();
     };
-  }, [stopUploadPoll, stopDownloadPoll]);
+  }, [stopUploadPoll, stopDownloadPoll, stopCrossPoll]);
 
   /* ---------- Ctrl+K 搜索 & Ctrl+Shift+A AI 助手快捷键 ---------- */
   useEffect(() => {
@@ -1420,13 +1494,16 @@ export default function SshPage({ go }) {
     }
   }, [activeId, llmHasKey, message]);
 
-  /* 传输条数据源：下载列表 + 上传队列（排队/运行/完成各自一行） */
+  /* 传输条数据源：下载列表 + 上传队列 + 跨机异步直传 */
   const transfers = [
     ...downloadJobs.map((j) => ({ ...j, kind: 'down' })),
     ...uploadJobs.map((j) => ({ ...j, kind: 'up' })),
+    ...crossJobs.map((j) => ({ ...j, kind: 'cross' })),
   ].filter(Boolean);
   const cancelTransfer = (job, dismiss) => (
-    job.kind === 'down' ? cancelSftpDownload(job, dismiss) : cancelSftpUpload(job));
+    job.kind === 'down' ? cancelSftpDownload(job, dismiss)
+      : job.kind === 'cross' ? cancelCrossJob(job, dismiss)
+        : cancelSftpUpload(job));
   const sendAiToTerminal = useCallback((cmd) => {
     if (!activeId || activeRef.current !== activeId || terminalHidden.current) {
       message.warning('请在目标终端中重新确认命令');
@@ -1680,6 +1757,24 @@ export default function SshPage({ go }) {
               mode: 'compare',
             });
           }}
+          onTailFile={(entry) => {
+            if (!activeId || !sftpList || !entry) return;
+            setLogTailTarget({
+              kind: 'tail',
+              sessionId: activeId,
+              path: joinRemote(sftpList.path, entry.name),
+              label: activeName,
+            });
+          }}
+          onRemoteSearch={() => {
+            if (!activeId) return;
+            setLogTailTarget({
+              kind: 'search',
+              sessionId: activeId,
+              baseDir: sftpList?.path || '/',
+              label: activeName,
+            });
+          }}
         />
 
         <SshStatusBar
@@ -1753,11 +1848,29 @@ export default function SshPage({ go }) {
         target={crossHostTarget}
         sessions={sessions}
         onClose={() => setCrossHostTarget(null)}
+        onCrossJobStarted={startCrossJob}
         onOpenCompare={() => {
           setCrossHostTarget(null);
           go?.('#/compare');
         }}
         onTransferred={(dstSid) => refreshSftp(dstSid, { onlyLoaded: true })}
+      />
+
+      <SshLogTailModal
+        target={logTailTarget}
+        onClose={() => setLogTailTarget(null)}
+        onAskAi={activeId ? askAiFromOps : undefined}
+        onOpenDir={(dir) => {
+          if (activeId) {
+            openDock('sftp');
+            loadSftp(activeId, dir);
+          }
+        }}
+        onTailPath={(path) => {
+          if (activeId) {
+            setLogTailTarget({ kind: 'tail', sessionId: activeId, path, label: activeName });
+          }
+        }}
       />
 
       {editingFile && (
@@ -1769,21 +1882,6 @@ export default function SshPage({ go }) {
         </React.Suspense>
       )}
 
-      <SshErrorAlert
-        errAlert={!browsing ? errAlert : null}
-        aiOpen={aiOpen}
-        onAnalyze={() => {
-          setAskReq({
-            n: Date.now(),
-            sid: activeId,
-            mode: 'ask',
-            text: '分析我屏幕上最近的报错：定位根因并给出处理命令',
-          });
-          setAiOpen(true);
-          setErrAlert(null);
-        }}
-        onDismiss={() => setErrAlert(null)}
-      />
       {/* 终端右键菜单：复制 / 粘贴 / 问 AI / 解释这段 */}
       <TermContextMenu
         menu={termMenu}
@@ -1796,6 +1894,30 @@ export default function SshPage({ go }) {
       />
 
       {/* AI 运维助手：右侧常驻分栏；会话/历史逻辑在组件内 */}
+      <Modal
+        open={!!vaultUnlockReq}
+        title="解锁密码库并连接 SSH"
+        width={400}
+        okText="解锁并连接"
+        cancelText="取消"
+        confirmLoading={vaultUnlocking}
+        onOk={submitVaultUnlockAndConnect}
+        onCancel={() => { if (!vaultUnlocking) { setVaultUnlockReq(null); setVaultMaster(''); } }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>
+            该主机（或其跳板机）引用了本地密码库凭据。输入主密码解锁后将立即继续建立连接（10 分钟无操作自动重新锁定）。
+          </div>
+          <Input.Password
+            autoFocus
+            placeholder="请输入密码库主密码"
+            value={vaultMaster}
+            onChange={(e) => setVaultMaster(e.target.value)}
+            onPressEnter={submitVaultUnlockAndConnect}
+          />
+        </div>
+      </Modal>
+
       <SshAiPanel key={activeId} drafts={aiDrafts} terminalVisible={!expanded}
         open={aiOpen && !(browsing && activeId)} onOpenChange={setAiOpen}
         onNotify={() => { if (!aiOpen) setAiBadge(true); }}

@@ -12,6 +12,7 @@ import { WorkspaceDetailHead } from '../../components/RecordWorkspace.jsx';
 import DownloadButton from '../../components/DownloadButton.jsx';
 import { fmtTime } from '../../lib/util.js';
 import { api } from '../../lib/api.js';
+import { suggestInboxActions } from './inboxSuggest.js';
 
 const SOURCES = {
   quick: { label: '速记', tone: 'cyan', icon: <ThunderboltOutlined /> },
@@ -95,8 +96,43 @@ export default function InboxDetail({ item, working, onOrganize, onDelete, go })
   const rawBody = (item.body || '').trim();
   const bodyText = rawBody || (!assets.length ? (item.title || '').trim() : '');
   const urls = useMemo(() => extractUrls(`${item.title || ''}\n${item.body || ''}`), [item.title, item.body]);
+  const localSuggestions = useMemo(
+    () => (item.state === 'pending' ? suggestInboxActions(item) : []),
+    [item],
+  );
   const lineCount = bodyText ? bodyText.split(/\r?\n/).length : 0;
   const charCount = bodyText.length;
+
+  const runLocalSuggestion = async (s) => {
+    if (s.kind === 'note') {
+      const title = `${s.titlePrefix || ''}${item.title || '排障记录'}`.slice(0, 100);
+      onOrganize('note', title);
+      return;
+    }
+    if (s.kind === 'todo' || s.kind === 'countdown') {
+      onOrganize(s.kind, '');
+      return;
+    }
+    if (s.kind === 'ai') {
+      window.dispatchEvent(new CustomEvent('vigil-open-history-qa', { detail: { question: s.prompt } }));
+      return;
+    }
+    if (s.kind === 'monitor' && s.url) {
+      try {
+        let hostName = s.url;
+        try { hostName = new URL(s.url).host || s.url; } catch { /* ignore */ }
+        await api('POST', '/api/monitors', {
+          name: `收件监控 ${hostName}`.slice(0, 48),
+          type: 'http',
+          target: s.url,
+          config: { method: 'GET', interval: 60, timeout: 10 },
+        });
+        message.success(`已将 ${hostName} 加入站点监控`);
+      } catch (e) {
+        message.error(e.message || '加入站点监控失败');
+      }
+    }
+  };
 
   const copyText = async (text, label = '已复制到剪贴板') => {
     try {
@@ -190,6 +226,32 @@ export default function InboxDetail({ item, working, onOrganize, onDelete, go })
         )}
 
         {!!assets.length && <InboxAttachments itemId={item.id} assets={assets} />}
+
+        {localSuggestions.length > 0 && (
+          <section className="ib-ai-bar" style={{ marginBottom: 10 }}>
+            <div className="ib-ai-bar-info">
+              <span className="ib-ai-bar-ico"><ThunderboltOutlined /></span>
+              <div>
+                <strong>智能分流建议（本地秒推）</strong>
+                <span>{localSuggestions.map((s) => s.reason).join(' · ')}</span>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {localSuggestions.map((s) => (
+                <Button
+                  key={s.id}
+                  size="small"
+                  type={s.id === 'troubleshoot_note' || s.id === 'to_todo' ? 'primary' : 'default'}
+                  ghost={s.id === 'troubleshoot_note' || s.id === 'to_todo'}
+                  disabled={!!working}
+                  onClick={() => runLocalSuggestion(s)}
+                >
+                  {s.label}
+                </Button>
+              ))}
+            </div>
+          </section>
+        )}
 
         {item.state === 'pending' && (
           aiHint ? (

@@ -93,7 +93,6 @@
 @media (prefers-reduced-motion: no-preference) {
   .ssh-fm-rows, .sf-expanded .ssh-fm-body, .ssh-fm-tree-wrap:not([hidden]),
   .ssh-ai-list .bubble-row:last-child, .ssh-ai-attachment { animation: sf-in 160ms var(--ease-out); }
-  .ssh-ai-panel.open { animation: sf-slide 190ms var(--ease-out); }
   .sf-loading { animation: sf-shimmer 1s ease-in-out infinite alternate; }
   .ssh-fm-row .ico, .ssh-fm-bar .ant-btn, .sf-context .ant-btn { transition: transform 130ms var(--ease-out), background 130ms; }
   .ssh-fm-row.act .ico { transform: translateX(2px); }

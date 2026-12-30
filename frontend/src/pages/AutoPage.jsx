@@ -171,7 +171,22 @@ export default function AutoPage({ route }) {
   const [canvasDragging, setCanvasDragging] = useState(false);  // 拖动期间隐藏检查器
   const [resultRun, setResultRun] = useState(null);   // 跑完的那次：runbar/结果弹窗
   const [resultOpen, setResultOpen] = useState(false);
+  const [diagnoseState, setDiagnoseState] = useState({ busy: false, runId: 0, text: '' });
   const [historyTask, setHistoryTask] = useState(null);  // 历史弹窗对应的任务
+
+  const runAiDiagnose = useCallback(async (targetRun) => {
+    const rid = targetRun?.id;
+    if (!rid) return;
+    setDiagnoseState({ busy: true, runId: rid, text: '' });
+    setResultOpen(true);
+    try {
+      const res = await api('POST', `/api/auto/runs/${rid}/diagnose`, {});
+      setDiagnoseState({ busy: false, runId: rid, text: res?.diagnosis || '' });
+    } catch (err) {
+      setDiagnoseState({ busy: false, runId: rid, text: '' });
+      message.error(err.message || 'AI 根因诊断失败');
+    }
+  }, [message]);
 
   const resetWorkspace = useCallback(() => {
     workId.current++;
@@ -1058,6 +1073,15 @@ export default function AutoPage({ route }) {
         <span className="auto-sched-hint">走「设置 → 通知渠道」的弹窗/Toast/Webhook/邮件</span>
       </div>
       <div className="auto-sched-row">
+        <span className="auto-sched-label">失败诊断</span>
+        <Switch size="small"
+          checked={!!current?.deliver?.ai_diagnose}
+          onChange={(ai_diagnose) => patchCurrent({
+            deliver: { ...(current?.deliver || {}), ai_diagnose },
+          })} />
+        <span className="auto-sched-hint">失败时自动调用 AI 分析根因并附进通知</span>
+      </div>
+      <div className="auto-sched-row">
         <span className="auto-sched-label">启用</span>
         <Switch size="small"
           checked={!!current?.enabled}
@@ -1188,10 +1212,21 @@ export default function AutoPage({ route }) {
                   固化自愈参数（{fixCount}）
                 </Button>
               )}
-              {resultRun.status === 'failed' && <Button size="small" onClick={() => {
-                setChatInput(('请定位这次执行失败的原因，并给出最小修复方案。' + (resultRun.error || '')).slice(0, 2000));
-                applyFold(false);
-              }}>AI 排查</Button>}
+              {resultRun.status === 'failed' && (
+                <>
+                  <Button
+                    size="small"
+                    loading={diagnoseState.busy && diagnoseState.runId === resultRun.id}
+                    onClick={() => runAiDiagnose(resultRun)}
+                  >
+                    AI 根因诊断
+                  </Button>
+                  <Button size="small" onClick={() => {
+                    setChatInput(('请定位这次执行失败的原因，并给出最小修复方案。' + (resultRun.error || '')).slice(0, 2000));
+                    applyFold(false);
+                  }}>AI 排查</Button>
+                </>
+              )}
               <Button size="small" type="primary" onClick={() => setResultOpen(true)}>
                 查看结果
               </Button>
@@ -1266,22 +1301,30 @@ export default function AutoPage({ route }) {
             </span>
             <div className="auto-modal-foot-right">
               {resultRun?.status === 'failed' ? (
-                <Button icon={<RedoOutlined />} onClick={async () => {
-                  if (!current?.id || !resultRun) return;
-                  try {
-                    const res = await api('POST', '/api/auto/tasks/run',
-                      { id: current.id, resume_run_id: resultRun.id });
-                    setResultOpen(false);
-                    setResultRun(null);
-                    setActiveRun(null);
-                    setRunId(res.run_id);
-                    message.info('已从上次失败处继续');
-                  } catch (err) {
-                    message.error(err.message || '续跑失败');
-                  }
-                }}>
-                  从失败处继续
-                </Button>
+                <>
+                  <Button
+                    loading={diagnoseState.busy && diagnoseState.runId === resultRun.id}
+                    onClick={() => runAiDiagnose(resultRun)}
+                  >
+                    AI 根因诊断
+                  </Button>
+                  <Button icon={<RedoOutlined />} onClick={async () => {
+                    if (!current?.id || !resultRun) return;
+                    try {
+                      const res = await api('POST', '/api/auto/tasks/run',
+                        { id: current.id, resume_run_id: resultRun.id });
+                      setResultOpen(false);
+                      setResultRun(null);
+                      setActiveRun(null);
+                      setRunId(res.run_id);
+                      message.info('已从上次失败处继续');
+                    } catch (err) {
+                      message.error(err.message || '续跑失败');
+                    }
+                  }}>
+                    从失败处继续
+                  </Button>
+                </>
               ) : null}
               <Button type="primary" onClick={() => setResultOpen(false)}>关闭</Button>
             </div>
@@ -1289,6 +1332,37 @@ export default function AutoPage({ route }) {
         )}
         onCancel={() => setResultOpen(false)}
       >
+        {resultRun?.id && diagnoseState.runId === resultRun.id && (diagnoseState.busy || diagnoseState.text) && (
+          <div
+            style={{
+              marginBottom: 12, padding: '10px 12px', borderRadius: 10,
+              border: '1px solid var(--border)', background: 'var(--surface-alt, rgba(59,130,246,0.06))',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <strong style={{ fontSize: 13 }}>AI 失败根因诊断</strong>
+              {diagnoseState.text && (
+                <Button
+                  size="small"
+                  onClick={() => {
+                    setChatInput(`根据 AI 根因诊断修复当前流程：\n${diagnoseState.text}`.slice(0, 2000));
+                    setResultOpen(false);
+                    applyFold(false);
+                  }}
+                >
+                  带入对话修复
+                </Button>
+              )}
+            </div>
+            {diagnoseState.busy ? (
+              <div style={{ fontSize: 12.5, color: 'var(--ink-muted)' }}>正在结合失败步骤与错误栈生成诊断结论…</div>
+            ) : (
+              <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 12.5, lineHeight: 1.55, fontFamily: 'inherit' }}>
+                {diagnoseState.text}
+              </pre>
+            )}
+          </div>
+        )}
         <AutoRunView run={resultRun} onCopy={(text) => {
           navigator.clipboard?.writeText(text)
             .then(() => message.success('已复制'))

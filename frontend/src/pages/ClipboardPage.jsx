@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Button, Empty, Image, Input, Modal, Popconfirm, Tooltip } from 'antd';
+import { App as AntApp, Button, Empty, Image, Input, Modal, Popconfirm, Space, Tag, Tooltip } from 'antd';
 import SearchInput from '../components/SearchInput.jsx';
 import {
-  CopyOutlined, DeleteOutlined, FileOutlined, FileTextOutlined,
-  PictureOutlined, PushpinFilled, PushpinOutlined, ReloadOutlined, SearchOutlined,
-  InboxOutlined, SnippetsOutlined, VideoCameraOutlined,
+  CopyOutlined, DeleteOutlined, EyeInvisibleOutlined, EyeOutlined, FileOutlined, FileTextOutlined,
+  FormOutlined, PictureOutlined, PlusOutlined, PushpinFilled, PushpinOutlined, ReloadOutlined,
+  SafetyCertificateOutlined, SearchOutlined, InboxOutlined, SnippetsOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { onDomainChange } from '../lib/bus.js';
@@ -12,6 +12,10 @@ import { PageLoadingDeferred, PageError, FreshAt, BackToTop } from '../lib/ui.js
 import PageHead from '../components/PageHead.jsx';
 import SlideConfirm from '../components/SlideConfirm.jsx';
 import { useInfiniteScroll, debounce } from '../hooks/index.js';
+import {
+  CLIP_TEMPLATES_KEY, DEFAULT_CLIP_TEMPLATES, detectSecret,
+  extractTemplateVars, maskSecretText, renderTemplateVars,
+} from '../features/clipboard/clipUtils.js';
 
 const PAGE_SIZE = 50;
 const KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
@@ -83,10 +87,15 @@ const dirName = (p) => {
  * 单条剪贴板记录：一行一条——左缩略图 / 中内容 / 右元信息。
  * 文本直接两行预览当主内容；图片文件露文件名 + 文件夹；位图截图露尺寸。
  */
-function ClipCard({ it, onCopy, onPin, onDelete, onRead, onCollect }) {
+function ClipCard({ it, revealed, onToggleReveal, onCopy, onPin, onDelete, onRead, onCollect }) {
   const names = fileNames(it);
   const thumb = !!it.file;
   const isText = it.kind === 'text';
+  const secretInfo = useMemo(() => (isText ? detectSecret(it.content) : { isSecret: false }), [isText, it.content]);
+  const maskedText = useMemo(
+    () => (secretInfo.isSecret && !revealed ? maskSecretText(it.content) : it.content),
+    [secretInfo.isSecret, revealed, it.content],
+  );
   const longText = isText && String(it.content || '').length > READER_MIN_CHARS;
   const primary = isText
     ? null
@@ -94,6 +103,16 @@ function ClipCard({ it, onCopy, onPin, onDelete, onRead, onCollect }) {
   return (
     <div className={`clip-card${it.pinned ? ' pinned' : ''}`} data-id={it.id}>
       <div className="clip-acts" onClick={(e) => e.stopPropagation()}>
+        {secretInfo.isSecret && (
+          <Tooltip title={revealed ? '隐藏敏感内容' : '临时显示明文'}>
+            <Button
+              size="small"
+              type="text"
+              icon={revealed ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+              onClick={() => onToggleReveal(it.id)}
+            />
+          </Tooltip>
+        )}
         <Tooltip title="复制到剪贴板">
           <Button size="small" type="text" icon={<SnippetsOutlined />} onClick={() => onCopy(it)} />
         </Tooltip>
@@ -129,7 +148,14 @@ function ClipCard({ it, onCopy, onPin, onDelete, onRead, onCollect }) {
 
       <div className="clip-card-main" onClick={() => onCopy(it)} title="点击复制">
         {isText ? (
-          <div className="clip-textzone">{it.content}</div>
+          <div className="clip-textzone">
+            {secretInfo.isSecret && (
+              <Tag color="volcano" style={{ marginRight: 6, fontSize: 11, lineHeight: '16px' }}>
+                {secretInfo.label}
+              </Tag>
+            )}
+            {maskedText}
+          </div>
         ) : (
           <div className="clip-name" title={names.join('\n') || undefined}>
             {primary}
@@ -178,6 +204,20 @@ export default function ClipboardPage({ initialQ = '' }) {
   const [busy, setBusy] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [reader, setReader] = useState(null);
+  const [revealedIds, setRevealedIds] = useState(() => new Set());
+  const [tplOpen, setTplOpen] = useState(false);
+  const [templates, setTemplates] = useState(() => {
+    try {
+      const raw = localStorage.getItem(CLIP_TEMPLATES_KEY);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr) && arr.length) return arr;
+      }
+    } catch { /* ignore */ }
+    return DEFAULT_CLIP_TEMPLATES;
+  });
+  const [tplFill, setTplFill] = useState(null); // { tpl, vars, values }
+  const [tplEdit, setTplEdit] = useState(null); // { id?, name, body }
   const pageRef = useRef(1);
   const reqRef = useRef(0);
   const listRef = useRef(null);
@@ -270,6 +310,77 @@ export default function ClipboardPage({ initialQ = '' }) {
     () => (items || []).filter((it) => !kind || it.kind === kind),
     [items, kind],
   );
+
+  const secretItems = useMemo(
+    () => (items || []).filter((it) => it.kind === 'text' && detectSecret(it.content).isSecret),
+    [items],
+  );
+
+  const toggleReveal = useCallback((id) => {
+    setRevealedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const purgeSecretItems = async () => {
+    if (!secretItems.length) return;
+    let deleted = 0;
+    for (const it of secretItems) {
+      try {
+        await api('DELETE', `/api/clipboard/${it.id}`);
+        deleted += 1;
+      } catch { /* ignore single failure */ }
+    }
+    if (deleted > 0) {
+      const delIds = new Set(secretItems.map((x) => x.id));
+      setItems((prev) => (prev || []).filter((x) => !delIds.has(x.id)));
+      setTotal((t) => Math.max(0, t - deleted));
+      loadStats();
+      message.success(`已清理 ${deleted} 条敏感剪贴板记录`);
+    }
+  };
+
+  const persistTemplates = (next) => {
+    setTemplates(next);
+    try { localStorage.setItem(CLIP_TEMPLATES_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  };
+
+  const copyTemplateText = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success('模板内容已复制到剪贴板');
+    } catch {
+      message.error('复制失败');
+    }
+  };
+
+  const useTemplate = (tpl) => {
+    const vars = extractTemplateVars(tpl.body);
+    if (!vars.length) {
+      copyTemplateText(tpl.body);
+      return;
+    }
+    const values = {};
+    vars.forEach((v) => { values[v] = ''; });
+    setTplFill({ tpl, vars, values });
+  };
+
+  const saveTemplateEdit = () => {
+    if (!tplEdit?.name?.trim() || !tplEdit?.body?.trim()) {
+      message.warning('请填写模板名称和内容');
+      return;
+    }
+    if (tplEdit.id) {
+      persistTemplates(templates.map((t) => (t.id === tplEdit.id ? { ...t, name: tplEdit.name.trim(), body: tplEdit.body } : t)));
+    } else {
+      persistTemplates([{ id: `tpl-${Date.now()}`, name: tplEdit.name.trim(), body: tplEdit.body }, ...templates]);
+    }
+    setTplEdit(null);
+    message.success('模板已保存');
+  };
 
   /* 置顶单独成组放最前，其余按天分组：剪贴板天然是时间流，分组比一堵平铺卡片好扫读 */
   const sections = useMemo(() => {
@@ -375,6 +486,20 @@ export default function ClipboardPage({ initialQ = '' }) {
         acts={(
           <>
             <FreshAt time={freshAt} />
+            <Button icon={<FormOutlined />} onClick={() => setTplOpen(true)}>变量模板</Button>
+            {secretItems.length > 0 && (
+              <Popconfirm
+                title={`清理当前已加载的 ${secretItems.length} 条疑似密钥/令牌记录？`}
+                okText="立即清理"
+                okButtonProps={{ danger: true }}
+                cancelText="取消"
+                onConfirm={purgeSecretItems}
+              >
+                <Button danger icon={<SafetyCertificateOutlined />}>
+                  清理敏感 ({secretItems.length})
+                </Button>
+              </Popconfirm>
+            )}
             <Button icon={<ReloadOutlined spin={busy} />} loading={busy} onClick={load}>刷新</Button>
             <SlideConfirm danger label="滑动清空历史" doneLabel="已清空" busy={false}
               style={{ width: 210, flex: 'none' }}
@@ -432,6 +557,8 @@ export default function ClipboardPage({ initialQ = '' }) {
                   <ClipCard
                     key={it.id}
                     it={it}
+                    revealed={revealedIds.has(it.id)}
+                    onToggleReveal={toggleReveal}
                     onCopy={copyItem}
                     onPin={pinItem}
                     onCollect={collectItem}
@@ -464,6 +591,121 @@ export default function ClipboardPage({ initialQ = '' }) {
         ]}
       >
         <pre className="clip-reader">{reader?.content}</pre>
+      </Modal>
+
+      {/* 变量模板库弹窗 */}
+      <Modal
+        open={tplOpen}
+        title="剪贴板变量模板（支持 {{变量}} 占位填充）"
+        width={680}
+        onCancel={() => setTplOpen(false)}
+        footer={(
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <Button icon={<PlusOutlined />} onClick={() => setTplEdit({ name: '', body: '' })}>新建模板</Button>
+            <Button onClick={() => setTplOpen(false)}>关闭</Button>
+          </div>
+        )}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 420, overflowY: 'auto' }}>
+          {templates.map((tpl) => {
+            const vars = extractTemplateVars(tpl.body);
+            return (
+              <div
+                key={tpl.id}
+                style={{
+                  border: '1px solid var(--border)', borderRadius: 10, padding: '10px 12px',
+                  display: 'flex', flexDirection: 'column', gap: 6, background: 'var(--surface)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <Space size={6} wrap>
+                    <strong>{tpl.name}</strong>
+                    {vars.map((v) => <Tag key={v} color="blue">{`{{${v}}}`}</Tag>)}
+                  </Space>
+                  <Space size={4}>
+                    <Button size="small" type="primary" icon={<CopyOutlined />} onClick={() => useTemplate(tpl)}>
+                      {vars.length ? '填参并复制' : '复制'}
+                    </Button>
+                    <Button size="small" onClick={() => setTplEdit({ ...tpl })}>编辑</Button>
+                    <Popconfirm
+                      title={`删除模板「${tpl.name}」？`}
+                      onConfirm={() => persistTemplates(templates.filter((x) => x.id !== tpl.id))}
+                    >
+                      <Button size="small" danger type="text" icon={<DeleteOutlined />} />
+                    </Popconfirm>
+                  </Space>
+                </div>
+                <pre style={{ margin: 0, fontSize: 12, color: 'var(--ink-muted)', whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)' }}>
+                  {tpl.body}
+                </pre>
+              </div>
+            );
+          })}
+        </div>
+      </Modal>
+
+      {/* 填写模板参数弹窗 */}
+      <Modal
+        open={!!tplFill}
+        title={tplFill ? `填写参数 · ${tplFill.tpl.name}` : ''}
+        width={520}
+        okText="生成并复制"
+        cancelText="取消"
+        onCancel={() => setTplFill(null)}
+        onOk={() => {
+          const out = renderTemplateVars(tplFill.tpl.body, tplFill.values);
+          copyTemplateText(out);
+          setTplFill(null);
+        }}
+      >
+        {tplFill && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {tplFill.vars.map((v) => (
+              <div key={v} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <label style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{`{{${v}}}`}</label>
+                <Input
+                  value={tplFill.values[v] || ''}
+                  onChange={(e) => setTplFill((cur) => ({
+                    ...cur,
+                    values: { ...cur.values, [v]: e.target.value },
+                  }))}
+                  placeholder={`输入 ${v}`}
+                />
+              </div>
+            ))}
+            <pre style={{ margin: 0, padding: 8, borderRadius: 8, background: 'var(--surface-alt, rgba(127,127,127,0.06))', fontSize: 12, whiteSpace: 'pre-wrap' }}>
+              {renderTemplateVars(tplFill.tpl.body, tplFill.values)}
+            </pre>
+          </div>
+        )}
+      </Modal>
+
+      {/* 新建/编辑模板弹窗 */}
+      <Modal
+        open={!!tplEdit}
+        title={tplEdit?.id ? '编辑剪贴板模板' : '新建剪贴板模板'}
+        width={520}
+        okText="保存"
+        cancelText="取消"
+        onCancel={() => setTplEdit(null)}
+        onOk={saveTemplateEdit}
+      >
+        {tplEdit && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <Input
+              value={tplEdit.name}
+              onChange={(e) => setTplEdit((cur) => ({ ...cur, name: e.target.value }))}
+              placeholder="模板名称，如：线上排障简报"
+            />
+            <Input.TextArea
+              rows={6}
+              value={tplEdit.body}
+              onChange={(e) => setTplEdit((cur) => ({ ...cur, body: e.target.value }))}
+              placeholder={'模板正文，使用 {{变量名}} 标记待填字段，例如：\n【服务】{{service}}\n【版本】{{version}}'}
+              style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}
+            />
+          </div>
+        )}
       </Modal>
     </div>
   );

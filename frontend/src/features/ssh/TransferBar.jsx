@@ -75,11 +75,23 @@ export default function TransferBar({ job, onCancel }) {
   }, [done, job.localId]);
 
   if (!job || !job.status || job.status === 'idle') return null;
-  const kindLabel = job.kind === 'down' ? '下载' : '上传';
+  const kindLabel = job.kind === 'down' ? '下载' : job.kind === 'cross' ? '跨机直传' : '上传';
   const finished = ['done', 'error', 'cancelled'].includes(job.status);
   const Icon = running || queued ? LoadingOutlined
     : done ? CheckCircleFilled : CloseCircleFilled;
-  const directory = job.kind === 'down' ? job.local_dir : job.remote_dir;
+  const directory = job.kind === 'down' ? job.local_dir
+    : job.kind === 'cross' ? (job.current || job.dst_path) : job.remote_dir;
+  const fmtSpeed = (bps) => (bps > 0 ? `${fmtSize(bps)}/s` : '');
+  const fmtEta = (sec) => (sec > 60 ? `${Math.floor(sec / 60)}m${sec % 60}s` : sec > 0 ? `${sec}s` : '');
+  const crossSub = job.kind === 'cross'
+    ? (job.stalled
+      ? '等待远端响应 / 网络较慢…'
+      : [
+        `${fmtSize(job.bytes_done || 0)} / ${fmtSize(job.bytes_total || 0)}`,
+        running && job.speed_bps > 0 ? fmtSpeed(job.speed_bps) : '',
+        running && job.eta_sec > 0 ? `剩余 ${fmtEta(job.eta_sec)}` : '',
+      ].filter(Boolean).join(' · '))
+    : `${fileDone}/${totalFiles || 0} 个文件`;
 
   return (
     <section className={`ssh-transfer-job ${job.status}`} aria-label={`${kindLabel}任务`}>
@@ -98,11 +110,12 @@ export default function TransferBar({ job, onCancel }) {
         </Tooltip>
       </header>
       <div className="ssh-transfer-summary">
-        <span>{fileDone}/{totalFiles || 0} 个文件</span>
+        <span>{crossSub}</span>
         <strong>{queued ? '排队中' : `${pct}%`}</strong>
       </div>
       <div className={`ssh-transfer-progress ${job.status}`}><i style={{ width: `${queued ? 0 : pct}%` }} /></div>
       {job.error && <div className="ssh-transfer-error">{job.error}</div>}
+      {job.kind !== 'cross' && (
       <div className="ssh-transfer-files">
         {orderedFiles.length ? orderedFiles.slice(0, visibleCount).map((file, index) => (
           <FileProgress key={`${file.name}-${index}`} file={file} />
@@ -114,6 +127,7 @@ export default function TransferBar({ job, onCancel }) {
           </button>
         )}
       </div>
+      )}
     </section>
   );
 }

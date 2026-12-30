@@ -1,15 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { App as AntApp, Dropdown, Empty, Tooltip } from 'antd';
+import { App as AntApp, Button, Dropdown, Empty, Input, Modal, Space, Tag, Tooltip } from 'antd';
 import ClipboardImagePreview from './ClipboardImagePreview.jsx';
 import PopupHeader from './PopupHeader.jsx';
 import SearchInput from './SearchInput.jsx';
 import {
-  CheckOutlined, CheckSquareOutlined, DownOutlined, EyeOutlined, FileOutlined,
-  FileTextOutlined, InboxOutlined, PictureOutlined, PushpinFilled, PushpinOutlined,
-  SnippetsOutlined, UpOutlined, VideoCameraOutlined,
+  CheckOutlined, CheckSquareOutlined, CopyOutlined, DownOutlined, EyeInvisibleOutlined,
+  EyeOutlined, FileOutlined, FileTextOutlined, FormOutlined, InboxOutlined, PictureOutlined,
+  PushpinFilled, PushpinOutlined, SnippetsOutlined, UpOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { useInfiniteScroll } from '../hooks/index.js';
 import { emitDomainChange } from '../lib/bus.js';
+import {
+  detectSecret, extractTemplateVars, loadClipTemplates, maskSecretText, renderTemplateVars,
+} from '../features/clipboard/clipUtils.js';
 
 const KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
 const CACHE_KEY = 'vigil_cb_cache_v1';
@@ -183,6 +186,10 @@ export default function ClipboardPopup() {
   const [previewId, setPreviewId] = useState(null);
   const [merging, setMerging] = useState(false);
   const [savedUid, setSavedUid] = useState(null);
+  const [revealedIds, setRevealedIds] = useState(() => new Set());
+  const [tplOpen, setTplOpen] = useState(false);
+  const [templates, setTemplates] = useState(loadClipTemplates);
+  const [tplFill, setTplFill] = useState(null); // { tpl, vars, values }
   const inputRef = useRef(null);
   const listRef = useRef(null);
   const pageRef = useRef(1);
@@ -236,6 +243,10 @@ export default function ClipboardPopup() {
       setChecked([]);
       setPreviewId(null);
       setSavedUid(null);
+      setRevealedIds(new Set());
+      setTplOpen(false);
+      setTplFill(null);
+      setTemplates(loadClipTemplates());
       const hadQ = !!qRef.current;
       const hadKind = !!kindRef.current;
       setQ('');
@@ -270,7 +281,7 @@ export default function ClipboardPopup() {
   useEffect(() => {
     let timer;
     const dismissWhenBlurred = () => {
-      if (multi || checked.length || busyRef.current || previewId != null) return;
+      if (multi || checked.length || busyRef.current || previewId != null || tplOpen || !!tplFill) return;
       if (!window.pywebview?.api?.close_clipboard) return;
       clearTimeout(timer);
       timer = window.setTimeout(() => {
@@ -282,7 +293,7 @@ export default function ClipboardPopup() {
       clearTimeout(timer);
       window.removeEventListener('blur', dismissWhenBlurred);
     };
-  }, [checked.length, multi, previewId]);
+  }, [checked.length, multi, previewId, tplOpen, tplFill]);
 
   useEffect(() => {
     const focus = () => inputRef.current?.focus?.();
@@ -440,7 +451,7 @@ export default function ClipboardPopup() {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || previewId != null) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || previewId != null || tplOpen || !!tplFill) return;
       if (e.ctrlKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         inputRef.current?.select();
@@ -482,7 +493,38 @@ export default function ClipboardPopup() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [items, sel, q, moveSel, onPick, onMerge, toggleChecked, multi, previewId]);
+  }, [items, sel, q, moveSel, onPick, onMerge, toggleChecked, multi, previewId, tplOpen, tplFill]);
+
+  const toggleReveal = (id) => {
+    setRevealedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const copyPlainAndClose = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success('模板内容已复制到剪贴板');
+      setTplFill(null);
+      setTplOpen(false);
+    } catch {
+      message.error('复制失败');
+    }
+  };
+
+  const pickTemplate = (tpl) => {
+    const vars = extractTemplateVars(tpl.body);
+    if (!vars.length) {
+      copyPlainAndClose(tpl.body);
+      return;
+    }
+    const values = {};
+    vars.forEach((v) => { values[v] = ''; });
+    setTplFill({ tpl, vars, values });
+  };
 
   const stepSel = (delta) => {
     moveSel(delta);
@@ -497,10 +539,16 @@ export default function ClipboardPopup() {
         <PopupHeader feature="clipboard" icon={<SnippetsOutlined />} title="剪贴板"
           detail={multi ? `多选模式 · 已选 ${checked.length} 条` : '点击或回车即刻粘贴'} onClose={closeWin}>
           {!multi && (
-            <button type="button" className="popup-tool" onClick={() => {
-              setMulti(true);
-              inputRef.current?.focus();
-            }}><CheckSquareOutlined />多选</button>
+            <>
+              <button type="button" className="popup-tool" onClick={() => {
+                setTemplates(loadClipTemplates());
+                setTplOpen(true);
+              }}><FormOutlined />模板</button>
+              <button type="button" className="popup-tool" onClick={() => {
+                setMulti(true);
+                inputRef.current?.focus();
+              }}><CheckSquareOutlined />多选</button>
+            </>
           )}
         </PopupHeader>
 
@@ -545,9 +593,12 @@ export default function ClipboardPopup() {
           ) : items.map((it, i) => {
             const isChecked = checked.includes(it.id);
             const isImg = !!it.file;
+            const rawText = String(it.content || '');
+            const secretInfo = it.kind === 'text' ? detectSecret(rawText) : { isSecret: false, label: '' };
+            const isRevealed = revealedIds.has(it.id);
             const textBody = it.kind === 'files' || it.kind === 'video' || it.kind === 'image'
               ? (it.text_preview || '').split('\n').slice(0, 3).join('；')
-              : String(it.content || '').slice(0, 220);
+              : (secretInfo.isSecret && !isRevealed ? maskSecretText(rawText) : rawText).slice(0, 220);
 
             const row = (
               <div
@@ -609,6 +660,11 @@ export default function ClipboardPopup() {
                   )}
                   <span className="cb-meta">
                     <em className={`cb-kind-pill cb-kind-${it.kind}`}>{KIND_LABEL[it.kind] || it.kind}</em>
+                    {secretInfo.isSecret && (
+                      <em className="cb-kind-pill" style={{ background: 'rgba(239,68,68,0.12)', color: '#dc2626' }}>
+                        {secretInfo.label}
+                      </em>
+                    )}
                     <span>{timeText(it.created_at)}</span>
                     {it.pinned && <span className="cb-pin-pill"><PushpinFilled /> 置顶</span>}
                   </span>
@@ -617,6 +673,18 @@ export default function ClipboardPopup() {
                 {!multi && (
                   <span className="cb-row-side">
                     <span className="cb-row-ops">
+                      {secretInfo.isSecret && (
+                        <Tooltip title={isRevealed ? '隐藏敏感内容' : '临时显示明文'}>
+                          <button
+                            type="button"
+                            className="cb-op"
+                            onClick={(ev) => { ev.stopPropagation(); toggleReveal(it.id); }}
+                            aria-label={isRevealed ? '隐藏敏感内容' : '显示明文'}
+                          >
+                            {isRevealed ? <EyeInvisibleOutlined /> : <EyeOutlined />}
+                          </button>
+                        </Tooltip>
+                      )}
                       <Tooltip title={it.pinned ? '取消置顶' : '置顶'}>
                         <button
                           type="button"
@@ -722,6 +790,71 @@ export default function ClipboardPopup() {
       {previewId != null && (
         <ClipboardImagePreview key={previewId} imageId={previewId} onClose={() => setPreviewId(null)} />
       )}
+      <Modal
+        open={tplOpen}
+        title="变量模板（点击填参并复制）"
+        width={420}
+        footer={null}
+        onCancel={() => setTplOpen(false)}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 340, overflowY: 'auto' }}>
+          {templates.map((tpl) => {
+            const vars = extractTemplateVars(tpl.body);
+            return (
+              <div
+                key={tpl.id}
+                style={{
+                  border: '1px solid var(--border)', borderRadius: 8, padding: '8px 10px',
+                  display: 'flex', flexDirection: 'column', gap: 4,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <strong style={{ fontSize: 13 }}>{tpl.name}</strong>
+                  <Button size="small" type="primary" icon={<CopyOutlined />} onClick={() => pickTemplate(tpl)}>
+                    {vars.length ? '填参复制' : '复制'}
+                  </Button>
+                </div>
+                {vars.length > 0 && (
+                  <Space size={4} wrap>
+                    {vars.map((v) => <Tag key={v} color="blue" style={{ margin: 0, fontSize: 11 }}>{`{{${v}}}`}</Tag>)}
+                  </Space>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </Modal>
+      <Modal
+        open={!!tplFill}
+        title={tplFill ? `填写参数 · ${tplFill.tpl.name}` : ''}
+        width={420}
+        okText="生成并复制"
+        cancelText="取消"
+        onCancel={() => setTplFill(null)}
+        onOk={() => copyPlainAndClose(renderTemplateVars(tplFill.tpl.body, tplFill.values))}
+      >
+        {tplFill && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {tplFill.vars.map((v) => (
+              <div key={v} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                <label style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{`{{${v}}}`}</label>
+                <Input
+                  size="small"
+                  value={tplFill.values[v] || ''}
+                  onChange={(e) => setTplFill((cur) => ({
+                    ...cur,
+                    values: { ...cur.values, [v]: e.target.value },
+                  }))}
+                  placeholder={`输入 ${v}`}
+                />
+              </div>
+            ))}
+            <pre style={{ margin: 0, padding: 8, borderRadius: 6, background: 'rgba(127,127,127,0.08)', fontSize: 11.5, whiteSpace: 'pre-wrap' }}>
+              {renderTemplateVars(tplFill.tpl.body, tplFill.values)}
+            </pre>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

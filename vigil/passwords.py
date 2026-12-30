@@ -728,6 +728,36 @@ def health_check(storage) -> dict:
             by_fp.setdefault(fp, []).append({"id": eid, "title": title, "username": username})
     reused = [group for group in by_fp.values() if len(group) > 1]
     reused_count = sum(len(g) for g in reused)
+    weak_ids = {item["id"] for item in weak}
+    old_ids = {item["id"] for item in old}
+    reused_ids = {g["id"] for group in reused for g in group}
+    ssh_refs = {}
+    if hasattr(storage, "list_ssh_vault_refs"):
+        try:
+            ssh_refs = storage.list_ssh_vault_refs() or {}
+        except Exception as exc:
+            log.warning("读取 SSH 密码库关联失败：%s", exc)
+    ssh_linked = []
+    if ssh_refs:
+        title_by_id = {}
+        for row in storage.password_entries_all():
+            eid = str(row["id"])
+            if eid in ssh_refs:
+                try:
+                    p = _read_entry(key, row)
+                    title_by_id[eid] = str(p.get("title") or "")
+                except PasswordError:
+                    title_by_id[eid] = "(已损坏)"
+        for eid, hosts in ssh_refs.items():
+            ssh_linked.append({
+                "id": eid,
+                "title": title_by_id.get(eid) or "(未找到条目)",
+                "missing": eid not in title_by_id,
+                "hosts": hosts,
+                "weak": eid in weak_ids,
+                "reused": eid in reused_ids,
+                "old": eid in old_ids,
+            })
     if total == 0:
         score = 100
     else:
@@ -739,6 +769,8 @@ def health_check(storage) -> dict:
         "weak": weak,
         "reused": reused,
         "old": old,
+        "ssh_linked": ssh_linked,
+        "ssh_linked_count": len(ssh_linked),
     }
 
 

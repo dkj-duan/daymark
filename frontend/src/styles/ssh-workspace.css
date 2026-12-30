@@ -1515,3 +1515,131 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* ---------- 远端日志实时尾随 & 搜索弹窗 ---------- */
+.ssh-tail-modal .ant-modal-body {
+  height: min(490px, calc(100vh - 200px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-top: 10px;
+}
+.ssh-tail-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ssh-tail-title code {
+  font-size: 12px;
+  color: var(--text2);
+  background: var(--surface-2);
+  padding: 1px 7px;
+  border-radius: 5px;
+  max-width: 380px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ssh-tail-title .sub {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text3);
+}
+.ssh-tail-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ssh-tail-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ssh-tail-pane {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #12161f;
+  color: #dce3ee;
+  padding: 8px 0;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.ssh-tail-ln {
+  display: flex;
+  gap: 10px;
+  padding: 0 12px;
+}
+.ssh-tail-ln .n {
+  flex: none;
+  width: 38px;
+  text-align: right;
+  color: #64748b;
+  user-select: none;
+}
+.ssh-tail-ln .t {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.ssh-tail-ln.is-err {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+.ssh-tail-ln.is-warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
+.ssh-search-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ssh-search-item {
+  border: 1px solid var(--soft-border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: var(--surface-2);
+}
+.ssh-search-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ssh-search-item-head code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text);
+}
+.ssh-search-item-head .acts {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+}
+.ssh-search-snip {
+  margin: 5px 0 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text2);
+}

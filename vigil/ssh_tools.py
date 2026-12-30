@@ -235,26 +235,7 @@ def _require_paramiko():
                  "或 pip install paramiko") from e
 
 
-def _pipe_pair(a, b) -> None:
-    """两个 channel 双向拷贝；任一侧 EOF/异常即关两侧。"""
-
-    def one_way(src, dst):
-        try:
-            while True:
-                data = src.recv(32768)
-                if not data:
-                    break
-                dst.sendall(data)
-        except Exception as e:  # noqa: BLE001 - 断开由 EOF 体现
-            log.debug("隧道转发结束（EOF/断开）：%s", e)
-        for c in (src, dst):
-            try:
-                c.close()
-            except Exception as e:  # noqa: BLE001
-                log.debug("关闭隧道 socket 失败（收尾兜底）：%s", e)
-
-    threading.Thread(target=one_way, args=(a, b), daemon=True).start()
-    threading.Thread(target=one_way, args=(b, a), daemon=True).start()
+from .ssh_forwards import SshForwardMixin, _pipe_pair
 
 
 def fingerprint_of_key(key) -> str:
@@ -276,7 +257,7 @@ def _load_pkey(paramiko, key_path: str, passphrase: str):
     raise SshError(400, f"私钥加载失败（{key_path}）：{'; '.join(errors[:2])}")
 
 
-class SshSession:
+class SshSession(SshForwardMixin):
     """一条已连接的交互式 shell 会话。"""
 
     def __init__(self, client, channel, label: str):
@@ -315,6 +296,8 @@ class SshSession:
         self.host_fp = ""      # 主连接握手时记录，浏览连接复验用
         self._browse_dial = None   # 用同一套凭据重连的闭包（只在内存）
         self.cwd = ""          # 最新跟踪的远端工作目录（OSC 7 / 提示符 / cd）
+        self._prev_cwd = ""    # 上一个目录（支持 cd -）
+        self._last_cd_pos = -1 # 最近一次已消费回显 cd 的绝对字节偏移（防相对 cd .. 重复计算）
         self.env_tag = ""      # 环境标签（prod / staging / test / dev）
         self.jump_host_id = 0  # 跳板机 ID（0 = 直连）
         self.ephemeral = False
@@ -325,13 +308,23 @@ class SshSession:
         self._jump_clients = []
 
     def append(self, data: bytes) -> None:
-        from .ssh_transcript import extract_cwd_from_bytes
+        from .ssh_transcript import extract_cwd_stateful
         with self.cond:
             self.buffer.extend(data)
             self.bytes_in += len(data)
-            # 用缓冲尾部解析，避免提示符被拆成多个 PTY 数据块时漏匹配
-            detected_cwd = extract_cwd_from_bytes(bytes(self.buffer[-600:]))
+            # 用缓冲尾部解析，兼顾全路径提示符与 CentOS/RHEL 短提示符下的回显 cd 命令
+            total_len = self._trimmed + len(self.buffer)
+            detected_cwd, next_cd_pos = extract_cwd_stateful(
+                bytes(self.buffer[-900:]),
+                current_cwd=self.cwd,
+                prev_cwd=self._prev_cwd,
+                total_len=total_len,
+                last_cd_pos=self._last_cd_pos,
+            )
+            self._last_cd_pos = next_cd_pos
             if detected_cwd:
+                if self.cwd and detected_cwd != self.cwd:
+                    self._prev_cwd = self.cwd
                 self.cwd = detected_cwd
             if len(self.buffer) > BUFFER_MAX:
                 drop = len(self.buffer) - BUFFER_MAX
@@ -383,11 +376,6 @@ class SshSession:
             raise SshError(410, "连接已断开") from e
         with self.lock:
             self.bytes_out += len(encoded)
-            if "\r" in data or "\n" in data:
-                from .ssh_transcript import track_cwd_from_input
-                next_cwd = track_cwd_from_input(self.cwd, data.strip())
-                if next_cwd:
-                    self.cwd = next_cwd
 
     def resize(self, cols: int, rows: int) -> None:
         try:
@@ -433,208 +421,6 @@ class SshSession:
             except Exception as e:   # noqa: BLE001
                 log.debug("关闭跳板机连接失败（收尾兜底）：%s", e)
         self._jump_clients = []
-
-    # ---------- 端口转发（本地 -L 隧道 + 内网穿透 -R 隧道） ----------
-
-    def start_forward(self, fid: int, listen_port: int,
-                      remote_host: str, remote_port: int,
-                      direction: str = "L", public: bool = False) -> dict:
-        """端口转发。direction：
-        - "L" 本地转发：本机 127.0.0.1:listen_port 开真实监听，连接经
-          direct-tcpip 通道转到远端 remote_host:remote_port。
-        - "R" 内网穿透：经 SSH 让服务器 listen_port 开监听，外部/服务器上
-          的访问经隧道转回本机 remote_host:remote_port 的服务（frp 的 SSH 版）。
-          public=True 时请求绑定 0.0.0.0（公网可直接访问，需服务器
-          sshd 开 GatewayPorts clientspecified；否则 sshd 静默降级为仅本机）。
-
-        注意：-L 的本地监听必须自己 bind；-R 的远端监听由 sshd 负责，
-        paramiko 的 request_port_forward 正是为此而生（此前 -L 误用它）。"""
-        fid = int(fid)
-        if fid in self.forwards:
-            raise SshError(400, "该转发已在运行")
-        if not 1 <= int(listen_port) <= 65535:
-            raise SshError(400, "端口范围 1-65535")
-        if not remote_host or not 1 <= int(remote_port) <= 65535:
-            raise SshError(400, "目标地址与端口必填，端口范围 1-65535")
-        transport = self.client.get_transport()
-        if transport is None or not transport.is_active():
-            raise SshError(410, "连接已断开，无法建立转发")
-
-        if str(direction).upper() == "R":
-            return self._start_reverse(
-                fid, int(listen_port), str(remote_host), int(remote_port),
-                bind_public=bool(public))
-        return self._start_local(
-            fid, int(listen_port), str(remote_host), int(remote_port))
-
-    def _start_local(self, fid: int, listen_port: int,
-                     remote_host: str, remote_port: int) -> dict:
-        transport = self.client.get_transport()
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            srv.bind(("127.0.0.1", listen_port))
-            srv.listen(16)
-        except OSError as e:
-            srv.close()
-            hint = "（端口已被占用）" if e.errno == 10048 else ""
-            raise SshError(400, f"本地端口 {listen_port} 监听失败{hint}：{e}") from e
-
-        info = {"listen_port": listen_port, "error": "",
-                "direction": "L", "sock": srv, "clients": []}
-
-        def accept_loop():
-            while True:
-                try:
-                    client, addr = srv.accept()
-                except OSError:
-                    break                      # 监听套接字已关（stop 或会话关闭）
-                try:
-                    chan = transport.open_channel(
-                        "direct-tcpip",
-                        (str(remote_host), int(remote_port)),
-                        (str(addr[0]), int(addr[1])))
-                except Exception as e:  # noqa: BLE001 - 远端拒绝/通道开失败
-                    info["error"] = f"打开远端通道失败：{e}"
-                    try:
-                        client.close()
-                    except OSError:
-                        pass
-                    continue
-                info["clients"].append((client, chan))
-                _pipe_pair(client, chan)
-
-        threading.Thread(target=accept_loop, name=f"sshfwd-{fid}",
-                         daemon=True).start()
-        self.forwards[fid] = info
-        return {"listen_port": info["listen_port"], "error": info["error"]}
-
-    def _start_reverse(self, fid: int, listen_port: int,
-                       remote_host: str, remote_port: int,
-                       bind_public: bool) -> dict:
-        """内网穿透（-R）：请求服务器监听 listen_port，访问者连服务器端口
-        时 sshd 送来 forwarded-tcpip 通道，转回本机 remote_host:remote_port。
-        若服务器 sshd 的 GatewayPorts 关闭，监听会静默降级为仅服务器本机
-        可访问——此处无从探测，由前端提示用户自查。"""
-        transport = self.client.get_transport()
-        bind = "0.0.0.0" if bind_public else "127.0.0.1"
-        info = {"listen_port": listen_port, "error": "",
-                "direction": "R", "bind": bind, "clients": []}
-
-        def handler(chan, origin, server):
-            # 服务器侧有访问者连进来 → 连本机目标服务 → 双向泵
-            try:
-                local = socket.create_connection(
-                    (str(remote_host), int(remote_port)), timeout=5)
-            except Exception as e:  # noqa: BLE001 - 本地服务不在线
-                info["error"] = f"本地服务 {remote_host}:{remote_port} 连不上：{e}"
-                try:
-                    chan.close()
-                except Exception as e:  # noqa: BLE001
-                    log.debug("关闭转发 channel 失败（收尾兜底）：%s", e)
-                return
-            info["clients"].append((chan, local))
-            _pipe_pair(chan, local)
-
-        try:
-            transport.request_port_forward(bind, listen_port, handler)
-        except Exception as e:  # noqa: BLE001 - 服务器拒绝/参数错误
-            raise SshError(400, f"服务器开监听失败（{listen_port}）：{e}") from e
-        self.forwards[fid] = info
-        if bind_public:
-            # sshd 对 GatewayPorts=off 的 0.0.0.0 请求会「成功但静默降级成
-            # 127.0.0.1」，协议层毫无信号——登服务器核实实际绑定，别让人以为公网通了
-            info.update(self.probe_public_forward(listen_port))
-        return {"listen_port": info["listen_port"], "error": info["error"],
-                "public_bind": info.get("public_bind", ""),
-                "warning": info.get("warning", "")}
-
-    def stop_forward(self, fid: int) -> bool:
-        info = self.forwards.pop(int(fid), None)
-        if not info:
-            return False
-        if info.get("direction") == "R":
-            # -R：撤销服务器上的监听
-            transport = self.client.get_transport()
-            if transport is not None:
-                try:
-                    transport.cancel_port_forward(
-                        info.get("bind", "127.0.0.1"), int(info["listen_port"]))
-                except Exception as e:  # noqa: BLE001 - 连接已死也照样收尾
-                    log.debug("取消端口转发失败（连接可能已死）：%s", e)
-        else:
-            try:
-                info["sock"].close()           # 关监听，accept_loop 随之退出
-            except (OSError, KeyError):
-                pass
-        for client, chan in info.get("clients", []):   # 掐断存量隧道
-            for c in (client, chan):
-                try:
-                    c.close()
-                except Exception as e:  # noqa: BLE001
-                    log.debug("关闭存量隧道连接失败（收尾兜底）：%s", e)
-        return True
-
-    # ---- 内网穿透公网可用性探测（GatewayPorts 静默降级的唯一可靠判据是实际绑定） ----
-
-    _PUBLIC_FIX = (
-        "在服务器执行 echo 'GatewayPorts clientspecified' >> /etc/ssh/sshd_config "
-        "&& systemctl reload sshd，然后重连 SSH 会话再启动转发"
-        "（已建立的会话不会读新配置，必须重连）")
-
-    @staticmethod
-    def _parse_public_bind(out: str, listen_port: int) -> str:
-        """解析 ss / netstat 输出里 listen_port 的实际绑定：
-        "0.0.0.0"=通配地址（公网可访问）；"127.0.0.1"=被 sshd 静默降级成仅服务器
-        本机（公网访问不到）；"unknown"=没查到（工具缺失 / 端口没列出）。"""
-        wild = {"0.0.0.0", "*", "::"}
-        loop = {"127.0.0.1", "::1", "localhost"}
-        suffix = f":{int(listen_port)}"
-        addrs = set()
-        for line in (out or "").splitlines():
-            for tok in line.split():
-                if tok.endswith(suffix):
-                    addrs.add(tok[:-len(suffix)].strip("[]"))
-        if addrs & wild:
-            return "0.0.0.0"
-        if addrs and addrs <= loop:
-            return "127.0.0.1"
-        return "unknown"
-
-    def probe_public_forward(self, listen_port: int, timeout: float = 6) -> dict:
-        """启动公网穿透后登服务器核实端口实际绑定 + 读 sshd 的 GatewayPorts。
-        返回 {"public_bind", "warning"}；探测是锦上添花，失败只降级为
-        unknown，绝不挡转发建立。"""
-        try:
-            _, stdout, _ = self.client.exec_command(
-                "ss -lnt 2>/dev/null; netstat -lnt 2>/dev/null; "
-                "echo __GP__; sshd -T 2>/dev/null | grep -i '^gatewayports'",
-                timeout=timeout)
-            out = stdout.read().decode("utf-8", "replace")
-        except Exception:  # noqa: BLE001 - 探测失败不影响转发本身
-            return {"public_bind": "unknown", "warning": ""}
-        port_part, _, gp_part = out.partition("__GP__")
-        bind = self._parse_public_bind(port_part, listen_port)
-        gp = ""
-        for line in gp_part.splitlines():
-            parts = line.split()
-            if parts and parts[0].lower() == "gatewayports":
-                gp = parts[1].lower() if len(parts) > 1 else ""
-        warning = ""
-        if bind == "127.0.0.1" or (bind == "unknown" and gp == "no"):
-            warning = (
-                f"公网穿透没生效：端口 {listen_port} 只绑在服务器本机"
-                f"（127.0.0.1），外面访问不到——服务器 sshd 的 GatewayPorts 未开放"
-                f"（当前值：{gp or '未知'}）。修复：{self._PUBLIC_FIX}。")
-        return {"public_bind": bind, "warning": warning}
-
-    def list_forwards(self) -> dict:
-        return {str(fid): {"listen_port": v["listen_port"],
-                           "direction": v.get("direction", "L"),
-                           "error": v["error"],
-                           "public_bind": v.get("public_bind", ""),
-                           "warning": v.get("warning", "")}
-                for fid, v in self.forwards.items()}
 
     def run_and_capture(self, command: str, timeout: float = 12.0,
                         quiet: float = 0.8) -> dict:

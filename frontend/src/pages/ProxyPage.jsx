@@ -1356,6 +1356,7 @@ export default function ProxyPage({ go }) {
         onClose={() => setComposerOpen(false)}
         initialFlow={composerFlow}
         onSent={() => pullFlows(false)}
+        go={go}
       />
       <BreakpointModal
         open={bpOpen}

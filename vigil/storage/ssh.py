@@ -25,17 +25,18 @@ class SshStorageMixin:
     def add_ssh_host(self, name: str, host: str, port: int, username: str,
                      auth_type: str, password: str = "", key_path: str = "",
                      key_passphrase: str = "", group_name: str = "",
-                     env_tag: str = "", jump_host_id: int = 0) -> int:
+                     env_tag: str = "", jump_host_id: int = 0,
+                     vault_item_id: str = "") -> int:
         from ..ssh_config import normalize_env_tag
         cur = self._execute(
             "INSERT INTO ssh_hosts (name, host, port, username, auth_type, password, "
-            "key_path, key_passphrase, group_name, env_tag, jump_host_id, created_at, last_connected_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            "key_path, key_passphrase, group_name, env_tag, jump_host_id, vault_item_id, created_at, last_connected_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
             (name[:100], host[:255], int(port), username[:120], auth_type,
              secrets.protect(str(password or "")), key_path[:500],
              secrets.protect(str(key_passphrase or "")),
              str(group_name or "")[:60], normalize_env_tag(env_tag),
-             max(0, int(jump_host_id or 0)), _now_ms()))
+             max(0, int(jump_host_id or 0)), str(vault_item_id or "").strip()[:64], _now_ms()))
         return int(cur.lastrowid)
 
     def update_ssh_host(self, hid: int, fields: dict) -> bool:
@@ -43,7 +44,7 @@ class SshStorageMixin:
         from ..ssh_config import normalize_env_tag
         allowed = {"name", "host", "port", "username", "auth_type",
                    "key_path", "host_key", "group_name", "os",
-                   "env_tag", "jump_host_id"}
+                   "env_tag", "jump_host_id", "vault_item_id"}
         sets, args = [], []
         for k in allowed:
             if k in fields:
@@ -52,6 +53,8 @@ class SshStorageMixin:
                     args.append(normalize_env_tag(fields[k]))
                 elif k == "jump_host_id":
                     args.append(max(0, int(fields[k] or 0)))
+                elif k == "vault_item_id":
+                    args.append(str(fields[k] or "").strip()[:64])
                 else:
                     args.append(fields[k])
         for k in ("password", "key_passphrase"):
@@ -76,7 +79,7 @@ class SshStorageMixin:
             "SELECT id, name, host, port, username, auth_type, "
             "length(password) AS pw_len, key_path, "
             "length(key_passphrase) AS kp_len, group_name, os, "
-            "env_tag, jump_host_id, created_at, last_connected_at "
+            "env_tag, jump_host_id, vault_item_id, created_at, last_connected_at "
             "FROM ssh_hosts ORDER BY last_connected_at DESC, id DESC")
         return [{
             "id": r["id"], "name": r["name"], "host": r["host"],
@@ -89,6 +92,7 @@ class SshStorageMixin:
             "os": r["os"],
             "env_tag": r["env_tag"] or "",
             "jump_host_id": int(r["jump_host_id"] or 0),
+            "vault_item_id": r["vault_item_id"] or "",
             "created_at": r["created_at"],
             "last_connected_at": r["last_connected_at"],
         } for r in rows]
@@ -97,7 +101,7 @@ class SshStorageMixin:
         row = self._fetch_one(
             "SELECT id, name, host, port, username, auth_type, password, "
             "key_path, key_passphrase, host_key, group_name, os, "
-            "env_tag, jump_host_id "
+            "env_tag, jump_host_id, vault_item_id "
             "FROM ssh_hosts WHERE id = ?",
             (int(hid),))
         if not row:
@@ -112,7 +116,25 @@ class SshStorageMixin:
                 "group_name": row["group_name"],
                 "os": row["os"],
                 "env_tag": row["env_tag"] or "",
-                "jump_host_id": int(row["jump_host_id"] or 0)}
+                "jump_host_id": int(row["jump_host_id"] or 0),
+                "vault_item_id": row["vault_item_id"] or ""}
+
+    def list_ssh_vault_refs(self) -> dict[str, list[dict]]:
+        """返回 vault_item_id -> [{id, name, host, env_tag}]，供密码库安全体检标注 SSH 联动风险。"""
+        rows = self._fetch_all(
+            "SELECT id, name, host, env_tag, vault_item_id FROM ssh_hosts "
+            "WHERE vault_item_id != '' ORDER BY id")
+        out: dict[str, list[dict]] = {}
+        for r in rows:
+            vid = str(r["vault_item_id"] or "").strip()
+            if vid:
+                out.setdefault(vid, []).append({
+                    "id": int(r["id"]),
+                    "name": r["name"] or r["host"],
+                    "host": r["host"],
+                    "env_tag": r["env_tag"] or "",
+                })
+        return out
 
     def delete_ssh_host(self, hid: int) -> bool:
         cur = self._execute("DELETE FROM ssh_hosts WHERE id = ?", (int(hid),))

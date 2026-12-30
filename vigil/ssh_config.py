@@ -159,6 +159,18 @@ def resolve_jump_chain(storage, target_profile: dict, *, max_hops: int = MAX_JUM
         jp = storage.get_ssh_host(jid)
         if not jp:
             raise ValueError(f"跳板机配置不存在（id={jid}），可能已被删除")
+        vid = str(jp.get("vault_item_id") or "").strip()
+        if vid and jp.get("auth_type") == "password":
+            from . import passwords as pw_mod
+            try:
+                entry = pw_mod.get_entry(storage, vid)
+            except pw_mod.PasswordError as exc:
+                if exc.code == "locked":
+                    raise ValueError(
+                        f"跳板机「{jp.get('name') or jp.get('host')}」引用了密码库凭据，请先解锁密码库"
+                    ) from exc
+                raise ValueError(f"跳板机关联的密码库条目不可用：{exc.message}") from exc
+            jp["password"] = str(entry.get("password") or "")
         seen.add(jid)
         chain.append(jp)
         cur_jump = jp.get("jump_host_id")

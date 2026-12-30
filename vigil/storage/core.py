@@ -250,6 +250,7 @@ class Storage(
         self._add_column("ssh_hosts", "os", "TEXT NOT NULL DEFAULT ''")
         self._add_column("ssh_hosts", "env_tag", "TEXT NOT NULL DEFAULT ''")
         self._add_column("ssh_hosts", "jump_host_id", "INTEGER NOT NULL DEFAULT 0")
+        self._add_column("ssh_hosts", "vault_item_id", "TEXT NOT NULL DEFAULT ''")
         # SSH 转发方向与公网绑定（内网穿透 -R）：老库补列
         self._add_column("ssh_forwards", "direction", "TEXT NOT NULL DEFAULT 'L'")
         self._add_column("ssh_forwards", "public", "INTEGER NOT NULL DEFAULT 0")

@@ -989,9 +989,41 @@ export default function PasswordsPage() {
                 <b>共检查 {health.total} 条加密记录（纯本地计算，不上传）</b>
                 <span>
                   弱密码 {health.weak.length} · 复用组 {health.reused.length} · 超 180 天未更新 {health.old.length}
+                  {health.ssh_linked_count ? ` · SSH 联动 ${health.ssh_linked_count} 条` : ''}
                 </span>
               </div>
             </div>
+            {!!health.ssh_linked?.length && (
+              <div className="pw-health-sec">
+                <h4>SSH 主机关联凭据（{health.ssh_linked.length}）</h4>
+                {health.ssh_linked.map((it) => {
+                  const risks = [
+                    it.missing && '条目已丢失',
+                    it.weak && '弱密码',
+                    it.reused && '密码复用',
+                    it.old && '超 180 天未轮换',
+                  ].filter(Boolean);
+                  return (
+                    <div className="pw-health-row" key={it.id}>
+                      <div>
+                        <b>{it.title}</b>
+                        <span>
+                          用于：{(it.hosts || []).map((h) => h.name || h.host).join('、')}
+                          {risks.length ? ` · 风险：${risks.join(' / ')}` : ' · 强度正常'}
+                        </span>
+                      </div>
+                      {!it.missing && (
+                        <Button size="small" onClick={() => {
+                          const hit = (items || []).find((x) => x.id === it.id);
+                          setHealthOpen(false);
+                          if (hit) openEdit(hit);
+                        }}>查看</Button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {!health.weak.length && !health.reused.length && !health.old.length && (
               <div className="pw-health-allok">
                 <CheckCircleOutlined /> 密码强度良好，未发现弱口令、复用或陈旧密码。

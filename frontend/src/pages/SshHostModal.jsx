@@ -1,18 +1,79 @@
-import React from 'react';
-import { Input, InputNumber, Modal, Radio, Select } from 'antd';
+import React, { useEffect, useState } from 'react';
+import { App as AntApp, Button, Input, InputNumber, Modal, Radio, Select } from 'antd';
 import ProjectTagPicker from '../components/ProjectTagPicker.jsx';
 import { ENV_OPTIONS } from '../features/ssh/sshEnv.js';
+import { api } from '../lib/api.js';
 
 /* 主机新建/编辑弹窗。表单状态在父级（hostModal），这里纯受控渲染：
    编辑时密码留空 = 保留原密码（后端约定，见 api_ssh.ssh_host_save）。
    布局约定：必填在上（名称 / 主机:端口 / 用户名:认证 / 凭据），可选靠后（环境/跳板机/分组/项目）。 */
 export default function SshHostModal({ form, hosts, onChange, onSave, onClose }) {
+  const { message } = AntApp.useApp();
+  const [vaultState, setVaultState] = useState({ locked: true, has_vault: false, items: [] });
+  const [masterInput, setMasterInput] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+
+  const loadVault = async (aliveRef) => {
+    try {
+      const st = await api('GET', '/api/passwords/status');
+      if (aliveRef && !aliveRef.current) return;
+      if (st?.has_vault && !st.locked) {
+        const d = await api('GET', '/api/passwords/items').catch(() => ({ items: [] }));
+        if (!aliveRef || aliveRef.current) {
+          setVaultState({ locked: false, has_vault: true, items: d.items || [] });
+        }
+      } else {
+        setVaultState({ locked: true, has_vault: !!st?.has_vault, items: [] });
+      }
+    } catch {
+      if (!aliveRef || aliveRef.current) {
+        setVaultState({ locked: true, has_vault: false, items: [] });
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!form) return undefined;
+    setMasterInput('');
+    const aliveRef = { current: true };
+    loadVault(aliveRef);
+    return () => { aliveRef.current = false; };
+  }, [!!form]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const unlockVaultInline = async () => {
+    if (!masterInput) { message.warning('请输入密码库主密码'); return; }
+    setUnlocking(true);
+    try {
+      await api('POST', '/api/passwords/unlock', { master: masterInput });
+      setMasterInput('');
+      await loadVault(null);
+      message.success('密码库已解锁（10 分钟无操作自动锁定）');
+    } catch (e) {
+      message.error(e.message || '解锁失败');
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
   const jumpOptions = [
     { value: 0, label: '直连（不使用跳板机）' },
     ...hosts
       .filter((h) => !form?.id || h.id !== form.id)
       .map((h) => ({ value: h.id, label: `${h.name || h.host}（${h.username}@${h.host}:${h.port}）` })),
   ];
+  const vaultOptions = [
+    { value: '', label: '不引用（使用上方本机独立密码）' },
+    ...vaultState.items.map((it) => ({
+      value: it.id,
+      label: `${it.title}${it.username ? `（${it.username}）` : ''}`,
+    })),
+  ];
+  if (form?.vault_item_id && !vaultOptions.some((o) => o.value === form.vault_item_id)) {
+    vaultOptions.push({
+      value: form.vault_item_id,
+      label: `已关联密码库条目（#${String(form.vault_item_id).slice(0, 8)}，解锁后可见名称）`,
+    });
+  }
   return (
     <Modal title={form?.id ? '编辑连接' : '新建连接'}
       open={!!form} onOk={onSave} onCancel={onClose}
@@ -53,12 +114,45 @@ export default function SshHostModal({ form, hosts, onChange, onSave, onClose })
             </div>
           </div>
           {form.auth_type === 'password' ? (
-            <div className="ssh-form-item">
-              <label>密码</label>
-              <Input.Password placeholder="保存在本机，不会上传"
-                value={form.password || ''}
-                onChange={(e) => onChange((f) => ({ ...f, password: e.target.value }))} />
-            </div>
+            <>
+              <div className="ssh-form-item">
+                <label>引用密码库条目（可选，不拷贝明文）</label>
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  value={form.vault_item_id || ''}
+                  onChange={(v) => onChange((f) => ({ ...f, vault_item_id: v || '' }))}
+                  options={vaultOptions}
+                />
+                {vaultState.has_vault && vaultState.locked && (
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6 }}>
+                    <Input.Password
+                      size="small"
+                      placeholder="输入主密码就地解锁密码库以选择条目"
+                      value={masterInput}
+                      onChange={(e) => setMasterInput(e.target.value)}
+                      onPressEnter={unlockVaultInline}
+                    />
+                    <Button size="small" type="primary" loading={unlocking} onClick={unlockVaultInline}>
+                      解锁
+                    </Button>
+                  </div>
+                )}
+                {!vaultState.has_vault && (
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}>
+                    尚未建立密码库，可前往「工具 → 密码管理」初始化主密码后在此引用。
+                  </div>
+                )}
+              </div>
+              {!form.vault_item_id && (
+                <div className="ssh-form-item">
+                  <label>密码</label>
+                  <Input.Password placeholder="保存在本机，不会上传"
+                    value={form.password || ''}
+                    onChange={(e) => onChange((f) => ({ ...f, password: e.target.value }))} />
+                </div>
+              )}
+            </>
           ) : (
             <div className="ssh-form-item">
               <label>私钥路径</label>
