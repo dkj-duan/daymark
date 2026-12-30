@@ -1887,7 +1887,7 @@ class ChildConsoleGuardTest(unittest.TestCase):
     （shell_run / script_run 当时都已经戴帽），所以这道闸按 spawn 点逐个钉。
     """
 
-    _MODULES = ("auto_engine.py", "notify.py", "scheduler.py")
+    _MODULES = ("auto_engine.py", "auto_executors.py", "notify.py", "scheduler.py")
     _SPAWN_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
 
     def _spawn_calls(self, node):

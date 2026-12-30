@@ -987,8 +987,8 @@ def read_doc_preview(full: str, max_chars: int = 120000) -> dict:
                     s = v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
                     if s.strip():
                         header_lines.append(f"{label}：{s.strip()}")
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("读取 OLE Word 元数据跳过：%s", exc)
         if not ole.exists("WordDocument"):
             raise PreviewExtraError(400, "该 OLE 文件不是标准 Word 文档")
         raw = ole.openstream("WordDocument").read()
@@ -1904,8 +1904,8 @@ def read_image_meta(full: str) -> dict:
                     if isinstance(sub, dict):
                         for k, v in sub.items():
                             tag_map[ExifTags.TAGS.get(k, k)] = v
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug("读取 Exif 子 IFD 跳过：%s", exc)
                 make = str(tag_map.get("Make") or "").strip().strip("\x00")
                 model = str(tag_map.get("Model") or "").strip().strip("\x00")
                 if model:
@@ -1937,8 +1937,8 @@ def read_image_meta(full: str) -> dict:
                     gps = exif.get_ifd(0x8825)
                     if gps:
                         exif_out["has_gps"] = True
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug("读取 Exif 子 IFD 跳过：%s", exc)
         except Exception as e:
             log.debug("读取 EXIF 跳过：%s", e)
 

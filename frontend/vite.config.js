@@ -32,17 +32,41 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
-          if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/scheduler/')) {
+          // React 核心与 Ant Design：避免 Rollup 把 commonjsHelpers 塞进 editor 造成循环分包
+          if (
+            id.includes('/react-dom/')
+            || id.includes('/react/')
+            || id.includes('/scheduler/')
+            || id.includes('/use-sync-external-store/')
+          ) {
             return 'vendor-react';
           }
           if (id.includes('/antd/') || id.includes('/@ant-design/') || id.includes('/rc-')) {
             return 'vendor-antd';
           }
-          if (id.includes('/@codemirror/') || id.includes('/@uiw/react-codemirror/') || id.includes('/@lezer/')) {
-            return 'vendor-codemirror';
+          // CodeMirror 仅把核心底座打成轻量包；@codemirror/lang-*、@codemirror/language-data、
+          // @codemirror/legacy-modes 与具体语言 @lezer/* 保留自然动态按需分包，彻底告别 1.7MB 巨包
+          if (
+            id.includes('/@uiw/react-codemirror/')
+            || id.includes('/@codemirror/state/')
+            || id.includes('/@codemirror/view/')
+            || id.includes('/@codemirror/language/')
+            || id.includes('/@codemirror/commands/')
+            || id.includes('/@codemirror/search/')
+            || id.includes('/@codemirror/autocomplete/')
+            || id.includes('/@codemirror/lint/')
+            || id.includes('/@lezer/common/')
+            || id.includes('/@lezer/highlight/')
+            || id.includes('/@lezer/lr/')
+          ) {
+            return 'vendor-cm-core';
           }
           if (id.includes('/@xterm/')) return 'vendor-xterm';
-          if (id.includes('/prosemirror-') || id.includes('/lowlight/') || id.includes('/highlight.js/')) {
+          // 语法高亮与富文本内核分开，且不再与 vendor-react 形成双向引用
+          if (id.includes('/highlight.js/') || id.includes('/lowlight/')) {
+            return 'vendor-highlight';
+          }
+          if (id.includes('/prosemirror-') || id.includes('/@tiptap/')) {
             return 'vendor-editor';
           }
           return undefined;
