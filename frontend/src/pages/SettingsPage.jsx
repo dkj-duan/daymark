@@ -24,6 +24,7 @@ import MailPanel from './settings/panels/MailPanel.jsx';
 import ClipboardPanel from './settings/panels/ClipboardPanel.jsx';
 import MemoryPanel from './settings/panels/MemoryPanel.jsx';
 import LanPanel from './settings/panels/LanPanel.jsx';
+import SshExternalPanel from './settings/panels/SshExternalPanel.jsx';
 import DataPanel from './settings/panels/DataPanel.jsx';
 import SyncPanel from './settings/panels/SyncPanel.jsx';
 import SecurityPanel from './settings/panels/SecurityPanel.jsx';
@@ -307,6 +308,7 @@ export default function SettingsPage({
   const setMem = (patch) => setS((old) => ({ ...old, memory: { ...(old.memory ?? {}), ...patch } }));
   const setTodoCfg = (patch) => setS((old) => ({ ...old, todo: { ...old.todo, ...patch } }));
   const setLan = (patch) => setS((old) => ({ ...old, lan: { ...(old.lan ?? {}), ...patch } }));
+  const setSsh = (patch) => setS((old) => ({ ...old, ssh: { ...(old.ssh ?? {}), ...patch } }));
   const setDevlog = (patch) => setS((old) => ({ ...old, devlog: { ...(old.devlog ?? {}), ...patch } }));
   const setNotify = (patch) => set({ notify: { ...s.notify, ...patch } });
   const mail = s.notify.email ?? {};
@@ -526,6 +528,13 @@ export default function SettingsPage({
           token: ghTokenClear ? null : (ghToken.trim() || undefined),
           auto_fetch: s.github?.auto_fetch !== false,
           fetch_time: s.github?.fetch_time || '09:00',
+        },
+        ssh: {
+          ...(s.ssh ?? {}),
+          external_mux_default: s.ssh?.external_mux_default !== false,
+          external_skip_tofu: s.ssh?.external_skip_tofu !== false,
+          external_legacy_algos: !!s.ssh?.external_legacy_algos,
+          external_focus_window: s.ssh?.external_focus_window !== false,
         },
         ...(uiPass ? { ui_password: uiPass } : {}),
       });
@@ -751,6 +760,9 @@ export default function SettingsPage({
     ),
     lan: () => (
       <LanPanel lan={lan} setLan={setLan} />
+    ),
+    ssh: () => (
+      <SshExternalPanel sshCfg={s.ssh ?? {}} setSsh={setSsh} />
     ),
     data: () => (
       <DataPanel

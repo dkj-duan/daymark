@@ -50,7 +50,7 @@ def main():
     except Exception:
         pass
     from vigil.desktop import run_desktop
-    sys.exit(run_desktop(start_hidden="--tray" in sys.argv) or 0)
+    sys.exit(run_desktop(start_hidden="--tray" in sys.argv, argv=sys.argv[1:]) or 0)
 
 
 if __name__ == "__main__":

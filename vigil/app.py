@@ -237,7 +237,10 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
             return self._send_json(200, {"auth_required": self.app.auth_required(),
                                          "authed": authed, "version": __version__})
         is_renew_cb = method == "POST" and bool(re.fullmatch(r"/api/monitors/\d+/renew-callback", path))
-        if not authed and path != "/api/login" and not is_renew_cb:
+        is_ssh_ipc = method == "POST" and path == "/api/ssh/external/enqueue"
+        if is_ssh_ipc and not self._is_loopback(self.client_address[0] if self.client_address else ""):
+            return self._send_json(403, {"error": "外部 SSH 交棒只允许本机回环访问"})
+        if not authed and path != "/api/login" and not is_renew_cb and not is_ssh_ipc:
             return self._send_json(401, {"error": "需要登录"})
         m = re.fullmatch(r"/api/media-tasks/([a-f0-9]{32})/files/(\d{1,7})", path)
         if m and method == 'GET':
@@ -320,6 +323,8 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
             if is_renew_cb and isinstance(body, dict):
                 body["_auth_header"] = str(self.headers.get("Authorization") or "")
                 body["_token_header"] = str(self.headers.get("X-Daymark-Token") or "")
+            if is_ssh_ipc and isinstance(body, dict):
+                body["_ipc_header"] = str(self.headers.get("X-Daymark-IPC") or "")
             status, data = self.app.api.handle(method, path, query, body)
         except ApiError as e:
             return self._send_json(e.status, {"error": e.message})

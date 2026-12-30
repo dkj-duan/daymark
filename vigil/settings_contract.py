@@ -56,6 +56,11 @@ DEFAULTS: dict[str, Any] = {
     "ssh": {
         "quick_hotkey_enabled": True,
         "quick_hotkey": "ctrl+alt+s",
+        # 外部 SSH 客户端 / 堡垒机兼容策略
+        "external_mux_default": True,
+        "external_skip_tofu": True,
+        "external_legacy_algos": False,
+        "external_focus_window": True,
     },
     # SSH 定时自动批量巡检策略（接入 scheduler 定时巡检与阈值告警）
     "ssh_inspect": {

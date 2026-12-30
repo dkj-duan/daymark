@@ -332,6 +332,14 @@ class SettingsApiMixin(SettingsAvatarMixin, SettingsDomainsMixin):
                     if combo in taken:
                         raise ApiError(400, "SSH 热键与已有功能热键冲突")
                     ssh["quick_hotkey"] = combo
+            for key in (
+                "external_mux_default",
+                "external_skip_tofu",
+                "external_legacy_algos",
+                "external_focus_window",
+            ):
+                if key in ssh_in:
+                    ssh[key] = bool(ssh_in.get(key))
             self.storage.set_setting("ssh", ssh)
         ip_in = body.get("ip") if isinstance(body.get("ip"), dict) else None
         if ip_in is not None:

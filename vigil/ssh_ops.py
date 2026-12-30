@@ -879,6 +879,30 @@ def parse_services_output(stdout: str) -> dict[str, Any]:
     }
 
 
+def _exec_session(session, command: str, timeout: float = DEFAULT_INSPECT_TIMEOUT,
+                  max_chars: int = MAX_INSPECT_OUTPUT_CHARS,
+                  *, redact: bool = True) -> dict[str, Any]:
+    """带堡垒机 L2/L3 `caps["exec"]` 检测与自动降级缓存的会话命令执行器。"""
+    caps = getattr(session, "caps", None) or {}
+    if caps.get("exec") is False:
+        raise SshError(403, "受堡垒机策略限制：当前会话未开放 exec 通道，仅可使用交互终端")
+    try:
+        res = _exec_client(session.client, command, timeout=timeout,
+                           max_chars=max_chars, redact=redact)
+        ssh_tools.SshSessionManager._record_cap(session, "exec", True)
+        return res
+    except SshError:
+        raise
+    except Exception as exc:
+        if getattr(session, "channel_mode", "dual") in ("mux", "shell") or getattr(session, "ephemeral", False):
+            ssh_tools.SshSessionManager._record_cap(session, "exec", False)
+            raise SshError(
+                403,
+                "受堡垒机策略限制：当前会话未开放 exec 通道，仅可使用交互终端",
+            ) from exc
+        raise SshError(502, f"执行远程命令失败：{exc}") from exc
+
+
 def probe_services(session, *, force: bool = False, timeout: float = 10.0) -> dict[str, Any]:
     """探测当前活跃 SSH 会话上的 Docker 容器与 Systemd 服务状态（20s 缓存）。"""
     if session.closed:
@@ -888,8 +912,8 @@ def probe_services(session, *, force: bool = False, timeout: float = 10.0) -> di
     cached_at = float(getattr(session, "services_cache_at", 0.0) or 0.0)
     if not force and cached and now - cached_at < SERVICES_CACHE_TTL:
         return cached
-    res = _exec_client(session.client, _SERVICES_PROBE_CMD, timeout=timeout,
-                       max_chars=MAX_LOG_OUTPUT_CHARS, redact=False)
+    res = _exec_session(session, _SERVICES_PROBE_CMD, timeout=timeout,
+                        max_chars=MAX_LOG_OUTPUT_CHARS, redact=False)
     if res["timed_out"]:
         raise SshError(504, "采集容器与服务状态超时，请稍后重试")
     data = parse_services_output(res["stdout"])
@@ -927,7 +951,7 @@ def fetch_service_logs(session, kind: str, name: str, *,
         cmd = f"docker logs --tail {lines} --timestamps {qname} 2>&1"
     else:
         cmd = f"journalctl -u {qname} -n {lines} --no-pager --output=short-iso 2>&1"
-    res = _exec_client(session.client, cmd, timeout=timeout,
+    res = _exec_session(session, cmd, timeout=timeout,
                        max_chars=MAX_LOG_OUTPUT_CHARS, redact=True)
     return {
         "kind": k,
@@ -997,8 +1021,8 @@ def execute_service_action(session, kind: str, name: str, action: str, *,
     if meta["danger"] and not allow_danger:
         raise SshError(400, "；".join(meta["reasons"]) + "（需要高危二次确认）")
 
-    res = _exec_client(session.client, meta["command"], timeout=timeout,
-                       max_chars=MAX_INSPECT_OUTPUT_CHARS, redact=True)
+    res = _exec_session(session, meta["command"], timeout=timeout,
+                        max_chars=MAX_INSPECT_OUTPUT_CHARS, redact=True)
     # 写操作后立刻失效服务缓存，前端刷新即可看到最新状态
     session.services_cache = None
     session.services_cache_at = 0.0

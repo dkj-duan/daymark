@@ -23,7 +23,7 @@
 | 热榜 | `#/trending` | `api/trending.py`、`trending.py` | `gh_trending`、`gh_favs`、`gh_desc_i18n`、`gh_read_repos`、`gh_starred_cache` | 标准库 / LLM 可选 |
 | 站点监听 | `#/sites` | `api/monitor.py`、`checker.py`、`monitor_rules.py`、`ssl_renew.py` | `monitors`、`monitor_expiry`、`heartbeats`、`incidents` | 标准库 / paramiko 可选 |
 | 网络抓包 | `#/proxy` | `api/proxy.py`、`tools/proxy_*.py` | `proxy_rules`、`proxy_sessions` | `mitmproxy` 可选 |
-| SSH | `#/ssh` | `api/ssh.py`、`api/ssh_ext.py`、`ssh_tools.py`、`ssh_config.py`、`ssh_transcript.py`、`ssh_edit_watch.py`、`ssh_transfer.py`、`ssh_ai_agent.py` | `ssh_*` | paramiko 可选 |
+| SSH | `#/ssh` | `api/ssh.py`、`api/ssh_ext.py`、`ssh_tools.py`、`ssh_config.py`、`ssh_uri.py`、`ssh_handoff.py`、`ssh_transcript.py`、`ssh_edit_watch.py`、`ssh_transfer.py`、`ssh_ai_agent.py` | `ssh_*` | paramiko 可选 |
 | 截图 OCR | `#/screenshot` | `api/ocr.py`、`tools/ocr_tools.py`（+`ocr_draw.py`）、`desktop/pin_window.py` | — | Pillow / RapidOCR 可选 |
 | 屏幕录制 | `#/record` | `api/record.py`、`record_tools/` | `captures` | ffmpeg 可选 |
 | 屏幕记忆 | `#/memory` | `api/memory.py`、`memory_tools.py` | `screen_frames`、`activity_events` | Pillow / OCR 可选 |
@@ -222,7 +222,9 @@
 - `vigil/ssh_config.py`：环境标签归一化、`~/.ssh/config` 只读扫描解析与跳板机链环路检测。
 - `vigil/ssh_transcript.py`：OSC 7 / 提示符 `cwd` 跟踪、ANSI 清理与敏感信息脱敏、单会话自动日志落盘。
 - `vigil/ssh_edit_watch.py`：SFTP 远端文件下载到本机编辑时的回传监听线程与状态。
-- `vigil/api/ssh_ext.py`：`~/.ssh/config` 扫描导入、排障日志导出/记录/保存、多机命令派发与跨机 SFTP 对比/直传 API。
+- `vigil/ssh_uri.py`：外部 SSH 启动参数解析器（PuTTY / Xshell / OpenSSH / MobaXterm / `ssh://`，含脱敏）。
+- `vigil/ssh_handoff.py`：外部 SSH 临时凭据内存交棒队列、`ssh-ipc.json` 鉴权转发与 Windows `ssh://` 协议注册。
+- `vigil/api/ssh_ext.py`：`~/.ssh/config` 扫描导入、排障日志导出/记录/保存、多机命令派发、跨机 SFTP 对比/直传、外部 SSH 交棒与协议管理 API。
 - 终端字节流：`bytearray + Condition`，API 用 `since` 增量拉；全屏/Ctrl+R 走原始字节，Tab 补全走 shell。
 - 会话只在内存；关闭即断；保活 `set_keepalive(30)`。
 - 前端 `features/ssh/` 包含主机库、多标签双窗格终端、SFTP 面板、转发表单和 AI 助手（`ssh_ai_*` 三张表记会话与记忆）。

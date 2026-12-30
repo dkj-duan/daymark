@@ -169,7 +169,7 @@ class SshExtApiMixin:
             t0 = time.perf_counter()
             try:
                 sess = manager.get(sid)
-                res = ssh_ops._exec_client(sess.client, command, timeout=timeout, max_chars=16_000, redact=True)
+                res = ssh_ops._exec_session(sess, command, timeout=timeout, max_chars=16_000, redact=True)
                 return {
                     "session_id": sid,
                     "label": sess.label,
@@ -250,3 +250,93 @@ class SshExtApiMixin:
                 "content": right_data.get("content") or "",
             },
         }
+
+    # ---------- 外部 SSH 客户端 / 堡垒机交棒与协议设置 ----------
+
+    def ssh_external_enqueue(self, match, query, body):
+        """本机单实例 IPC 交棒入口：必须携带合法 `X-Daymark-IPC` 随机令牌。"""
+        from .. import ssh_handoff
+        body = body or {}
+        if not ssh_handoff.verify_ipc_token(body.get("_ipc_header") or ""):
+            raise ApiError(403, "IPC 鉴权失败")
+        host = str(body.get("host") or "").strip()
+        if not host:
+            raise ApiError(400, "缺少目标主机地址")
+        req_id = ssh_handoff.enqueue(body, notify=True)
+        return 200, {"ok": True, "id": req_id}
+
+    def ssh_external_pending(self, match, query, body):
+        """返回待连接的外部 SSH 元数据（绝不返回密码/私钥口令）。"""
+        from .. import ssh_handoff
+        return 200, {"ok": True, "items": ssh_handoff.list_pending_public()}
+
+    def ssh_external_connect(self, match, query, body):
+        """从后端内存队列一次性消费凭据并建立临时/堡垒机会话（明文不经前端）。"""
+        from .. import ssh_handoff
+        from ..settings_contract import domain_defaults
+        body = body or {}
+        req_id = str(body.get("id") or "").strip()
+        if not req_id:
+            raise ApiError(400, "缺少待连接任务 id")
+        item = ssh_handoff.pop_pending(req_id)
+        if not item:
+            raise ApiError(404, "外部连接请求已过期或已被处理")
+        ssh_cfg = {**domain_defaults("ssh"), **(self.storage.get_setting("ssh", {}) or {})}
+        mux_only = bool(ssh_cfg.get("external_mux_default", True))
+        skip_tofu = bool(ssh_cfg.get("external_skip_tofu", True))
+        legacy_algos = bool(ssh_cfg.get("external_legacy_algos", False))
+        manager = self._ssh_manager()
+        r = self._ssh_call(
+            manager.connect,
+            host=item["host"],
+            port=item["port"],
+            username=item["username"],
+            auth_type=item["auth_type"],
+            password=item.get("password") or "",
+            key_path=item.get("key_path") or "",
+            key_passphrase=item.get("key_passphrase") or "",
+            label=item.get("title") or item["host"],
+            ephemeral=True,
+            mux_only=mux_only,
+            skip_tofu_fail=skip_tofu,
+            legacy_algos=legacy_algos,
+            source_format=item.get("source_format") or "external",
+        )
+        host_key = f"ext:{item['username']}@{item['host']}:{item['port']}"
+        self._ssh_call(manager.get, r["id"]).host_key = host_key
+        return 200, {
+            "ok": True,
+            "host_key": host_key,
+            "env_tag": "",
+            "jump_host_id": 0,
+            **r,
+        }
+
+    def ssh_external_parse(self, match, query, body):
+        """设置页解析预览：解析 PuTTY/Xshell/OpenSSH/MobaXterm/ssh:// 并脱敏返回。"""
+        from .. import ssh_uri
+        text = str((body or {}).get("text") or "").strip()
+        if not text:
+            return 200, {"ok": True, "parsed": None}
+        parsed = ssh_uri.parse_ssh_command_line(text)
+        return 200, {"ok": True, "parsed": ssh_uri.redact_parsed(parsed)}
+
+    def ssh_external_client_info(self, match, query, body):
+        """返回启动路径、常见堡垒机模板与 ssh:// 协议注册状态。"""
+        from .. import ssh_handoff, ssh_uri
+        return 200, {
+            "ok": True,
+            "launch": ssh_handoff.launch_command_info(),
+            "protocol": ssh_handoff.ssh_protocol_status(),
+            "templates": list(ssh_uri.CLIENT_TEMPLATES),
+        }
+
+    def ssh_external_protocol(self, match, query, body):
+        """一键注册或卸载当前用户 Windows ssh:// 协议关联。"""
+        from .. import ssh_handoff
+        enable = bool((body or {}).get("enable"))
+        try:
+            st = ssh_handoff.set_ssh_protocol_registered(enable)
+        except Exception as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, {"ok": True, "protocol": st}

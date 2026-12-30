@@ -317,6 +317,10 @@ class SshSession:
         self.cwd = ""          # 最新跟踪的远端工作目录（OSC 7 / 提示符 / cd）
         self.env_tag = ""      # 环境标签（prod / staging / test / dev）
         self.jump_host_id = 0  # 跳板机 ID（0 = 直连）
+        self.ephemeral = False
+        self.channel_mode = "dual"  # dual(L1) / mux(L2 单连接复用) / shell(L3 仅终端)
+        self.caps = {"sftp": None, "exec": None}
+        self.source_format = ""
         self.transcript_recorder = None
         self._jump_clients = []
 
@@ -765,19 +769,28 @@ class SshSessionManager:
     def _dial_single(paramiko, host: str, port: int, username: str,
                      auth_type: str, password: str, key_path: str,
                      key_passphrase: str, timeout: float = 12,
-                     sock=None, label_prefix: str = ""):
+                     sock=None, label_prefix: str = "",
+                     legacy_algos: bool = False):
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        connect_kwargs = dict(
+            hostname=host, port=int(port), username=username,
+            password=password or None if auth_type == "password" else None,
+            pkey=(_load_pkey(paramiko, key_path, key_passphrase)
+                  if auth_type == "key" else None),
+            sock=sock,
+            look_for_keys=False, allow_agent=False,
+            timeout=timeout, banner_timeout=timeout,
+            auth_timeout=timeout,
+        )
+        if legacy_algos:
+            connect_kwargs["disabled_algorithms"] = {}
         try:
-            client.connect(
-                hostname=host, port=int(port), username=username,
-                password=password or None if auth_type == "password" else None,
-                pkey=(_load_pkey(paramiko, key_path, key_passphrase)
-                      if auth_type == "key" else None),
-                sock=sock,
-                look_for_keys=False, allow_agent=False,
-                timeout=timeout, banner_timeout=timeout,
-                auth_timeout=timeout)
+            try:
+                client.connect(**connect_kwargs)
+            except TypeError:
+                connect_kwargs.pop("disabled_algorithms", None)
+                client.connect(**connect_kwargs)
         except paramiko.AuthenticationException as e:
             client.close()
             raise SshError(403, f"{label_prefix}认证失败：用户名、密码或私钥不正确") from e
@@ -793,7 +806,8 @@ class SshSessionManager:
     def _dial_client(host: str, port: int, username: str, auth_type: str,
                      password: str, key_path: str, key_passphrase: str,
                      timeout: float = 12, jump_chain: list[dict] | None = None,
-                     jump_clients_out: list | None = None):
+                     jump_clients_out: list | None = None,
+                     legacy_algos: bool = False):
         """建立一条已认证的 SSHClient（支持可选 ProxyJump 跳板机链）。
 
         jump_chain 按由外到内排序：[outer_bastion, ..., inner_bastion]。
@@ -816,6 +830,7 @@ class SshSessionManager:
                     key_passphrase=str(hop.get("key_passphrase") or ""),
                     timeout=timeout, sock=sock,
                     label_prefix=f"跳板机「{hname}」",
+                    legacy_algos=legacy_algos,
                 )
                 jumps.append(jc)
                 tr = jc.get_transport()
@@ -868,8 +883,11 @@ class SshSessionManager:
                 key_passphrase: str = "", label: str = "",
                 stored_host_key: str = "", cols: int = 100, rows: int = 30,
                 on_host_key=None, jump_chain: list[dict] | None = None,
-                env_tag: str = "", jump_host_id: int = 0) -> dict:
-        """建立 SSH 会话（支持 ProxyJump 跳板链）。on_host_key(fingerprint) 在 TOFU 首次记录时被调用。"""
+                env_tag: str = "", jump_host_id: int = 0,
+                ephemeral: bool = False, mux_only: bool = False,
+                skip_tofu_fail: bool = False, legacy_algos: bool = False,
+                source_format: str = "") -> dict:
+        """建立 SSH 会话（支持 ProxyJump 跳板链与 L1/L2/L3 堡垒机复用）。"""
         paramiko = _require_paramiko()
         harden_paramiko_send()
         if not host or not username:
@@ -878,7 +896,8 @@ class SshSessionManager:
         client = self._dial_client(host, port, username, auth_type,
                                    password, key_path, key_passphrase,
                                    jump_chain=jump_chain,
-                                   jump_clients_out=jump_clients)
+                                   jump_clients_out=jump_clients,
+                                   legacy_algos=legacy_algos)
 
         # 从握手到终端成功创建前，任何一步失败都不能留下后台连接。
         with ExitStack() as cleanup:
@@ -888,11 +907,14 @@ class SshSessionManager:
             transport = client.get_transport()
             fp = fingerprint_of_key(transport.get_remote_server_key())
             if stored_host_key and stored_host_key != fp:
-                raise SshError(
-                    400, f"主机密钥与首次连接时不一致（可能存在中间人风险）。\n"
-                         f"已记录：{stored_host_key}\n本次：{fp}\n"
-                         f"确认服务器重装过的话，在主机管理里删除该主机后重新添加。")
-            if on_host_key:
+                if skip_tofu_fail or ephemeral:
+                    log.info("临时/堡垒机会话跳过主机指纹不一致拦截（%s:%s）", host, port)
+                else:
+                    raise SshError(
+                        400, f"主机密钥与首次连接时不一致（可能存在中间人风险）。\n"
+                             f"已记录：{stored_host_key}\n本次：{fp}\n"
+                             f"确认服务器重装过的话，在主机管理里删除该主机后重新添加。")
+            if on_host_key and not ephemeral:
                 on_host_key(fp)
             transport.set_keepalive(KEEPALIVE_SEC)
             try:
@@ -904,15 +926,20 @@ class SshSessionManager:
             session._jump_clients = jump_clients
             session.env_tag = str(env_tag or "")
             session.jump_host_id = int(jump_host_id or 0)
+            session.ephemeral = bool(ephemeral)
+            session.channel_mode = "mux" if mux_only else "dual"
+            session.source_format = str(source_format or "")
             cleanup.pop_all()
         session.host_fp = fp
-        # 专用浏览连接用同一套凭据重连（闭包只在内存，不落任何日志/接口）。
-        # 超时压到 6s：主连接已在，二次连接要么很快成功、要么被 sshd 拒绝，
-        # 不值得让第一次打开目录干等 12 秒。
-        session._browse_dial = lambda: self._dial_client(
-            host, int(port), username, auth_type,
-            password, key_path, key_passphrase, timeout=6,
-            jump_chain=jump_chain)
+        if mux_only:
+            # L2 单连接复用：禁止二次拨号，避免消耗一次性堡垒机令牌
+            session._browse_dial = None
+        else:
+            # L1 双连接：专用浏览连接用同一套凭据重连（闭包只在内存，不落任何日志/接口）
+            session._browse_dial = lambda: self._dial_client(
+                host, int(port), username, auth_type,
+                password, key_path, key_passphrase, timeout=6,
+                jump_chain=jump_chain, legacy_algos=legacy_algos)
         session._probe_target = (host, int(port))
         session._activity = self.activity
         session._manager_ref = self   # send() 写死时收尸用
@@ -958,7 +985,11 @@ class SshSessionManager:
             self.close(session.id)
             raise SshError(500, f"终端监听启动失败：{exc}") from exc
         return {"id": session.id, "fingerprint": fp,
-                "label": session.label}
+                "label": session.label,
+                "ephemeral": session.ephemeral,
+                "channel_mode": session.channel_mode,
+                "caps": dict(session.caps),
+                "source_format": session.source_format}
 
     def list_sessions(self) -> list[dict]:
         with self.lock:
@@ -969,6 +1000,10 @@ class SshSessionManager:
                  "cwd": getattr(s, "cwd", ""),
                  "env_tag": getattr(s, "env_tag", ""),
                  "jump_host_id": int(getattr(s, "jump_host_id", 0) or 0),
+                 "ephemeral": bool(getattr(s, "ephemeral", False)),
+                 "channel_mode": getattr(s, "channel_mode", "dual"),
+                 "caps": dict(getattr(s, "caps", None) or {"sftp": None, "exec": None}),
+                 "source_format": getattr(s, "source_format", ""),
                  "recording": bool(getattr(s, "transcript_recorder", None))} for s in items]
 
     def get_transcript(self, sid: str, max_chars: int = 200_000) -> dict:
@@ -1037,10 +1072,16 @@ class SshSessionManager:
             if total > max_bytes:
                 raise SshError(400, "跨机直传单文件上限 256MB，更大文件请先下载到本地")
             copied = 0
+            # L2 单连接复用时调温和分块（32KB），防止塞满共享 TCP 缓冲拖慢终端按键
+            is_mux = (
+                getattr(src, "channel_mode", "dual") == "mux"
+                or getattr(dst, "channel_mode", "dual") == "mux"
+            )
+            chunk_size = 32768 if is_mux else 262144
             try:
                 with ssftp.open(src_p, "rb") as rf, dsftp.open(dst_p, "wb") as wf:
                     while True:
-                        chunk = rf.read(65536)
+                        chunk = rf.read(chunk_size)
                         if not chunk:
                             break
                         wf.write(chunk)
@@ -1136,19 +1177,32 @@ class SshSessionManager:
         now = time.time()
         if not force and session.info_cache and now - session.info_cache_at < 60:
             return session.info_cache
-        _, stdout, _ = session.client.exec_command(
-            "hostname; "
-            "grep PRETTY_NAME /etc/os-release 2>/dev/null | cut -d\\\" -f2; "
-            "uname -r; uptime -p 2>/dev/null | sed 's/^up //'; nproc; "
-            "free -m 2>/dev/null | awk 'NR==2{print $3\"/\"$2}'; "
-            "df -h / 2>/dev/null | awk 'NR==2{print $3\"/\"$2, $5}'; "
-            "cut -d' ' -f1-3 /proc/loadavg 2>/dev/null; "
-            "vmstat 1 2 2>/dev/null | tail -1 | awk '{print 100-$15}'; "
-            "free -m 2>/dev/null | awk 'NR==3{print $3\"/\"$2}'; "
-            "awk 'NR>1 && $1!~/lo:/ {gsub(\":\",\"\",$1); "
-            "rx+=$2; tx+=$10} END {print rx+0, tx+0}' /proc/net/dev 2>/dev/null",
-            timeout=10)
-        out = stdout.read().decode('utf-8', 'replace')
+        caps = getattr(session, "caps", None) or {}
+        if caps.get("exec") is False:
+            raise SshError(403, "受堡垒机策略限制：当前会话未开放 exec 通道，无法自动采集系统信息")
+        try:
+            _, stdout, _ = session.client.exec_command(
+                "hostname; "
+                "grep PRETTY_NAME /etc/os-release 2>/dev/null | cut -d\\\" -f2; "
+                "uname -r; uptime -p 2>/dev/null | sed 's/^up //'; nproc; "
+                "free -m 2>/dev/null | awk 'NR==2{print $3\"/\"$2}'; "
+                "df -h / 2>/dev/null | awk 'NR==2{print $3\"/\"$2, $5}'; "
+                "cut -d' ' -f1-3 /proc/loadavg 2>/dev/null; "
+                "vmstat 1 2 2>/dev/null | tail -1 | awk '{print 100-$15}'; "
+                "free -m 2>/dev/null | awk 'NR==3{print $3\"/\"$2}'; "
+                "awk 'NR>1 && $1!~/lo:/ {gsub(\":\",\"\",$1); "
+                "rx+=$2; tx+=$10} END {print rx+0, tx+0}' /proc/net/dev 2>/dev/null",
+                timeout=10)
+            out = stdout.read().decode('utf-8', 'replace')
+            self._record_cap(session, "exec", True)
+        except Exception as exc:  # noqa: BLE001
+            if getattr(session, "channel_mode", "dual") in ("mux", "shell") or getattr(session, "ephemeral", False):
+                self._record_cap(session, "exec", False)
+                raise SshError(
+                    403,
+                    "受堡垒机策略限制：当前会话未开放 exec 通道，无法自动采集系统信息",
+                ) from exc
+            raise SshError(502, f"采集服务器信息失败：{exc}") from exc
         lines = [l.strip() for l in out.splitlines() if l.strip()]
         g = lambda i: lines[i] if len(lines) > i else ''
         info = {
@@ -1179,10 +1233,31 @@ class SshSessionManager:
     # ---- SFTP ----
 
     @staticmethod
+    def _record_cap(session: SshSession, name: str, ok: bool) -> None:
+        caps = getattr(session, "caps", None)
+        if not isinstance(caps, dict):
+            caps = {"sftp": None, "exec": None}
+            session.caps = caps
+        caps[name] = bool(ok)
+        if caps.get("sftp") is False and caps.get("exec") is False:
+            session.channel_mode = "shell"
+
+    @staticmethod
     def _sftp(session: SshSession):
+        caps = getattr(session, "caps", None) or {}
+        if caps.get("sftp") is False:
+            raise SshError(403, "受堡垒机策略限制：当前会话未开放 SFTP 子系统，仅可使用交互终端")
         try:
-            return session.client.open_sftp()
+            sftp = session.client.open_sftp()
+            SshSessionManager._record_cap(session, "sftp", True)
+            return sftp
         except Exception as e:   # noqa: BLE001
+            if getattr(session, "channel_mode", "dual") in ("mux", "shell") or getattr(session, "ephemeral", False):
+                SshSessionManager._record_cap(session, "sftp", False)
+                raise SshError(
+                    403,
+                    "受堡垒机策略限制：当前会话未开放 SFTP 子系统，仅可使用交互终端",
+                ) from e
             raise SshError(502, f"SFTP 通道打开失败：{e}") from e
 
     @contextmanager
@@ -1211,13 +1286,9 @@ class SshSessionManager:
                     session.io_priority.clear()
 
     def _browse_client(self, session: SshSession):
-        """取专用浏览连接（懒建）。建不起来返回 None，调用方回落主连接。
-
-        为什么单独一条连接：上传/下载与列目录共用一条 SSH/TCP 时，大块
-        数据会把交互请求堵在发送缓冲后面；多开一条 TCP 是最稳的解法
-        （FileZilla / WinSCP 同思路），且不依赖任何协议层优先级。
-        失败退避 BROWSE_RETRY_SEC：服务器限会话数或不允许二次认证时，
-        浏览继续走主连接，只留一条 WARNING。"""
+        """取专用浏览连接（懒建）。L2/L3 复用模式或建不起来时返回 None，回落主连接。"""
+        if getattr(session, "channel_mode", "dual") in ("mux", "shell"):
+            return None
         dial = getattr(session, "_browse_dial", None)
         if dial is None or session.closed:
             return None

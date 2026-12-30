@@ -1,6 +1,6 @@
 import { createElement } from 'react';
 import {
-  ApiOutlined, BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, DatabaseOutlined,
+  ApiOutlined, BellOutlined, BookOutlined, BulbOutlined, CloudServerOutlined, CodeOutlined, DatabaseOutlined,
   CameraOutlined, EditOutlined, FileTextOutlined, GithubOutlined,
   FundProjectionScreenOutlined, HistoryOutlined, LockOutlined,
   MailOutlined, RobotOutlined, SnippetsOutlined, ThunderboltOutlined,
@@ -43,6 +43,7 @@ const SECTION_GROUPS = [
   { label: '工具与传输', items: [
     { key: 'clipboard', label: '剪贴板', icon: ico(SnippetsOutlined), desc: '监听与历史保留' },
     { key: 'memory', label: '屏幕记忆', icon: ico(HistoryOutlined), desc: '画面截存与时间追踪' },
+    { key: 'ssh', label: 'SSH 与堡垒机', icon: ico(CodeOutlined), desc: '外部客户端唤起、模板与复用通道' },
     { key: 'lan', label: '局域网传输', icon: ico(ShareAltOutlined), desc: '设备名、收件目录、监听端口与配对码' },
   ]},
   { label: '通知', items: [

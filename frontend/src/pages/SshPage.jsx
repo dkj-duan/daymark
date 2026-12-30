@@ -383,6 +383,10 @@ export default function SshPage({ go }) {
             jump_host_id: Number(s.jump_host_id || 0),
             cwd: s.cwd || '',
             recording: !!s.recording,
+            ephemeral: !!s.ephemeral,
+            channel_mode: s.channel_mode || 'dual',
+            caps: s.caps || { sftp: null, exec: null },
+            source_format: s.source_format || '',
           }));
         sessionsRef.current = [...sessionsRef.current, ...restored];
         setSessions(sessionsRef.current);
@@ -414,10 +418,62 @@ export default function SshPage({ go }) {
     }
   }, []);
 
-  // 切换到某会话时自动刷新该服务器的信息
+  // 消费来自 USM / 堡垒机 / ssh:// 外部唤起的待连接请求（凭据仅在后端内存，前端只拿元数据 id）
+  const consumingExtRef = useRef(false);
+  const consumeExternalSsh = useCallback(async () => {
+    if (consumingExtRef.current) return;
+    consumingExtRef.current = true;
+    try {
+      const d = await api('GET', '/api/ssh/external/pending');
+      const items = d?.items || [];
+      for (const it of items) {
+        try {
+          const r = await api('POST', '/api/ssh/external/connect', { id: it.id });
+          sinceRef.current[r.id] = 0;
+          sessionsRef.current = [...sessionsRef.current, {
+            id: r.id,
+            label: r.label,
+            host_key: r.host_key || '',
+            env_tag: '',
+            jump_host_id: 0,
+            cwd: '',
+            recording: false,
+            ephemeral: true,
+            channel_mode: r.channel_mode || 'mux',
+            caps: r.caps || { sftp: null, exec: null },
+            source_format: r.source_format || it.source_format || 'external',
+          }];
+          setSessions(sessionsRef.current);
+          selectSession(r.id);
+          pollKickRef.current?.abort();
+          setDockOpen(false);
+          message.success(`已通过外部会话连接 ${r.label}`);
+        } catch (err) {
+          message.error(err.message || `外部 SSH 连接失败（${it.host}）`, 6);
+        }
+      }
+    } catch {
+      /* ignore when endpoint unavailable */
+    } finally {
+      consumingExtRef.current = false;
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [message]);
+
+  useEffect(() => {
+    consumeExternalSsh();
+    const onExt = () => consumeExternalSsh();
+    window.addEventListener('daymark:ssh-external', onExt);
+    return () => window.removeEventListener('daymark:ssh-external', onExt);
+  }, [consumeExternalSsh]);
+
+  // 切换到某会话时自动刷新该服务器的信息（临时/堡垒机会话跳过自动探测，避免抢占单通道或打断 OTP 菜单）
   useEffect(() => {
     setInfo(null);
-    if (activeId) loadInfo(activeId);
+    if (!activeId) return;
+    const cur = sessionsRef.current.find((x) => x.id === activeId);
+    if (cur?.ephemeral) return;
+    loadInfo(activeId);
   }, [activeId, loadInfo]);
 
   const installParamiko = async () => {
@@ -534,6 +590,10 @@ export default function SshPage({ go }) {
   const scheduleAutoReconnect = useCallback((sid, attempt = 0) => {
     if (manualClosingRef.current.has(sid)) return;
     const sess = sessionsRef.current.find((x) => x.id === sid);
+    if (sess?.ephemeral) {
+      message.info(`堡垒机会话「${sess.alias || sess.label}」已断开，请在堡垒机客户端重新发起连接`);
+      return;
+    }
     const payload = payloadsRef.current[sid];
     if (!payload) return;
     const delay = nextReconnectDelay(attempt);
@@ -543,7 +603,7 @@ export default function SshPage({ go }) {
       attempt,
       remain: delay,
     });
-  }, []);
+  }, [message]);
 
   // 多路复用长轮询：所有会话共用一条连接（浏览器每 host 只有 6 条
   // HTTP/1.1 连接——每会话各挂一条在 5 台以上会吃光连接池，按键 POST
@@ -1444,6 +1504,9 @@ export default function SshPage({ go }) {
                   onDoubleClick={() => setRename({ id: s.id, name: s.alias || s.label })}>
                   <span className={`ssh-tab-dot${s.closed ? '' : ' live'}`} />
                   {em.short && <i className={`ssh-tab-env is-${em.tone}`}>{em.short}</i>}
+                  {s.ephemeral && <i className="ssh-tab-mode" title="外部堡垒机/临时会话（断开不自动重连）">临时</i>}
+                  {s.channel_mode === 'mux' && <i className="ssh-tab-mode is-mux" title="单连接多 Channel 复用（L2，不消耗二次令牌）">复用</i>}
+                  {s.channel_mode === 'shell' && <i className="ssh-tab-mode is-shell" title="受堡垒机策略限制：仅交互终端可用（L3）">仅终端</i>}
                   <span className="t">{s.closed ? `${name}（已断开）` : name}</span>
                   {s.recording && <i className="ssh-tab-rec" title="正在自动记录脱敏会话日志" />}
                 </button>

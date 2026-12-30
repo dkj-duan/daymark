@@ -151,7 +151,7 @@ def _set_app_user_model_id():
 
 
 def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
-                start_hidden: bool = False) -> int:
+                start_hidden: bool = False, argv: list[str] | None = None) -> int:
     """桌面模式主流程。返回退出码。"""
     import webbrowser
 
@@ -183,10 +183,24 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     # 否则"已在运行"这条最该留痕的失败只会打到看不见的地方
     from .. import vigil_logging
     log_file = vigil_logging.setup(data_dir)
+    from .. import ssh_handoff, ssh_uri
+    external_ssh_req = ssh_uri.parse_ssh_launch_args(list(argv if argv is not None else sys.argv[1:]))
+    if external_ssh_req:
+        log.info("检测到外部 SSH 唤起参数（%s）：%s",
+                 external_ssh_req.get("source_format"),
+                 ssh_uri.redact_launch_args(list(argv if argv is not None else sys.argv[1:])))
+        if ssh_handoff.try_forward_to_running_instance(data_dir, external_ssh_req):
+            log.info("已将外部 SSH 连接交棒给运行中的日迹实例")
+            return 0
     lock = SingleInstance(data_dir)
     if not lock.acquire():
+        if external_ssh_req and ssh_handoff.try_forward_to_running_instance(data_dir, external_ssh_req):
+            log.info("已将外部 SSH 连接交棒给运行中的日迹实例")
+            return 0
         log.error("日迹 桌面端已在运行（数据目录 %s 被锁定）。", data_dir)
         return 1
+    if external_ssh_req:
+        ssh_handoff.enqueue(external_ssh_req, notify=False)
 
     storage = Storage(os.path.join(data_dir, "vigil.db"))
     # 旧版自启命令带 --tray（隐藏启动）：若开关仍开着，按当前格式重写为打开主窗口
@@ -456,6 +470,10 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 log.exception("退出时注销热键失败（可能残留 Win32 线程）")
         storage.close()
         log.info("退出清理：数据库已关闭")
+        try:
+            ssh_handoff.remove_ipc_info(data_dir)
+        except Exception as exc:
+            log.debug("清理 SSH IPC 信息失败：%s", exc)
         lock.release()
         log.info("已退出，数据已保存。")
 
@@ -544,6 +562,7 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
                 except Exception:
                     log.exception("切换端口后刷新窗口失败，请手动打开 %s", url)
         server_holder["s"] = server
+        ssh_handoff.write_ipc_info(data_dir, port)
         server.serve_forever()
 
     scheduler.start()
@@ -576,11 +595,30 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     except Exception:
         _app_theme = ""
     main_bg = "#14171d" if _app_theme == "dark" else "#f8fbff"
-    win = wv.create_window("", url, width=main_w, height=main_h,
+    win_url = f"{url}/#/ssh" if external_ssh_req else url
+    win = wv.create_window("", win_url, width=main_w, height=main_h,
                            min_size=(980, 640), js_api=_JsApi(),
-                           hidden=bool(start_hidden and tray_ready),
+                           hidden=bool(start_hidden and tray_ready and not external_ssh_req),
                            background_color=main_bg,
                            **pos)
+
+    def _on_external_ssh(_req_id):
+        try:
+            ssh_cfg = storage.get_setting("ssh", {}) or {}
+            if ssh_cfg.get("external_focus_window", True) is not False:
+                win.show()
+                try:
+                    win.restore()
+                except Exception as exc:
+                    log.debug("恢复主窗口忽略：%s", exc)
+            win.evaluate_js(
+                "window.location.hash='#/ssh';"
+                "window.dispatchEvent(new CustomEvent('daymark:ssh-external'));"
+            )
+        except Exception as exc:
+            log.debug("唤醒主窗口处理外部 SSH 请求失败：%s", exc)
+
+    ssh_handoff.set_enqueue_callback(_on_external_ssh)
     win_holder["win"] = win
     _JsApi.main_win_holder = win_holder
 
