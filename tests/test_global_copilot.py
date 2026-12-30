@@ -210,6 +210,175 @@ class GlobalCopilotTest(unittest.TestCase):
                 time.sleep(0.03)
             self.assertEqual(final2["text"], "普通流式回落成功")
 
+    def test_global_chat_sqlite_persistence_import_and_search(self):
+        import base64
+        import io
+        from PIL import Image
+
+        api = Api(self.storage, None, None)
+        buf = io.BytesIO()
+        Image.new("RGB", (900, 600), (20, 90, 180)).save(buf, format="PNG")
+        big_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+        sess = {
+            "id": "chat-persist-1",
+            "title": "Nginx 502 复盘",
+            "pinned": True,
+            "createdAt": 1700000000000,
+            "updatedAt": 1700000001000,
+            "turns": [
+                {
+                    "id": "turn-1",
+                    "question": "上次排查 Nginx 502 怎么解决的？",
+                    "answer": "调大 proxy_read_timeout 并检查 upstream keepalive。",
+                    "attachmentNames": ["err.png"],
+                    "attachmentPreviews": [{"name": "err.png", "data_url": big_url, "width": 900, "height": 600}],
+                    "at": 1700000001000,
+                },
+            ],
+        }
+        st_save, d_save = api.handle("POST", "/api/ai/global-chat/sessions/save", {}, {"session": sess})
+        self.assertEqual(st_save, 200)
+        self.assertTrue(d_save["ok"])
+
+        st_list, d_list = api.handle("GET", "/api/ai/global-chat/sessions", {}, {})
+        self.assertEqual(st_list, 200)
+        self.assertEqual(len(d_list["sessions"]), 1)
+        got = d_list["sessions"][0]
+        self.assertEqual(got["id"], "chat-persist-1")
+        self.assertTrue(got["pinned"])
+        self.assertEqual(len(got["turns"][0]["attachmentPreviews"]), 1)
+        self.assertTrue(got["turns"][0]["attachmentPreviews"][0]["data_url"].startswith("data:image/"))
+
+        # 幂等迁移：重复导入已有 id 不覆盖/不重复，仅导入新会话
+        st_imp, d_imp = api.handle("POST", "/api/ai/global-chat/sessions/import", {}, {
+            "sessions": [
+                sess,
+                {
+                    "id": "chat-legacy-2",
+                    "title": "Redis 连接池调优",
+                    "turns": [{"id": "t2", "question": "Redis 最大连接数", "answer": "建议设 500"}],
+                },
+            ],
+        })
+        self.assertEqual(st_imp, 200)
+        self.assertEqual(d_imp["imported"], 1)
+        self.assertEqual(len(d_imp["sessions"]), 2)
+
+        # 全站搜索 /api/search 命中 global_chats 且空查询也含 global_chats 键
+        st_empty, d_empty = api.handle("GET", "/api/search", {"q": [""]}, {})
+        self.assertEqual(st_empty, 200)
+        self.assertEqual(d_empty["global_chats"], [])
+        st_q, d_q = api.handle("GET", "/api/search", {"q": ["proxy_read_timeout"]}, {})
+        self.assertEqual(st_q, 200)
+        self.assertEqual(len(d_q["global_chats"]), 1)
+        self.assertEqual(d_q["global_chats"][0]["id"], "chat-persist-1")
+
+        # 删除会话级联清理消息
+        st_del, d_del = api.handle("DELETE", "/api/ai/global-chat/sessions/chat-persist-1", {}, {})
+        self.assertEqual(st_del, 200)
+        self.assertTrue(d_del["removed"])
+        st_q2, d_q2 = api.handle("GET", "/api/search", {"q": ["proxy_read_timeout"]}, {})
+        self.assertEqual(st_q2, 200)
+        self.assertEqual(d_q2["global_chats"], [])
+
+    def test_extended_copilot_tools_countdown_ssh_inspect_and_auto(self):
+        # 准备倒数日、SSH 巡检记录与自动化任务
+        self.storage.add_countdown(title="v2.7 正式发版", day="2027-01-15", note="回归全量测试")
+        now_ms = int(time.time() * 1000)
+        with self.storage._lock:
+            self.storage._db.execute(
+                "INSERT INTO ssh_inspect_runs (source, preset, preset_label, total, ok_count, warn_count, crit_count, err_count, elapsed_ms, summary, created_at) "
+                "VALUES ('schedule', 'disk', '磁盘巡检', 3, 2, 1, 0, 0, 1200, 'prod-01 磁盘 89%', ?)",
+                (now_ms,),
+            )
+            self.storage._db.commit()
+        tid = self.storage.add_auto_task(
+            name="每日巡检早报",
+            goal="汇总昨日巡检异常",
+            schedule={"kind": "cron", "expr": "0 9 * * *"},
+            graph={"nodes": [], "edges": []},
+        )
+
+        # 1. 只读查证：倒数日 / SSH 巡检 / 自动化列表
+        cd_res = global_copilot.execute_tool_call(self.storage, "query_countdowns", {"keyword": "发版"}, [], [])
+        self.assertTrue(cd_res["ok"])
+        self.assertEqual(cd_res["count"], 1)
+        self.assertEqual(cd_res["items"][0]["title"], "v2.7 正式发版")
+
+        ssh_res = global_copilot.execute_tool_call(self.storage, "query_ssh_inspections", {"only_issues": True}, [], [])
+        self.assertTrue(ssh_res["ok"])
+        self.assertEqual(ssh_res["count"], 1)
+        self.assertIn("prod-01", ssh_res["items"][0]["summary"])
+
+        auto_res = global_copilot.execute_tool_call(self.storage, "list_auto_tasks", {"keyword": "早报"}, [], [])
+        self.assertTrue(auto_res["ok"])
+        self.assertEqual(auto_res["count"], 1)
+        self.assertEqual(auto_res["items"][0]["id"], tid)
+
+        # 2. 写提案：新建倒数日 + 触发自动化任务（确认前均不落库/不触发）
+        proposals = []
+        p_cd = global_copilot.execute_tool_call(
+            self.storage, "propose_create_countdown",
+            {"title": "域名续费截止", "day": "2027-02-20", "repeat": "yearly", "note": "提前一周提醒"},
+            proposals, [],
+        )
+        p_auto = global_copilot.execute_tool_call(
+            self.storage, "propose_trigger_auto_task",
+            {"task_id": tid, "reason": "用户要求立即重跑一次"},
+            proposals, [],
+        )
+        self.assertTrue(p_cd["queued_for_approval"])
+        self.assertTrue(p_auto["queued_for_approval"])
+        self.assertEqual(len(self.storage.list_countdowns()), 1)
+
+        submitted = []
+        class _FakeSched:
+            def submit_auto_run(self, task_id, run_id, trigger):
+                submitted.append((task_id, run_id, trigger))
+
+        exec_res = global_copilot.execute_approved_actions(self.storage, proposals, scheduler=_FakeSched())
+        self.assertEqual(exec_res["executed"], 2)
+        self.assertEqual(len(self.storage.list_countdowns()), 2)
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(submitted[0][0], tid)
+        self.assertEqual(submitted[0][2], "manual")
+
+    def test_screenshot_ask_ai_queue_and_toolbar_render(self):
+        import base64
+        import io
+        from PIL import Image
+        from vigil.tools import snip_pin_menu, snip_toolbar
+
+        buf = io.BytesIO()
+        Image.new("RGB", (200, 120), (40, 110, 210)).save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+        api = Api(self.storage, None, None)
+        with patch("vigil.tools.ocr_tools.ocr_image", return_value={"ok": True, "text": "HTTP 502 error"}):
+            st, res = api.handle("POST", "/api/ai/ask-image", {}, {
+                "name": "snip.png",
+                "data_base64": b64,
+                "prompt": "分析报错",
+            })
+        self.assertEqual(st, 200)
+        self.assertEqual(res["attachment"]["kind"], "image")
+        self.assertIn("502", res["attachment"]["ocr_text"])
+
+        # 消费一次即清空
+        st1, p1 = api.handle("GET", "/api/ai/pending-image", {"consume": ["1"]}, {})
+        self.assertEqual(st1, 200)
+        self.assertEqual(p1["item"]["id"], res["id"])
+        st2, p2 = api.handle("GET", "/api/ai/pending-image", {"consume": ["1"]}, {})
+        self.assertEqual(st2, 200)
+        self.assertIsNone(p2["item"])
+
+        # 工具条与钉图右键菜单均包含 ask_ai 且正常绘制
+        tb = snip_toolbar.build(["rect"], ["#ef4444"], ["undo", "pin", "ocr", "ask_ai", "save"])
+        self.assertTrue(any(b.get("act") == "ask_ai" for b in tb["buttons"]))
+        _, _, hits = snip_pin_menu.menu_layout(1.0)
+        self.assertTrue(any(h.get("act") == "ask_ai" for h in hits))
+
 
 if __name__ == "__main__":
     unittest.main()

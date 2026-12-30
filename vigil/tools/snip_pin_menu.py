@@ -81,6 +81,7 @@ def menu_layout(scale: float = 1.0) -> tuple[int, int, list[dict]]:
     add_row("copy", "复制图片")
     add_row("save", "另存为 PNG…")
     add_row("ocr", "OCR 识字")
+    add_row("ask_ai", "发给 AI 分析")
     add_sep()
 
     ah = int(round(ALPHA_ROW_H * s))

@@ -495,6 +495,40 @@ class HistoryQaEngineTest(unittest.TestCase):
         self.assertIn(("https://mock.local/v1", "deepseek-text-only"), reports_mod._VISION_REJECTED)
         reports_mod._VISION_REJECTED.discard(("https://mock.local/v1", "deepseek-text-only"))
 
+        # Kimi 等模型限制 temperature=1（HTTP 400）时，_open_chat 自动调整温度重试并缓存
+        kimi_key = ("https://api.moonshot.cn/v1", "kimi-k2.5")
+        reports_mod._TEMP_OVERRIDES.pop(kimi_key, None)
+        kimi_seen = []
+
+        def _fake_kimi_urlopen(req, timeout=30):
+            payload = json.loads(req.data.decode("utf-8"))
+            kimi_seen.append(payload)
+            if payload.get("temperature") != 1.0:
+                raise urllib.error.HTTPError(
+                    req.full_url, 400, "Bad Request", {},
+                    io.BytesIO(b'{"error":{"message":"invalid temperature: only 1 is allowed for this model","type":"invalid_request_error"}}'),
+                )
+            return _FakeResp()
+
+        with mock.patch("urllib.request.urlopen", side_effect=_fake_kimi_urlopen):
+            resp_k = reports_mod._open_chat(
+                "https://api.moonshot.cn/v1",
+                {"api_key": "k", "model": "kimi-k2.5"},
+                {"model": "kimi-k2.5", "messages": [{"role": "user", "content": "hi"}], "temperature": 0.0},
+                30,
+            )
+            self.assertIsInstance(resp_k, _FakeResp)
+            # 第二次直接带 temperature=1.0 一次过，不再先撞 400
+            reports_mod._open_chat(
+                "https://api.moonshot.cn/v1",
+                {"api_key": "k", "model": "kimi-k2.5"},
+                {"model": "kimi-k2.5", "messages": [{"role": "user", "content": "hi2"}], "temperature": 0.3},
+                30,
+            )
+        self.assertEqual([p.get("temperature") for p in kimi_seen], [0.0, 1.0, 1.0])
+        self.assertEqual(reports_mod._TEMP_OVERRIDES.get(kimi_key), 1.0)
+        reports_mod._TEMP_OVERRIDES.pop(kimi_key, None)
+
         # SSH AI 端点支持图片 + 文档附件（无手打文字也可自动补默认提问）
         seen_ssh_msgs = []
         def _fake_ssh_stream(messages, cfg, **kwargs):

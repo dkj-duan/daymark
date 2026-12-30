@@ -32,11 +32,16 @@ TOOL_LABELS = {
     "list_todos": "查询待办清单",
     "search_local_knowledge": "深度检索本机知识库",
     "list_projects_and_groups": "读取项目与笔记分组",
+    "query_countdowns": "查询倒数日与纪念日",
+    "query_ssh_inspections": "查询最近 SSH 服务器巡检记录",
+    "list_auto_tasks": "查询自动化任务列表",
     "propose_create_todos": "起草待办创建确认卡",
     "propose_create_note": "起草笔记保存确认卡",
     "propose_save_inbox": "起草收件箱保存确认卡",
     "propose_save_daily_entry": "起草日报记录确认卡",
     "propose_complete_todos": "起草待办完成确认卡",
+    "propose_create_countdown": "起草倒数日创建确认卡",
+    "propose_trigger_auto_task": "起草自动化任务触发确认卡",
 }
 
 COPILOT_TOOLS: list[dict] = [
@@ -126,6 +131,47 @@ COPILOT_TOOLS: list[dict] = [
             "name": "list_projects_and_groups",
             "description": "读取用户已有的 Git 项目名和笔记分组名，用于在起草写操作前对齐准确的分组与项目归属。",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "query_countdowns",
+            "description": "实时查询用户的倒数日与纪念日列表（标题、目标日期、剩余天数、备注与重复规则）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string", "description": "可选，按标题或备注模糊筛选"},
+                    "limit": {"type": "integer", "description": "最多返回条数，默认 20"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "query_ssh_inspections",
+            "description": "实时查询最近 SSH 多机批量/定时巡检记录，包含异常告警数量、巡检预设与主机异常摘要。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "only_issues": {"type": "boolean", "description": "是否仅看存在警告/严重/错误的巡检记录"},
+                    "limit": {"type": "integer", "description": "最多返回条数，默认 8"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_auto_tasks",
+            "description": "实时查询自动化编排任务列表（ID、名称、触发方式、启用状态及最近运行状态）。触发自动化任务前应先调用此工具拿到精确 task_id。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string", "description": "可选，按名称或描述筛选"},
+                },
+            },
         },
     },
     # ── 带审批确认的写操作提案工具（仅生成确认卡，绝不直接落库） ──
@@ -223,6 +269,39 @@ COPILOT_TOOLS: list[dict] = [
                     },
                 },
                 "required": ["todo_ids"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_create_countdown",
+            "description": "起草新建倒数日/纪念日的确认卡片（不直接写库，等待用户确认）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "倒数日标题，例如「v2.7 正式发版」「发工资」"},
+                    "day": {"type": "string", "description": "目标日期，格式 YYYY-MM-DD"},
+                    "kind": {"type": "string", "enum": ["countdown", "anniversary"], "description": "countdown=倒数日，anniversary=纪念日，默认 countdown"},
+                    "repeat": {"type": "string", "enum": ["none", "yearly", "monthly"], "description": "重复周期，默认 none"},
+                    "note": {"type": "string", "description": "可选备注"},
+                },
+                "required": ["title", "day"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_trigger_auto_task",
+            "description": "起草手动立即触发某条自动化任务的确认卡片（等待用户确认后才真正执行）。调用前应先用 list_auto_tasks 拿到精确 task_id。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "integer", "description": "自动化任务 ID"},
+                    "reason": {"type": "string", "description": "可选，说明为何触发该任务"},
+                },
+                "required": ["task_id"],
             },
         },
     },
@@ -714,6 +793,153 @@ def _propose_complete_todos(storage, args: dict, proposals_out: list[dict]) -> d
     }
 
 
+def _tool_query_countdowns(storage, args: dict) -> dict:
+    kw = str(args.get("keyword") or "").strip().lower()
+    lim = max(1, min(40, int(args.get("limit") or 20)))
+    rows = storage.list_countdowns() if hasattr(storage, "list_countdowns") else []
+    today = _dt.date.today()
+    items = []
+    for r in rows:
+        title = str(r.get("title") or "")
+        note = str(r.get("note") or "")
+        if kw and kw not in f"{title} {note}".lower():
+            continue
+        day_str = str(r.get("day") or "")
+        days_left = None
+        try:
+            dt = _dt.date.fromisoformat(day_str[:10])
+            days_left = (dt - today).days
+        except ValueError:
+            pass
+        items.append({
+            "uid": r.get("uid"),
+            "title": title,
+            "day": day_str,
+            "days_left": days_left,
+            "kind": r.get("kind") or "countdown",
+            "repeat": r.get("repeat") or "none",
+            "note": note[:120],
+        })
+        if len(items) >= lim:
+            break
+    return {"ok": True, "count": len(items), "items": items}
+
+
+def _tool_query_ssh_inspections(storage, args: dict) -> dict:
+    only_issues = bool(args.get("only_issues"))
+    lim = max(1, min(20, int(args.get("limit") or 8)))
+    runs = storage.list_ssh_inspect_runs(limit=20) if hasattr(storage, "list_ssh_inspect_runs") else []
+    items = []
+    for r in runs:
+        warn = int(r.get("warn_count") or 0)
+        crit = int(r.get("crit_count") or 0)
+        err = int(r.get("err_count") or 0)
+        has_issue = (warn + crit + err) > 0
+        if only_issues and not has_issue:
+            continue
+        ts_ms = int(r.get("created_at") or 0)
+        when = _dt.datetime.fromtimestamp(ts_ms / 1000).strftime("%Y-%m-%d %H:%M") if ts_ms else ""
+        items.append({
+            "id": r.get("id"),
+            "time": when,
+            "source": r.get("source") or "",
+            "preset": r.get("preset_label") or r.get("preset") or "",
+            "total": int(r.get("total") or 0),
+            "ok": int(r.get("ok_count") or 0),
+            "warn": warn,
+            "crit": crit,
+            "err": err,
+            "summary": str(r.get("summary") or "")[:300],
+        })
+        if len(items) >= lim:
+            break
+    return {"ok": True, "count": len(items), "items": items}
+
+
+def _tool_list_auto_tasks(storage, args: dict) -> dict:
+    kw = str(args.get("keyword") or "").strip().lower()
+    tasks = storage.list_auto_tasks() if hasattr(storage, "list_auto_tasks") else []
+    items = []
+    for t in tasks:
+        name = str(t.get("name") or "")
+        desc = str(t.get("goal") or t.get("description") or "")
+        if kw and kw not in f"{name} {desc}".lower():
+            continue
+        runs = storage.list_auto_runs(t.get("id"), 1) if hasattr(storage, "list_auto_runs") else []
+        last_status = runs[0].get("status") if runs else "never"
+        sched = t.get("schedule") if isinstance(t.get("schedule"), dict) else {}
+        sched_label = str(
+            sched.get("expr") or sched.get("time") or sched.get("event")
+            or sched.get("kind") or ""
+        )
+        items.append({
+            "id": t.get("id"),
+            "name": name,
+            "enabled": bool(t.get("enabled")),
+            "trigger_type": str(sched.get("kind") or "schedule"),
+            "schedule": sched_label,
+            "last_status": last_status,
+            "description": desc[:140],
+        })
+    return {"ok": True, "count": len(items), "items": items[:30]}
+
+
+def _propose_create_countdown(args: dict, proposals_out: list[dict]) -> dict:
+    title = str(args.get("title") or "").strip()[:120]
+    day = str(args.get("day") or "").strip()[:10]
+    if not title:
+        return {"ok": False, "error": "倒数日标题不能为空"}
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+        return {"ok": False, "error": "请提供 YYYY-MM-DD 格式的目标日期"}
+    kind = str(args.get("kind") or "countdown").strip()
+    if kind not in ("countdown", "anniversary"):
+        kind = "countdown"
+    repeat = str(args.get("repeat") or "none").strip()
+    if repeat not in ("none", "yearly", "monthly"):
+        repeat = "none"
+    note = str(args.get("note") or "").strip()[:400]
+    act = {
+        "id": _make_action_id(),
+        "kind": "create_countdown",
+        "label": "新建倒数日",
+        "title": title,
+        "day": day,
+        "cd_kind": kind,
+        "repeat": repeat,
+        "note": note,
+    }
+    proposals_out.append(act)
+    return {
+        "ok": True,
+        "queued_for_approval": True,
+        "summary": f"已生成新建倒数日「{title}」（{day}）确认卡片，等待用户确认。",
+    }
+
+
+def _propose_trigger_auto_task(storage, args: dict, proposals_out: list[dict]) -> dict:
+    try:
+        tid = int(args.get("task_id") or 0)
+    except (TypeError, ValueError):
+        tid = 0
+    task = storage.get_auto_task(tid) if tid and hasattr(storage, "get_auto_task") else None
+    if not task:
+        return {"ok": False, "error": f"自动化任务 #{tid} 不存在，请先调用 list_auto_tasks 确认 task_id"}
+    act = {
+        "id": _make_action_id(),
+        "kind": "trigger_auto_task",
+        "label": "运行自动化",
+        "task_id": tid,
+        "title": str(task.get("name") or f"自动化任务 #{tid}"),
+        "reason": str(args.get("reason") or "").strip()[:200],
+    }
+    proposals_out.append(act)
+    return {
+        "ok": True,
+        "queued_for_approval": True,
+        "summary": f"已生成触发自动化任务「{act['title']}」确认卡片，等待用户确认。",
+    }
+
+
 def execute_tool_call(storage, name: str, raw_args: str | dict,
                       proposals_out: list[dict],
                       extra_citations: list[dict], *, history_filter=None) -> dict:
@@ -740,6 +966,12 @@ def execute_tool_call(storage, name: str, raw_args: str | dict,
         return _tool_list_todos(storage, args)
     if name == "list_projects_and_groups":
         return _tool_list_projects_and_groups(storage)
+    if name == "query_countdowns":
+        return _tool_query_countdowns(storage, args)
+    if name == "query_ssh_inspections":
+        return _tool_query_ssh_inspections(storage, args)
+    if name == "list_auto_tasks":
+        return _tool_list_auto_tasks(storage, args)
     if name == "search_local_knowledge":
         return _tool_search_local_knowledge(storage, args, extra_citations, history_filter)
     if name == "propose_create_todos":
@@ -752,6 +984,10 @@ def execute_tool_call(storage, name: str, raw_args: str | dict,
         return _propose_save_daily_entry(storage, args, proposals_out)
     if name == "propose_complete_todos":
         return _propose_complete_todos(storage, args, proposals_out)
+    if name == "propose_create_countdown":
+        return _propose_create_countdown(args, proposals_out)
+    if name == "propose_trigger_auto_task":
+        return _propose_trigger_auto_task(storage, args, proposals_out)
     return {"ok": False, "error": f"未知工具：{name}"}
 
 
@@ -893,6 +1129,43 @@ def execute_approved_actions(storage, actions: list[dict], *, scheduler=None) ->
                     "detail": "已标记为完成",
                 })
 
+            elif kind == "create_countdown":
+                title = str(raw.get("title") or "").strip()[:120]
+                day = str(raw.get("day") or "").strip()[:10]
+                if not title or not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+                    raise ValueError("倒数日需要标题与 YYYY-MM-DD 日期")
+                cd_kind = str(raw.get("cd_kind") or "countdown")
+                repeat = str(raw.get("repeat") or "none")
+                note = str(raw.get("note") or "").strip()[:400]
+                created = storage.add_countdown(
+                    title=title, day=day, kind=cd_kind, note=note, repeat=repeat,
+                )
+                ok_count += 1
+                results.append({
+                    "id": aid, "ok": True, "kind": kind,
+                    "title": title, "href": "#/countdown",
+                    "detail": f"目标日 {created.get('day') or day}",
+                })
+
+            elif kind == "trigger_auto_task":
+                tid = int(raw.get("task_id") or 0)
+                task = storage.get_auto_task(tid) if tid else None
+                if not task:
+                    raise ValueError(f"自动化任务 #{tid} 不存在")
+                if any(r["status"] == "running" for r in storage.list_auto_runs(tid, 5)):
+                    raise ValueError("该自动化任务正在执行中，请稍候")
+                if scheduler is None or not hasattr(scheduler, "submit_auto_run"):
+                    raise ValueError("当前后台调度器未就绪，请在自动化页面手动触发")
+                run_id = storage.start_auto_run(tid, "manual")
+                scheduler.submit_auto_run(tid, run_id, "manual")
+                ok_count += 1
+                results.append({
+                    "id": aid, "ok": True, "kind": kind,
+                    "title": str(task.get("name") or f"任务 #{tid}"),
+                    "href": f"#/auto?task={tid}",
+                    "detail": f"已提交后台运行（#{run_id}）",
+                })
+
             else:
                 raise ValueError(f"不支持的操作类型：{kind}")
 
@@ -925,11 +1198,11 @@ def inject_copilot_system_guide(messages: list[dict]) -> list[dict]:
     wk = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][today.weekday()]
     guide = (
         f"\n\n【本机实时工具与行动审批规范（今天是 {today.isoformat()} {wk}）】\n"
-        "1. 当用户询问本机实时状态（如端口占用、今日/近期提交数、待办清单、站点监控/证书到期）时，"
+        "1. 当用户询问本机实时状态（如端口占用、今日/近期提交数、待办清单、站点监控/证书到期、倒数日、SSH 最近巡检结果、自动化任务列表）时，"
         "主动调用对应的只读查证工具拿到真实数据后再回答，不要靠猜测。\n"
-        "2. 当用户明确要求执行写入操作（建待办、批量拆任务、存笔记到指定分组、存收件箱、记日报、把某待办标为完成）时，"
-        "务必调用对应的 propose_* 工具生成确认卡片，并用简短清晰的话告诉用户「已在下方生成待确认卡片，勾选确认后即写入」；"
-        "若涉及具体分组或项目且不确定准确名称，可先调 list_projects_and_groups 查核；若要完成待办，先调 list_todos 拿到精确 ID。\n"
+        "2. 当用户明确要求执行写入或触发操作（建待办、批量拆任务、存笔记到指定分组、存收件箱、记日报、把某待办标为完成、新建倒数日、手动运行某自动化任务）时，"
+        "务必调用对应的 propose_* 工具生成确认卡片，并用简短清晰的话告诉用户「已在下方生成待确认卡片，勾选确认后即写入/执行」；"
+        "若涉及具体分组或项目且不确定准确名称，可先调 list_projects_and_groups 查核；若要完成待办先调 list_todos；若要触发自动化先调 list_auto_tasks 拿到精确 task_id。\n"
         "3. 对于普通知识问答或无需工具的闲聊，直接流式作答即可，不要多余调用工具。"
     )
     out = [dict(m) for m in messages]

@@ -835,6 +835,30 @@ CREATE TABLE IF NOT EXISTS ai_usage (
 CREATE INDEX IF NOT EXISTS idx_ai_usage_ts
     ON ai_usage (ts DESC);
 
+-- 全局 AI 对话会话与轮次（替代浏览器 localStorage，纳入自动备份与全站检索）
+CREATE TABLE IF NOT EXISTS global_chat_sessions (
+    id         TEXT PRIMARY KEY,
+    title      TEXT NOT NULL DEFAULT '新对话',
+    pinned     INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_global_chat_sessions_updated
+    ON global_chat_sessions (pinned DESC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS global_chat_messages (
+    id         TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES global_chat_sessions(id) ON DELETE CASCADE,
+    seq        INTEGER NOT NULL DEFAULT 0,
+    question   TEXT NOT NULL DEFAULT '',
+    answer     TEXT NOT NULL DEFAULT '',
+    reasoning  TEXT NOT NULL DEFAULT '',
+    meta_json  TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_global_chat_messages_session
+    ON global_chat_messages (session_id, seq ASC);
+
 -- 高频查询覆盖索引（仪表盘在线率、回顾统计、剪贴板去重、屏幕记忆 OCR 队列、附件下载队列）
 CREATE INDEX IF NOT EXISTS idx_hb_time_mon_status
     ON heartbeats (time, monitor_id, status);

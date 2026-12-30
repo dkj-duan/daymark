@@ -37,8 +37,11 @@ LLM_PROVIDERS = {
         "label": "Kimi（月之暗面）",
         "group": "cn",
         "base_url": "https://api.moonshot.cn/v1",
-        "model": "moonshot-v1-8k",
-        "models": ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k", "kimi-latest"],
+        "model": "kimi-k2.5",
+        "models": [
+            "kimi-k2.5", "kimi-k2-thinking", "kimi-k2-0905-preview",
+            "kimi-latest", "moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k",
+        ],
         "key_url": "https://platform.moonshot.cn/",
     },
     "doubao": {

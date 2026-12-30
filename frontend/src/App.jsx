@@ -62,7 +62,9 @@ const LanPage = lazy(() => import('./pages/LanPage.jsx'));
 const IpPage = lazy(() => import('./pages/IpPage.jsx'));
 const SshPage = lazy(() => import('./pages/SshPage.jsx'));
 const TrendingPage = lazy(() => import('./pages/TrendingPage.jsx'));
-import { openGlobalChat, toggleGlobalChat, useGlobalChat } from './lib/globalChatStore.js';
+import {
+  hydrateGlobalChatFromDb, openGlobalChat, toggleGlobalChat, useGlobalChat,
+} from './lib/globalChatStore.js';
 import BrandMark from './components/BrandMark.jsx';
 const AudioPage = lazy(() => import('./pages/AudioPage.jsx'));
 const ChangelogPage = lazy(() => import('./pages/ChangelogPage.jsx'));
@@ -92,24 +94,61 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [qaSeen, setQaSeen] = useState(false);
   const globalChat = useGlobalChat();
-  const openHistoryQa = useCallback((question = '') => {
+  const openHistoryQa = useCallback((arg = '') => {
     setQaSeen(true);
-    openGlobalChat({ question: String(question || '') });
+    if (arg && typeof arg === 'object') {
+      openGlobalChat({
+        question: String(arg.question || ''),
+        sessionId: String(arg.sessionId || ''),
+        attachment: arg.attachment || null,
+        prompt: String(arg.prompt || ''),
+      });
+      return;
+    }
+    openGlobalChat({ question: String(arg || '') });
   }, []);
   const onToggleGlobalChat = useCallback(() => {
     setQaSeen(true);
     toggleGlobalChat();
   }, []);
   useEffect(() => {
-    const onOpenQa = (ev) => openHistoryQa(ev?.detail?.question || '');
+    const seenImgIds = new Set();
+    const onOpenQa = (ev) => openHistoryQa(ev?.detail || '');
+    const onAskImage = (ev) => {
+      const detail = ev?.detail || {};
+      if (!detail.attachment) return;
+      if (detail.id) {
+        if (seenImgIds.has(detail.id)) return;
+        seenImgIds.add(detail.id);
+        if (seenImgIds.size > 30) seenImgIds.clear();
+      }
+      // 如果当前就在 SSH 页且已打开 SSH AI，交给 SSH AI 处理；否则直接拉起全局 AI
+      const sshOpen = location.hash.startsWith('#/ssh') && document.querySelector('.ssh-ai-panel.open');
+      if (sshOpen) {
+        window.dispatchEvent(new CustomEvent('vigil-ssh-ai-attach', { detail }));
+        return;
+      }
+      openHistoryQa({ attachment: detail.attachment, prompt: detail.prompt || '' });
+    };
     const onKeyQa = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key || '').toLowerCase() === 'l') {
         e.preventDefault();
         onToggleGlobalChat();
       }
     };
+    const checkPendingImage = async () => {
+      try {
+        const res = await api('GET', '/api/ai/pending-image');
+        if (res?.item?.attachment) {
+          onAskImage({ detail: res.item });
+        }
+      } catch { /* ignore */ }
+    };
+    const onWinFocus = () => { checkPendingImage(); };
     window.addEventListener('vigil-open-history-qa', onOpenQa);
+    window.addEventListener('vigil-ai-ask-image', onAskImage);
     window.addEventListener('keydown', onKeyQa);
+    window.addEventListener('focus', onWinFocus);
     const checkHashAsk = () => {
       if (location.hash.includes('ask=1')) {
         openHistoryQa('');
@@ -120,7 +159,9 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     window.addEventListener('hashchange', checkHashAsk);
     return () => {
       window.removeEventListener('vigil-open-history-qa', onOpenQa);
+      window.removeEventListener('vigil-ai-ask-image', onAskImage);
       window.removeEventListener('keydown', onKeyQa);
+      window.removeEventListener('focus', onWinFocus);
       window.removeEventListener('hashchange', checkHashAsk);
     };
   }, [openHistoryQa, onToggleGlobalChat]);
@@ -240,7 +281,7 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
     } catch { /* ignore */ }
   }, []);
 
-  useEffect(() => { if (authed) refreshProfile(); }, [authed, refreshProfile]);
+  useEffect(() => { if (authed) { refreshProfile(); hydrateGlobalChatFromDb(); } }, [authed, refreshProfile]);
   useEffect(() => { if (authed) initUpdaterAutoCheck(); }, [authed]);
 
   const badgesJsonRef = useRef('');

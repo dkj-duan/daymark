@@ -761,6 +761,11 @@ def pin_image(png: bytes, title: str = "截图钉住") -> dict:
                                 (root.winfo_rootx(), root.winfo_rooty(),
                                  root.winfo_width(), root.winfo_height()))
                         threading.Thread(target=_run_ocr, name="vigil-pin-ocr", daemon=True).start()
+                    elif act == "ask_ai":
+                        threading.Thread(
+                            target=lambda: ask_ai_image(_img_bytes(orig), "钉图截图.png"),
+                            name="vigil-pin-ask-ai", daemon=True,
+                        ).start()
                     elif act == "close":
                         root.destroy()
 
@@ -1008,7 +1013,8 @@ _SNIP_TOOLS = [("矩形", "rect"), ("椭圆", "ellipse"), ("箭头", "arrow"),
                ("测距", "measure"), ("序号", "number"),
                ("马赛克", "mosaic"), ("矩形遮挡", "redact"), ("文字", "text"),
                ("取色", "color")]
-_SNIP_ACTIONS = [("撤销", "undo"), ("钉住", "pin"), ("识字", "ocr"), ("长截图", "scroll"), ("敏感信息检测", "sensitive"), ("原位翻译 / 切换原文", "translate"),
+_SNIP_ACTIONS = [("撤销", "undo"), ("钉住", "pin"), ("识字", "ocr"), ("问 AI", "ask_ai"),
+                 ("长截图", "scroll"), ("敏感信息检测", "sensitive"), ("原位翻译 / 切换原文", "translate"),
                  ("保存", "save"), ("关闭", "close"), ("确认", "done")]
 
 _HANDLE_CURSORS = ["top_left_corner", "top_side", "top_right_corner", "right_side",
@@ -1123,6 +1129,28 @@ def set_segment_translator(fn, *, label_fn=None):
     global _segment_translator, _translate_engine_label
     _segment_translator = fn
     _translate_engine_label = label_fn
+
+
+_ai_asker = None
+
+
+def set_ai_asker(fn):
+    """注入「截图 / 钉图一键问 AI」回调（桌面端注册，签名 fn(png_bytes, name)）。"""
+    global _ai_asker
+    _ai_asker = fn
+
+
+def ask_ai_image(png: bytes, name: str = "截图.png") -> bool:
+    """将截图字节交给主窗 AI 助手（桌面端拉起主窗并附带截图；未注册时安全返回 False）。"""
+    fn = _ai_asker
+    if not fn or not png:
+        return False
+    try:
+        fn(png, name)
+        return True
+    except Exception:
+        log.exception("截图一键问 AI 失败")
+        return False
 
 
 def set_panel_opener(fn):
@@ -3615,6 +3643,22 @@ class SnipTool:
                 return
             finish({"ok": True, "png": png})
 
+        def do_ask_ai():
+            if not has_sel():
+                return
+            try:
+                png = _img_bytes(render_final())
+            except Exception:
+                log.exception("渲染截图失败")
+                set_hint("截图渲染失败，请重试")
+                show_hint(force=True)
+                return
+            finish({"ok": True, "png": png, "ask_ai": True})
+            threading.Thread(
+                target=lambda: ask_ai_image(png, "自由截图.png"),
+                name="vigil-snip-ask-ai", daemon=True,
+            ).start()
+
         def do_scroll_capture():
             if not has_sel() or st["ocr_busy"]:
                 return
@@ -3709,6 +3753,8 @@ class SnipTool:
                 do_pin()
             elif act == "ocr":
                 do_ocr()
+            elif act == "ask_ai":
+                do_ask_ai()
             elif act == "scroll":
                 do_scroll_capture()
             elif act == "sensitive":

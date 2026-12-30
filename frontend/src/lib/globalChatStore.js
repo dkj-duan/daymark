@@ -7,9 +7,10 @@ import { api } from './api.js';
 import { attachmentToPayload } from './aiAttachments.js';
 
 const STORAGE_KEY = 'daymark_global_chat_v1';
+const MIGRATED_KEY = 'daymark_global_chat_sqlite_v1';
 const WIDTH_KEY = 'daymark_global_chat_width';
 const KB_KEY = 'daymark_global_chat_kb_v1';
-const MAX_SESSIONS = 30;
+const MAX_SESSIONS = 80;
 export const CORE_SCOPES = ['notes', 'devlog', 'report', 'inbox', 'todo', 'git'];
 export const EXTRA_SCOPES = ['github_favs', 'ssh_ops', 'clipboard', 'monitors', 'memory', 'local_files'];
 export const ALL_SCOPES = [...CORE_SCOPES, ...EXTRA_SCOPES];
@@ -108,10 +109,73 @@ let state = {
   projectId: initialKb.projectId,
   busyJobId: null,
   busySessionId: null,
+  hydrated: false,
+  pendingAttachment: null, // { id, attachment, prompt } 来自截图/钉图一键问 AI
 };
 
 const listeners = new Set();
 let pollTimer = null;
+let hydratePromise = null;
+
+function syncSessionToDb(session) {
+  if (!session || !session.id) return;
+  if (!(session.turns && session.turns.length)) return;
+  api('POST', '/api/ai/global-chat/sessions/save', { session }).catch(() => {
+    /* 网络或重启瞬间失败时下次交互会再次同步 */
+  });
+}
+
+export async function hydrateGlobalChatFromDb() {
+  if (state.hydrated) return state.sessions;
+  if (hydratePromise) return hydratePromise;
+  hydratePromise = (async () => {
+    try {
+      let migrated = false;
+      try { migrated = localStorage.getItem(MIGRATED_KEY) === '1'; } catch { /* ignore */ }
+      let dbSessions = [];
+      if (!migrated) {
+        const legacy = loadSavedSessions().filter((s) => (s.turns || []).length > 0);
+        if (legacy.length) {
+          const imp = await api('POST', '/api/ai/global-chat/sessions/import', { sessions: legacy });
+          dbSessions = Array.isArray(imp?.sessions) ? imp.sessions : [];
+        } else {
+          const res = await api('GET', '/api/ai/global-chat/sessions');
+          dbSessions = Array.isArray(res?.sessions) ? res.sessions : [];
+        }
+        try { localStorage.setItem(MIGRATED_KEY, '1'); } catch { /* ignore */ }
+      } else {
+        const res = await api('GET', '/api/ai/global-chat/sessions');
+        dbSessions = Array.isArray(res?.sessions) ? res.sessions : [];
+      }
+
+      // 合并：若用户刚在拉取期间新建/正在流式对话，保留内存里进行中的会话
+      const busySid = state.busySessionId;
+      const inMemoryActive = state.sessions.find((s) => s.id === state.activeId);
+      const mergedMap = new Map();
+      for (const s of dbSessions) {
+        mergedMap.set(s.id, s);
+      }
+      if (busySid) {
+        const live = state.sessions.find((s) => s.id === busySid);
+        if (live) mergedMap.set(live.id, live);
+      }
+      if (inMemoryActive && !(inMemoryActive.turns || []).length && !mergedMap.size) {
+        mergedMap.set(inMemoryActive.id, inMemoryActive);
+      }
+      let merged = sortSessions(Array.from(mergedMap.values()));
+      if (!merged.length) merged = [createEmptySession()];
+      const nextActive = merged.some((s) => s.id === state.activeId) ? state.activeId : merged[0].id;
+      emit({ sessions: merged, activeId: nextActive, hydrated: true }, true);
+      return merged;
+    } catch {
+      emit({ hydrated: true }, false);
+      return state.sessions;
+    } finally {
+      hydratePromise = null;
+    }
+  })();
+  return hydratePromise;
+}
 
 function persistSessions(sessions) {
   try {
@@ -164,15 +228,18 @@ function stopPoll() {
 }
 
 function updateTurn(sessionId, turnId, updater, save = false) {
+  let touched = null;
   const nextSessions = state.sessions.map((s) => {
     if (s.id !== sessionId) return s;
-    return {
+    touched = {
       ...s,
       updatedAt: Date.now(),
       turns: s.turns.map((t) => (t.id === turnId ? updater(t) : t)),
     };
+    return touched;
   });
   emit({ sessions: nextSessions }, save);
+  if (save && touched) syncSessionToDb(touched);
 }
 
 export function subscribeGlobalChat(fn) {
@@ -188,15 +255,39 @@ export function useGlobalChat() {
   return useSyncExternalStore(subscribeGlobalChat, getGlobalChatState, getGlobalChatState);
 }
 
-export function openGlobalChat({ question = '', mode = null } = {}) {
-  emit({
+export function openGlobalChat({ question = '', mode = null, sessionId = '', attachment = null, prompt = '' } = {}) {
+  const patch = {
     open: true,
     ...(mode ? { mode } : null),
-  });
+  };
+  if (sessionId && state.sessions.some((s) => s.id === sessionId)) {
+    patch.activeId = sessionId;
+  }
+  if (attachment) {
+    patch.pendingAttachment = {
+      id: makeId('att'),
+      attachment,
+      prompt: String(prompt || '').trim(),
+    };
+  }
+  emit(patch);
+  if (!state.hydrated) {
+    hydrateGlobalChatFromDb().then((list) => {
+      if (sessionId && list.some((s) => s.id === sessionId)) {
+        emit({ activeId: sessionId });
+      }
+    });
+  }
   const q = String(question || '').trim();
   if (q) {
     sendGlobalChatMessage(q, { localOnly: false });
   }
+}
+
+export function consumePendingGlobalAttachment() {
+  const item = state.pendingAttachment;
+  if (item) emit({ pendingAttachment: null });
+  return item;
 }
 
 export function closeGlobalChat() {
@@ -245,10 +336,14 @@ export function updateGlobalChatProposalState(sessionId, turnId, proposalState) 
 }
 
 export function togglePinGlobalChatSession(id) {
-  const next = sortSessions(state.sessions.map((s) => (
-    s.id === id ? { ...s, pinned: !s.pinned } : s
-  )));
+  let touched = null;
+  const next = sortSessions(state.sessions.map((s) => {
+    if (s.id !== id) return s;
+    touched = { ...s, pinned: !s.pinned };
+    return touched;
+  }));
   emit({ sessions: next }, true);
+  if (touched) syncSessionToDb(touched);
 }
 
 export function exportGlobalChatMarkdown(session) {
@@ -295,6 +390,7 @@ export function deleteGlobalChatSession(id) {
   if (!next.length) next = [createEmptySession()];
   const activeId = state.activeId === id ? next[0].id : state.activeId;
   emit({ sessions: next, activeId }, true);
+  api('DELETE', `/api/ai/global-chat/sessions/${encodeURIComponent(id)}`).catch(() => { /* ignore */ });
 }
 
 export async function stopGlobalChatStream() {
@@ -371,17 +467,20 @@ export async function sendGlobalChatMessage(
     at: Date.now(),
   };
 
+  let savedSess = null;
   const nextSessions = sortSessions(state.sessions.map((s) => {
     if (s.id !== sessionId) return s;
     const nextTitle = s.turns.length === 0 ? q.slice(0, 26) : s.title;
-    return {
+    savedSess = {
       ...s,
       title: nextTitle,
       updatedAt: Date.now(),
       turns: [...s.turns, newTurn],
     };
+    return savedSess;
   }));
   emit({ sessions: nextSessions }, true);
+  if (savedSess) syncSessionToDb(savedSess);
 
   try {
     if (localOnly) {

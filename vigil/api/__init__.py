@@ -735,6 +735,12 @@ class Api(
             ("GET", re.compile(r"^/api/ai/global-memory$"), self.ai_global_memory_list),
             ("POST", re.compile(r"^/api/ai/global-memory$"), self.ai_global_memory_add),
             ("DELETE", re.compile(r"^/api/ai/global-memory/([a-zA-Z0-9_-]+)$"), self.ai_global_memory_delete),
+            ("GET", re.compile(r"^/api/ai/global-chat/sessions$"), self.ai_global_chat_list),
+            ("POST", re.compile(r"^/api/ai/global-chat/sessions/save$"), self.ai_global_chat_save),
+            ("POST", re.compile(r"^/api/ai/global-chat/sessions/import$"), self.ai_global_chat_import),
+            ("DELETE", re.compile(r"^/api/ai/global-chat/sessions/([a-zA-Z0-9_-]+)$"), self.ai_global_chat_delete),
+            ("POST", re.compile(r"^/api/ai/ask-image$"), self.ai_ask_image),
+            ("GET", re.compile(r"^/api/ai/pending-image$"), self.ai_pending_image),
             # 网络抓包工具（mitmproxy）
             ("GET", re.compile(r"^/api/proxy/status$"), self.proxy_status),
             ("POST", re.compile(r"^/api/proxy/start$"), self.proxy_start),

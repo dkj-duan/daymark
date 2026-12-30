@@ -448,9 +448,38 @@ def _looks_like_vision_error(raw: str) -> bool:
     ))
 
 
+_TEMP_OVERRIDES: dict[tuple[str, str], float | None] = {}
+
+
+def _parse_temp_fix(raw: str) -> tuple[bool, float | None]:
+    """识别模型对 temperature 的硬性限制（如 Kimi k2.5「only 1 is allowed」、OpenAI o1/o3 不支持自定义温度）。
+    返回 (是否命中温度报错, 应改成的温度值 | None 表示直接省略该字段)。"""
+    low = (raw or "").lower()
+    if "temperature" not in low:
+        return False, None
+    m = re.search(r"only\s+([0-9]+(?:\.[0-9]+)?)\s+is\s+allowed", low)
+    if m:
+        return True, float(m.group(1))
+    m2 = re.search(r"must\s+be\s+(?:equal\s+to\s+)?([0-9]+(?:\.[0-9]+)?)", low)
+    if m2:
+        return True, float(m2.group(1))
+    if any(tok in low for tok in (
+        "invalid temperature", "unsupported", "not support", "not allowed",
+        "cannot be", "does not support", "fixed",
+    )):
+        return True, None
+    return False, None
+
+
+def _apply_temp_override(body: dict, override: float | None) -> dict:
+    if override is None:
+        return {k: v for k, v in body.items() if k != "temperature"}
+    return {**body, "temperature": override}
+
+
 def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
-    """POST /chat/completions。带 thinking / response_format / image_url 被网关拒绝时
-    自动做兼容降级重试——不同 provider 字段与视觉能力不同，不能让单个开关打断对话。"""
+    """POST /chat/completions。带 temperature / thinking / response_format / image_url 被网关拒绝时
+    自动做兼容降级重试——不同 provider 字段与视觉能力不同，不能让单个参数打断对话。"""
     def post(obj):
         req = urllib.request.Request(
             f"{base}/chat/completions", data=json.dumps(obj).encode("utf-8"),
@@ -459,63 +488,81 @@ def _open_chat(base: str, cfg: dict, body: dict, timeout: int):
         return urllib.request.urlopen(req, timeout=timeout)
 
     model_key = (base.rstrip("/"), str(body.get("model") or ""))
-    if model_key in _VISION_REJECTED and _has_image_parts(body.get("messages")):
-        body = {**body, "messages": _flatten_multimodal_messages(body.get("messages"))}
+    cur = dict(body)
+    if model_key in _VISION_REJECTED and _has_image_parts(cur.get("messages")):
+        cur["messages"] = _flatten_multimodal_messages(cur.get("messages"))
+    if model_key in _TEMP_OVERRIDES and "temperature" in cur:
+        cur = _apply_temp_override(cur, _TEMP_OVERRIDES[model_key])
 
-    try:
-        return post(body)
-    except urllib.error.HTTPError as e:
-        has_img = _has_image_parts(body.get("messages"))
-        spec = think_spec(cfg)
-        if e.code not in (400, 422) or not ("thinking" in body
-                                            or spec.get("echo_scope")
-                                            or "response_format" in body
-                                            or has_img):
-            raise
+    spec = think_spec(cfg)
+    for _ in range(4):
         try:
-            raw = e.read().decode("utf-8", "replace")
-        except Exception:   # noqa: BLE001
-            raw = ""
-        try:
-            e._dsh_body = raw        # 与 _http_body 的缓存约定对齐：上层照样能读到
-        except Exception as cache_err:   # noqa: BLE001
-            log.debug("缓存错误体到异常对象失败（友好文案退化）：%s", cache_err)
-        # 纯文本模型拒绝 image_url：记住并自动降级为纯文本（含本机 OCR 识别内容）重试
-        if has_img and _looks_like_vision_error(raw):
-            _VISION_REJECTED.add(model_key)
-            logging.getLogger("vigil.llm").warning(
-                "当前模型 %s 不支持多模态图片输入，已自动降级为纯文本（含 OCR 参考）重试",
-                model_key[1],
-            )
-            return post({**body, "messages": _flatten_multimodal_messages(body.get("messages"))})
-        if e.code != 400:
-            raise
-        # 网关不认 JSON 模式：记住它，去掉字段重试（下次这颗配置不再发）
-        if "response_format" in body and ("response_format" in raw
-                                          or "json_object" in raw):
-            _JSON_MODE_REJECTED.add(model_key)
-            logging.getLogger("vigil.llm").warning(
-                "接口不认 response_format，已去掉该字段重试（之后不再发）")
-            return post({k: v for k, v in body.items()
-                         if k != "response_format"})
-        # MiMo / DeepSeek 等：带工具调用的对话必须回传 reasoning_content，否则 400。
-        # 我们回来的时候把思考存在 `reasoning` 上——就地补成接口要的字段再重试一次。
-        if "reasoning_content" in raw:
-            if _echo_reasoning_once(body):
+            return post(cur)
+        except urllib.error.HTTPError as e:
+            has_img = _has_image_parts(cur.get("messages"))
+            if e.code not in (400, 422) or not ("thinking" in cur
+                                                or spec.get("echo_scope")
+                                                or "response_format" in cur
+                                                or "temperature" in cur
+                                                or has_img):
+                raise
+            try:
+                raw = e.read().decode("utf-8", "replace")
+            except Exception:   # noqa: BLE001
+                raw = ""
+            try:
+                e._dsh_body = raw        # 与 _http_body 的缓存约定对齐：上层照样能读到
+            except Exception as cache_err:   # noqa: BLE001
+                log.debug("缓存错误体到异常对象失败（友好文案退化）：%s", cache_err)
+            # 1. 模型限定 temperature（如 Kimi k2.5 只允许 temperature=1，或推理模型禁止传 temperature）
+            if "temperature" in cur:
+                temp_hit, temp_val = _parse_temp_fix(raw)
+                if temp_hit:
+                    _TEMP_OVERRIDES[model_key] = temp_val
+                    logging.getLogger("vigil.llm").warning(
+                        "模型 %s 拒绝当前 temperature，已自动调整为 %s 重试（后续将自动记住）",
+                        model_key[1], "默认(省略)" if temp_val is None else temp_val,
+                    )
+                    cur = _apply_temp_override(cur, temp_val)
+                    continue
+            # 2. 纯文本模型拒绝 image_url：记住并自动降级为纯文本（含本机 OCR 识别内容）重试
+            if has_img and _looks_like_vision_error(raw):
+                _VISION_REJECTED.add(model_key)
                 logging.getLogger("vigil.llm").warning(
-                    "接口要求回传 reasoning_content（工具调用），已补齐后重试")
-                return post(body)
-            if "thinking" in body:
-                # 拿不到思考（比如历史重建过）→ 这一轮关掉思考重试，别整条链挂掉
+                    "当前模型 %s 不支持多模态图片输入，已自动降级为纯文本（含 OCR 参考）重试",
+                    model_key[1],
+                )
+                cur = {**cur, "messages": _flatten_multimodal_messages(cur.get("messages"))}
+                continue
+            if e.code != 400:
+                raise
+            # 3. 网关不认 JSON 模式：记住它，去掉字段重试（下次这颗配置不再发）
+            if "response_format" in cur and ("response_format" in raw
+                                             or "json_object" in raw):
+                _JSON_MODE_REJECTED.add(model_key)
                 logging.getLogger("vigil.llm").warning(
-                    "拿不到 reasoning_content 可回传，本轮关闭思考重试")
-                return post({k: v for k, v in body.items() if k != "thinking"})
-        if "thinking" not in body or "thinking" not in raw:
-            # 与 thinking 无关：原样抛出（错误体已缓存，文案不受影响）
+                    "接口不认 response_format，已去掉该字段重试（之后不再发）")
+                cur = {k: v for k, v in cur.items() if k != "response_format"}
+                continue
+            # 4. MiMo / DeepSeek 等：带工具调用的对话必须回传 reasoning_content，否则 400。
+            if "reasoning_content" in raw:
+                if _echo_reasoning_once(cur):
+                    logging.getLogger("vigil.llm").warning(
+                        "接口要求回传 reasoning_content（工具调用），已补齐后重试")
+                    continue
+                if "thinking" in cur:
+                    logging.getLogger("vigil.llm").warning(
+                        "拿不到 reasoning_content 可回传，本轮关闭思考重试")
+                    cur = {k: v for k, v in cur.items() if k != "thinking"}
+                    continue
+            # 5. 网关不认 thinking 参数
+            if "thinking" in cur and "thinking" in raw:
+                logging.getLogger("vigil.llm").warning(
+                    "接口不认 thinking 参数，已去掉该字段重试")
+                cur = {k: v for k, v in cur.items() if k != "thinking"}
+                continue
             raise
-        logging.getLogger("vigil.llm").warning(
-            "接口不认 thinking 参数，已去掉该字段重试")
-        return post({k: v for k, v in body.items() if k != "thinking"})
+    return post(cur)
 
 
 def _salvage_from_reasoning(reasoning: str) -> str:

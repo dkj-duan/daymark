@@ -978,6 +978,8 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   background: rgba(239, 68, 68, 0.08);
   color: var(--red, #dc2626);
   font-size: 12.5px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .ssh-ai-msg-body {
   padding-left: 29px;

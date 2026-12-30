@@ -23,6 +23,7 @@ const TYPE_LABEL = {
   frame: '屏幕记忆', port: '本机端口',
   trending: '热榜', inbox: '收件箱', ssh: 'SSH', countdown: '倒数日',
   proxy_rule: '抓包规则', proxy_session: '抓包归档', password: '密码库',
+  global_chat: 'AI 对话',
 };
 const CLIP_KIND_LABEL = { text: '文本', image: '图片', files: '文件', video: '视频' };
 
@@ -423,6 +424,20 @@ export default function CommandPalette({
           icon: <ThunderboltOutlined />,
           detail: '',
           href: `#/auto?task=${at.task_id || ''}`,
+        });
+      }
+      for (const gc of (d.global_chats || []).slice(0, 4)) {
+        out.push({
+          id: `gchat-${gc.id}`, type: 'global_chat',
+          title: gc.title || 'AI 对话',
+          sub: '全局 AI 历史问答 · 点击打开会话',
+          icon: <RobotOutlined />,
+          detail: gc.answer_excerpt
+            ? searchSnippet(gc.answer_excerpt, key, 90)
+            : (gc.question ? searchSnippet(gc.question, key, 90) : ''),
+          run: () => {
+            window.dispatchEvent(new CustomEvent('vigil-open-history-qa', { detail: { sessionId: gc.id } }));
+          },
         });
       }
       for (const lf of (d.local_files || []).slice(0, 4)) {

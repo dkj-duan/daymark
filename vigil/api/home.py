@@ -294,7 +294,8 @@ class HomeApiMixin:
                          "todos": [], "clips": [], "devlogs": [], "notes": [],
                          "reports": [], "files": [], "local_files": [], "auto_tasks": [],
                          "frames": [], "trending": [], "inbox": [], "ssh": [],
-                         "countdowns": [], "proxy_rules": [], "proxy_sessions": [], "passwords": []}
+                         "countdowns": [], "proxy_rules": [], "proxy_sessions": [], "passwords": [],
+                         "global_chats": []}
         ql = q.lower()
         entries = self.storage.report_entries(q=q, order="desc", limit=6)
         projects = [p for p in self.storage.list_report_projects()
@@ -324,6 +325,7 @@ class HomeApiMixin:
         password_hits = self._search_passwords(q)
         local_files = self._search_local_files(q)
         auto_tasks = self._search_auto_tasks(q)
+        global_chats = self.storage.search_global_chat(q, limit=5)
         return 200, {"entries": entries, "projects": projects,
                      "monitors": monitors, "ports": ports,
                      "todos": todos, "clips": clips,
@@ -338,7 +340,8 @@ class HomeApiMixin:
                      "countdowns": countdown_hits,
                      "proxy_rules": proxy_rule_hits,
                      "proxy_sessions": proxy_session_hits,
-                     "passwords": password_hits}
+                     "passwords": password_hits,
+                     "global_chats": global_chats}
 
     def _search_local_files(self, q: str) -> list:
         try:

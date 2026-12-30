@@ -591,3 +591,87 @@ class AiApiMixin:
     def ai_global_memory_delete(self, match, query, body):
         from .. import history_qa
         return 200, history_qa.delete_global_memory(self.storage, match.group(1))
+
+    # ---------- 全局 AI 对话 SQLite 持久化 ----------
+
+    def ai_global_chat_list(self, match, query, body):
+        items = self.storage.list_global_chat_sessions()
+        return 200, {"ok": True, "sessions": items}
+
+    def ai_global_chat_save(self, match, query, body):
+        b = body or {}
+        sess = b.get("session") if isinstance(b.get("session"), dict) else b
+        try:
+            saved = self.storage.upsert_global_chat_session(sess)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, {"ok": True, "session": saved}
+
+    def ai_global_chat_import(self, match, query, body):
+        b = body or {}
+        sessions = b.get("sessions") if isinstance(b.get("sessions"), list) else []
+        imported = self.storage.import_global_chat_sessions(sessions)
+        return 200, {"ok": True, "imported": imported, "sessions": self.storage.list_global_chat_sessions()}
+
+    def ai_global_chat_delete(self, match, query, body):
+        removed = self.storage.delete_global_chat_session(match.group(1))
+        return 200, {"ok": True, "removed": removed}
+
+    # ---------- 截图 / 钉图一键问 AI 暂存通道 ----------
+
+    def _pending_ai_image_store(self) -> dict:
+        store = getattr(self, "_pending_ai_img", None)
+        if store is None:
+            store = {"lock": threading.Lock(), "item": None}
+            self._pending_ai_img = store
+        return store
+
+    def queue_ai_image_bytes(self, png_bytes: bytes, *, name: str = "截图.png", prompt: str = "") -> dict:
+        """桌面截图/钉图「问 AI」调用：压缩 + 本机 OCR，写入暂存槽并返回附件对象。"""
+        from .. import history_qa
+        att = history_qa.extract_attachment_bytes(name or "截图.png", png_bytes)
+        payload = {
+            "id": uuid.uuid4().hex[:10],
+            "attachment": att,
+            "prompt": str(prompt or "").strip()[:1000],
+            "at": time.time(),
+        }
+        store = self._pending_ai_image_store()
+        with store["lock"]:
+            store["item"] = payload
+        return payload
+
+    def ai_ask_image(self, match, query, body):
+        """POST /api/ai/ask-image：将 Base64 截图解析并挂入 AI 问答暂存通道。"""
+        import base64
+        b = body or {}
+        name = str(b.get("name") or "截图.png").strip()[:200] or "截图.png"
+        raw_b64 = str(b.get("data_base64") or b.get("image") or "").strip()
+        if "," in raw_b64 and raw_b64.lower().startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        if not raw_b64:
+            raise ApiError(400, "缺少截图内容")
+        if len(raw_b64) > 14 * 1024 * 1024:
+            raise ApiError(400, "图片超过 10 MB 限制")
+        try:
+            raw = base64.b64decode(raw_b64)
+        except Exception as exc:
+            raise ApiError(400, f"图片解码失败：{exc}") from exc
+        try:
+            payload = self.queue_ai_image_bytes(raw, name=name, prompt=str(b.get("prompt") or ""))
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, {"ok": True, **payload}
+
+    def ai_pending_image(self, match, query, body):
+        """GET /api/ai/pending-image：前端聚焦时消费一次待问 AI 的截图（超 5 分钟自动失效）。"""
+        store = self._pending_ai_image_store()
+        consume = str((query.get("consume") or ["1"])[0]) != "0"
+        with store["lock"]:
+            item = store["item"]
+            if item and time.time() - float(item.get("at") or 0) > 300:
+                store["item"] = None
+                item = None
+            if item and consume:
+                store["item"] = None
+        return 200, {"ok": True, "item": item}

@@ -349,6 +349,29 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
             w.evaluate_js(f"location.hash = {_json.dumps(str(hash_path))}")
     _JsApi.navigate_main = _navigate_main
 
+    # 截图工具条 / 钉图右键「问 AI」：压缩 + 本机 OCR 写入暂存槽，唤回主窗并直推前端 AI 助手
+    def _ask_ai_from_snip(png_bytes, name="截图.png"):
+        import json as _json
+        api_obj = api_holder.get("api")
+        if api_obj is None:
+            return
+        try:
+            payload = api_obj.queue_ai_image_bytes(png_bytes, name=name)
+        except Exception:
+            log.exception("解析待问 AI 截图失败")
+            return
+        _focus_main_panel()
+        w = win_holder.get("win")
+        if w is not None:
+            try:
+                w.evaluate_js(
+                    f"window.dispatchEvent(new CustomEvent('vigil-ai-ask-image', {{detail: {_json.dumps(payload, ensure_ascii=False)}}}));"
+                )
+            except Exception as exc:
+                log.debug("向主窗推送截图事件失败（聚焦后将自动拉取兜底）：%s", exc)
+
+    _ocr_tools.set_ai_asker(_ask_ai_from_snip)
+
     def force_close_popups():
         """把功能小窗与提醒卡片真正关掉（小窗先摘掉引用再销毁）。
 

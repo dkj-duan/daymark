@@ -2,15 +2,15 @@ import React, { useRef, useState } from 'react';
 import { Button, Dropdown } from 'antd';
 import {
   BorderHorizontalOutlined, BorderVerticleOutlined, CloseOutlined, CompressOutlined,
-  ExpandOutlined, SwapOutlined,
+  ExpandOutlined, SendOutlined, SwapOutlined,
 } from '@ant-design/icons';
 import SshTermView from '../../pages/SshTermView.jsx';
 import { readPref, sessionTitle, writePref } from './workspace.js';
 
 const clamp = n => Math.max(25, Math.min(75, n));
 
-export function SplitTools({ sessions, layout, dispatch, duplicate }) {
-  const { panes, active, direction } = layout;
+export function SplitTools({ sessions, layout, dispatch, duplicate, broadcastOn = false, onToggleBroadcast }) {
+  const { panes, active, direction, zoom } = layout;
   const columns = direction === 'columns';
   const items = sessions.filter(s => s.id !== active).map(s => ({
     key: s.id, label: sessionTitle(s, sessions),
@@ -21,6 +21,21 @@ export function SplitTools({ sessions, layout, dispatch, duplicate }) {
     items.push({ key: 'duplicate', label: '同主机新开会话并分屏', onClick: duplicate });
   }
   return panes.length ? <>
+    {!zoom && panes.length >= 2 && onToggleBroadcast && (
+      <Button
+        type="text"
+        size="small"
+        icon={<SendOutlined />}
+        className={`ssh-broadcast-btn${broadcastOn ? ' is-on' : ''}`}
+        aria-pressed={broadcastOn}
+        title={broadcastOn
+          ? '分屏广播输入已开启：按键与命令将同步发送到所有分屏终端（点击关闭）'
+          : '开启分屏广播输入：同时向当前分屏的所有活跃终端发送按键与命令'}
+        onClick={onToggleBroadcast}
+      >
+        {broadcastOn ? '广播中' : '广播'}
+      </Button>
+    )}
     <Button type="text" size="small" icon={columns ? <BorderHorizontalOutlined /> : <BorderVerticleOutlined />}
       aria-label={columns ? '上下分屏' : '左右分屏'} title={columns ? '上下分屏' : '左右分屏'}
       onClick={() => dispatch({ type: 'rotate' })} />
@@ -34,7 +49,9 @@ export function SplitTools({ sessions, layout, dispatch, duplicate }) {
   </Dropdown>;
 }
 
-export default function TerminalPanes({ sessions, layout, dispatch, fontSize, onMenu, ...termProps }) {
+export default function TerminalPanes({
+  sessions, layout, dispatch, fontSize, onMenu, broadcastOn = false, ...termProps
+}) {
   const container = useRef(null);
   const [ratio, setRatio] = useState(() => clamp(Number(readPref('splitRatio', 50)) || 50));
   const { panes, active, direction, zoom } = layout;
@@ -47,7 +64,7 @@ export default function TerminalPanes({ sessions, layout, dispatch, fontSize, on
     const percent = rows ? (event.clientY - box.top) / box.height : (event.clientX - box.left) / box.width;
     setRatio(clamp(Math.round(percent * 100)));
   };
-  return <div ref={container} className={`ssh-term-area sh-panes ${divided ? direction : 'single'}`}
+  return <div ref={container} className={`ssh-term-area sh-panes ${divided ? direction : 'single'}${divided && broadcastOn ? ' is-broadcast' : ''}`}
     style={{ '--sh-first': ratio + 'fr', '--sh-second': (100 - ratio) + 'fr' }}>
     {/* 保留每个会话对应的 xterm 实例，分屏、换位和放大只改网格位置。 */}
     {sessions.map(s => {
@@ -56,13 +73,16 @@ export default function TerminalPanes({ sessions, layout, dispatch, fontSize, on
       const shown = divided ? index >= 0 : focused;
       const title = sessionTitle(s, sessions);
       const activate = () => { if (!focused) dispatch({ type: 'select', id: s.id }); };
-      return <section key={s.id} hidden={!shown} className={`sh-pane${focused ? ' current' : ''}`}
+      return <section key={s.id} hidden={!shown} className={`sh-pane${focused ? ' current' : ''}${divided && broadcastOn && !s.closed ? ' is-broadcast' : ''}`}
         aria-label={title} style={{ gridArea: divided && index === 1 ? 'second' : 'first' }}
         onPointerDownCapture={activate} onFocusCapture={activate}>
         {!!panes.length && shown && <div className="sh-pane-title">
           <button type="button" onClick={() => termProps.termsRef.current[s.id]?.term.focus()}>
             <i className={`ssh-tab-dot${s.closed ? '' : ' live'}`} /><b title={s.label}>{title}</b>
           </button>
+          {divided && broadcastOn && !s.closed && (
+            <span className="sh-pane-broadcast-tag">同步输入</span>
+          )}
           <Button type="text" size="small" icon={zoom ? <CompressOutlined /> : <ExpandOutlined />}
             title={zoom ? '还原分屏' : '放大此窗格'} aria-label={zoom ? '还原分屏' : '放大此窗格'}
             onClick={() => { activate(); dispatch({ type: 'zoom' }); }} />

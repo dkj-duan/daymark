@@ -21,10 +21,11 @@ import { AI_ATTACHMENT_ACCEPT, clipboardFilesFromEvent, extractAiAttachments } f
 import { Markdown } from '../lib/markdown.jsx';
 import { PAGES } from '../lib/routes.js';
 import {
-  ALL_SCOPES, closeGlobalChat, CORE_SCOPES, deleteGlobalChatSession,
-  exportGlobalChatMarkdown, newGlobalChatSession, selectGlobalChatSession,
-  sendGlobalChatMessage, setGlobalChatMode, setGlobalChatRetrieval,
-  setGlobalChatWidth, stopGlobalChatStream, togglePinGlobalChatSession,
+  ALL_SCOPES, closeGlobalChat, consumePendingGlobalAttachment, CORE_SCOPES,
+  deleteGlobalChatSession, exportGlobalChatMarkdown, hydrateGlobalChatFromDb,
+  newGlobalChatSession, selectGlobalChatSession, sendGlobalChatMessage,
+  setGlobalChatMode, setGlobalChatRetrieval, setGlobalChatWidth,
+  stopGlobalChatStream, togglePinGlobalChatSession,
   updateGlobalChatProposalState, useGlobalChat,
 } from '../lib/globalChatStore.js';
 import AiModelControl from './AiModelControl.jsx';
@@ -177,9 +178,10 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
   const pageLabel = PAGES[pageKey]?.tip || PAGES[pageKey]?.label || pageKey;
   const activePage = useMemo(() => buildActivePageInfo(route), [route]);
 
-  // 打开面板时拉取项目列表、长期记忆与 Prompt 片段库
+  // 打开面板时拉取数据库会话、项目列表、长期记忆与 Prompt 片段库
   useEffect(() => {
     if (!chat.open) return;
+    hydrateGlobalChatFromDb();
     let alive = true;
     api('GET', '/api/report/projects')
       .then((res) => {
@@ -196,6 +198,33 @@ export default function GlobalAiChat({ route = null, currentPage = 'home', go })
       .catch(() => { /* ignore */ });
     return () => { alive = false; };
   }, [chat.open]);
+
+  // 消费来自截图工具条 / 钉图 / 截图页「问 AI」的待附带截图
+  useEffect(() => {
+    if (!chat.open || !chat.pendingAttachment) return;
+    const item = consumePendingGlobalAttachment();
+    if (!item?.attachment) return;
+    const att = item.attachment;
+    setAttachments((prev) => [
+      ...prev.filter((a) => a.name !== att.name),
+      {
+        id: item.id || `${Date.now().toString(36)}`,
+        kind: att.kind === 'image' ? 'image' : 'file',
+        name: att.name || '截图.png',
+        text: att.text || att.ocr_text || '',
+        chars: Number(att.chars || 0),
+        data_url: att.data_url || '',
+        ocr_text: att.ocr_text || '',
+        width: Number(att.width || 0),
+        height: Number(att.height || 0),
+        mime: att.mime || '',
+      },
+    ].slice(-4));
+    if (item.prompt) {
+      setInput((prev) => prev || item.prompt);
+    }
+    window.setTimeout(() => inputRef.current?.focus(), 80);
+  }, [chat.open, chat.pendingAttachment]);
 
   // 打开面板或切换会话时自动聚焦输入框
   useEffect(() => {

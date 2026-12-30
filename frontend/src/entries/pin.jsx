@@ -11,6 +11,7 @@ function PinIcon({ name }) {
   if (name === 'copy') return <svg {...p}><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>;
   if (name === 'save') return <svg {...p}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>;
   if (name === 'ocr') return <svg {...p}><path d="M3 7V5a2 2 0 0 1 2-2h2" /><path d="M17 3h2a2 2 0 0 1 2 2v2" /><path d="M21 17v2a2 2 0 0 1-2 2h-2" /><path d="M7 21H5a2 2 0 0 1-2-2v-2" /><line x1="7" y1="12" x2="17" y2="12" /></svg>;
+  if (name === 'ai') return <svg {...p}><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z" /></svg>;
   if (name === 'reset') return <svg {...p}><polyline points="15 3 21 3 21 9" /><polyline points="9 21 3 21 3 15" /><line x1="21" y1="3" x2="14" y2="10" /><line x1="3" y1="21" x2="10" y2="14" /></svg>;
   return <svg {...p}><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>;
 }
@@ -194,6 +195,9 @@ function PinApp() {
     } else if (act === 'ocr') {
       api?.run_ocr?.();
       flashToast('正在识别文字…');
+    } else if (act === 'ask_ai') {
+      api?.ask_ai?.();
+      flashToast('已发给 AI 助手…');
     } else if (act === 'reset') {
       await api?.reset_scale?.();
       flashHud(100);
@@ -240,6 +244,9 @@ function PinApp() {
           </button>
           <button type="button" className="pin-menu-row" onClick={() => runAction('ocr')}>
             <PinIcon name="ocr" /><span>OCR 识字</span>
+          </button>
+          <button type="button" className="pin-menu-row" onClick={() => runAction('ask_ai')}>
+            <PinIcon name="ai" /><span>发给 AI 分析</span>
           </button>
           <button type="button" className="pin-menu-row" onClick={() => runAction('reset')}>
             <PinIcon name="reset" /><span>重置 1:1</span>

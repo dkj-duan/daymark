@@ -272,6 +272,18 @@ class _PinApi:
         threading.Thread(target=_worker, name="vigil-pin-ocr", daemon=True).start()
         return {"ok": True}
 
+    def ask_ai(self):
+        _, png = self._image_snapshot()
+        if not png:
+            return {"ok": False}
+
+        def _worker():
+            from ..tools.ocr_tools import ask_ai_image
+            ask_ai_image(png, "钉图截图.png")
+
+        threading.Thread(target=_worker, name="vigil-pin-ask-ai", daemon=True).start()
+        return {"ok": True}
+
     def _image_snapshot(self):
         with _pins_lock:
             return self._orig, self._png

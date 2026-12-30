@@ -17,6 +17,8 @@ const KIND_META = {
   save_inbox: { label: '存入收件箱', tone: 'amber' },
   save_daily_entry: { label: '记入日报', tone: 'indigo' },
   complete_todo: { label: '完成待办', tone: 'teal' },
+  create_countdown: { label: '新建倒数日', tone: 'purple' },
+  trigger_auto_task: { label: '运行自动化', tone: 'rose' },
 };
 
 const PRIO_LABEL = { 0: '低优', 1: '中优', 2: '高优' };
@@ -171,7 +173,7 @@ export default function CopilotActionCard({
                 />
                 <span className={`gchat-cite-tag is-${meta.tone}`}>{meta.label}</span>
                 <span className="gchat-ac-item-title">{item.title}</span>
-                {item.kind !== 'complete_todo' && (
+                {item.kind !== 'complete_todo' && item.kind !== 'trigger_auto_task' && (
                   <button
                     type="button"
                     className="gchat-ac-edit-btn"
@@ -217,10 +219,27 @@ export default function CopilotActionCard({
                 {item.kind === 'complete_todo' && (
                   <span className="gchat-ac-pill">待办 #{item.todo_id}</span>
                 )}
+                {item.kind === 'create_countdown' && (
+                  <>
+                    <span className="gchat-ac-pill">目标日 {item.day}</span>
+                    {item.repeat && item.repeat !== 'none' && (
+                      <span className="gchat-ac-pill">{item.repeat === 'yearly' ? '每年重复' : '每月重复'}</span>
+                    )}
+                  </>
+                )}
+                {item.kind === 'trigger_auto_task' && (
+                  <span className="gchat-ac-pill">任务 #{item.task_id} · 确认后立即在后台执行</span>
+                )}
               </div>
 
               {item.kind === 'create_todo' && item.notes && !isEditing && (
                 <div className="gchat-ac-snip">{item.notes}</div>
+              )}
+              {item.kind === 'create_countdown' && item.note && !isEditing && (
+                <div className="gchat-ac-snip">{item.note}</div>
+              )}
+              {item.kind === 'trigger_auto_task' && item.reason && !isEditing && (
+                <div className="gchat-ac-snip">{item.reason}</div>
               )}
               {item.kind === 'create_note' && bodyOpen && !isEditing && (
                 <pre className="gchat-ac-body-preview">{item.body}</pre>
@@ -266,6 +285,22 @@ export default function CopilotActionCard({
                         value={item.tags || ''}
                         onChange={(e) => patchDraft(item.id, { tags: e.target.value })}
                         placeholder="标签（逗号分隔）"
+                      />
+                    </div>
+                  )}
+                  {item.kind === 'create_countdown' && (
+                    <div className="gchat-ac-editor-row">
+                      <Input
+                        size="small"
+                        value={item.day || ''}
+                        onChange={(e) => patchDraft(item.id, { day: e.target.value })}
+                        placeholder="目标日期 YYYY-MM-DD"
+                      />
+                      <Input
+                        size="small"
+                        value={item.note || ''}
+                        onChange={(e) => patchDraft(item.id, { note: e.target.value })}
+                        placeholder="备注（可选）"
                       />
                     </div>
                   )}

@@ -49,7 +49,7 @@ const SshAiMessage = React.memo(function SshAiMessage({
   }
 
   const atts = Array.isArray(item.attachments) ? item.attachments : [];
-  const showReason = reasonOpen || (!!item.streaming && !item.content && !!item.reasoning);
+  const showReason = reasonOpen;
 
   const copyContent = async () => {
     if (!item.content) return;
@@ -122,11 +122,11 @@ const SshAiMessage = React.memo(function SshAiMessage({
           <button
             type="button"
             className="ssh-ai-inline-btn"
+            aria-expanded={showReason}
             onClick={() => setReasonOpen((v) => !v)}
           >
-            <BulbOutlined />
-            <span>思考过程</span>
             {showReason ? <DownOutlined /> : <RightOutlined />}
+            <span>思考过程</span>
           </button>
         ) : null}
       </div>

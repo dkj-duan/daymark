@@ -452,6 +452,36 @@ export default function SshAiPanel({
     setLocalAtts((prev) => prev.filter((a) => (a.id || a.name) !== key));
   }, []);
 
+  // 接收来自桌面截图/钉图「问 AI」的截图直达（当 SSH AI 栏正处于打开态时）
+  useEffect(() => {
+    const onAttach = (ev) => {
+      const att = ev?.detail?.attachment;
+      if (!att) return;
+      setView('chat');
+      setLocalAtts((prev) => [
+        ...prev,
+        {
+          id: ev?.detail?.id || `${Date.now().toString(36)}`,
+          kind: att.kind === 'image' ? 'image' : 'file',
+          name: att.name || '截图.png',
+          text: att.text || att.ocr_text || '',
+          chars: Number(att.chars || 0),
+          data_url: att.data_url || '',
+          ocr_text: att.ocr_text || '',
+          width: Number(att.width || 0),
+          height: Number(att.height || 0),
+          mime: att.mime || '',
+        },
+      ].slice(-4));
+      if (ev?.detail?.prompt) {
+        setAiInput((prev) => prev || ev.detail.prompt);
+      }
+      window.setTimeout(() => aiInputRef.current?.focus(), 80);
+    };
+    window.addEventListener('vigil-ssh-ai-attach', onAttach);
+    return () => window.removeEventListener('vigil-ssh-ai-attach', onAttach);
+  }, []);
+
   const sendAi = async (quick) => {
     const opt = typeof quick === 'string' ? { prompt: quick } : (quick || {});
     const reviewing = opt.excerpt != null;

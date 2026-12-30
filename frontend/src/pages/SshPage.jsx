@@ -4,11 +4,12 @@ import { App as AntApp, Button, Dropdown, Input, Modal, Popover } from 'antd';
 import {
   CloudServerOutlined, CloseOutlined, CodeOutlined, DownloadOutlined, ExpandOutlined, CompressOutlined,
   PlusOutlined, SearchOutlined, RobotOutlined, EditOutlined, MoreOutlined, CopyOutlined, FontSizeOutlined,
-  ThunderboltOutlined,
+  HighlightOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { BUILTIN_SNIPS } from '../features/ssh/sshSnips.js';
 import TermStreamSanitizer from '../features/ssh/ssh-sanitizer.js';
+import { isTerminalAutoReply, SshLogHighlighter } from '../features/ssh/sshLogHighlight.js';
 import { useDockResize } from '../features/ssh/useDockResize.js';
 import { useSftpListing } from '../features/ssh/useSftpListing.js';
 import TerminalSearchBar from '../features/ssh/TerminalSearchBar.jsx';
@@ -397,18 +398,56 @@ export default function SshPage({ go }) {
   };
 
   /* ---------- 终端会话 ---------- */
+  const [logHighlight, setLogHighlight] = useState(() => readPref('logHighlight', true) !== false);
+  const logHighlightRef = useRef(logHighlight);
+  logHighlightRef.current = logHighlight;
+  const [broadcastOn, setBroadcastOn] = useState(false);
+  const broadcastRef = useRef(false);
+  broadcastRef.current = broadcastOn;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+
+  // 退出分屏或放大单窗时自动关闭广播输入，防止离开分屏后误操作多台主机
+  const splitActive = layout.panes.length >= 2 && !layout.zoom;
+  useEffect(() => {
+    if (!splitActive && broadcastOn) setBroadcastOn(false);
+  }, [splitActive, broadcastOn]);
+
+  const toggleLogHighlight = () => {
+    setLogHighlight((prev) => {
+      const next = !prev;
+      writePref('logHighlight', next);
+      message.info(next ? '已开启终端日志关键词高亮（自动避让 vim/htop）' : '已关闭终端日志关键词高亮');
+      return next;
+    });
+  };
+
+  const toggleBroadcast = () => {
+    if (!splitActive) return;
+    setBroadcastOn((prev) => {
+      const next = !prev;
+      message.info(next ? `已开启分屏广播输入（同步发送到 ${layout.panes.length} 个分屏终端）` : '已关闭分屏广播输入');
+      return next;
+    });
+  };
+
   const activeIdRef = useRef('');
   activeIdRef.current = activeId;
   const errScanAtRef = useRef(0);                       // 报错感知去抖（60s）
   const writeB64 = useCallback((sid, b64) => {
     const t = termsRef.current[sid];
     if (!t || !b64) return;
-    // 直接喂字节：xterm 内部按流式 UTF-8 解码，跨轮询分片的多字节
-    // 字符不会碎；这里若先 TextDecoder 成字符串，分片边界上的中文
-    // 会变 U+FFFD（vim/日志里的中文内容必踩）
     t.sanitizer ??= new TermStreamSanitizer();
     const bytes = t.sanitizer.feed(Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)));
-    if (bytes.length) t.term.write(bytes);
+    if (bytes.length) {
+      if (logHighlightRef.current) {
+        t.highlighter ??= new SshLogHighlighter();
+        t.term.write(t.highlighter.process(bytes));
+      } else {
+        t.highlighter?.observe(bytes);
+        t.term.write(bytes);
+      }
+    }
     // 报错感知：活动会话输出里扫到典型错误标记 → 浮出「要 AI 分析吗」
     if (bytes.length && sid === activeIdRef.current) {
       const text = new TextDecoder('utf-8').decode(bytes);
@@ -504,9 +543,26 @@ export default function SshPage({ go }) {
   // 单键零延迟（首次立即发），连击/粘贴把 N 个请求并为 1-2 个。
   // 每会话独立队列，保证按键与快捷命令的先后顺序不变。
   // 发送失败且连接已死（410）时摘除标签并提示，绝不无声冻结。
-  const sendToSession = useCallback((sid, data) => sendInput(
-    pendingRef.current, sid, data, { api, dropSession, message, modal }),
-  [dropSession, message, modal]);
+  const sendToSession = useCallback((sid, data) => {
+    const lay = layoutRef.current;
+    const shouldBroadcast = broadcastRef.current
+      && lay.panes.length >= 2
+      && !lay.zoom
+      && lay.panes.includes(sid)
+      && !isTerminalAutoReply(data);
+    if (shouldBroadcast) {
+      const liveIds = lay.panes.filter((pid) => {
+        const s = sessionsRef.current.find((x) => x.id === pid);
+        return s && !s.closed;
+      });
+      if (liveIds.length > 1) {
+        liveIds.forEach((pid) => sendInput(
+          pendingRef.current, pid, data, { api, dropSession, message, modal }));
+        return;
+      }
+    }
+    return sendInput(pendingRef.current, sid, data, { api, dropSession, message, modal });
+  }, [dropSession, message, modal]);
 
   sendRef.current = sendToSession;
   resizeRef.current = (sid, cols, rows) =>
@@ -1240,7 +1296,19 @@ export default function SshPage({ go }) {
               />
             ) : null}>
             <SplitTools sessions={sessions} layout={layout} dispatch={dispatch}
+              broadcastOn={broadcastOn} onToggleBroadcast={toggleBroadcast}
               duplicate={activeHost && (() => connectHost(activeHost, { newWindow: true, splitFrom: activeId }))} />
+            <Button
+              size="small"
+              type="text"
+              icon={<HighlightOutlined />}
+              className={`ssh-hl-btn${logHighlight ? ' is-on' : ''}`}
+              aria-pressed={logHighlight}
+              title={logHighlight
+                ? '日志关键词高亮已开启（ERROR/WARN/502/OOM 自动着色，自动避让 vim/htop，点击关闭）'
+                : '开启终端日志关键词高亮（自动着色 ERROR/WARN/502/OOM）'}
+              onClick={toggleLogHighlight}
+            />
             {activeSess && <Dropdown trigger={['click']} menu={{ items: tabMenu(activeSess) }}>
               <Button size="small" type="text" aria-label="会话操作" title="会话操作" icon={<MoreOutlined />} />
             </Dropdown>}
@@ -1251,6 +1319,7 @@ export default function SshPage({ go }) {
           <TerminalSearchBar key={activeId} terminal={termsRef.current[activeId]?.term} onClose={closeTermSearch} />
         )}
         <TerminalPanes sessions={sessions} layout={layout} dispatch={dispatch} fontSize={fontSize}
+          broadcastOn={broadcastOn}
           onMenu={setTermMenu} termsRef={termsRef} sendRef={sendRef} resizeRef={resizeRef}
           onReady={onTermReady} onDispose={onTermDispose} />
 
@@ -1258,6 +1327,7 @@ export default function SshPage({ go }) {
           <SshCommandBar key={activeId} drafts={drafts}
             sessionId={activeId} sessionName={activeName}
             snips={allSnips}
+            broadcastCount={splitActive && broadcastOn ? layout.panes.length : 0}
             sendToTerminal={(t) => sendRef.current?.(activeId, t)}
           />
         </div>

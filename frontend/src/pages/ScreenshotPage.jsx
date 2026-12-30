@@ -4,7 +4,7 @@ import {
   AimOutlined, CameraOutlined, ClockCircleOutlined, CloseCircleOutlined,
   CopyOutlined, DownloadOutlined, DownOutlined, FileImageOutlined,
   FileTextOutlined, LinkOutlined, PushpinOutlined, QrcodeOutlined,
-  ReloadOutlined, ScissorOutlined, TranslationOutlined,
+  ReloadOutlined, RobotOutlined, ScissorOutlined, TranslationOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
@@ -43,6 +43,7 @@ export default function ScreenshotPage({ go }) {
   const [countdown, setCountdown] = useState(0); // 延迟截图倒计时秒数
   const [installing, setInstalling] = useState(false);
   const [pinBusy, setPinBusy] = useState(false);
+  const [askAiBusy, setAskAiBusy] = useState(false);
   const [pinnedCount, setPinnedCount] = useState(0);
   const [ocrErr, setOcrErr] = useState('');
   const [trans, setTrans] = useState('');
@@ -416,6 +417,24 @@ export default function ScreenshotPage({ go }) {
     onClick: ({ key }) => startDelayedSnip(Number(key)),
   };
 
+  const askAiWithScreenshot = async () => {
+    if (!img || askAiBusy) return;
+    setAskAiBusy(true);
+    try {
+      const res = await api('POST', '/api/ai/ask-image', {
+        name: `截图-${new Date().toTimeString().slice(0, 8).replace(/:/g, '')}.png`,
+        data_base64: img,
+      });
+      // 立刻消费并推送到全局 AI 对话，避免聚焦重复拉取
+      api('GET', '/api/ai/pending-image?consume=1').catch(() => {});
+      window.dispatchEvent(new CustomEvent('vigil-ai-ask-image', { detail: res }));
+    } catch (e) {
+      message.error(e.message || '发送截图给 AI 失败');
+    } finally {
+      setAskAiBusy(false);
+    }
+  };
+
   const snipActions = (size) => (
     <>
       <Space.Compact size={size}>
@@ -434,6 +453,12 @@ export default function ScreenshotPage({ go }) {
         onClick={() => fileRef.current?.click()}>
         选择图片
       </Button>
+      <Tooltip title="将当前截图一键发给全局 AI 分析（自动提取 OCR 文本并支持视觉理解）">
+        <Button size={size} icon={<RobotOutlined />} loading={askAiBusy}
+          disabled={!img} onClick={askAiWithScreenshot}>
+          问 AI
+        </Button>
+      </Tooltip>
       <Tooltip title="把当前截图钉在桌面最顶层（Ctrl+滚轮调透明度，右键菜单，双击关闭）">
         <Button size={size} icon={<PushpinOutlined />} loading={pinBusy}
           disabled={!img} onClick={pinToDesktop}>

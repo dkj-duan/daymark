@@ -20,7 +20,7 @@ const loadHist = () => {
  * **只点「历史」才出面板**（聚焦不自动弹，避免抢输入）；点条目填入，
  * Esc 关闭；面板开着时 ↑↓ 移动、Enter 填入、输入即过滤。
  */
-export default function SshCommandBar({ sessionId, sessionName, drafts, snips = [], sendToTerminal }) {
+export default function SshCommandBar({ sessionId, sessionName, drafts, snips = [], sendToTerminal, broadcastCount = 0 }) {
   const { message, modal } = AntApp.useApp();
   const [val, setValue] = useState(() => drafts?.current.get(sessionId) || '');
   const current = useRef(true);
@@ -177,13 +177,15 @@ export default function SshCommandBar({ sessionId, sessionName, drafts, snips = 
   };
 
   return (
-    <div className="ssh-cmdbar" ref={barRef} onBlur={onBarBlur}
+    <div className={`ssh-cmdbar${broadcastCount > 1 ? ' is-broadcast' : ''}`} ref={barRef} onBlur={onBarBlur}
       title="辅助输入：适合粘贴长命令、中文输入；终端里直接打字、Tab 补全与控制键照常">
-      <span className="prompt">❯</span>
+      <span className="prompt">{broadcastCount > 1 ? '⇄' : '❯'}</span>
       <Input.TextArea
         ref={inputRef}
         value={val}
-        placeholder={`输入命令，Enter 发送到 ${sessionName || '当前终端'}`}
+        placeholder={broadcastCount > 1
+          ? `广播命令到全部 ${broadcastCount} 个分屏终端，Enter 同步发送…`
+          : `输入命令，Enter 发送到 ${sessionName || '当前终端'}`}
         autoSize={{ minRows: 1, maxRows: 4 }}
         disabled={!sessionId}
         onChange={(e) => setVal(e.target.value)}
