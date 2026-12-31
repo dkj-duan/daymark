@@ -225,8 +225,11 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     scheduler = Scheduler(storage, notifier, stop_event)
     url = f"http://{host}:{port}"
 
-    deps = {}
-    for name in ("webview", "pystray", "keyboard"):
+    # keyboard 只有非 Windows 平台的全局热键才用（requirements-desktop.txt 里也是
+    # 这么注明的）；Windows 走原生 Win32 热键线程，不需要它——别每次启动都警告
+    # 「未安装 keyboard」还让用户去 pip install
+    deps = {name: None for name in ("webview", "pystray", "keyboard")}
+    for name in ("webview", "pystray") if os.name == "nt" else ("webview", "pystray", "keyboard"):
         try:
             deps[name] = __import__(name)
         except ImportError:

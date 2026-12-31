@@ -660,17 +660,21 @@ class HotkeyListener:
     """
 
     RETRY_DELAYS = (2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
+    # 连续失败到这个次数（≈17 秒）才升一次 WARNING：启动/重装瞬间旧进程还没放掉
+    # 组合键，全部热键同时失败又在几秒内自愈是常态，不值得每次都刷一屏告警
+    ESCALATE_AFTER = 3
 
     def __init__(self, storage, popup=None, config_fn=None, feature=None):
         self.storage = storage
         self.feature = feature
         self.popup = popup
         self.config_fn = config_fn or (feature.config_fn if feature else _get_hotkey_config)
-        self._impl = None       # 当前实现（_WinHotkeyThread 或 keyboard 句柄）
+        self._impl = None       # 当前实现（_WinHotkeyThread / _WinPeekThread / _WinDoubleTapThread 或 keyboard 句柄）
         self._combo = None
         self._lock = threading.Lock()
         self._retry_timer = None
         self._retry_n = 0
+        self._escalated = False  # 本轮连续失败是否已经升过一次 WARNING
 
     @property
     def combo(self):
@@ -755,13 +759,18 @@ class HotkeyListener:
             if ok:
                 self._impl, self._combo = impl, combo
                 self._retry_n = 0
+                self._escalated = False
                 log.info("全局热键已注册：%s（%s）· %s", combo, verb, self.label)
             else:
                 # 记住目标组合：重试日志与状态页都能看出在等什么
                 self._combo = combo
                 if self._retry_n == 0:
-                    log.warning("热键 %s 注册失败（可能被其他程序或退出的旧进程占用），"
-                                "开始自动重试 · %s", combo, self.label)
+                    log.info("热键 %s 注册失败（可能被其他程序或退出的旧进程占用），"
+                             "开始自动重试 · %s", combo, self.label)
+                elif self._retry_n >= self.ESCALATE_AFTER and not self._escalated:
+                    self._escalated = True
+                    log.warning("热键 %s 连续 %d 次注册失败（可能被其他程序占用），"
+                                "之后每分钟重试一次 · %s", combo, self._retry_n, self.label)
                 self._schedule_retry_locked()
 
     def _schedule_retry_locked(self):
@@ -804,7 +813,10 @@ class HotkeyListener:
         if not impl:
             return
         try:
-            if isinstance(impl, (_WinHotkeyThread, _WinDoubleTapThread)):
+            # 三种 Win32 线程实现都靠 stop() 收尾。_WinPeekThread（文件预览的空格
+            # 钩子）以前漏在这里：落到下面的 else 被当 keyboard 句柄做下标，必抛
+            # TypeError，随后 _impl 置空——旧线程带着钩子继续跑，每次重载多泄漏一个
+            if isinstance(impl, (_WinHotkeyThread, _WinPeekThread, _WinDoubleTapThread)):
                 impl.stop()
             else:
                 impl[1].remove_hotkey(impl[0][1])

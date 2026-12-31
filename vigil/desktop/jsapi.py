@@ -5,6 +5,7 @@ serve 线程就绪后填入，头像上传等走完整 API 的能力经它取。
 """
 import logging
 import os
+import subprocess
 import threading
 
 log = logging.getLogger("vigil.desktop")

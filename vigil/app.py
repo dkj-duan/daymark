@@ -1,7 +1,9 @@
 """HTTP 服务：静态资源、API 分发、访问密码会话、状态徽章。"""
+import ipaddress
 import json
 import logging
 import re
+import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
@@ -92,6 +94,43 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
 
     # ---------- 路由 ----------
 
+    @staticmethod
+    def _host_name(header: str) -> str:
+        """Host 头 → 主机名部分（去端口；IPv6 字面量去方括号）。"""
+        h = str(header or "").strip().lower()
+        if h.startswith("["):
+            return h[1:h.index("]")] if "]" in h else h
+        return h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+
+    def _host_allowed(self) -> bool:
+        """Host 头是否指向本机。
+
+        跨站判定靠「Origin/Referer 与 Host 是否一致」，而 DNS rebinding 下两者
+        都是攻击者的域名、天然一致，拦不住。浏览器一定会带 Host，且页面只能让
+        自己源里的主机名出现在 Host 里——所以把 Host 限定在「localhost / IP
+        字面量 / 本机名」就能把 rebinding 的请求挡在入口（否则恶意网页可以
+        POST /api/launcher/import 落一个 exe 再 POST /api/files/open 执行）。
+        非浏览器客户端不带 Host 时放行：它们没有「源」，跨站判定本来就另有口径。
+        局域网模式（--host）不受影响：IP 字面量、本机名与 <本机名>.local 都认。
+        """
+        raw = (self.headers.get("Host") or "").strip()
+        if not raw:
+            return True
+        name = self._host_name(raw)
+        if name == "localhost":
+            return True
+        try:
+            ipaddress.ip_address(name)
+            return True
+        except ValueError:
+            pass
+        try:
+            local = socket.gethostname().strip().lower()
+        except OSError:
+            return False
+        short = local.split(".", 1)[0]
+        return name in (local, short) or (name.endswith(".local") and name[:-6] == short)
+
     def _route(self, method: str):
         t0 = time.perf_counter()
         self._status = 0
@@ -110,6 +149,13 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
             slow_by_design = (
                 self.path.startswith("/api/ocr/")
                 or self.path.startswith("/api/ssh/output")
+                # 系统信息卡要在远端 exec 一条采集命令，1 秒上下是常态
+                or self.path.startswith("/api/ssh/info")
+                # 去水印 POST 要先把几张图的 base64 JSON 解完才起后台 job，秒级是常态
+                or self.path.startswith("/api/images/remove-watermark")
+                # 更新检查要出网问更新服务器；数据目录体检要遍历整个数据目录
+                or self.path.startswith("/api/update/check")
+                or self.path.startswith("/api/data-dir/audit")
                 or "/install" in self.path
                 or "/download" in self.path
             )
@@ -134,6 +180,11 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
 
     def _dispatch(self, method: str):
         try:
+            # 全部请求（API / 页面 / 静态 / 字节流）先过 Host 白名单，详见 _host_allowed
+            if not self._host_allowed():
+                log.info("拒绝非本机 Host 的请求：%s %s Host=%s", method,
+                         str(self.path or "")[:80], (self.headers.get("Host") or "")[:80])
+                return self._send_json(403, {"error": "Host 不在允许名单内（疑似 DNS rebinding），已拒绝"})
             parsed = urlparse(self.path)
             path = unquote(parsed.path)
             query = parse_qs(parsed.query, keep_blank_values=True)
