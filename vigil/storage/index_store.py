@@ -197,6 +197,15 @@ class FileIndexStore:
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        self._apply_pragmas()
+        self._usage_sig = None                            # 缓存已同步进 usage_mirror 的签名，避免每次搜索重写临时表
+        # upgraded：本次打开把旧版结构清空重建了。门面（storage/files.py）负责
+        # 把它翻译成主库 meta 的 schema_upgraded 标记——index_store 不碰主库。
+        self.upgraded = False
+        self._fts_mode = _probe_fts_mode()
+        self._init_schema()
+
+    def _apply_pragmas(self) -> None:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         # 读性能 PRAGMA：针对百万行 / 数 GB 索引库大幅减少系统调用与磁盘抖动
@@ -206,12 +215,47 @@ class FileIndexStore:
         self._db.execute("PRAGMA cache_size=-64000")      # 64MB 页缓存（默认仅 2MB）
         self._db.execute("PRAGMA mmap_size=268435456")    # 256MB 内存映射读
         self._db.execute("PRAGMA busy_timeout=5000")
-        self._usage_sig = None                            # 缓存已同步进 usage_mirror 的签名，避免每次搜索重写临时表
-        # upgraded：本次打开把旧版结构清空重建了。门面（storage/files.py）负责
-        # 把它翻译成主库 meta 的 schema_upgraded 标记——index_store 不碰主库。
-        self.upgraded = False
-        self._fts_mode = _probe_fts_mode()
-        self._init_schema()
+
+    def _reopen_fresh(self) -> bool:
+        """关掉连接、删掉库文件（含 -wal / -shm）、重新打开。索引库是纯缓存。"""
+        try:
+            self._db.close()
+        except sqlite3.Error:
+            pass
+        if self.path != ":memory:":
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    os.remove(self.path + suffix)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    log.warning("旧索引库文件删不掉（%s%s）：%s", self.path, suffix, exc)
+                    self._db = sqlite3.connect(self.path, check_same_thread=False)
+                    self._db.row_factory = sqlite3.Row
+                    self._apply_pragmas()
+                    return False
+        self._db = sqlite3.connect(self.path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._apply_pragmas()
+        return True
+
+    def _fts_incompatible(self) -> bool:
+        """存量库的 FTS 形态是否超出本机 SQLite 能力（contentless_delete 需 3.43+）。
+
+        _probe_fts_mode 只测运行时能不能建 contentless 表；老 SQLite 打开由新版
+        建好的库时，建表语句要到第一次访问才被解析，照样抛 unrecognized option:
+        contentless_delete——每轮增量都失败、30 分钟后重试，无限循环（旧安装包
+        读新库的实测现象）。只读 sqlite_master 不会触发解析，可以安全探测。
+        """
+        if self._fts_mode >= 2:
+            return False
+        try:
+            row = self._db.execute(
+                "SELECT sql FROM sqlite_master WHERE name = 'file_fts'").fetchone()
+        except sqlite3.Error:
+            return False
+        sql = str(row[0]) if row else ""
+        return bool(sql) and "contentless_delete" in sql
 
     def _init_schema(self):
         """按 user_version 决定「建新 / 清旧重建」，并落 FTS 能力模式。
@@ -223,6 +267,17 @@ class FileIndexStore:
         had_tables = self._db.execute(
             "SELECT 1 FROM sqlite_master WHERE name = 'file_index'"
         ).fetchone() is not None
+        # 存量库的 FTS 形态本机 SQLite 解析不了：老运行时连 DROP 都做不到（删虚拟表
+        # 要先连上它，连接时就报错），只能整库重建——同 schema 升级一个口径
+        forced = False
+        if ver == SCHEMA_VERSION and self._fts_incompatible():
+            log.warning(
+                "索引库的全文索引形态（contentless）需要 SQLite 3.43+，本机是 %s；"
+                "索引库是缓存，清空后由调度器自动重新扫描", sqlite3.sqlite_version)
+            forced = self._reopen_fresh()
+            if forced:
+                ver = 0
+                had_tables = False
         if ver != SCHEMA_VERSION:
             # 老结构（v1/v2 或无版本标记的老库）：列没了、FTS 形态换了，原地
             # 改等于手改用户库——整库重建才是缓存库的正确姿势。
@@ -233,7 +288,7 @@ class FileIndexStore:
             self._db.commit()
             if had_tables:
                 self._db.execute("VACUUM")    # 瘦身要真正缩文件
-            self.upgraded = had_tables
+            self.upgraded = had_tables or forced
         self._db.executescript(SCHEMA)
         self._fts_ok = self._create_fts_schema(self._fts_mode)
         self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

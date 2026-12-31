@@ -275,12 +275,44 @@ def _scan_root_entries(storage, root, root_norm, excludes, stats,
     stats["removed"] += storage.file_index_scan_finish(root_norm)
 
 
+# 读不了的目录（Public\My Videos 这类拒绝访问的 junction、不受信任的装入点）不会
+# 自己变好：每轮增量都再撞一次，只是把同一条错误重报一遍。按路径记「下次允许再试
+# 的时刻」，指数退避（10 分钟起、封顶 24 小时）；退避期内照旧把错误记进 stats，
+# 前端「N 条目录读取失败」的提示口径不变，只是不再真的去 scandir。
+_UNREADABLE: dict[str, tuple[float, int, str]] = {}   # normcase(路径) -> (下次尝试时刻, 连续失败次数, 上次错误)
+_UNREADABLE_BASE_SEC = 600.0
+_UNREADABLE_MAX_SEC = 24 * 3600.0
+
+
+def _unreadable_cached(directory: str):
+    """返回 (是否该跳过, 上次错误文案)。到期的目录会被放行重试。"""
+    hit = _UNREADABLE.get(os.path.normcase(directory))
+    if not hit:
+        return False, ""
+    return time.time() < hit[0], hit[2]
+
+
+def _unreadable_failed(directory: str, message: str) -> None:
+    key = os.path.normcase(directory)
+    n = (_UNREADABLE.get(key) or (0.0, 0, ""))[1] + 1
+    delay = min(_UNREADABLE_BASE_SEC * (2 ** (n - 1)), _UNREADABLE_MAX_SEC)
+    _UNREADABLE[key] = (time.time() + delay, n, message)
+
+
 def _directory_entries(directory, stats):
+    skip, last_msg = _unreadable_cached(directory)
+    if skip:
+        _note_error(stats, last_msg)
+        return
     try:
         with os.scandir(directory) as entries:
             yield from entries
     except OSError as e:
-        _note_error(stats, f"无法读取：{directory}（{e}）")
+        message = f"无法读取：{directory}（{e}）"
+        _unreadable_failed(directory, message)
+        _note_error(stats, message)
+    else:
+        _UNREADABLE.pop(os.path.normcase(directory), None)
 
 
 def _is_changed(known_row, size: int, mtime: int, is_dir: bool,

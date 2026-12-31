@@ -720,8 +720,11 @@ class FilesApiMixin:
             state["running"] = False
         meta = self.storage.get_setting("files_index_meta", {}) or {}
         phase = state.get("phase", "")
-        # VACUUM / 清库期间独占索引库锁：此时跳过读库统计，直接回缓存，避免 status 轮询被卡死
-        db_busy = bool(state["running"]) and phase in ("optimizing", "clearing")
+        # 索引库正被扫描 / VACUUM / 清库占用时跳过读库统计，直接回缓存，避免 status 轮询
+        # 被卡死。以前只在 optimizing / clearing 阶段跳过，但增量扫描期间（几十万行的库
+        # 一跑几分钟）count / content_bytes 同样要排索引库的锁——实测 status 最长卡到 60 秒，
+        # 文件页和搜索小窗跟着一起转圈。扫描中的条数本来就该看进度条，不必实时。
+        db_busy = bool(state["running"])
         if db_busy:
             count = int(state.get("cached_count") or 0)
             content_used = int(state.get("cached_content_bytes") or 0)
