@@ -65,7 +65,7 @@
 .inbox-row .rw-icon {
   width: 34px;
   height: 34px;
-  border-radius: 9px;
+  border-radius: 8px;
   font-size: 15px;
 }
 .inbox-row .rw-icon[data-tone="indigo"] { background: color-mix(in srgb, #6366f1 14%, transparent); color: #4f46e5; }
@@ -117,7 +117,7 @@
   color: var(--green);
   font-weight: 600;
 }
-.ib-image-count { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--text3); }
+.ib-image-count { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--text3); font-variant-numeric: tabular-nums; }
 
 /* 右侧详情区 */
 .inbox-page .rw-detail-head {
@@ -127,7 +127,7 @@
 .inbox-page .rw-detail-head .rw-icon {
   width: 40px;
   height: 40px;
-  border-radius: 11px;
+  border-radius: 10px;
   font-size: 19px;
 }
 .inbox-page .rw-detail-head .rw-icon[data-tone="indigo"] { background: color-mix(in srgb, #6366f1 14%, transparent); color: #4f46e5; }
@@ -297,7 +297,7 @@
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
   font-size: 12.5px;
   padding: 1px 5px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--surface-3, var(--soft));
   color: var(--text);
 }
@@ -424,7 +424,7 @@
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   border: 1px solid var(--soft-border, var(--border));
-  border-radius: 9px;
+  border-radius: 8px;
   overflow: hidden;
 }
 .ib-kv-row { display: contents; }
@@ -460,7 +460,7 @@
   color: var(--text3);
   cursor: pointer;
   padding: 2px 4px;
-  border-radius: 5px;
+  border-radius: 6px;
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
@@ -544,7 +544,7 @@
 .ib-ai-bar-ico {
   width: 32px;
   height: 32px;
-  border-radius: 9px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
   flex: none;

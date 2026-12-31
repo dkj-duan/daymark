@@ -139,7 +139,7 @@
   align-items: center;
   justify-content: center;
   background: #fff;
-  border-radius: 20px;
+  border-radius: 16px;
   padding: 14px;
   box-shadow: 0 8px 32px rgba(16, 24, 40, 0.14),
     0 0 0 1px var(--border, rgba(128, 128, 128, 0.16));
@@ -258,7 +258,7 @@
   align-items: center;
   gap: 10px;
   padding: 6px 4px;
-  border-radius: 9px;
+  border-radius: 8px;
   font-size: 13px;
   transition: background var(--dur-fast) var(--ease);
 }
@@ -293,7 +293,7 @@
   flex: none;
   width: 34px;
   height: 34px;
-  border-radius: 9px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;

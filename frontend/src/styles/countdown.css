@@ -276,7 +276,7 @@ html[data-theme="dark"] .cd-cover-prev {
 
 .cd-detail-modal .ant-modal-content {
   padding: 0;
-  border-radius: 20px;
+  border-radius: 16px;
   overflow: hidden;
 }
 .cd-detail-modal .ant-modal-close { top: 12px; right: 12px; }

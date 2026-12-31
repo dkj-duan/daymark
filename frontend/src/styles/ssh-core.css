@@ -253,7 +253,7 @@
 .ssh-tab-select, .ssh-tab .x {
   border: 0; background: transparent; color: inherit; font: inherit;
   display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
-  border-radius: 5px; padding: 2px 5px;
+  border-radius: 6px; padding: 2px 5px;
 }
 .ssh-tab-select .t { max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
 .ssh-tab.connecting { padding-inline: 8px; }
@@ -323,7 +323,7 @@
   align-items: center;
   gap: 8px;
   padding: 6px 8px 6px 20px;
-  border-radius: 9px;
+  border-radius: 8px;
   cursor: pointer;
   font-size: 12.5px;
   transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease-out);
@@ -368,7 +368,7 @@
 .ssh-tree-host .os {
   font-style: normal; font-size: 10.5px; color: var(--text3);
   border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.2));
-  padding: 0 4px; border-radius: 5px; flex: none;
+  padding: 0 4px; border-radius: 6px; flex: none;
 }
 .ssh-tree-host .acts { display: none; }
 .ssh-tree-host:hover .acts { display: inline-flex; }
@@ -416,7 +416,7 @@
   gap: 8px;
   margin: 2px 4px 4px;
   padding: 10px 12px;
-  border-radius: 11px;
+  border-radius: 10px;
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--orange, #d97706);
@@ -498,7 +498,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   flex: none;
   width: 30px;
   height: 30px;
-  border-radius: 9px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
   background: var(--primary-weak);
@@ -557,7 +557,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
 .ssh-tree-host .on-tag {
   flex: none;
   padding: 0 5px;
-  border-radius: 5px;
+  border-radius: 6px;
   border: 1px solid color-mix(in srgb, var(--green, #16a34a) 30%, transparent);
   background: color-mix(in srgb, var(--green, #16a34a) 10%, transparent);
   color: var(--green, #16a34a);
@@ -702,7 +702,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   color: var(--text2);
   font: inherit;
   padding: 2px 5px;
-  border-radius: 5px;
+  border-radius: 6px;
   cursor: pointer;
   max-width: 140px;
   overflow: hidden;
@@ -738,7 +738,7 @@ html[data-theme="dark"] .page-screen.ssh-screen {
   bottom: 0;
   margin-top: 6px;
   padding: 8px 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--primary, #2563eb);
   color: #fff;
   font-size: 12.5px;

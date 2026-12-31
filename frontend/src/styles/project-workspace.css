@@ -75,9 +75,9 @@
 .pw-identity h2 { margin: 0 0 6px; font-size: clamp(19px, 2.2cqw, 24px); color: var(--text); line-height: 1.26; overflow-wrap: anywhere; }
 .pw-project-meta, .pw-project-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .pw-project-meta { color: var(--text2); font-size: 12px; }
-.pw-branch, .pw-commit code { padding: 2px 6px; border-radius: 5px; background: var(--surface-2); color: var(--text2); }
+.pw-branch, .pw-commit code { padding: 2px 6px; border-radius: 6px; background: var(--surface-2); color: var(--text2); }
 .pw-status-alert { color: var(--orange); }
-.pw-dirty-count { padding: 2px 6px; border-radius: 5px; background: color-mix(in srgb, var(--orange) 10%, var(--card)); }
+.pw-dirty-count { padding: 2px 6px; border-radius: 6px; background: color-mix(in srgb, var(--orange) 10%, var(--card)); }
 .pw-open-count { font-variant-numeric: tabular-nums; }
 
 .pw-tabs { flex: none; border-bottom: 1px solid var(--border); padding: 0 20px; }

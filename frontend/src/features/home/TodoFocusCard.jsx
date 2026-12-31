@@ -11,15 +11,12 @@ export default function TodoFocusCard({
   overdue,
   hiddenTodos,
   removingTodoId,
-  quickInput,
-  onQuickInputChange,
-  onQuickAddSubmit,
-  defaultDueLabel,
+  onFocusAdd,
   onToggle,
   go,
 }) {
   return (
-    <section className={`hm-panel hm-todo hm-enter${overdue ? ' warn' : ''}`} style={{ '--d': '135ms' }}>
+    <section className={`hm-panel hm-todo hm-enter${overdue ? ' warn' : ''}${todos.length === 0 ? ' is-empty' : ''}`} style={{ '--d': '75ms' }}>
       <div className="hm-panel-head">
         <div className="hm-panel-title-wrap">
           <h2>
@@ -29,9 +26,16 @@ export default function TodoFocusCard({
             {overdue > 0 && <i className="hm-badge warn">{overdue} 逾期</i>}
           </h2>
         </div>
-        <button type="button" className="hm-link" onClick={() => go('#/todo')}>
-          管理 <ArrowRightOutlined />
-        </button>
+        <div className="hm6-panel-acts">
+          {onFocusAdd && todos.length > 0 && (
+            <button type="button" className="hm-chip-btn" onClick={onFocusAdd}>
+              <PlusOutlined /> 新建
+            </button>
+          )}
+          <button type="button" className="hm-link" onClick={() => go('#/todo')}>
+            管理 <ArrowRightOutlined />
+          </button>
+        </div>
       </div>
 
       <div className="hm-todo-list">
@@ -39,6 +43,11 @@ export default function TodoFocusCard({
           <div className="hm-todo-empty">
             <span className="hm-todo-empty-ico"><CheckOutlined /></span>
             <span>今日待办已清空，保持专注</span>
+            {onFocusAdd && (
+              <button type="button" className="hm-empty-btn ghost" onClick={onFocusAdd}>
+                <PlusOutlined /> 记一条待办
+              </button>
+            )}
           </div>
         ) : todos.map((t) => {
           const isOverdue = !t.done && t.due_at && t.due_at < Date.now();
@@ -80,22 +89,6 @@ export default function TodoFocusCard({
           还有 {hiddenTodos} 项待办 <ArrowRightOutlined />
         </button>
       )}
-
-      <div className="hm-todo-quick" title={`默认截止 ${defaultDueLabel} · 提前 2 小时提醒`}>
-        <PlusOutlined />
-        <input
-          value={quickInput}
-          onChange={(e) => onQuickInputChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              onQuickAddSubmit();
-            }
-          }}
-          placeholder="快速添加待办，回车创建…"
-          maxLength={200}
-        />
-      </div>
     </section>
   );
 }

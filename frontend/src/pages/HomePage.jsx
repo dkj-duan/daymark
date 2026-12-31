@@ -14,9 +14,8 @@ import WeekTrackCard from '../features/home/WeekTrackCard.jsx';
 import TodayFeedCard from '../features/home/TodayFeedCard.jsx';
 import TodoFocusCard from '../features/home/TodoFocusCard.jsx';
 import InboxFocusCard from '../features/home/InboxFocusCard.jsx';
-import CountdownCard from '../features/home/CountdownCard.jsx';
-import LifeProgressCard from '../features/home/LifeProgressCard.jsx';
-import StatusToolsCard from '../features/home/StatusToolsCard.jsx';
+import SystemPulseCard from '../features/home/SystemPulseCard.jsx';
+import TimeScaleCard from '../features/home/TimeScaleCard.jsx';
 import HomeSkeleton from '../features/home/HomeSkeleton.jsx';
 import CloseoutDialog from '../features/home/CloseoutDialog.jsx';
 
@@ -41,6 +40,8 @@ export default function HomePage({ profile, go, closeout }) {
   const [todoTotal, setTodoTotal] = useState(0);
   const [cDays, setCDays] = useState([]);
   const [lifeData, setLifeData] = useState(null);
+  const [autoTasks, setAutoTasks] = useState([]);
+  const [sshHosts, setSshHosts] = useState([]);
   const [inboxItems, setInboxItems] = useState([]);
   const [inboxTotal, setInboxTotal] = useState(0);
   const [feedEntries, setFeedEntries] = useState([]);
@@ -50,7 +51,6 @@ export default function HomePage({ profile, go, closeout }) {
   const [selectedDay, setSelectedDay] = useState(null);
   const [captureMode, setCaptureMode] = useState('manual');
   const [captureText, setCaptureText] = useState('');
-  const [todoQuickInput, setTodoQuickInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [removingTodoId, setRemovingTodoId] = useState(null);
   const [loadError, setLoadError] = useState(false);
@@ -153,6 +153,8 @@ export default function HomePage({ profile, go, closeout }) {
       read('/api/stats?range=week', setStats);
       read('/api/countdowns', (countdowns) => setCDays(countdowns.items || []));
       read('/api/life', setLifeData);
+      read('/api/auto/tasks', (d) => setAutoTasks(d.tasks || []));
+      read('/api/ssh/hosts', (d) => setSshHosts(d.hosts || []));
     }
   }, []);
 
@@ -243,25 +245,21 @@ export default function HomePage({ profile, go, closeout }) {
     setSaving(false);
   };
 
-  const quickAddTodo = async () => {
-    const title = todoQuickInput.trim();
-    if (!title) return;
-    try {
-      const due = defaultDue();
-      await api('POST', '/api/todos', {
-        title,
-        due_at: due.valueOf(),
-        remind_at: Math.max(Date.now(), due.subtract(2, 'hour').valueOf()),
-        priority: 1,
-      });
-      setTodoQuickInput('');
-      message.success(`已添加 · 截止 ${due.format('M月D日 HH:mm')}`);
-      loadAll({ silent: true });
-      window.dispatchEvent(new Event('vigil-badges-refresh'));
-    } catch (e) {
-      message.error(e.message || '添加失败');
-    }
-  };
+  const autoSummary = useMemo(() => {
+    const enabled = autoTasks.filter((t) => t.enabled !== false).length;
+    const failedTasks = autoTasks.filter((t) => {
+      const recent = t.stats?.recent;
+      if (!recent || !recent.length) return false;
+      const last = recent[recent.length - 1];
+      return last?.status === 'failed' || last?.status === 'error';
+    });
+    return {
+      total: autoTasks.length,
+      enabled,
+      failed: failedTasks.length,
+      failedNames: failedTasks.map((t) => t.name || '未命名任务'),
+    };
+  }, [autoTasks]);
 
   const toggleTodo = async (t) => {
     try {
@@ -316,29 +314,31 @@ export default function HomePage({ profile, go, closeout }) {
   const hasAlert = alertCount > 0;
   const overdue = todoCounts?.overdue ?? 0;
   const todoToday = todoCounts?.today ?? 0;
-  const incidentsWeek = week.incidents ?? 0;
-  const weekGit = stats ? (week.git ?? 0) : null;
   const hiddenTodos = Math.max(0, todoTotal - todos.length);
   const dueLabel = defaultDue().format('M月D日 HH:mm');
 
   const status = hasAlert
     ? `有 ${alertCount} 项监控需关注`
-    : overdue > 0
-      ? `${overdue} 项待办已逾期`
-      : todoToday > 0
-        ? `今日待办 ${todoToday} 项`
-        : todayCount > 0
-          ? `已记录 ${todayCount} 条`
-          : '从记一笔开始今天';
+    : autoSummary.failed > 0
+      ? `${autoSummary.failed} 个自动化运行异常`
+      : overdue > 0
+        ? `${overdue} 项待办已逾期`
+        : todoToday > 0
+          ? `今日待办 ${todoToday} 项`
+          : todayCount > 0
+            ? `已记录 ${todayCount} 条`
+            : '从记一笔开始今天';
 
   return (
-    <div className="home-v5">
+    <div className="home-v5 home-v6">
       <HomeHeader
         now={now}
         weekOfDay={weekOfDay}
         name={profile?.name || ''}
         status={status}
         hasAlert={hasAlert}
+        alertCount={alertCount}
+        autoFailed={autoSummary.failed}
         overdue={overdue}
         yest={yest}
         yestCount={yestCount}
@@ -369,26 +369,61 @@ export default function HomePage({ profile, go, closeout }) {
         defaultDueLabel={dueLabel}
       />
 
-      <div className="hm-body">
-        <div className="hm-col-main">
-          <WeekTrackCard stats={stats} mondayKey={mondayKey} weekOfDay={weekOfDay}
-            selectedDay={selectedDay} onToggleDay={toggleSelectedDay} go={go} />
-          <CountdownCard nearestDays={nearestDays} go={go} />
-          <TodayFeedCard selectedDay={selectedDay} todayStr={todayStr} entries={feedEntries}
-            loading={feedLoading} onClearDay={() => setSelectedDay(null)}
-            onFocusCapture={() => focusCapture('manual')} go={go} />
+      <div className="hm6-body">
+        <div className="hm6-col-action">
+          <div className="hm6-action-split">
+            <TodoFocusCard
+              now={now}
+              todos={todos}
+              todoToday={todoToday}
+              overdue={overdue}
+              hiddenTodos={hiddenTodos}
+              removingTodoId={removingTodoId}
+              onFocusAdd={() => focusCapture('todo')}
+              onToggle={toggleTodo}
+              go={go}
+            />
+            <InboxFocusCard
+              items={inboxItems}
+              total={inboxTotal}
+              now={now}
+              onAction={triageInbox}
+              go={go}
+            />
+          </div>
+          <TodayFeedCard
+            selectedDay={selectedDay}
+            todayStr={todayStr}
+            entries={feedEntries}
+            loading={feedLoading}
+            onClearDay={() => setSelectedDay(null)}
+            onFocusCapture={() => focusCapture('manual')}
+            go={go}
+          />
         </div>
 
-        <aside className="hm-col-side">
-          <TodoFocusCard now={now} todos={todos} todoToday={todoToday} overdue={overdue}
-            hiddenTodos={hiddenTodos} removingTodoId={removingTodoId} quickInput={todoQuickInput}
-            onQuickInputChange={setTodoQuickInput} onQuickAddSubmit={quickAddTodo}
-            defaultDueLabel={dueLabel} onToggle={toggleTodo} go={go} />
-          <InboxFocusCard items={inboxItems} total={inboxTotal} now={now}
-            onAction={triageInbox} go={go} />
-          <LifeProgressCard lifeData={lifeData} go={go} />
-          <StatusToolsCard hasAlert={hasAlert} alertCount={alertCount} monitors={m}
-            todayCount={todayCount} incidentsWeek={incidentsWeek} weekGit={weekGit} go={go} />
+        <aside className="hm6-col-context">
+          <SystemPulseCard
+            hasAlert={hasAlert}
+            alertCount={alertCount}
+            monitors={m}
+            autoSummary={autoSummary}
+            sshHosts={sshHosts}
+            go={go}
+          />
+          <WeekTrackCard
+            stats={stats}
+            mondayKey={mondayKey}
+            weekOfDay={weekOfDay}
+            selectedDay={selectedDay}
+            onToggleDay={toggleSelectedDay}
+            go={go}
+          />
+          <TimeScaleCard
+            nearestDays={nearestDays}
+            lifeData={lifeData}
+            go={go}
+          />
         </aside>
       </div>
     </div>

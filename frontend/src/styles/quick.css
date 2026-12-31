@@ -33,7 +33,7 @@
   --dur: .22s;
   --dur-slow: .3s;
   --ease: cubic-bezier(.22, .61, .36, 1);
-  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-slide: cubic-bezier(.645, .045, .355, 1);
   --enter-y: 8px;
 }
@@ -55,19 +55,19 @@ body {
 
 /* 暗色：与主应用共享同一套表面层级 */
 html[data-theme="dark"] {
-  --bg: #181818;
-  --card: #181818;
-  --surface-2: #22262d;
-  --surface-3: #2a3039;
-  --hover: #262b33;
-  --border: #30353e;
-  --soft-border: #282d36;
-  --text: #eff1f5;
-  --text2: #bac1cd;
-  --text3: #929aa8;
+  --bg: #151619;
+  --card: #1c1e24;
+  --surface-2: #22252d;
+  --surface-3: #2a2e38;
+  --hover: #252933;
+  --border: rgba(255, 255, 255, .085);
+  --soft-border: rgba(255, 255, 255, .055);
+  --text: #eff2f6;
+  --text2: #b8c0cd;
+  --text3: #8e97a6;
   --primary: #3b82f6;
   --primary-hover: #60a5fa;
-  --primary-weak: #1d2b42;
+  --primary-weak: #1b2a44;
   --purple: #a78bfa;
   --purple-bg: rgba(139, 92, 246, .18);
   --green: #4ade80;
@@ -310,7 +310,7 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
   flex: 1;
   min-width: 0;
   height: 40px;
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--surface-2);
   border-color: transparent;
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
@@ -410,7 +410,7 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
   margin: 8px 12px 2px;
   padding: 8px 10px;
   border: 1px solid color-mix(in srgb, var(--primary) 20%, var(--border));
-  border-radius: 11px;
+  border-radius: 10px;
   background: color-mix(in srgb, var(--primary) 4%, var(--surface-2));
   animation: lcCardIn var(--dur-fast) var(--ease-out);
 }
@@ -419,7 +419,7 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
   flex: none;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 8px;
   overflow: hidden;
   width: 44px;
   height: 44px;
@@ -451,7 +451,7 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
   height: 36px;
   display: grid;
   place-items: center;
-  border-radius: 9px;
+  border-radius: 8px;
   font-size: 17px;
   color: var(--primary);
   background: var(--primary-weak);
@@ -519,7 +519,7 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
   display: grid;
   place-items: center;
   border: none;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text3);
   cursor: pointer;
@@ -744,7 +744,7 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
   min-width: 39px;
   padding: 2px 5px;
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 6px;
   color: var(--text3);
   background: var(--card);
   font: 10.5px/1.3 system-ui, sans-serif;
@@ -790,7 +790,7 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
 }
 .lc-skel-lines i {
   display: block;
-  border-radius: 5px;
+  border-radius: 6px;
   background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 50%, var(--surface-2) 75%);
   background-size: 200% 100%;
   animation: lcSkelShimmer 1.3s ease-in-out infinite;

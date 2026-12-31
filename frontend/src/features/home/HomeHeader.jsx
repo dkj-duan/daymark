@@ -19,6 +19,8 @@ export default function HomeHeader({
   name,
   status,
   hasAlert,
+  alertCount = 0,
+  autoFailed = 0,
   overdue,
   yest,
   yestCount,
@@ -65,8 +67,20 @@ export default function HomeHeader({
 
       <div className="hm-greet">
         <h1>{greetingOf()}{name ? `，${name}` : ''}</h1>
-        <p>
-          <span className={hasAlert || overdue ? 'hm-tag warn' : 'hm-tag ok'}>{status}</span>
+        <p className="hm6-status-line">
+          {hasAlert ? (
+            <button type="button" className="hm-tag warn is-btn" onClick={() => go('#/sites')}>
+              {alertCount} 站点告警
+            </button>
+          ) : null}
+          {autoFailed > 0 ? (
+            <button type="button" className="hm-tag warn is-btn" onClick={() => go('#/auto')}>
+              {autoFailed} 自动化异常
+            </button>
+          ) : null}
+          {!hasAlert && autoFailed === 0 && (
+            <span className={overdue ? 'hm-tag warn' : 'hm-tag ok'}>{status}</span>
+          )}
           {yestCount > 0 && (
             <span
               className="hm-delta"
@@ -76,7 +90,7 @@ export default function HomeHeader({
             </span>
           )}
           <span className="hm-sep">·</span>
-          <span>
+          <span className="hm6-week-stat">
             本周 {week.entries ?? 0} 记录 / {week.git ?? 0} 提交 / {week.todos_done ?? 0} 完成
           </span>
         </p>
@@ -89,11 +103,11 @@ export default function HomeHeader({
             <span>时间线</span>
           </button>
         )}
-        <button type="button" className="hm-btn ghost" onClick={() => go('#/reports')}>
+        <button type="button" className="hm-btn ghost hm6-hide-sm" onClick={() => go('#/reports')}>
           <FundProjectionScreenOutlined />
           <span>报告</span>
         </button>
-        <button type="button" className="hm-btn ghost" onClick={() => go('#/records?tab=daily')}>
+        <button type="button" className="hm-btn ghost hm6-hide-sm" onClick={() => go('#/records?tab=daily')}>
           <FileTextOutlined />
           <span>日报</span>
         </button>

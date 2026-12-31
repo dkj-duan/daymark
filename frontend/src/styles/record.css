@@ -439,7 +439,7 @@
   width: 26px;
   height: 26px;
   flex: none;
-  border-radius: 7px;
+  border-radius: 8px;
   object-fit: contain;
 }
 .rec-win-icon-empty {
@@ -584,7 +584,7 @@
 .rec-size-modes button { min-width: 0; padding-inline: 2px; }
 .rec-size-estimate {
   display: grid; gap: 4px; padding: 10px 12px; min-height: 58px;
-  background: var(--surface-2); color: var(--text3); border-radius: 9px;
+  background: var(--surface-2); color: var(--text3); border-radius: 8px;
   font-size: 12px; font-variant-numeric: tabular-nums;
 }
 .rec-size-estimate strong { font-weight: 600; color: var(--text); }
@@ -651,7 +651,7 @@
   margin: 0 2px;
   border: 1px solid var(--border);
   border-bottom-width: 2px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--surface-2);
   color: var(--text2);
   font-family: inherit;

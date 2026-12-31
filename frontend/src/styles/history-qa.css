@@ -17,20 +17,23 @@
   justify-content: center;
   cursor: pointer;
   filter: drop-shadow(0 5px 12px rgba(15, 23, 42, 0.18));
-  transition: transform 0.22s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-              opacity 0.18s ease,
-              filter 0.2s ease;
+  transition: transform 0.22s var(--ease-spring),
+              opacity 0.18s var(--ease-out),
+              visibility 0.18s,
+              filter 0.2s var(--ease);
 }
 
 .gchat-fab .brand-mark {
   box-shadow: none;
   background: transparent;
-  border-radius: 11px;
+  border-radius: 10px;
 }
 
-.gchat-fab:hover {
-  transform: translateY(-3px) scale(1.08) rotate(-3deg);
-  filter: drop-shadow(0 8px 18px rgba(37, 99, 235, 0.28));
+@media (hover: hover) and (pointer: fine) {
+  .gchat-fab:hover {
+    transform: translateY(-2px) scale(1.06) rotate(-2deg);
+    filter: drop-shadow(0 8px 18px rgba(37, 99, 235, 0.28));
+  }
 }
 
 .gchat-fab:active {
@@ -39,7 +42,8 @@
 
 .gchat-fab.is-hidden {
   opacity: 0;
-  transform: scale(0.72) translateY(10px);
+  visibility: hidden;
+  transform: scale(0.92) translateY(8px);
   pointer-events: none;
 }
 
@@ -75,10 +79,10 @@
   overflow: hidden;
   border-left: 1px solid var(--border);
   box-shadow: -6px 0 24px rgba(15, 23, 42, 0.04);
-  animation: gchatSlideIn 0.2s var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
-  transition: width 0.22s cubic-bezier(0.4, 0, 0.2, 1),
-              opacity 0.2s ease,
-              transform 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  animation: gchatSlideIn 220ms var(--ease-drawer) both;
+  transition: width 240ms var(--ease-drawer),
+              opacity 180ms var(--ease-out),
+              transform 220ms var(--ease-drawer);
 }
 
 .gchat-panel.is-dock.is-resizing {
@@ -102,8 +106,8 @@
   border-left: 1px solid var(--border);
   background: var(--bg, var(--card));
   z-index: 120;
-  animation: gchatWideIn 0.2s var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
-  transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  animation: gchatWideIn 220ms var(--ease-drawer) both;
+  transition: opacity 180ms var(--ease-out), transform 220ms var(--ease-drawer);
 }
 
 .gchat-panel.is-wide.is-closing {
@@ -342,7 +346,7 @@
   width: 28px;
   height: 28px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text2);
   display: inline-flex;
@@ -456,7 +460,7 @@
 .gchat-empty-ico {
   width: 44px;
   height: 44px;
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--primary-weak);
   color: var(--primary);
   display: inline-flex;
@@ -572,7 +576,7 @@
 .gchat-ai-avatar {
   width: 22px;
   height: 22px;
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--primary-weak);
   color: var(--primary);
   display: inline-flex;
@@ -605,7 +609,7 @@
   font-size: 11.5px;
   cursor: pointer;
   padding: 2px 6px;
-  border-radius: 5px;
+  border-radius: 6px;
 }
 
 .gchat-inline-btn:hover {
@@ -641,7 +645,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 9px 12px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: rgba(245, 158, 11, 0.1);
   border: 1px solid rgba(245, 158, 11, 0.28);
   font-size: 12.5px;
@@ -686,7 +690,7 @@
   height: 17px;
   padding: 0 4px;
   margin: 0 2px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--primary-weak);
   color: var(--primary) !important;
   font-size: 11px;
@@ -1109,7 +1113,7 @@
   align-items: center;
   gap: 4px;
   padding: 4px 7px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--text2);
@@ -1200,7 +1204,7 @@
   background: transparent;
   color: var(--muted);
   padding: 3px 4px;
-  border-radius: 5px;
+  border-radius: 6px;
   cursor: pointer;
   font-size: 12px;
 }
@@ -1237,7 +1241,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--surface, rgba(15, 23, 42, 0.03));
   font-size: 12px;
   line-height: 1.45;
@@ -1348,8 +1352,9 @@
   color: var(--muted);
   font-size: 11px;
   cursor: pointer;
-  transition: all 0.12s;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
+.gchat-ctx-chip:active { transform: scale(.97); }
 
 .gchat-ctx-chip.is-on {
   border-style: solid;
@@ -1480,7 +1485,7 @@
   bottom: calc(100% - 4px);
   max-height: 240px;
   overflow-y: auto;
-  border-radius: 11px;
+  border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--card);
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
@@ -1499,7 +1504,7 @@
   border: 0;
   background: transparent;
   padding: 7px 10px;
-  border-radius: 7px;
+  border-radius: 8px;
   text-align: left;
   cursor: pointer;
 }
@@ -1570,7 +1575,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 7px 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface, rgba(15, 23, 42, 0.02));
 }
@@ -1623,7 +1628,7 @@
 
 .gchat-action-card {
   border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--border));
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--card);
   overflow: hidden;
   box-shadow: 0 2px 10px rgba(37, 99, 235, 0.06);
@@ -1709,7 +1714,7 @@
   background: transparent;
   color: var(--muted);
   padding: 2px 5px;
-  border-radius: 5px;
+  border-radius: 6px;
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -1726,7 +1731,7 @@
 .gchat-ac-pill {
   font-size: 11px;
   padding: 1px 7px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--surface, rgba(15, 23, 42, 0.04));
   color: var(--text2);
 }
@@ -1751,7 +1756,7 @@
 .gchat-ac-body-preview {
   margin: 2px 0 0 24px;
   padding: 8px 10px;
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--surface, rgba(15, 23, 42, 0.03));
   font-size: 11.5px;
   line-height: 1.55;

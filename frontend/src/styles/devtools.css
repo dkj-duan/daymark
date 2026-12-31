@@ -45,7 +45,7 @@
   align-items: center;
   gap: 4px;
   padding: 3px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface, rgba(15, 23, 42, 0.04));
   border: 1px solid var(--border);
 }
@@ -294,7 +294,7 @@
 .dt-mini-seg {
   display: inline-flex;
   padding: 2px;
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--surface, rgba(15, 23, 42, 0.05));
   border: 1px solid var(--border);
 }
@@ -305,7 +305,7 @@
   color: var(--text2);
   font-size: 11.5px;
   padding: 3px 9px;
-  border-radius: 5px;
+  border-radius: 6px;
   cursor: pointer;
 }
 
@@ -552,7 +552,7 @@
   font-size: 11px;
   font-weight: 700;
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: 6px;
   flex-shrink: 0;
 }
 .dt-match-idx.is-0 { background: rgba(37, 99, 235, 0.14); color: #2563eb; }
@@ -666,7 +666,7 @@
 .dt-cron-field-input {
   height: 29px;
   padding: 0 8px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--text);
@@ -853,8 +853,9 @@
   padding: 6px 12px;
   border-radius: 8px;
   cursor: pointer;
-  transition: all 0.14s;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
+.dt-subtab:active { transform: scale(.97); }
 
 .dt-subtab:hover { border-color: var(--primary); color: var(--primary); }
 .dt-subtab.is-active {
@@ -1052,7 +1053,7 @@
 .dt-swatch-dot {
   width: 24px;
   height: 24px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 2px solid transparent;
   cursor: pointer;
   transition: transform 0.12s;
@@ -1071,7 +1072,7 @@
 
 .dt-contrast-box {
   padding: 12px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   display: flex;
   flex-direction: column;

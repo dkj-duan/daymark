@@ -76,6 +76,7 @@
   background: var(--surface-3);
   padding: 3px 8px;
   border-radius: 99px;
+  font-variant-numeric: tabular-nums;
 }
 .todo-sub-count.all { color: var(--green); background: var(--green-bg); }
 .todo-expand-arrow {
@@ -96,7 +97,7 @@
   font-size: 12px;
   color: var(--text3);
 }
-.todo-due { display: inline-flex; align-items: center; gap: 4px; }
+.todo-due { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
 .todo-due.overdue { color: var(--red); font-weight: 500; }
 .todo-due.today { color: var(--orange); }
 .todo-tag { color: var(--primary); }
@@ -113,7 +114,8 @@
   margin-top: 8px;
   padding: 8px 10px;
   border-radius: 10px;
-  background: var(--surface);
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -566,7 +568,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   margin-top: 4px; display: flex; flex-wrap: wrap; gap: 8px 12px;
   font-size: 12px; color: var(--text3); align-items: center;
 }
-.todo-due { display: inline-flex; align-items: center; gap: 4px; }
+.todo-due { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
 .todo-due.overdue { color: var(--red); font-weight: 650; }
 .todo-due.today { color: var(--orange); font-weight: 600; }
 .todo-tag { color: var(--primary); background: var(--primary-weak); font-weight: 500; }
@@ -811,7 +813,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text2);
@@ -831,7 +833,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
 .td-cap-pill.pri-mid { color: var(--text2); }
 .td-cap-pill.pri-low { color: var(--text3); }
 .td-cap-caret { font-size: 9px; opacity: 0.7; }
-.td-cap-submit.ant-btn { height: 30px; border-radius: 9px; padding: 0 12px; font-weight: 600; }
+.td-cap-submit.ant-btn { height: 30px; border-radius: 8px; padding: 0 12px; font-weight: 600; }
 
 /* 批量整理条 */
 .td-batch-bar {
@@ -1158,7 +1160,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   flex-direction: column;
   gap: 2px;
   padding: 10px 12px;
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--surface-2);
   border: 1px solid var(--soft-border);
   cursor: pointer;
@@ -1476,7 +1478,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   flex: none;
 }
 .td-nav-right .ant-input-affix-wrapper {
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface-2);
   border-color: transparent;
 }
@@ -1510,7 +1512,7 @@ html[data-theme="dark"] .todo-pri.low { background: var(--surface-2); }
   gap: 5px;
   height: 26px;
   padding: 0 9px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text2);

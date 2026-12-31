@@ -145,7 +145,7 @@
   border: 0;
   background: transparent;
   padding: 4px 8px;
-  border-radius: 7px;
+  border-radius: 8px;
   font-size: 13px;
   color: var(--text2);
   cursor: pointer;
@@ -193,7 +193,7 @@
 .fm-row.fm-cut { opacity: 0.55; }   /* 已剪切待粘贴：灰显（Explorer 同款） */
 /* 图标软色块：列表的视觉锚点，同时把「文件夹一片黄」打散成类型色 */
 .fm-ico {
-  flex: none; width: 30px; height: 30px; border-radius: 9px;
+  flex: none; width: 30px; height: 30px; border-radius: 8px;
   display: grid; place-items: center; font-size: 15px;
   background: var(--surface-3);
 }
@@ -273,7 +273,7 @@
 .fm-keys kbd {
   display: inline-block; padding: 0 5px; line-height: 17px;
   border: 1px solid var(--soft-border); border-bottom-width: 2px;
-  border-radius: 5px; background: var(--surface-2);
+  border-radius: 6px; background: var(--surface-2);
   color: var(--text2); font-size: 10.5px; font-family: inherit;
 }
 @media (max-width: 1200px) {
@@ -680,7 +680,7 @@
 .fm-idx-chip {
   flex: none; height: 32px; padding: 0 12px;
   display: inline-flex; align-items: center; gap: 6px;
-  border: 1px solid var(--soft-border); border-radius: 9px;
+  border: 1px solid var(--soft-border); border-radius: 8px;
   background: var(--surface-2); color: var(--text2);
   font-size: 12.5px; font-variant-numeric: tabular-nums; cursor: pointer;
   transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
@@ -1045,7 +1045,7 @@
   color: var(--text2);
   width: 26px;
   height: 26px;
-  border-radius: 7px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
   cursor: pointer;
@@ -1066,7 +1066,7 @@
   min-width: 0;
   height: 34px;
   padding: 2px 6px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface-2);
   border: 1px solid var(--soft-border);
   display: flex;
@@ -1089,7 +1089,7 @@
   flex: none;
   width: 196px;
   height: 34px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface-2);
   border-color: var(--soft-border);
 }
@@ -1097,7 +1097,7 @@
   flex: none;
   width: 34px;
   height: 34px;
-  border-radius: 9px;
+  border-radius: 8px;
   color: var(--text2);
 }
 .fm-nav-addtab:hover { background: var(--surface-2); color: var(--primary); }
@@ -1113,7 +1113,7 @@
   border-bottom: 1px solid var(--soft-border);
   min-width: 0;
 }
-.fm-btn-new { height: 28px; padding-inline: 12px; font-weight: 500; border-radius: 7px; }
+.fm-btn-new { height: 28px; padding-inline: 12px; font-weight: 500; border-radius: 8px; }
 .fm-bar-sep {
   flex: none;
   width: 1px;
@@ -1228,7 +1228,7 @@
   border: 0;
   background: transparent;
   padding: 2px 4px;
-  border-radius: 5px;
+  border-radius: 6px;
   color: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -1250,7 +1250,7 @@
   align-items: center;
   height: 34px;
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: 8px;
   font-size: 13px;
   content-visibility: auto;
   contain-intrinsic-size: auto 34px;
@@ -1344,7 +1344,7 @@
   gap: 10px;
   padding: 6px 10px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text);
   font-size: 13px;
@@ -1532,8 +1532,9 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  transition: all var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
+.fm-idx-chip-btn:active { transform: scale(.97); }
 .fm-idx-chip-btn:hover {
   border-color: var(--primary);
   color: var(--primary);
@@ -1829,8 +1830,9 @@
   font-size: 11.5px;
   cursor: pointer;
   font-variant-numeric: tabular-nums;
-  transition: all var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
+.fm-batch-pill:active { transform: scale(.97); }
 .fm-batch-pill:hover { color: var(--primary); border-color: var(--primary); }
 .fm-batch-pill.on {
   color: var(--primary);
@@ -1849,8 +1851,9 @@
   padding: 2px 9px;
   font-size: 11.5px;
   cursor: pointer;
-  transition: all var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
+.fm-batch-lock:active { transform: scale(.97); }
 .fm-batch-lock.on {
   color: var(--primary);
   border-color: color-mix(in srgb, var(--primary) 38%, transparent);

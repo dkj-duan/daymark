@@ -15,21 +15,23 @@
   animation: smCardIn .36s var(--ease-out) both;
   animation-delay: calc(var(--card-i, 0) * 45ms);
 }
-.sm-summary button:hover {
-  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-2);
+@media (hover: hover) and (pointer: fine) {
+  .sm-summary button:hover {
+    border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-2);
+  }
 }
-.sm-summary button:active { transform: translateY(0) scale(.99); }
+.sm-summary button:active { transform: translateY(0) scale(.98); }
 .sm-summary button[aria-pressed=true] {
   border-color: color-mix(in srgb, var(--primary) 48%, var(--border));
   background: color-mix(in srgb, var(--primary) 5%, var(--card));
-  box-shadow: inset 0 2px 0 var(--primary);
+  box-shadow: inset 0 2px 0 var(--primary), 0 1px 2px rgba(37, 99, 235, .08);
 }
 .sm-summary button > span { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13.5px; color: var(--text2); }
 .sm-summary .anticon, .sm-icon {
   color: var(--primary); display: inline-grid; place-items: center; width: 30px; height: 30px;
-  background: var(--primary-weak); font-size: 15px; border-radius: 9px; flex: none;
+  background: var(--primary-weak); font-size: 15px; border-radius: 8px; flex: none;
   transition: transform var(--dur-fast) var(--ease-spring);
 }
 .sm-summary button:hover .anticon, .sm-name:hover .sm-icon { transform: scale(1.08); }
@@ -41,7 +43,7 @@
 .sm-stat-card.tone-orange strong { color: var(--orange); }
 .sm-stat-card.tone-muted .anticon { color: var(--text3); background: var(--surface-2); }
 .sm-stat-card.tone-muted strong { color: var(--text2); }
-.sm-summary strong { font-size: 26px; line-height: 1.15; font-weight: 800; }
+.sm-summary strong { font-size: 26px; line-height: 1.15; font-weight: 800; letter-spacing: -0.025em; }
 .sm-summary small { grid-column: 1 / -1; }
 .sm-summary small, .sm-row small, .sm-foot { font-size: 12px; color: var(--text3); }
 @keyframes smCardIn {
@@ -140,10 +142,12 @@
   animation: smBarRise .38s var(--ease-out) both, smLatestGlow 2.4s ease-in-out 0.6s infinite;
   animation-delay: calc(var(--bar-i, 0) * 14ms), 0.6s;
 }
-.sm-strip i:not(.is-empty):hover {
-  opacity: 1;
-  transform: scaleY(1.26);
-  filter: brightness(1.06);
+@media (hover: hover) and (pointer: fine) {
+  .sm-strip i:not(.is-empty):hover {
+    opacity: 1;
+    transform: scaleY(1.26);
+    filter: brightness(1.06);
+  }
 }
 .sm-strip-wrap.is-checking .sm-strip::after {
   content: '';
@@ -244,7 +248,7 @@
 .renew-block-lbl { display: grid; gap: 5px; margin-top: 10px; font-size: 12px; color: var(--text2); }
 .renew-modal-cmd { margin: 6px 0 10px; padding: 8px 10px; border-radius: 8px; background: #141820; color: #e5e9f0; font-size: 11px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
 .renew-hist { display: flex; flex-direction: column; gap: 8px; }
-.renew-hist-row { padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); }
+.renew-hist-row { padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
 .renew-hist-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .renew-hist-time { font-size: 11px; color: var(--text3); }
 .renew-hist-msg { margin-top: 5px; font-size: 12px; color: var(--text); }

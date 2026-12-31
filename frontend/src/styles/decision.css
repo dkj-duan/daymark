@@ -141,7 +141,7 @@
   align-items: center;
   justify-content: center;
   background: var(--primary); color: white;
-  border-radius: 13px; padding: 0 22px; min-width: 206px; height: 48px;
+  border-radius: 14px; padding: 0 22px; min-width: 206px; height: 48px;
   font-size: 16px; font-weight: 600;
   box-shadow: inset 0 1px 0 #ffffff42, 0 5px 14px color-mix(in srgb, var(--primary) 22%, transparent);
   transition: transform var(--dur-fast),background var(--dur-fast);
@@ -150,7 +150,7 @@
 .dc-go:active:enabled { transform: scale(.98); }
 .dc-go:disabled { opacity: .75; }
 .dc-stage .seg-tab.on:disabled { opacity: 1; }
-.dc-go kbd { margin-left: 8px; padding: 2px 6px; border: 1px solid #ffffff66; border-radius: 5px; font: 500 12px/1.2 system-ui; }
+.dc-go kbd { margin-left: 8px; padding: 2px 6px; border: 1px solid #ffffff66; border-radius: 6px; font: 500 12px/1.2 system-ui; }
 .dc-settings { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; font-size: 13px; color: var(--text2); }
 .dc-settings section { padding: 22px; }
 .dc-section-title { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 650; color: var(--text); margin-bottom: 20px; }
@@ -163,7 +163,7 @@
 .dc-caption, .dc-editor-foot { font-size: 12px; color: var(--text3); margin: 22px 0 10px; }
 .dc-presets { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
 .dc-count { grid-template-columns: repeat(3, minmax(0,1fr)); }
-.dc-presets button { border: 1px solid var(--border); border-radius: 9px; height: 35px; font-size: 13px; transition: background var(--dur-fast); }
+.dc-presets button { border: 1px solid var(--border); border-radius: 8px; height: 35px; font-size: 13px; transition: background var(--dur-fast); }
 .dc-presets button:hover:enabled { background: var(--hover); }
 .dc-presets [aria-pressed=true],.dc-presets [aria-pressed=true]:hover:enabled {
   background: var(--primary-weak); color: var(--primary);

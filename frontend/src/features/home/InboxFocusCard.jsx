@@ -44,7 +44,7 @@ export default function InboxFocusCard({ items = [], total = 0, now, onAction, g
   };
 
   return (
-    <section className="hm-panel hm-inbox hm-enter" style={{ '--d': '150ms' }}>
+    <section className={`hm-panel hm-inbox hm-enter${items.length === 0 ? ' is-empty' : ''}`} style={{ '--d': '150ms' }}>
       <div className="hm-panel-head">
         <div className="hm-panel-title-wrap">
           <h2>

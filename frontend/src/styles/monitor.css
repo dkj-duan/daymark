@@ -6,7 +6,7 @@
 /* ---------- 网站监听行 ---------- */
 .m-type {
   font-size: 10px; font-weight: 700; letter-spacing: .5px;
-  color: var(--text3); background: var(--surface-3); border-radius: 5px; padding: 1px 6px;
+  color: var(--text3); background: var(--surface-3); border-radius: 6px; padding: 1px 6px;
 }
 .site-big-list { padding: 8px 12px 12px; overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0; }
 .site-big-row {
@@ -193,7 +193,7 @@ svg .chart-fail-band {
 }
 .md-metric {
   background: var(--soft); border: 1px solid var(--border);
-  border-radius: 11px; padding: 9px 12px; text-align: center;
+  border-radius: 10px; padding: 9px 12px; text-align: center;
   min-width: 0;
   animation: countIn .36s var(--ease-out) both;
   animation-delay: calc(var(--m-i, 0) * 45ms);

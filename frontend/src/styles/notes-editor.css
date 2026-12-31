@@ -55,7 +55,7 @@
 .ntt-codeblock-label { font-size: 10.5px; color: var(--text3); letter-spacing: 0.02em; }
 .ntt-codeblock-lang {
   margin-left: auto; max-width: 140px; padding: 1px 6px;
-  border: 1px solid transparent; border-radius: 5px;
+  border: 1px solid transparent; border-radius: 6px;
   background: transparent; color: var(--text3);
   font: inherit; font-size: 11px; outline: none; cursor: pointer;
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
@@ -168,7 +168,7 @@ html[data-theme="dark"] .ntt-codeblock .hljs-deletion { color: #fca5a5; }
 .ntt-compact-tools {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: 4px; padding: 3px 6px;
-  border: 1px solid var(--soft-border); border-radius: 9px;
+  border: 1px solid var(--soft-border); border-radius: 8px;
   background: var(--surface-2);
 }
 .ntt-compact-tools .ntt-btn {
@@ -200,7 +200,7 @@ html[data-theme="dark"] .ntt-codeblock .hljs-deletion { color: #fca5a5; }
 .ntt-btn .ntt-ai-spark { color: var(--primary); }
 .ntt-selection-tools {
   display: flex; align-items: center; gap: 2px;
-  padding: 4px; border: 1px solid var(--border); border-radius: 9px;
+  padding: 4px; border: 1px solid var(--border); border-radius: 8px;
   background: var(--card); box-shadow: var(--shadow-3);
 }
 .ntt-block-insert {
@@ -216,7 +216,7 @@ html[data-theme="dark"] .ntt-codeblock .hljs-deletion { color: #fca5a5; }
 .ntt-find-bar {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
   padding: 6px 8px; margin-bottom: 4px; border: 1px solid var(--border);
-  border-radius: 9px; background: var(--surface-2);
+  border-radius: 8px; background: var(--surface-2);
   animation: fadeIn var(--dur-fast) var(--ease) both;
 }
 .ntt-find-input { flex: 1; min-width: min(165px, 100%); }
@@ -234,14 +234,14 @@ html[data-theme="dark"] .ntt-codeblock .hljs-deletion { color: #fca5a5; }
 .ntt-slash-menu[data-above="true"] { transform: translateY(-100%); }
 .ntt-slash-menu button {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 8px;
-  border: 0; border-radius: 7px; background: transparent;
+  border: 0; border-radius: 8px; background: transparent;
   color: inherit; cursor: pointer; font: inherit; text-align: left;
 }
 .ntt-slash-menu button:hover { background: var(--hover); }
 .ntt-slash-menu button[aria-selected="true"] { background: var(--primary-weak); color: var(--primary); }
 .ntt-slash-menu button > span {
   display: grid; place-items: center; flex: none; min-width: 27px; min-height: 25px;
-  border-radius: 5px; background: var(--surface-2); color: var(--text2); font-size: 12px;
+  border-radius: 6px; background: var(--surface-2); color: var(--text2); font-size: 12px;
 }
 .ntt-slash-menu > p { margin: 6px; color: var(--text2); font-size: 13px; }
 .ntt-table-wrap { position: relative; display: inline-flex; }
@@ -253,7 +253,7 @@ html[data-theme="dark"] .ntt-codeblock .hljs-deletion { color: #fca5a5; }
 }
 .ntt-table-menu button {
   border: none; background: none; text-align: left; cursor: pointer;
-  font-size: 13px; color: var(--text); padding: 7px 10px; border-radius: 7px;
+  font-size: 13px; color: var(--text); padding: 7px 10px; border-radius: 8px;
 }
 .ntt-table-menu button:hover { background: var(--surface-3); }
 .ntt-table-menu button.danger { color: var(--red); }

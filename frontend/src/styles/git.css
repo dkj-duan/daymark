@@ -80,6 +80,7 @@
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
 .gt-add:hover { background: var(--primary-weak); border-color: var(--primary); }
+.gt-add:active { transform: scale(.97); }
 
 .gt-scan-btn {
   appearance: none;
@@ -98,6 +99,7 @@
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .gt-scan-btn:hover { background: var(--primary-weak); color: var(--primary); border-color: color-mix(in srgb, var(--primary) 35%, transparent); }
+.gt-scan-btn:active { transform: scale(.97); }
 
 .gt-icon-btn {
   appearance: none;
@@ -136,7 +138,7 @@
   flex: none;
   border: 1px solid transparent;
   background: transparent;
-  border-radius: 11px;
+  border-radius: 10px;
   padding: 7px 9px;
   cursor: pointer;
   min-width: 0;
@@ -270,7 +272,7 @@
   max-width: 118px;
   padding: 0 6px;
   height: 18px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--surface-2);
   color: var(--text3);
   font-size: 10.5px;
@@ -290,7 +292,7 @@
   padding: 0 5px;
   height: 18px;
   line-height: 18px;
-  border-radius: 5px;
+  border-radius: 6px;
   font-variant-numeric: tabular-nums;
   display: inline-flex;
   align-items: center;
@@ -360,7 +362,7 @@
   font-size: 11px;
   font-weight: 600;
   padding: 4px 3px;
-  border-radius: 7px;
+  border-radius: 8px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -415,7 +417,7 @@
   cursor: pointer;
   font-size: 11px;
   font-weight: 600;
-  border-radius: 7px;
+  border-radius: 8px;
   padding: 3px 4px;
   white-space: nowrap;
   display: inline-flex;
@@ -433,7 +435,7 @@
   flex: none;
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 15px;
+  border-radius: 16px;
   box-shadow: var(--shadow-1);
   padding: 10px 14px;
   animation: gtFadeUp var(--dur-slow) var(--ease-out) both;
@@ -704,7 +706,7 @@ button.gt-heat-cell.on {
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface-2);
 }
 .gt-pill {
@@ -715,7 +717,7 @@ button.gt-heat-cell.on {
   font-size: 12px;
   font-weight: 600;
   padding: 3px 9px;
-  border-radius: 7px;
+  border-radius: 8px;
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
@@ -906,7 +908,7 @@ button.gt-heat-cell.on {
   color: var(--text2);
   background: var(--surface-2);
   padding: 0 7px;
-  border-radius: 5px;
+  border-radius: 6px;
   line-height: 19px;
 }
 .commit-row:hover .commit-repo { background: var(--card); }
@@ -923,7 +925,7 @@ button.gt-heat-cell.on {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--surface-2);
   color: var(--text2);
   cursor: pointer;
@@ -953,7 +955,7 @@ button.gt-heat-cell.on {
   color: var(--text2);
   width: 26px;
   height: 26px;
-  border-radius: 7px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
   font-size: 12px;
@@ -1058,7 +1060,7 @@ button.gt-heat-cell.on {
 .gt-drawer-body {
   margin: 0;
   padding: 10px 12px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--card);
   border: 1px solid var(--soft-border);
   font-family: inherit;
@@ -1091,7 +1093,7 @@ button.gt-heat-cell.on {
   align-items: center;
   gap: 8px;
   padding: 12px 14px;
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--orange-bg);
   color: var(--orange);
   font-size: 13px;
@@ -1137,7 +1139,7 @@ button.gt-heat-cell.on {
   color: var(--text2);
   font-size: 11.5px;
   padding: 3px 8px;
-  border-radius: 7px;
+  border-radius: 8px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -1186,7 +1188,7 @@ button.gt-heat-cell.on {
 .gt-diff-bin {
   font-size: 11px;
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--surface-3);
   color: var(--text3);
 }
@@ -1279,7 +1281,7 @@ button.gt-heat-cell.on {
   appearance: none;
   border: 1px solid var(--border);
   background: var(--surface-2);
-  border-radius: 11px;
+  border-radius: 10px;
   padding: 10px 12px;
   text-align: left;
   cursor: pointer;
@@ -1299,7 +1301,7 @@ button.gt-heat-cell.on {
 
 .gt-ai-err {
   padding: 12px 14px;
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--red-bg);
   color: var(--red);
   font-size: 13px;

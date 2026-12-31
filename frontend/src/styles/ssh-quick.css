@@ -26,21 +26,21 @@
   --dur: .22s;
   --dur-slow: .3s;
   --ease: cubic-bezier(.22, .61, .36, 1);
-  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-slide: cubic-bezier(.645, .045, .355, 1);
   --enter-y: 8px;
   color-scheme: light;
 }
 
 html[data-theme="dark"] {
-  --bg: #181818;
-  --card: #181818;
-  --border: #30353e;
-  --text: #eff1f5;
-  --text2: #bac1cd;
-  --text3: #929aa8;
+  --bg: #151619;
+  --card: #1c1e24;
+  --border: rgba(255, 255, 255, .085);
+  --text: #eff2f6;
+  --text2: #b8c0cd;
+  --text3: #8e97a6;
   --primary: #3b82f6;
-  --primary-weak: #1d2b42;
+  --primary-weak: #1b2a44;
   --green: #34d399;
   --green-bg: rgba(34, 197, 94, .16);
   --orange: #fbbf24;
@@ -48,11 +48,11 @@ html[data-theme="dark"] {
   --red: #f87171;
   --red-bg: rgba(239, 68, 68, .18);
   --gold: #fbbf24;
-  --surface-2: #22262d;
-  --surface-3: #2a3039;
-  --hover: #292e36;
-  --soft-border: #292e36;
-  --term-bg: #1f1f1f;
+  --surface-2: #22252d;
+  --surface-3: #2a2e38;
+  --hover: #252933;
+  --soft-border: rgba(255, 255, 255, .055);
+  --term-bg: #181a20;
   color-scheme: dark;
 }
 
@@ -146,7 +146,7 @@ body {
   width: 18px;
   height: 18px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text3);
   display: grid;
@@ -165,7 +165,7 @@ body {
   width: 26px;
   height: 26px;
   border: 1px dashed var(--border);
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text3);
   display: grid;
@@ -300,7 +300,7 @@ body {
 }
 .sshq-drop span {
   padding: 9px 16px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--card);
   border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
   color: var(--primary);
@@ -373,7 +373,7 @@ body {
   align-items: center;
   gap: 7px;
   padding: 5px 6px;
-  border-radius: 7px;
+  border-radius: 8px;
   cursor: pointer;
   font-size: 12.5px;
   transition: background var(--dur-fast) var(--ease);
@@ -408,7 +408,7 @@ body {
   width: 22px;
   height: 22px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text2);
   display: grid;

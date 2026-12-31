@@ -12,7 +12,7 @@
   display: grid; place-items: center; color: var(--primary); background: var(--primary-weak);
   border-radius: 10px; width: 36px; height: 36px; flex: none; font-size: 18px;
 }
-.sh-start-icon { width: 58px; height: 58px; font-size: 26px; border-radius: 17px; }
+.sh-start-icon { width: 58px; height: 58px; font-size: 26px; border-radius: 16px; }
 .sh-start h2 { margin: 18px 0 0; font-size: 18px; }
 .sh-start p { margin: 8px 0 20px; max-width: 340px; color: var(--text2); line-height: 1.8; }
 .sh-nav {
@@ -24,7 +24,7 @@
 }
 .sh-nav button {
   width: 100%; display: flex; align-items: center; gap: 9px; padding: 0 11px;
-  height: 38px; margin-bottom: 3px; border-radius: 9px; font-size: 13px; color: var(--text2);
+  height: 38px; margin-bottom: 3px; border-radius: 8px; font-size: 13px; color: var(--text2);
 }
 .sh-nav button > span:nth-child(2), .sh-host-name, .sh-host-name > *, .sh-recents button span:nth-child(2),
 .sh-recents b, .sh-host-row > span, .sh-pane-title b {
@@ -54,7 +54,7 @@
 .sh-host-row .ant-btn[aria-pressed=false] { color: var(--text3); }
 .sh-recents b, .sh-host-name b { font-size: 13.5px; color: var(--text); display: block; font-weight: 600; }
 .sh-recents small, .sh-host-name small { display: block; font-size: 12px; color: var(--text3); margin-top: 4px; }
-.sh-table { border-radius: 11px; border: 1px solid var(--border); overflow: hidden; }
+.sh-table { border-radius: 10px; border: 1px solid var(--border); overflow: hidden; }
 .sh-host-row {
   display: grid; grid-template-columns: 24px minmax(160px,2fr) minmax(68px,.85fr) 86px 107px 88px;
   align-items: center; gap: 10px; color: var(--text2); font-size: 12.5px;
@@ -140,7 +140,7 @@
   gap: 4px;
   height: 24px;
   padding: 0 9px;
-  border-radius: 7px;
+  border-radius: 8px;
   font-size: 12px;
   font-weight: 600;
   color: var(--primary);
@@ -220,8 +220,9 @@
   flex-shrink: 0;
   gap: 4px;
   white-space: nowrap;
-  transition: all 0.14s ease;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
+.ssh-ai-sync-pill:active { transform: scale(.97); }
 .ssh-ai-sync-pill:hover {
   border-color: var(--primary);
   color: var(--primary);
@@ -488,7 +489,7 @@
   border: 0;
   background: rgba(255, 255, 255, 0.08);
   color: #cbd5e1;
-  border-radius: 5px;
+  border-radius: 6px;
   padding: 3px 6px;
   font-size: 11px;
   cursor: pointer;
@@ -565,7 +566,7 @@
   border: 0;
   background: rgba(255, 255, 255, 0.1);
   color: #cbd5e1;
-  border-radius: 5px;
+  border-radius: 6px;
   padding: 2px 6px;
   font-size: 11px;
   cursor: pointer;
@@ -953,7 +954,7 @@
   display: inline-flex;
   align-items: center;
   padding: 3px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   gap: 2px;
@@ -1081,7 +1082,7 @@
   font-weight: 700;
   line-height: 18px;
   padding: 0 6px;
-  border-radius: 5px;
+  border-radius: 6px;
 }
 .xh-badge.is-src {
   color: var(--text2);
@@ -1235,7 +1236,7 @@
   height: 32px;
   padding: 0 9px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text);
   font-size: 12.5px;
@@ -1345,7 +1346,7 @@
   min-width: 0;
   max-width: 45%;
   padding: 3px 9px;
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--surface);
   border: 1px solid var(--border);
   font-size: 11.5px;
@@ -1417,8 +1418,9 @@
   padding: 0 8px;
   border-radius: 6px;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
 }
+.xh-filter-btn:active { transform: scale(.97); }
 .xh-filter-btn:hover {
   color: var(--text);
   border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
@@ -1535,7 +1537,7 @@
   color: var(--text2);
   background: var(--surface-2);
   padding: 1px 7px;
-  border-radius: 5px;
+  border-radius: 6px;
   max-width: 380px;
   overflow: hidden;
   text-overflow: ellipsis;

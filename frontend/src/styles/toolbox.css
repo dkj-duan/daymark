@@ -152,7 +152,10 @@
   font-variant-numeric: tabular-nums;
 }
 .tb-nav:hover { background: var(--hover); color: var(--text); }
-.tb-nav:hover .ico { color: var(--primary); transform: scale(1.08); }
+.tb-nav:active { transform: scale(.985); }
+@media (hover: hover) and (pointer: fine) {
+  .tb-nav:hover .ico { color: var(--primary); transform: scale(1.08); }
+}
 .tb-nav.on {
   background: var(--primary-weak);
   color: var(--primary);
@@ -246,6 +249,7 @@
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .tb-clear-btn:hover { background: var(--primary-weak); border-color: var(--primary); }
+.tb-clear-btn:active { transform: scale(.96); }
 
 /* ---------- 精选大卡（宽屏 4 列，中等宽度自动 2×2 防止标题/热键截断） ---------- */
 .tb-featured-grid {
@@ -299,7 +303,7 @@
   gap: 10px;
   padding: 13px 14px 11px;
   border: 1px solid var(--border);
-  border-radius: 15px;
+  border-radius: 16px;
   background: var(--card);
   box-shadow: var(--shadow-1);
   cursor: pointer;
@@ -349,7 +353,7 @@
   flex: none;
   width: 40px;
   height: 40px;
-  border-radius: 11px;
+  border-radius: 10px;
   display: inline-grid;
   place-items: center;
   font-size: 18px;
@@ -367,7 +371,7 @@
 .tb-card.is-compact .tb-icon {
   width: 32px;
   height: 32px;
-  border-radius: 9px;
+  border-radius: 8px;
   font-size: 15px;
 }
 .tb-card:hover .tb-icon {
@@ -430,7 +434,7 @@
   width: 24px;
   height: 24px;
   margin: -2px -4px 0 0;
-  border-radius: 7px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
   font-size: 12.5px;

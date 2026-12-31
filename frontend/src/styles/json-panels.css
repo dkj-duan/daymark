@@ -25,7 +25,7 @@
   gap: 6px;
   padding: 5px 6px;
   border: none;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   cursor: pointer;
   text-align: left;
@@ -43,7 +43,7 @@
 .jt-tree { flex: 1 1 auto; min-height: 0; padding: 3px 5px 6px; overflow: hidden; }
 .jt-tree .ant-tree { background: transparent; font-size: 12.5px; }
 .jt-tree .ant-tree-treenode { width: 100%; padding: 0; }
-.jt-tree .ant-tree-node-content-wrapper { min-width: 0; padding: 0 4px !important; border-radius: 7px; }
+.jt-tree .ant-tree-node-content-wrapper { min-width: 0; padding: 0 4px !important; border-radius: 8px; }
 .jt-tree .ant-tree-node-content-wrapper:hover { background: var(--hover); }
 .jt-tree .ant-tree-node-selected { background: var(--primary-weak) !important; }
 .jt-tree .ant-tree-switcher { width: 18px; line-height: 28px; color: var(--text3); }
@@ -210,7 +210,7 @@
   margin: 6px 0 0;
   padding: 8px 9px;
   border: 1px solid var(--soft-border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface-2);
   font-size: 11px;
   line-height: 1.55;
@@ -322,7 +322,7 @@
   flex-direction: column;
   gap: 3px;
   padding: 8px 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--red-bg);
   color: var(--red);
   font-size: 11.5px;
@@ -330,7 +330,7 @@
 }
 .js-error span { color: var(--text2); }
 .js-bad { flex: none; padding: 6px 9px; border-radius: 8px; background: var(--red-bg); color: var(--red); font-size: 12px; font-weight: 600; }
-.js-errors { border: 1px solid var(--soft-border); border-radius: 9px; background: var(--card); }
+.js-errors { border: 1px solid var(--soft-border); border-radius: 8px; background: var(--card); }
 .js-err { display: flex; flex-direction: column; gap: 1px; padding: 5px 8px; border-bottom: 1px solid var(--soft-border); font-size: 11.5px; color: var(--text2); }
 .js-err:last-child { border-bottom: none; }
 .js-path {
@@ -346,7 +346,7 @@
   gap: 8px;
   padding: 9px 10px;
   border: 1px solid color-mix(in srgb, var(--green) 22%, var(--border));
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--green-bg);
   color: var(--green);
 }
@@ -361,7 +361,7 @@
   gap: 9px;
   padding: 9px 10px;
   border: 1px solid var(--soft-border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--card);
 }
 .js-intro-hero > .anticon { font-size: 21px; color: var(--primary); margin-top: 2px; }
@@ -374,7 +374,7 @@
   gap: 7px;
   padding: 9px 10px;
   border: 1px solid var(--soft-border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--card);
 }
 .js-overview-top { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 12px; }
@@ -389,7 +389,7 @@
   max-width: 100%;
   padding: 1px 6px;
   border: 1px solid var(--soft-border);
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--surface-2);
   font-size: 10.5px;
   color: var(--text2);
@@ -418,7 +418,7 @@
   gap: 1px;
   padding: 6px 9px;
   border: 1px solid var(--soft-border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface-2);
 }
 .jst-grid span { font-size: 10.5px; color: var(--text3); }
@@ -547,7 +547,7 @@
   margin: 6px 8px 8px;
   padding: 8px 10px;
   border: 1px solid color-mix(in srgb, var(--orange) 22%, var(--border));
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--orange-bg);
 }
 .jst-warn h4 { margin: 0 0 2px; display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--orange); }
@@ -667,7 +667,7 @@
 .jd-kind {
   width: 18px; height: 18px;
   display: grid; place-items: center;
-  border-radius: 5px;
+  border-radius: 6px;
   font-size: 11px;
   font-weight: 800;
   color: #fff;
@@ -790,7 +790,7 @@
   flex: none;
   width: 38px; height: 38px;
   display: grid; place-items: center;
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--primary-weak);
   color: var(--primary);
   font-size: 19px;
@@ -808,7 +808,7 @@
   min-width: 0;
   padding: 7px 10px;
   border: 1px solid var(--soft-border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface-2);
   font-size: 11.5px;
 }
@@ -817,12 +817,12 @@
 .jlf-output.done code { color: var(--green); }
 .jlf-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .jlf-busy { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text3); }
-.jlf-error { padding: 9px 12px; border-radius: 9px; background: var(--red-bg); color: var(--red); font-size: 12.5px; line-height: 1.6; }
+.jlf-error { padding: 9px 12px; border-radius: 8px; background: var(--red-bg); color: var(--red); font-size: 12.5px; line-height: 1.6; }
 .jlf-result { display: flex; flex-direction: column; gap: 10px; }
 .jlf-resulthead { display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--text3); }
 .jlf-resulthead b { color: var(--green); font-size: 13px; }
 .jlf-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.jlf-stats > div { display: flex; flex-direction: column; gap: 1px; padding: 8px 10px; border: 1px solid var(--soft-border); border-radius: 9px; background: var(--surface-2); }
+.jlf-stats > div { display: flex; flex-direction: column; gap: 1px; padding: 8px 10px; border: 1px solid var(--soft-border); border-radius: 8px; background: var(--surface-2); }
 .jlf-stats span { font-size: 10.5px; color: var(--text3); }
 .jlf-stats b { font-size: 14px; color: var(--text); font-variant-numeric: tabular-nums; }
 

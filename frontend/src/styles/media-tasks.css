@@ -33,7 +33,7 @@
 .mt-results { display: grid; gap: 10px; min-width: 0; }
 .mt-section-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .mt-section-head h3 span { margin-left: 5px; font-size: 12px; color: var(--text2); font-weight: 450; }
-.mt-files { border: 1px solid var(--border); border-radius: 11px; }
+.mt-files { border: 1px solid var(--border); border-radius: 10px; }
 .mt-file { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px; }
 .mt-file + .mt-file { border-top: 1px solid var(--border); }
 .mt-file .rw-icon { width: 34px; height: 34px; border-radius: 8px; }

@@ -170,7 +170,7 @@ export const STATE_COLOR = {
 
 /* antd ConfigProvider 主题 token（各入口统一从这里取，别再复制粘贴）：
    colorPrimary 跟随主题在 #2563eb / #3b82f6 之间切换，与 CSS 令牌 --primary 同步。 */
-export const BRAND_FONT = 'system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+export const BRAND_FONT = '"Segoe UI Variable Text", system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
 
 export function antdTheme(mode, { algorithm } = {}) {
   const isDark = mode === 'dark';
@@ -179,14 +179,14 @@ export function antdTheme(mode, { algorithm } = {}) {
     token: {
       colorPrimary: isDark ? '#3b82f6' : '#2563eb',
       borderRadius: 12,
-      colorBgLayout: isDark ? '#181818' : '#FDFDFC',
-      colorBgContainer: isDark ? '#1e2127' : '#ffffff',
-      colorBgElevated: isDark ? '#23272e' : '#ffffff',
-      colorBorder: isDark ? '#30353e' : '#e5eaf2',
-      colorBorderSecondary: isDark ? '#292e36' : '#e9edf4',
-      colorText: isDark ? '#eff1f5' : '#1d2129',
-      colorTextSecondary: isDark ? '#bac1cd' : '#4e5969',
-      colorTextTertiary: isDark ? '#929aa8' : '#657184',
+      colorBgLayout: isDark ? '#151619' : '#f6f7f9',
+      colorBgContainer: isDark ? '#1c1e24' : '#ffffff',
+      colorBgElevated: isDark ? '#232730' : '#ffffff',
+      colorBorder: isDark ? 'rgba(255, 255, 255, .085)' : 'rgba(15, 23, 42, .09)',
+      colorBorderSecondary: isDark ? 'rgba(255, 255, 255, .055)' : 'rgba(15, 23, 42, .055)',
+      colorText: isDark ? '#eff2f6' : '#181c23',
+      colorTextSecondary: isDark ? '#b8c0cd' : '#4a5568',
+      colorTextTertiary: isDark ? '#8e97a6' : '#647084',
       fontFamily: BRAND_FONT,
     },
     components: {
@@ -197,10 +197,22 @@ export function antdTheme(mode, { algorithm } = {}) {
         borderRadiusLG: 12,
         fontWeight: 500,
         primaryShadow: isDark
-          ? '0 2px 5px rgba(0, 0, 0, .24)'
-          : '0 1px 3px rgba(37, 99, 235, .17)',
+          ? '0 2px 6px rgba(0, 0, 0, .28)'
+          : '0 1px 2px rgba(37, 99, 235, .18), 0 3px 8px -2px rgba(37, 99, 235, .16)',
         defaultShadow: 'none',
         dangerShadow: 'none',
+      },
+      Table: {
+        headerBg: isDark ? '#22252d' : '#f2f4f8',
+        headerColor: isDark ? '#b8c0cd' : '#4a5568',
+        rowHoverBg: isDark ? '#252933' : '#edf1f6',
+      },
+      Modal: {
+        contentBg: isDark ? '#232730' : '#ffffff',
+        headerBg: isDark ? '#232730' : '#ffffff',
+      },
+      Card: {
+        colorBgContainer: isDark ? '#1c1e24' : '#ffffff',
       },
     },
   };

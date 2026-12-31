@@ -325,7 +325,7 @@ html, body {
   flex: none;
   width: 32px;
   height: 32px;
-  border-radius: 9px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
   font-size: 17px;
@@ -369,7 +369,7 @@ html, body {
   height: 29px;
   padding: 0 9px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--surface-2);
   color: var(--text2);
   font: inherit;

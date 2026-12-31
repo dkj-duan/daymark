@@ -373,7 +373,7 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface-2);
   border: 1px solid var(--soft-border);
   flex-wrap: wrap;
@@ -382,7 +382,7 @@
 .px-pill {
   height: 24px;
   padding: 0 9px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: none;
   background: transparent;
   color: var(--text2);
@@ -478,7 +478,7 @@
 .px-stab {
   height: 26px;
   border: none;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text3);
   font-size: 11.5px;
@@ -517,7 +517,7 @@
   width: 100%;
   padding: 6px 8px;
   border: none;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--text2);
   font-size: 12px;
@@ -682,7 +682,7 @@
   justify-content: center;
   min-width: 34px;
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: 6px;
   font-size: 11px;
   font-weight: 600;
   line-height: 17px;
@@ -868,7 +868,7 @@
   white-space: nowrap;
   cursor: pointer;
   padding: 2px 5px;
-  border-radius: 5px;
+  border-radius: 6px;
   transition: background var(--dur-fast, .15s) var(--ease);
 }
 
@@ -1029,7 +1029,7 @@
 
 .px-ov-card {
   padding: 8px 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--soft-border);
   background: var(--surface-2);
 }
@@ -1090,7 +1090,7 @@
 .px-code-box {
   margin: 0;
   padding: 10px 12px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
@@ -1109,7 +1109,7 @@
   align-items: center;
   gap: 8px;
   padding: 16px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-2);
 }
@@ -1133,7 +1133,7 @@
 
 .px-timing-track {
   height: 10px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--surface-2);
   overflow: hidden;
   position: relative;
@@ -1143,7 +1143,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   min-width: 4px;
   transform-origin: left center;
   animation: px-bar-grow var(--dur-slow, .3s) var(--ease-out, ease) both;
@@ -1158,7 +1158,7 @@
 
 .px-ws-item {
   padding: 8px 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   font-size: 12px;
@@ -1322,7 +1322,7 @@
 
 .px-mode-card {
   padding: 9px 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
   text-align: left;
@@ -1425,7 +1425,7 @@
 /* Diff 表格 */
 .px-diff-grid {
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 8px;
   overflow: auto;
   max-height: 460px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -1474,7 +1474,7 @@
   gap: 8px;
   flex-wrap: wrap;
   padding: 7px 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--soft-border);
   background: var(--surface-2);
 }
@@ -1523,7 +1523,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 9px 12px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--orange) 35%, transparent);
   background: var(--orange-bg);
   color: var(--text);
@@ -1537,7 +1537,7 @@
   gap: 4px;
   flex-wrap: wrap;
   padding: 3px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid var(--soft-border);
   background: var(--surface-2);
 }
@@ -1608,7 +1608,7 @@
 
 .px-ai-thinking {
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--surface-2);
   overflow: hidden;
 }

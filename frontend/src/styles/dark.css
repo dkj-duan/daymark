@@ -7,10 +7,10 @@ html[data-theme="dark"] .side-user:hover {
   background: var(--hover);
   border-color: var(--border);
 }
-html[data-theme="dark"] .top-search { background: transparent; border-radius: 11px; }
+html[data-theme="dark"] .top-search { background: transparent; border-radius: 10px; }
 html[data-theme="dark"] .top-search input {
   background: var(--surface-2) !important;
-  border-radius: 11px !important;
+  border-radius: 10px !important;
   border-color: var(--soft-border) !important;
   color: var(--text) !important;
 }
@@ -20,7 +20,7 @@ html[data-theme="dark"] .top-search input:hover {
 }
 html[data-theme="dark"] .top-search input:focus {
   background: var(--surface) !important;
-  border-radius: 11px !important;
+  border-radius: 10px !important;
   border-color: var(--primary) !important;
   box-shadow: 0 0 0 3px rgba(59, 130, 246, .22);
 }
@@ -92,8 +92,14 @@ html[data-theme="dark"] .ant-modal-content,
 html[data-theme="dark"] .ant-modal-header,
 html[data-theme="dark"] .ant-dropdown-menu,
 html[data-theme="dark"] .ant-select-dropdown {
-  background: var(--card) !important;
+  background: var(--bg-elevated) !important;
   color: var(--text) !important;
+}
+html[data-theme="dark"] .ant-popover-inner {
+  background: var(--bg-elevated) !important;
+}
+html[data-theme="dark"] .ant-modal-header {
+  border-bottom-color: var(--soft-border);
 }
 html[data-theme="dark"] mark { color: inherit; }
 html[data-theme="dark"] .ant-btn-default:not(.port-kill-btn) {
@@ -200,7 +206,7 @@ html[data-theme="dark"] .note-card[data-source="manual"] {
 /* 全局搜索：暗色下与全站控件统一为柔和圆角 */
 html[data-theme="dark"] .top-search,
 html[data-theme="dark"] .top-search input {
-  border-radius: 11px !important;
+  border-radius: 10px !important;
 }
 html[data-theme="dark"] .search-sec { color: var(--text3); }
 html[data-theme="dark"] .search-item-title { color: var(--text); }
@@ -273,17 +279,18 @@ html[data-theme="dark"] .ant-input-affix-wrapper,
 html[data-theme="dark"] .ant-select-selector,
 html[data-theme="dark"] .ant-picker {
   border-radius: 10px !important;
+  background: var(--soft) !important;
 }
 html[data-theme="dark"] .ant-input-affix-wrapper:hover,
 html[data-theme="dark"] .ant-input:hover,
 html[data-theme="dark"] .ant-select-selector:hover {
-  border-color: #3b3b3b !important;
+  border-color: var(--border-strong) !important;
 }
 html[data-theme="dark"] .ant-input-affix-wrapper:focus,
 html[data-theme="dark"] .ant-input-affix-wrapper-focused,
 html[data-theme="dark"] .ant-input:focus {
   border-color: var(--primary) !important;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, .18) !important;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, .2) !important;
 }
 
 /* 框中框修复（2026-10 真实反馈）：affix 搜索框是「外层 wrapper + 内层 input」两层，

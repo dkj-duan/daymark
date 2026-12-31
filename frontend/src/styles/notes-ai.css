@@ -90,7 +90,7 @@
   display: flex; align-items: center; gap: 8px;
   border: none; background: none; cursor: pointer;
   font-size: 13px; color: var(--text); text-align: left;
-  padding: 7px 10px; border-radius: 7px;
+  padding: 7px 10px; border-radius: 8px;
 }
 .nai-ctx button:hover { background: var(--surface-3); }
 .nai-ctx button:disabled { opacity: .5; cursor: default; }

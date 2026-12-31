@@ -108,7 +108,7 @@
   flex: none;
   width: 20px;
   height: 20px;
-  border-radius: 5px;
+  border-radius: 6px;
   object-fit: contain;
 }
 span.pm-icon {

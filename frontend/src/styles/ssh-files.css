@@ -25,7 +25,7 @@
 .sf-crumbs::-webkit-scrollbar { display: none; }
 .sf-crumbs > .anticon { font-size: 9px; }
 .sf-crumbs button {
-  flex: none; max-width: 180px; border: 0; background: transparent; border-radius: 5px;
+  flex: none; max-width: 180px; border: 0; background: transparent; border-radius: 6px;
   font: inherit; font-size: 12px; color: var(--text2); cursor: pointer; padding: 3px 6px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -36,14 +36,14 @@
 .ssh-fm-main { position: relative; }
 .ssh-fm-rows[aria-busy="true"] { opacity: .62; pointer-events: none; }
 .sf-loading { display: grid; gap: 14px; padding: 10px 12px; }
-.sf-loading i { height: 12px; width: 55%; background: var(--surface-3); border-radius: 5px; }
+.sf-loading i { height: 12px; width: 55%; background: var(--surface-3); border-radius: 6px; }
 .sf-loading i:nth-child(2) { width: 36%; }
 .sf-loading i:last-child { width: 45%; }
 .ssh-fm-row.act { box-shadow: inset 2px 0 var(--primary); }
 .ssh-fm-row.act .c-name .nm { font-weight: 500; }
 .ssh-fm-row .c-name .ico { flex: none; }
 .sf-review { display: grid; gap: 10px; padding-block: 6px; font-size: 13px; }
-.sf-file-path { overflow-wrap: anywhere; padding: 8px 10px; color: var(--text2); background: var(--surface-2); border-radius: 7px; }
+.sf-file-path { overflow-wrap: anywhere; padding: 8px 10px; color: var(--text2); background: var(--surface-2); border-radius: 8px; }
 .sf-review small { color: var(--text2); font-size: 12px; }
 .sf-review #sf-excerpt { max-height: 32vh; font: 12px/1.65 Consolas, monospace; }
 .sf-presets { display: flex; flex-wrap: wrap; gap: 6px; }

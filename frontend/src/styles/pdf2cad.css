@@ -311,7 +311,7 @@
 .p2c-busy-card {
   min-width: min(400px, 86vw);
   padding: 26px 34px 24px;
-  border-radius: 20px;
+  border-radius: 16px;
   background: color-mix(in srgb, var(--card) 96%, transparent);
   box-shadow: 0 24px 64px rgba(0, 0, 0, .28), 0 0 0 1px rgba(255, 255, 255, .5) inset;
   text-align: center;

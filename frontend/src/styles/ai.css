@@ -133,7 +133,7 @@
 .llm-provider-note {
   margin-bottom: 10px;
   padding: 8px 12px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--primary-weak);
   color: var(--text2);
   font-size: 12px;
@@ -165,7 +165,7 @@
 .llm-adv {
   margin-top: 12px;
   border: 1px solid var(--border);
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--surface-1);
   overflow: hidden;
 }
@@ -209,7 +209,7 @@
 .llm-picker-card {
   appearance: none; font-family: inherit; text-align: left;
   display: flex; align-items: center; gap: 10px;
-  padding: 10px 11px; border-radius: 11px;
+  padding: 10px 11px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--surface-1);
   cursor: pointer;
   transition: border-color .15s ease, background .15s ease, transform .12s ease;

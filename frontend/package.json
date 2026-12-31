@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "check": "node scripts/check-jsx.mjs",
+    "audit:design": "node scripts/check-design.mjs",
     "build": "node scripts/build.mjs",
     "preview": "vite preview"
   },

@@ -302,7 +302,7 @@ body.json-resizing * { cursor: col-resize !important; }
   text-overflow: ellipsis;
   white-space: nowrap;
   padding: 2px 6px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: color-mix(in srgb, var(--card) 60%, transparent);
   color: var(--text2);
   font-size: 11px;
