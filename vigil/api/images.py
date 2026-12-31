@@ -10,6 +10,7 @@ fetch 超时即断。
 """
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -19,6 +20,8 @@ from .common import ApiError
 from .jobs import job_get as _job_get
 from .jobs import job_put as _job_put
 from .jobs import job_update as _job_update
+
+log = logging.getLogger("vigil.api")   # save_download_output 的失败分支要记日志
 
 
 class ImagesApiMixin:

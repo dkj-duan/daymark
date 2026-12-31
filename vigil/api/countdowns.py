@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import io
+import logging
 import os
 import uuid
 from datetime import date
@@ -15,6 +17,8 @@ from datetime import date
 from .common import ApiError
 from .. import countdowns as cd_mod
 from .. import notes as notes_mod
+
+log = logging.getLogger("vigil.api")
 
 
 class CountdownApiMixin:
@@ -179,6 +183,74 @@ class CountdownApiMixin:
         return 1, m, d, y
 
     # ---------- 封面 ----------
+
+    COVER_MAX = (720, 960)          # 竖图最多 720 宽，横图最多 960 宽；再大只是费流量
+
+    @classmethod
+    def _shrink_cover(cls, data: bytes, kind: str) -> tuple:
+        """Pillow 在就等比缩到 COVER_MAX 以内；带透明通道转 WebP，其余转 JPEG。
+
+        动图（GIF / 动画 WebP / APNG）原样保留——转存会丢帧。压不动或 Pillow
+        不在也原样返回，封面只是锦上添花，不该因为压缩失败让上传 500。
+        """
+        if kind == "gif":
+            return data, "gif"
+        try:
+            from PIL import Image
+        except ImportError:
+            return data, kind
+        try:
+            im = Image.open(io.BytesIO(data))
+            im.load()
+            if getattr(im, "is_animated", False):
+                return data, kind
+            scale = min(cls.COVER_MAX[0] / im.width, cls.COVER_MAX[1] / im.height, 1.0)
+            if scale < 1.0:
+                im = im.resize((max(1, round(im.width * scale)),
+                                max(1, round(im.height * scale))), Image.LANCZOS)
+            out = io.BytesIO()
+            if im.mode in ("RGBA", "LA", "P"):
+                im.convert("RGBA").save(out, format="WEBP", quality=88, method=6)
+                ext = "webp"
+            else:
+                im = im.convert("RGB")
+                im.save(out, format="JPEG", quality=88, optimize=True)
+                ext = "jpg"
+            shrunk = out.getvalue()
+            return (shrunk, ext) if shrunk else (data, kind)
+        except Exception as exc:  # noqa: BLE001 - 压缩是优化项，失败保留原图
+            log.debug("倒数日封面压缩失败（保留原图）：%s", exc)
+            return data, kind
+
+    @classmethod
+    def _decode_cover_image(cls, raw: str) -> tuple:
+        """data URL / 裸 base64 → (bytes, ext)。与头像解码同款校验（大小、魔数）。"""
+        import base64
+        s = (raw or "").strip()
+        if not s:
+            raise ApiError(400, "请选择封面图片")
+        if "," in s and s.lower().startswith("data:"):
+            s = s.split(",", 1)[1]
+        s = "".join(s.split())
+        try:
+            data = base64.b64decode(s, validate=False)
+        except Exception as exc:
+            raise ApiError(400, "图片数据不是合法的 Base64") from exc
+        if len(data) < 8:
+            raise ApiError(400, "图片数据无效")
+        if len(data) > 20_000_000:
+            raise ApiError(400, "图片过大，请选择 20MB 以内的图片")
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            kind = "png"
+        elif data[:3] == b"\xff\xd8\xff":
+            kind = "jpg"
+        elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            kind = "webp"
+        elif data[:6] in (b"GIF87a", b"GIF89a"):
+            kind = "gif"
+        else:
+            raise ApiError(400, "仅支持 PNG / JPEG / WebP / GIF 封面")
+        return cls._shrink_cover(data, kind)
 
     def countdown_cover_upload(self, match, query, body):
         uid = match.group(1)

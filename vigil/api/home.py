@@ -5,10 +5,15 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import os
 from .common import (
     ApiError,
 )
+
+# 今日收尾 / 全局搜索的 except 分支要记日志：以前模块里没定义 log，降级路径一走到就
+# NameError，把本来只想「忽略并继续」的请求整个打成 500。
+log = logging.getLogger("vigil.api")
 
 
 class HomeApiMixin:
