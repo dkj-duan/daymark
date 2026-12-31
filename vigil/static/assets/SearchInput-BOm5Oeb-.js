@@ -1,0 +1,1 @@
+import{R as s,j as t}from"./vendor-react-C4V52l5J.js";import{I as n,u}from"./vendor-antd-DFodK3f2.js";const i=s.forwardRef(function({prefix:a=t.jsx(u,{}),className:r="",...e},o){return t.jsx(n,{ref:o,allowClear:!0,prefix:a,...e,className:`search-input${r?` ${r}`:""}`})});export{i as S};
