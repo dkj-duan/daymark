@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vigil.api import Api
 from vigil.notify import Notifier
 from vigil.scheduler import Scheduler
-from vigil.settings_contract import DEFAULTS, ai_view
+from vigil.settings_contract import DEFAULTS, ai_scene_settings, ai_view
 from vigil.storage import Storage
 
 
@@ -95,6 +95,36 @@ class SettingsSaveTest(unittest.TestCase):
         # 显式设置不被默认值顶掉
         view = ai_view({"notes": {"max_tokens": 512}})
         self.assertEqual(view["notes"]["max_tokens"], 512)
+
+    def test_translate_provider_secrets_survive_ai_saves(self):
+        """回归：_save_ai_settings 必须用 mask_secrets=False 读旧值，否则保存任意 AI 场景都会把翻译密钥清空。"""
+        self.call("POST", "/api/settings", {"ai": {"translate": {
+            "engine": "baidu",
+            "providers": {"baidu": {"app_id": "202612310001", "secret_key": "bd-secret-xyz"}},
+        }}})
+        # GET 对前端脱敏
+        _, view = self.call("GET", "/api/settings")
+        self.assertEqual(view["ai"]["translate"]["providers"]["baidu"]["app_id"], "202612310001")
+        self.assertEqual(view["ai"]["translate"]["providers"]["baidu"]["secret_key"], "")
+        self.assertTrue(view["ai"]["translate"]["providers"]["baidu"]["has_secret_key"])
+        # 1) 再次保存翻译设置且密钥留空 = 保留原值
+        self.call("POST", "/api/settings", {"ai": {"translate": {
+            "engine": "baidu",
+            "target_lang": "zh",
+            "providers": {"baidu": {"app_id": "202612310001", "secret_key": ""}},
+        }}})
+        # 2) 保存其它 AI 场景（ssh / auto）也不能冲掉翻译密钥
+        self.call("POST", "/api/settings", {"ai": {"ssh": {"temperature": 0.2}}})
+        # 后端读取明文必须依然完整存在
+        internal = ai_scene_settings(self.storage, "translate")
+        self.assertEqual(internal["providers"]["baidu"]["app_id"], "202612310001")
+        self.assertEqual(internal["providers"]["baidu"]["secret_key"], "bd-secret-xyz")
+        # 3) 显式传 None = 清除密钥
+        self.call("POST", "/api/settings", {"ai": {"translate": {
+            "providers": {"baidu": {"secret_key": None}},
+        }}})
+        internal2 = ai_scene_settings(self.storage, "translate")
+        self.assertEqual(internal2["providers"]["baidu"]["secret_key"], "")
 
 
 if __name__ == "__main__":

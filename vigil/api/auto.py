@@ -11,12 +11,16 @@
 """
 from __future__ import annotations
 
+import copy
+import hmac
 import logging
 import re
+import secrets as py_secrets
 import threading
 import time
 import uuid
 
+from .. import secrets as vigil_secrets
 from .common import (
     ApiError,
     _clamp_int,
@@ -26,8 +30,8 @@ log = logging.getLogger("vigil.api.auto")
 
 _MASK = "***"
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
-# deliver.notify：跑完要不要发通知（定时任务无人值守，成败得能推到人）
-_NOTIFY_MODES = ("never", "failure", "always")
+# deliver.notify：跑完要不要发通知（never / failure / on_change 仅状态变化 / always）
+_NOTIFY_MODES = ("never", "failure", "on_change", "always")
 _DELIVER_FIELDS = ("type", "url", "method", "body_template", "notify")
 GOAL_MAX = 2000
 
@@ -110,6 +114,17 @@ def _fail_running_steps(job):
             item["status"] = "failed"
 
 
+def _mask_schedule(schedule) -> dict:
+    """脱敏调度配置：webhook token 经 DPAPI 加密落库，视图层只返回 has_token。"""
+    out = dict(schedule or {})
+    if out.get("kind") == "webhook":
+        tok = str(out.pop("token", "") or "").strip()
+        out["has_token"] = bool(tok)
+    else:
+        out.pop("token", None)
+    return out
+
+
 def _mask_deliver(deliver) -> dict:
     """输出形状：header 值只回 ***，前端据此显示「已配置」。"""
     out = dict(deliver or {})
@@ -133,6 +148,8 @@ def _merge_deliver(old, incoming) -> dict:
             base[key] = value
     if "ai_diagnose" in incoming and incoming["ai_diagnose"] is not None:
         base["ai_diagnose"] = bool(incoming["ai_diagnose"])
+    if "timeout_sec" in incoming and incoming["timeout_sec"] is not None:
+        base["timeout_sec"] = _clamp_int(incoming.get("timeout_sec"), 0, 3600, 0)
     if "headers" in incoming:
         old_headers = base.get("headers")
         old_headers = old_headers if isinstance(old_headers, dict) else {}
@@ -163,11 +180,24 @@ EVENT_TRIGGERS = (
 )
 
 
-def _valid_schedule(raw) -> dict:
+def _valid_schedule(raw, old_schedule: dict | None = None) -> dict:
+    from .. import auto_cron
     src = raw if isinstance(raw, dict) else {}
     kind = str(src.get("kind") or "daily").strip()
-    if kind not in ("daily", "weekdays", "weekly", "interval", "chain", "event"):
-        raise ApiError(400, "请选择每天、周一至周五、每周、间隔、链式或事件触发")
+    if kind not in ("daily", "weekdays", "weekly", "interval", "cron", "webhook", "chain", "event"):
+        raise ApiError(400, "请选择每天、周一至周五、每周、间隔、Cron、Webhook、链式或事件触发")
+    if kind == "cron":
+        expr = str(src.get("expr") or "").strip()
+        try:
+            norm = auto_cron.validate_cron(expr)
+        except ValueError as exc:
+            raise ApiError(400, str(exc) or "无效的 5 字段 Cron 表达式") from None
+        return {"kind": "cron", "expr": norm}
+    if kind == "webhook":
+        old_tok = ""
+        if isinstance(old_schedule, dict) and old_schedule.get("kind") == "webhook":
+            old_tok = str(old_schedule.get("token") or "").strip()
+        return {"kind": "webhook", "token": old_tok}
     if kind == "event":
         ev = str(src.get("event") or "").strip().lower()
         if ev not in EVENT_TRIGGERS:
@@ -204,21 +234,34 @@ def _valid_schedule(raw) -> dict:
 
 
 def _task_health_stats(storage, task_id: int) -> dict:
-    """任务健康度：最近 20 次运行的成功率 / 平均耗时 / 发生过自愈的运行次数。
-
-    自愈次数按 steps 里的 fixed_params 标记统计（一次运行算一次），
-    由 storage.count_auto_repairs 用 LIKE 扫描，不解析全量 steps JSON。
-    """
+    """任务健康度：最近 20 次运行的成功率 / 平均耗时 / 自愈次数 / 最近 10 次迷你状态条。"""
     runs = storage.list_auto_runs(task_id, 20)
     if not runs:
-        return {"runs": 0, "ok_rate": None, "avg_ms": None, "repairs": 0}
+        return {"runs": 0, "ok_rate": None, "avg_ms": None, "repairs": 0, "recent": []}
     ok = sum(1 for r in runs if r["status"] == "ok")
     durs = [r["finished_at"] - r["started_at"] for r in runs
             if r.get("finished_at") and r["finished_at"] > r["started_at"]]
+    recent = [
+        {
+            "id": r["id"],
+            "status": r["status"],
+            "ms": (r["finished_at"] - r["started_at"]) if (r.get("finished_at") and r["finished_at"] > r["started_at"]) else 0,
+            "started_at": r.get("started_at") or 0,
+        }
+        for r in reversed(runs[:10])
+    ]
     return {"runs": len(runs),
             "ok_rate": round(ok * 100 / len(runs)),
             "avg_ms": round(sum(durs) / len(durs)) if durs else None,
-            "repairs": storage.count_auto_repairs(task_id, 20)}
+            "repairs": storage.count_auto_repairs(task_id, 20),
+            "recent": recent}
+
+
+def _present_task(task: dict) -> dict:
+    out = dict(task)
+    out["deliver"] = _mask_deliver(out.get("deliver"))
+    out["schedule"] = _mask_schedule(out.get("schedule"))
+    return out
 
 
 class AutoApiMixin:
@@ -226,7 +269,7 @@ class AutoApiMixin:
     # ---------- 任务 ----------
 
     def auto_tasks(self, match, query, body):
-        tasks = [dict(t, deliver=_mask_deliver(t["deliver"]),
+        tasks = [dict(_present_task(t),
                       stats=_task_health_stats(self.storage, t["id"]))
                  for t in self.storage.list_auto_tasks()]
         return 200, {"tasks": tasks}
@@ -235,8 +278,7 @@ class AutoApiMixin:
         task = self.storage.get_auto_task(int(match.group(1)))
         if not task:
             raise ApiError(404, "任务不存在")
-        task["deliver"] = _mask_deliver(task["deliver"])
-        return 200, {"task": task}
+        return 200, {"task": _present_task(task)}
 
     def auto_task_save(self, match, query, body):
         """新建或更新任务。带 id 走更新，否则新建。
@@ -253,7 +295,15 @@ class AutoApiMixin:
         goal = str(body.get("goal") or "").strip()
         if len(goal) > GOAL_MAX:
             raise ApiError(400, f"需求描述请控制在 {GOAL_MAX} 字以内")
-        schedule = _valid_schedule(body.get("schedule"))
+        raw_id = body.get("id")
+        old_task = None
+        if raw_id:
+            task_id = _clamp_int(raw_id, 1, 10 ** 9, 0)
+            old_task = self.storage.get_auto_task(task_id)
+            if not old_task:
+                raise ApiError(404, "任务不存在")
+        schedule = _valid_schedule(body.get("schedule"),
+                                   old_schedule=old_task["schedule"] if old_task else None)
         if schedule.get("kind") == "chain":
             ref = int(schedule["task_id"])
             own_id = _clamp_int(body.get("id"), 1, 10 ** 9, 0)
@@ -281,15 +331,11 @@ class AutoApiMixin:
             except auto_graph.GraphInvalid as exc:
                 raise ApiError(400, f"流程不合法：{exc}") from None
 
-        raw_id = body.get("id")
-        if raw_id:
-            task_id = _clamp_int(raw_id, 1, 10 ** 9, 0)
-            old = self.storage.get_auto_task(task_id)
-            if not old:
-                raise ApiError(404, "任务不存在")
+        if old_task is not None:
+            task_id = old_task["id"]
             fields = {"name": name, "goal": goal, "schedule": schedule,
-                      "deliver": _merge_deliver(old["deliver"], body.get("deliver")),
-                      "enabled": bool(body.get("enabled", old["enabled"]))}
+                      "deliver": _merge_deliver(old_task["deliver"], body.get("deliver")),
+                      "enabled": bool(body.get("enabled", old_task["enabled"]))}
             # 不传 graph 就保持原流程——只改名字/调度不该把画布清空
             if graph_given:
                 fields["graph"] = graph
@@ -302,8 +348,7 @@ class AutoApiMixin:
             if body.get("chat_session_id"):
                 self.storage.auto_chat_touch(_clamp_int(body["chat_session_id"], 1, 10 ** 9, 0), task_id)
         task = self.storage.get_auto_task(task_id)
-        task["deliver"] = _mask_deliver(task["deliver"])
-        return 200, {"ok": True, "task": task}
+        return 200, {"ok": True, "task": _present_task(task)}
 
     def auto_compile(self, match, query, body):
         """把需求编译成节点图：**启动后台 job，立即返回 job_id**。
@@ -686,10 +731,9 @@ class AutoApiMixin:
             raise ApiError(400, f"固化后的流程不合法：{exc}") from None
         self.storage.update_auto_task(task["id"], graph=graph)
         updated = self.storage.get_auto_task(task["id"])
-        updated["deliver"] = _mask_deliver(updated["deliver"])
         log.info("自愈参数已固化 task=%s run=%s（%d 处）",
                  task["id"], run_id, applied)
-        return 200, {"ok": True, "applied": applied, "task": updated}
+        return 200, {"ok": True, "applied": applied, "task": _present_task(updated)}
 
     def auto_task_delete(self, match, query, body):
         task_id = _clamp_int(body.get("id"), 1, 10 ** 9, 0)
@@ -767,20 +811,152 @@ class AutoApiMixin:
             raise ApiError(400, res.get("error") or "AI 诊断不可用，请先在「设置 → AI」配置模型 Key")
         return 200, {"ok": True, "run_id": run_id, "diagnosis": res["diagnosis"]}
 
+    def auto_run_stop(self, match, query, body):
+        """POST /api/auto/runs/<id>/stop：中止正在运行中的自动化任务。"""
+        run_id = int(match.group(1))
+        run = self.storage.get_auto_run(run_id)
+        if not run:
+            raise ApiError(404, "执行记录不存在")
+        if run["status"] != "running":
+            return 200, {"ok": True, "status": run["status"], "signaled": False}
+        signaled = bool(self.scheduler.stop_auto_run(run_id))
+        if not signaled:
+            # 进程重启遗留的僵尸 running 记录：直接收尾为 cancelled
+            self.storage.finish_auto_run(
+                run_id, "cancelled", steps=run.get("steps") or [],
+                error="任务已被手动停止",
+            )
+            self.storage.mark_auto_task_run(run["task_id"], "cancelled")
+        return 200, {"ok": True, "run_id": run_id, "signaled": signaled}
+
+    def auto_cron_preview(self, match, query, body):
+        """POST /api/auto/cron/preview：校验 5 字段 Cron 并返回中文解读与未来 5 次触发时刻。"""
+        from .. import auto_cron
+        expr = str((body or {}).get("expr") or "").strip()
+        try:
+            norm = auto_cron.validate_cron(expr)
+        except ValueError as exc:
+            return 200, {"ok": False, "expr": expr, "error": str(exc), "desc": "", "next_runs": []}
+        runs = auto_cron.next_runs(norm, count=5)
+        return 200, {
+            "ok": True,
+            "expr": norm,
+            "error": "",
+            "desc": auto_cron.describe_cron_zh(norm),
+            "next_runs": runs,
+        }
+
+    def auto_task_clone(self, match, query, body):
+        """POST /api/auto/tasks/<id>/clone：克隆任务（默认停用并脱敏敏感 header / webhook token）。"""
+        src = self.storage.get_auto_task(int(match.group(1)))
+        if not src:
+            raise ApiError(404, "任务不存在")
+        deliver = copy.deepcopy(src.get("deliver") or {})
+        deliver.pop("headers", None)
+        schedule = copy.deepcopy(src.get("schedule") or {"kind": "daily", "time": "09:00"})
+        if schedule.get("kind") == "webhook":
+            schedule = {"kind": "webhook", "token": ""}
+        graph = copy.deepcopy(src.get("graph") or {})
+        new_name = f"{src['name']} (副本)"[:120]
+        new_id = self.storage.add_auto_task(
+            new_name, src.get("goal") or "", sources=[], schedule=schedule,
+            deliver=deliver, enabled=False, graph=graph,
+        )
+        cloned = self.storage.get_auto_task(new_id)
+        return 200, {"ok": True, "task": _present_task(cloned)}
+
+    def auto_task_webhook_token(self, match, query, body):
+        """POST /api/auto/tasks/<id>/webhook-token：生成或重置本机 Webhook 令牌（DPAPI 加密落库，仅本次返回完整 URL）。"""
+        task_id = int(match.group(1))
+        task = self.storage.get_auto_task(task_id)
+        if not task:
+            raise ApiError(404, "任务不存在")
+        raw_tok = py_secrets.token_urlsafe(24)
+        enc_tok = vigil_secrets.protect(raw_tok)
+        schedule = {"kind": "webhook", "token": enc_tok}
+        self.storage.update_auto_task(task_id, schedule=schedule)
+        port = int(getattr(self, "self_port", 0) or 0)
+        url = (f"http://127.0.0.1:{port}/api/auto/webhook/{raw_tok}"
+               if port else f"/api/auto/webhook/{raw_tok}")
+        updated = self.storage.get_auto_task(task_id)
+        return 200, {"ok": True, "url": url, "has_token": True, "task": _present_task(updated)}
+
+    def auto_webhook_trigger(self, match, query, body):
+        """POST /api/auto/webhook/<token>：外部/本机脚本通过随机令牌触发对应 Webhook 自动化任务。"""
+        raw_tok = str(match.group(1) or "").strip()
+        if len(raw_tok) < 12:
+            raise ApiError(404, "无效的 Webhook 令牌")
+        matched = None
+        for task in self.storage.list_auto_tasks():
+            sched = task.get("schedule") or {}
+            if sched.get("kind") != "webhook":
+                continue
+            stored = str(sched.get("token") or "").strip()
+            if not stored:
+                continue
+            try:
+                plain = vigil_secrets.unprotect(stored)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("解密 Webhook 令牌失败 task=%s：%s", task.get("id"), exc)
+                continue
+            if plain and hmac.compare_digest(plain, raw_tok):
+                matched = task
+                break
+        if not matched:
+            raise ApiError(404, "无效的 Webhook 令牌")
+        if not matched.get("enabled"):
+            raise ApiError(403, "该自动化任务已停用")
+        tid = int(matched["id"])
+        if any(r["status"] == "running" for r in self.storage.list_auto_runs(tid, 5)):
+            raise ApiError(409, "该任务正在执行中，请稍候")
+        payload = body if isinstance(body, dict) else {"body": body}
+        run_id = self.storage.start_auto_run(tid, "webhook")
+        self.scheduler.submit_auto_run(tid, run_id, "webhook", event_payload=payload)
+        log.info("Webhook 触发自动化任务 task=%s run=%s", tid, run_id)
+        return 200, {"ok": True, "task_id": tid, "run_id": run_id}
+
     # ---------- 数据源预览 ----------
 
     def auto_sources(self, match, query, body):
-        """可查数据源概览：配置界面与 AI 上下文共用（敏感表已剔除）。"""
-        from .. import auto_sql
+        """可查数据源概览：SQLite 表 + SSH 主机列表 + 已解锁密码库标题（仅名称，不含密码）。"""
+        from .. import auto_sql, passwords as pw_mod
         try:
             tables = auto_sql.list_tables(self.storage.path)
         except Exception as exc:  # noqa: BLE001 - 预览失败不该挡住任务管理页
-            import logging
-            logging.getLogger("vigil.api.auto").warning("数据源预览失败：%s", exc)
+            log.warning("数据源预览失败：%s", exc)
             tables = []
-        return 200, {"sources": [{
-            "type": "sqlite",
-            "label": "本应用数据库（只读）",
-            "path": self.storage.path,
-            "tables": tables,
-        }]}
+        ssh_hosts = []
+        try:
+            for h in self.storage.list_ssh_hosts():
+                ssh_hosts.append({
+                    "id": h["id"],
+                    "name": h["name"],
+                    "host": h["host"],
+                    "port": h.get("port") or 22,
+                    "username": h["username"],
+                    "env_tag": h.get("env_tag") or "",
+                })
+        except Exception as exc:  # noqa: BLE001
+            log.warning("读取 SSH 主机列表失败：%s", exc)
+        vault_items = []
+        vault_unlocked = False
+        try:
+            res = pw_mod.list_entries(self.storage)
+            vault_unlocked = True
+            for it in (res.get("items") or []):
+                vault_items.append({"id": it["id"], "title": it.get("title") or ""})
+        except pw_mod.PasswordError:
+            vault_unlocked = False
+        except Exception as exc:  # noqa: BLE001
+            log.debug("读取密码库标题跳过：%s", exc)
+        return 200, {
+            "sources": [{
+                "type": "sqlite",
+                "label": "本应用数据库（只读）",
+                "path": self.storage.path,
+                "tables": tables,
+            }],
+            "ssh_hosts": ssh_hosts,
+            "vault_items": vault_items,
+            "vault_unlocked": vault_unlocked,
+        }

@@ -54,7 +54,7 @@
 .sm-tools { gap: 8px; flex-wrap: wrap; }
 .sm-tools .ant-select { min-width: 110px; }
 .sm-tools .search-input { width: 196px; }
-.sm-table { overflow-x: auto; }
+.sm-table { overflow-x: auto; overflow-y: hidden; }
 .sm-health { min-width: 860px; --sm-grid: minmax(175px, 1.55fr) 92px minmax(190px, 1.25fr) minmax(88px, .68fr) minmax(78px, .64fr) minmax(94px, .76fr) 68px; }
 .sm-expiry { min-width: 828px; --sm-grid: minmax(150px, 1.4fr) 1fr 110px 104px 75px 148px; }
 .sm-incidents { min-width: 680px; --sm-grid: 1.1fr 90px 2fr 152px 110px; }

@@ -238,9 +238,10 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
                                          "authed": authed, "version": __version__})
         is_renew_cb = method == "POST" and bool(re.fullmatch(r"/api/monitors/\d+/renew-callback", path))
         is_ssh_ipc = method == "POST" and path == "/api/ssh/external/enqueue"
+        is_auto_webhook = method == "POST" and bool(re.fullmatch(r"/api/auto/webhook/[A-Za-z0-9_-]{12,80}", path))
         if is_ssh_ipc and not self._is_loopback(self.client_address[0] if self.client_address else ""):
             return self._send_json(403, {"error": "外部 SSH 交棒只允许本机回环访问"})
-        if not authed and path != "/api/login" and not is_renew_cb and not is_ssh_ipc:
+        if not authed and path != "/api/login" and not is_renew_cb and not is_ssh_ipc and not is_auto_webhook:
             return self._send_json(401, {"error": "需要登录"})
         m = re.fullmatch(r"/api/media-tasks/([a-f0-9]{32})/files/(\d{1,7})", path)
         if m and method == 'GET':

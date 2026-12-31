@@ -197,7 +197,7 @@ class SettingsDomainsMixin:
         """各 AI 场景的设置：连接 / 模型 / 思考 / 人设追加 / 温度 / 输出上限。"""
         if not isinstance(a_in, dict):
             return
-        old = ai_view(self.storage.get_setting("ai", {}))
+        old = ai_view(self.storage.get_setting("ai", {}), mask_secrets=False)
         new = {"ssh": dict(old["ssh"]), "notes": dict(old["notes"]),
                "github": dict(old["github"]), "files": dict(old["files"]),
                "git": dict(old["git"]), "inbox": dict(old["inbox"]),

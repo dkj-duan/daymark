@@ -27,12 +27,20 @@ function inline(s, q, citations = null) {
   let html = String(s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/~~(.+?)~~/g, '<del>$1</del>')
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, t, href) => (
       /^(https?:|mailto:)/i.test(href)
         ? `<a href="${href.replace(/"/g, '%22')}" target="_blank" rel="noreferrer">${t}</a>`
         : t
-    ));
+    ))
+    .replace(/<code>.*?<\/code>|<a\b[^>]*>.*?<\/a>|(https?:\/\/[^\s<>"'()（）\u4e00-\u9fa5]+)/gi, (m, url) => {
+      if (!url) return m;
+      const clean = url.replace(/[.,;:!?，。；：！？]+$/, '');
+      const tail = url.slice(clean.length);
+      return `<a href="${clean.replace(/"/g, '%22')}" target="_blank" rel="noreferrer">${clean}</a>${tail}`;
+    });
   if (Array.isArray(citations) && citations.length > 0) {
     html = html.replace(/<code>.*?<\/code>|<a\b[^>]*>.*?<\/a>|(?<![\\!a-zA-Z0-9_])\[([1-9]\d?)\](?![(:])/g, (m, numStr) => {
       if (!numStr) return m;

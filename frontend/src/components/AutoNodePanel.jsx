@@ -9,12 +9,12 @@
  *   · AI 帮你写：一句话生成本节点参数（带上级卡片与任务目标）；
  *   · 单步执行：按当前画布的图只跑到本节点（含上游），结果就地展示。
  */
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  App as AntApp, Button, Input, InputNumber, Popconfirm, Select, Tag,
+  App as AntApp, Button, Input, InputNumber, Popconfirm, Popover, Select, Switch, Tag, Tooltip,
 } from 'antd';
 import {
-  AppstoreOutlined, CloseOutlined, CodeOutlined, DatabaseOutlined, CheckSquareOutlined,
+  AppstoreOutlined, CloseOutlined, CloudServerOutlined, CodeOutlined, DatabaseOutlined, CheckSquareOutlined,
   FileTextOutlined, FilterOutlined, InboxOutlined, DeleteOutlined,
   FolderOpenOutlined, FunctionOutlined, NodeIndexOutlined,
   PlayCircleOutlined, RobotOutlined, ThunderboltOutlined,
@@ -27,6 +27,7 @@ const TONE = {
   purple: 'var(--purple)',
   blue: 'var(--primary)',
   gold: 'var(--gold)',
+  pink: 'var(--pink)',
   green: 'var(--green)',
   orange: 'var(--orange)',
 };
@@ -35,6 +36,7 @@ const TYPE_ICON = {
   database: <DatabaseOutlined />,
   sparkles: <RobotOutlined />,
   terminal: <CodeOutlined />,
+  ssh: <CloudServerOutlined />,
   function: <FunctionOutlined />,
   branch: <NodeIndexOutlined />,
   check: <CheckSquareOutlined />,
@@ -42,6 +44,18 @@ const TYPE_ICON = {
   inbox: <InboxOutlined />,
   filter: <FilterOutlined />,
   batch: <AppstoreOutlined />,
+};
+
+const VAR_FIELD_KEYS = new Set([
+  'url', 'headers', 'params', 'body', 'command', 'prompt',
+  'criteria', 'expression', 'template', 'title', 'path', 'content',
+]);
+
+const ENV_TAG_LABEL = {
+  prod: '生产',
+  staging: '预发',
+  test: '测试',
+  dev: '开发',
 };
 
 const LANG_CHIP = {
@@ -74,12 +88,15 @@ function fieldVisible(field, params) {
     (values || []).includes((params || {})[key]));
 }
 
-function Field({ label, required, help, children }) {
+function Field({ label, required, help, extra, children }) {
   return (
     <div className="auto-fm">
       <div className="auto-fm-label">
-        {label}
-        {required ? <span className="auto-fm-req">*</span> : null}
+        <span>
+          {label}
+          {required ? <span className="auto-fm-req">*</span> : null}
+        </span>
+        {extra}
       </div>
       {children}
       {help ? <div className="auto-fm-help">{help}</div> : null}
@@ -88,7 +105,7 @@ function Field({ label, required, help, children }) {
 }
 
 export default function AutoNodePanel({
-  node, spec, graph, goal, hidden, onPatch, onDelete, onClose,
+  node, spec, graph, goal, hidden, sourcesMeta, onPatch, onDelete, onClose,
 }) {
   const { message } = AntApp.useApp();
   const cmDark = useDarkTheme();
@@ -97,32 +114,175 @@ export default function AutoNodePanel({
   const [testBusy, setTestBusy] = useState(false);
   const [testRes, setTestRes] = useState(null);
 
+  // 180ms 纯 GPU 滑出淡出关闭动效：node 置空时保留上一帧快照播放退场，然后卸载
+  const [cached, setCached] = useState(() => (node && spec ? { node, spec } : null));
+  const [closing, setClosing] = useState(false);
+  const closeTimerRef = useRef(0);
+
+  useEffect(() => {
+    clearTimeout(closeTimerRef.current);
+    if (node && spec) {
+      setCached({ node, spec });
+      setClosing(false);
+    } else if (cached) {
+      setClosing(true);
+      closeTimerRef.current = window.setTimeout(() => {
+        setCached(null);
+        setClosing(false);
+      }, 180);
+    }
+    return () => clearTimeout(closeTimerRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [node, spec]);
+
+  const activeNode = (node && spec) ? node : cached?.node;
+  const activeSpec = (node && spec) ? spec : cached?.spec;
+
   // 换节点时，AI 描述与试跑结果都要清干净
   useEffect(() => {
     setHint('');
     setTestRes(null);
-  }, [node?.id]);
+  }, [activeNode?.id]);
 
-  // 上级卡片：连了线才有——AI 填参时把它们喂给模型（知道数据从哪来）
+  // 上级卡片：直接上级（给 AI 填参）+ 全部祖先节点（给 {{nodeId.text}} 变量选择器）
   const upNodes = useMemo(() => {
-    if (!node || !graph) return [];
+    if (!activeNode || !graph) return [];
     return (graph.edges || [])
-      .filter((e) => e.to === node.id)
+      .filter((e) => e.to === activeNode.id)
       .map((e) => (graph.nodes || []).find((n) => n.id === e.from))
       .filter(Boolean)
-      .map((n) => ({ type: n.type, title: n.title, params: n.params }));
-  }, [node, graph]);
+      .map((n) => ({ id: n.id, type: n.type, title: n.title, params: n.params }));
+  }, [activeNode, graph]);
 
-  if (!node || !spec) return null;
-  const p = node.params || {};
-  const isShell = node.type === 'shell_run';
-  const isScript = node.type === 'script_run';
-  const isCode = isShell || isScript;
-  const isCondition = node.type === 'condition';
-  const tone = TONE[spec.tone] || 'var(--primary)';
+  const ancestorNodes = useMemo(() => {
+    if (!activeNode || !graph) return [];
+    const byId = new Map((graph.nodes || []).map((n) => [n.id, n]));
+    const seen = new Set();
+    const stack = (graph.edges || []).filter((e) => e.to === activeNode.id).map((e) => e.from);
+    const out = [];
+    while (stack.length) {
+      const id = stack.pop();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const n = byId.get(id);
+      if (n) {
+        out.push(n);
+        (graph.edges || []).filter((e) => e.to === id).forEach((e) => stack.push(e.from));
+      }
+    }
+    return out;
+  }, [activeNode, graph]);
+
+  if (!activeNode || !activeSpec) return null;
+  const p = activeNode.params || {};
+  const isShell = activeNode.type === 'shell_run';
+  const isScript = activeNode.type === 'script_run';
+  const isSsh = activeNode.type === 'ssh_exec';
+  const isCode = isShell || isScript || isSsh;
+  const isCondition = activeNode.type === 'condition';
+  const tone = TONE[activeSpec.tone] || 'var(--primary)';
 
   const setParam = (key, value) => onPatch({ params: { ...p, [key]: value } });
-  const fields = (spec.fields || []).filter((f) => fieldVisible(f, p));
+  const fields = (activeSpec.fields || []).filter((f) => fieldVisible(f, p));
+
+  const appendVar = (fieldKey, token) => {
+    const cur = String(p[fieldKey] || '');
+    setParam(fieldKey, cur + token);
+  };
+
+  /** 变量选择器浮层（点击直接插入 {{...}} 到指定字段）。 */
+  const varPickerBtn = (fieldKey) => {
+    if (!VAR_FIELD_KEYS.has(fieldKey)) return null;
+    const allowVault = activeNode.type === 'http_fetch' || activeNode.type === 'ssh_exec';
+    const vaultItems = sourcesMeta?.vault_items || [];
+    const builtins = [
+      { tok: '{{today}}', desc: '今天' },
+      { tok: '{{yesterday}}', desc: '昨天' },
+      { tok: '{{now}}', desc: '当前时间' },
+      { tok: '{{weekday}}', desc: '星期' },
+      { tok: '{{upstream}}', desc: '上游文本' },
+      { tok: '{{event.json.字段}}', desc: '事件/Webhook' },
+    ];
+    if (activeNode.type === 'foreach') {
+      builtins.unshift({ tok: '{{item}}', desc: '当前项' }, { tok: '{{index}}', desc: '序号' });
+    }
+    const content = (
+      <div className="auto-var-pop">
+        {ancestorNodes.length > 0 && (
+          <div>
+            <div className="auto-var-sec-title">上游节点产出</div>
+            <div className="auto-var-list">
+              {ancestorNodes.map((u) => (
+                <React.Fragment key={u.id}>
+                  <button
+                    type="button"
+                    className="auto-var-chip"
+                    onClick={() => appendVar(fieldKey, `{{${u.id}.text}}`)}
+                  >
+                    {`{{${u.id}.text}}`}<em>{u.title}</em>
+                  </button>
+                  <button
+                    type="button"
+                    className="auto-var-chip"
+                    onClick={() => appendVar(fieldKey, `{{${u.id}.json.字段}}`)}
+                  >
+                    {`{{${u.id}.json.字段}}`}
+                  </button>
+                </React.Fragment>
+              ))}
+            </div>
+          </div>
+        )}
+        <div>
+          <div className="auto-var-sec-title">内置与事件变量</div>
+          <div className="auto-var-list">
+            {builtins.map((b) => (
+              <button
+                key={b.tok}
+                type="button"
+                className="auto-var-chip"
+                onClick={() => appendVar(fieldKey, b.tok)}
+              >
+                {b.tok}<em>{b.desc}</em>
+              </button>
+            ))}
+          </div>
+        </div>
+        {allowVault && (
+          <div>
+            <div className="auto-var-sec-title">密码库凭据（执行时内存注入并自动脱敏）</div>
+            {vaultItems.length > 0 ? (
+              <div className="auto-var-list">
+                {vaultItems.slice(0, 12).map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    className="auto-var-chip"
+                    onClick={() => appendVar(fieldKey, `{{vault.${v.title || v.id}}}`)}
+                  >
+                    {`{{vault.${v.title || v.id}}}`}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div style={{ fontSize: 11, color: 'var(--text3)' }}>
+                {sourcesMeta?.vault_unlocked
+                  ? '密码库暂无条目'
+                  : '解锁「密码管理」后可点选；也可手写 {{vault.条目名}}'}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+    return (
+      <Popover trigger="click" placement="leftTop" content={content} arrow={false}>
+        <button type="button" className="auto-var-btn" title="插入上游 / 内置 / 密码库变量">
+          {'{{ }}'}
+        </button>
+      </Popover>
+    );
+  };
 
   /** 打开系统选择框挑路径（桌面版能力；浏览器里提示手动粘贴）。
    *  mode: dir=文件夹 / file=选已有文件 / save=另存新文件。 */
@@ -166,7 +326,7 @@ export default function AutoNodePanel({
     setGenBusy(true);
     try {
       const res = await api('POST', '/api/auto/node-generate', {
-        type: node.type,
+        type: activeNode.type,
         hint: text,
         params: p,
         upstream: upNodes,
@@ -189,7 +349,7 @@ export default function AutoNodePanel({
     try {
       const res = await api('POST', '/api/auto/run-node', {
         graph: { nodes: graph.nodes, edges: graph.edges },
-        target_id: node.id,
+        target_id: activeNode.id,
       });
       setTestRes(res);
     } catch (err) {
@@ -244,16 +404,38 @@ export default function AutoNodePanel({
         </Field>
       );
     }
+    if (field.picker === 'ssh_host') {
+      const hostOptions = (sourcesMeta?.ssh_hosts || []).map((h) => {
+        const tag = ENV_TAG_LABEL[h.env_tag] ? `[${ENV_TAG_LABEL[h.env_tag]}] ` : '';
+        return {
+          value: String(h.id),
+          label: `${tag}${h.name} (${h.username}@${h.host}:${h.port || 22})`,
+        };
+      });
+      return (
+        <Field key={field.key} label={field.label} required={field.required} help={field.help}>
+          <Select
+            style={{ width: '100%' }}
+            showSearch
+            optionFilterProp="label"
+            placeholder={hostOptions.length ? '选择已保存的 SSH 主机' : '请先在「SSH 终端」保存主机'}
+            value={p[field.key] ? String(p[field.key]) : undefined}
+            options={hostOptions}
+            onChange={(v) => setParam(field.key, v || '')}
+          />
+        </Field>
+      );
+    }
     if (field.picker) {
       return (
-        <Field key={field.key} label={field.label} help={field.help}>
+        <Field key={field.key} label={field.label} help={field.help} extra={varPickerBtn(field.key)}>
           {pickRow(field.key, field.picker, field.placeholder, '选择文件夹')}
         </Field>
       );
     }
     return (
       <Field key={field.key} label={field.label} required={field.required}
-        help={field.help}>
+        help={field.help} extra={varPickerBtn(field.key)}>
         <Input
           value={p[field.key] || ''}
           placeholder={field.placeholder}
@@ -269,27 +451,11 @@ export default function AutoNodePanel({
       'http_fetch', 'save_file', 'notify', 'create_todo', 'append_note',
       'write_inbox', 'transform', 'foreach',
     ]);
-    if (genericTypes.has(node.type)) {
-      const tplTargets = {
-        http_fetch: 'url',
-        save_file: p.content_mode === 'fixed' ? 'content' : 'path',
-        notify: p.content_mode === 'fixed' ? 'content' : 'title',
-        create_todo: 'title',
-        append_note: 'title',
-        write_inbox: 'title',
-        transform: 'expression',
-        foreach: 'template',
-      };
-      const tplChips = ['{{today}}', '{{yesterday}}', '{{weekday}}', '{{upstream}}'];
-      if (node.type === 'foreach') tplChips.unshift('{{item}}', '{{index}}');
-      (graph?.edges || [])
-        .filter((e) => e.to === node.id)
-        .slice(0, 2)
-        .forEach((e) => tplChips.push(`{{${e.from}.json.字段}}`));
+    if (genericTypes.has(activeNode.type)) {
       return (
         <>
           <Field label="节点名称">
-            <Input value={node.title || ''}
+            <Input value={activeNode.title || ''}
               onChange={(e) => onPatch({ title: e.target.value })} />
           </Field>
           {fields.map((f) => {
@@ -305,13 +471,11 @@ export default function AutoNodePanel({
               );
             }
             if (f.type === 'textarea') {
-              // HTTP 请求体的 JSON 模式：CodeMirror 高亮 + 实时标错，
-              // 输入时就能看到格式对不对（后端发送前校验仍是兜底）
-              const jsonMode = node.type === 'http_fetch' && f.key === 'body'
+              const jsonMode = activeNode.type === 'http_fetch' && f.key === 'body'
                 && (p.body_type || 'json') === 'json';
               return (
                 <Field key={f.key} label={f.label} required={f.required}
-                  help={f.help}>
+                  help={f.help} extra={varPickerBtn(f.key)}>
                   {jsonMode ? (
                     <div className="auto-json-editor">
                       <Suspense fallback={
@@ -333,35 +497,13 @@ export default function AutoNodePanel({
             if (f.picker) {
               return (
                 <Field key={f.key} label={f.label} required={f.required}
-                  help={f.help}>
+                  help={f.help} extra={varPickerBtn(f.key)}>
                   {pickRow(f.key, f.picker, f.placeholder, '选择文件')}
                 </Field>
               );
             }
             return gridRow(f);
           })}
-          {tplTargets[node.type] && (
-            <div className="auto-tpl-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-              <span style={{ fontSize: 11, color: 'var(--text3)', width: '100%' }}>点按插入变量（支持模板渲染）：</span>
-              {tplChips.map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  onClick={() => {
-                    const targetKey = tplTargets[node.type];
-                    setParam(targetKey, `${p[targetKey] || ''}${chip}`);
-                  }}
-                  style={{
-                    fontSize: 11, padding: '2px 7px', borderRadius: 6,
-                    border: '1px solid var(--border)', background: 'var(--surface-2)',
-                    color: 'var(--text2)', cursor: 'pointer', fontFamily: 'monospace',
-                  }}
-                >
-                  {chip}
-                </button>
-              ))}
-            </div>
-          )}
         </>
       );
     }
@@ -373,7 +515,7 @@ export default function AutoNodePanel({
       return (
         <>
           <Field label="节点名称">
-            <Input value={node.title || ''}
+            <Input value={activeNode.title || ''}
               onChange={(e) => onPatch({ title: e.target.value })} />
           </Field>
           <Field label="判断方式" help={fields.find((f) => f.key === 'judge_mode')?.help}>
@@ -389,7 +531,7 @@ export default function AutoNodePanel({
           ) : (
             <>
               <Field label={criteriaField?.label || '判断标准'} required
-                help={criteriaField?.help}>
+                help={criteriaField?.help} extra={varPickerBtn('criteria')}>
                 <Input.TextArea
                   value={p.criteria || ''}
                   placeholder={criteriaField?.placeholder}
@@ -407,20 +549,22 @@ export default function AutoNodePanel({
         </>
       );
     }
-    if (isCode || node.type === 'ai_generate') {
-      const mainField = isShell
+    if (isCode || activeNode.type === 'ai_generate') {
+      const mainField = (isShell || isSsh)
         ? fields.find((f) => f.key === 'command')
         : isScript
           ? fields.find((f) => f.key === 'script')
           : fields.find((f) => f.key === 'prompt');
-      // language 已在上方单独渲染，别再进网格出第二遍
-      const rest = fields.filter((f) => f !== mainField && f.key !== 'language');
+      const hostField = isSsh ? fields.find((f) => f.key === 'host_id') : null;
+      const rest = fields.filter((f) => f !== mainField && f.key !== 'language' && f.key !== 'host_id');
       return (
         <>
           <Field label="节点名称">
-            <Input value={node.title || ''}
+            <Input value={activeNode.title || ''}
               onChange={(e) => onPatch({ title: e.target.value })} />
           </Field>
+
+          {hostField && gridRow(hostField)}
 
           {isScript && (
             <Field label="脚本语言" help={fields.find((f) => f.key === 'language')?.help}>
@@ -433,18 +577,26 @@ export default function AutoNodePanel({
             </Field>
           )}
 
-          <Field label={mainField?.label || '内容'} required={mainField?.required}
-            help={mainField?.help}>
+          <Field
+            label={mainField?.label || '内容'}
+            required={mainField?.required}
+            help={mainField?.help}
+            extra={mainField ? varPickerBtn(mainField.key) : null}
+          >
             {isShell && codeBox(
               'SHELL', '输出即节点产出 · 危险命令两道门都会拒绝',
               'command', mainField?.placeholder,
+            )}
+            {isSsh && codeBox(
+              'SSH', '复用 ProxyJump 与密码库 · 支持 {{...}} 与 {{vault.*}}',
+              'command', mainField?.placeholder, 5,
             )}
             {isScript && codeBox(
               LANG_CHIP[p.language || 'PYTHON'] || 'SCRIPT',
               'print / console.log 的输出即节点产出',
               'script', mainField?.placeholder, 8,
             )}
-            {node.type === 'ai_generate' && (
+            {activeNode.type === 'ai_generate' && (
               <Input.TextArea
                 value={p.prompt || ''}
                 placeholder={mainField?.placeholder}
@@ -465,7 +617,7 @@ export default function AutoNodePanel({
     return (
       <>
         <Field label="节点名称">
-          <Input value={node.title || ''}
+          <Input value={activeNode.title || ''}
             onChange={(e) => onPatch({ title: e.target.value })} />
         </Field>
         <Field label="数据来源" required
@@ -485,7 +637,7 @@ export default function AutoNodePanel({
           </Field>
         )}
         {fields.filter((f) => f.key === 'path').map((field) => (
-          <Field key={field.key} label={field.label} help={field.help}>
+          <Field key={field.key} label={field.label} help={field.help} extra={varPickerBtn('path')}>
             {pickRow('path', p.source === 'git' ? 'dir' : 'file',
                      field.placeholder,
                      p.source === 'git' ? '选择仓库文件夹' : '选择文件')}
@@ -500,22 +652,31 @@ export default function AutoNodePanel({
   };
 
   return (
-    <aside className={`auto-inspector${hidden ? ' is-hidden' : ''}`}
+    <aside className={`auto-inspector${hidden ? ' is-hidden' : ''}${closing ? ' is-closing' : ''}`}
       style={{ '--tone': tone }}>
       <div className="auto-inspector-head">
         <span className="auto-inspector-ico">
-          {TYPE_ICON[spec.icon] || <ThunderboltOutlined />}
+          {TYPE_ICON[activeSpec.icon] || <ThunderboltOutlined />}
         </span>
         <span className="auto-inspector-title">
-          {spec.label}
-          <span className="auto-inspector-id">{node.id}</span>
+          {activeSpec.label}
+          <span className="auto-inspector-id">{activeNode.id}</span>
         </span>
+        <Tooltip title={activeNode.disabled ? '当前已跳过（运行时透传上游数据）' : '调试跳过此节点（运行时透传上游数据）'}>
+          <Switch
+            size="small"
+            checked={!!activeNode.disabled}
+            checkedChildren="跳过"
+            unCheckedChildren="启用"
+            onChange={(disabled) => onPatch({ disabled })}
+          />
+        </Tooltip>
         <button type="button" className="auto-inspector-close"
           title="关闭（点画布空白处也可以）" onClick={onClose}>
           <CloseOutlined />
         </button>
       </div>
-      <div className="auto-inspector-desc">{spec.desc}</div>
+      <div className="auto-inspector-desc">{activeSpec.desc}</div>
 
       <div className="auto-inspector-body">
         {renderBody()}
@@ -531,10 +692,11 @@ export default function AutoNodePanel({
             <Input
               value={hint}
               placeholder={isCondition ? '例如：判断上游周报里是否提到未完成的风险'
-                : isScript ? '例如：帮我写一个获取当前 Wi-Fi 密码的脚本'
-                  : isShell ? '例如：查一下本机今天的 IP 连接数'
-                    : node.type === 'ai_generate' ? '例如：把上游数据整理成三段式周报'
-                      : '例如：统计最近 7 天每天的待办完成数'}
+                : isSsh ? '例如：查看 nginx 最近 50 行错误日志与磁盘占用'
+                  : isScript ? '例如：帮我写一个汇总 CSV 数据的脚本'
+                    : isShell ? '例如：查一下本机今天的 IP 连接数'
+                      : activeNode.type === 'ai_generate' ? '例如：把上游数据整理成三段式周报'
+                        : '例如：统计最近 7 天每天的待办完成数'}
               onChange={(e) => setHint(e.target.value)}
               onPressEnter={generate}
               disabled={genBusy}

@@ -408,10 +408,15 @@
   from { opacity: 0; transform: translateX(10px); }
 }
 
-.auto-inspector.is-hidden {
+.auto-inspector.is-hidden,
+.auto-inspector.is-closing {
   opacity: 0;
-  transform: translateX(12px);
+  transform: translateX(14px);
   pointer-events: none;
+}
+
+.auto-inspector.is-closing {
+  transition: opacity 180ms var(--ease), transform 180ms var(--ease);
 }
 
 .auto-inspector-head {
@@ -954,7 +959,8 @@
   left: 12px;
   top: 12px;
   z-index: 6;
-  width: 160px;
+  width: 168px;
+  max-height: calc(100% - 24px);
   padding: 8px;
   border-radius: 12px;
   border: 1px solid var(--border);
@@ -964,6 +970,31 @@
   flex-direction: column;
   gap: 3px;
   animation: autoPaletteIn var(--dur-slow) var(--ease-out) both;
+}
+
+.auto-palette-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+
+.auto-palette-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.auto-palette-ghead {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  color: var(--text3);
+  padding: 3px 6px 2px;
+  user-select: none;
 }
 
 @keyframes autoPaletteIn {
@@ -1434,6 +1465,21 @@
 .auto-edge-line {
   stroke: var(--text3);
   fill: none;
+  transition: opacity var(--dur-fast) var(--ease), stroke var(--dur-fast) var(--ease);
+}
+
+.auto-edge-hit {
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.auto-edge-group.is-dim .auto-edge-line {
+  opacity: .24;
+}
+
+.auto-edge-group.is-focus .auto-edge-line {
+  stroke: var(--primary);
+  opacity: .95;
 }
 
 /* 推进动画：目标节点正在跑时，流向它的线做虚线流动；跑完两端转绿 */
@@ -1447,6 +1493,32 @@
   animation: autoEdgeFlow .55s linear infinite;
 }
 
+.auto-edge-particle {
+  fill: var(--primary);
+  filter: drop-shadow(0 0 4px var(--primary));
+  pointer-events: none;
+}
+
+/* 连线橡皮筋预览曲线 */
+.auto-edge-draft {
+  stroke: var(--primary);
+  stroke-dasharray: 6 5;
+  opacity: .85;
+  animation: autoEdgeFlow .55s linear infinite;
+  pointer-events: none;
+}
+.auto-edge-draft.is-yes { stroke: var(--green); }
+.auto-edge-draft.is-no { stroke: var(--red); }
+
+/* 拖节点辅助对齐线 */
+.auto-align-guide {
+  stroke: var(--primary);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  opacity: .65;
+  pointer-events: none;
+}
+
 .auto-edge-line.auto-edge-done {
   stroke: var(--green);
   opacity: .75;
@@ -1456,8 +1528,15 @@
 .auto-edge-line.auto-edge-yes { stroke: var(--green); opacity: .5; }
 .auto-edge-line.auto-edge-no { stroke: var(--red); opacity: .5; }
 
+/* 删除叉默认隐藏，悬停在连线或自身上时丝滑浮现 */
 .auto-edge-del {
+  opacity: 0;
   transition: opacity var(--dur-fast) var(--ease);
+}
+
+.auto-edge-group:hover .auto-edge-del,
+.auto-edge-del:hover {
+  opacity: 1;
 }
 
 .auto-edge-del circle {
@@ -2021,14 +2100,14 @@ textarea.auto-code-area {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 7px 14px;
+  padding: 6px 12px 6px 14px;
   border-radius: 999px;
   background: var(--card);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-2);
   font-size: 12px;
   color: var(--text2);
-  pointer-events: none;
+  pointer-events: auto;
   animation: fadeIn var(--dur) var(--ease-out) both;
   max-width: calc(100% - 260px);
 }
@@ -2205,5 +2284,373 @@ textarea.auto-code-area {
     right: 12px;
     transform: none;
     max-width: none;
+  }
+}
+
+/* ---------- 新增增强样式：拖放画布 / 节点禁用 / 耗时胶囊 / 一键整理 / 小地图 / 任务卡片升级 / 变量选择 / 历史对比 ---------- */
+
+.auto-canvas.is-drop-target {
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
+
+.auto-canvas.is-wiring {
+  cursor: crosshair;
+}
+
+.auto-layer.is-arranging .auto-node {
+  transition: left 240ms cubic-bezier(.22, 1, .36, 1),
+              top 240ms cubic-bezier(.22, 1, .36, 1),
+              border-color var(--dur-fast) var(--ease),
+              box-shadow var(--dur-fast) var(--ease);
+}
+
+.auto-node.is-disabled {
+  border-style: dashed;
+  opacity: .58;
+  filter: saturate(.45);
+}
+
+.auto-node.is-dim {
+  opacity: .72;
+}
+
+.auto-node-skip-tag {
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: var(--soft);
+  border: 1px dashed var(--border);
+  color: var(--text3);
+  flex: 0 0 auto;
+}
+
+.auto-node-dur {
+  border: 1px solid var(--soft-border);
+  background: var(--soft);
+  color: var(--text2);
+  border-radius: 999px;
+  padding: 1px 6px;
+  font-size: 10px;
+  line-height: 1.4;
+  font-family: ui-monospace, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: border-color var(--dur-fast) var(--ease),
+              color var(--dur-fast) var(--ease),
+              background-color var(--dur-fast) var(--ease);
+}
+
+.auto-node-dur:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-weak);
+}
+
+.auto-node-dur.is-failed {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 40%, var(--border));
+}
+
+.auto-minimap {
+  position: absolute;
+  right: 12px;
+  bottom: 72px;
+  z-index: 6;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 86%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-2);
+  cursor: pointer;
+  line-height: 0;
+  transition: opacity var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+
+.auto-minimap:hover {
+  border-color: var(--primary);
+}
+
+.auto-minimap-vp {
+  fill: color-mix(in srgb, var(--primary) 12%, transparent);
+  stroke: var(--primary);
+  stroke-width: 1.2;
+}
+
+/* 任务列表卡片：迷你拓扑链 + 最近 10 次健康度柱条 */
+.auto-card-flow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-height: 20px;
+}
+
+.auto-card-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--soft);
+  border: 1px solid var(--soft-border);
+  font-size: 10.5px;
+  color: var(--text2);
+  max-width: 104px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-card-chip-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.auto-card-arrow {
+  font-size: 10px;
+  color: var(--text3);
+}
+
+.auto-card-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.auto-card-bar {
+  width: 4px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--border);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.auto-card-bar:hover {
+  transform: scaleY(1.2);
+}
+
+.auto-card-bar.st-ok { background: var(--green); }
+.auto-card-bar.st-failed { background: var(--red); }
+.auto-card-bar.st-skipped { background: var(--text3); height: 9px; opacity: .65; }
+.auto-card-bar.st-cancelled { background: var(--orange); height: 10px; }
+.auto-card-bar.st-running { background: var(--primary); animation: autoHudPulse 1s var(--ease) infinite; }
+
+.auto-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.auto-card-act {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  color: var(--text3);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease),
+              background-color var(--dur-fast) var(--ease);
+}
+
+.auto-card-act:hover {
+  color: var(--primary);
+  background: var(--primary-weak);
+}
+
+/* 变量插入浮层（检查器字段标签旁） */
+.auto-var-btn {
+  margin-left: auto;
+  border: 1px solid var(--border);
+  background: var(--soft);
+  color: var(--primary);
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-family: ui-monospace, Consolas, monospace;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease),
+              background-color var(--dur-fast) var(--ease);
+}
+
+.auto-var-btn:hover {
+  border-color: var(--primary);
+  background: var(--primary-weak);
+}
+
+.auto-var-pop {
+  width: 280px;
+  max-height: 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auto-var-sec-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text3);
+  margin-bottom: 4px;
+}
+
+.auto-var-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.auto-var-chip {
+  border: 1px solid var(--border);
+  background: var(--soft);
+  color: var(--text2);
+  border-radius: 6px;
+  padding: 3px 7px;
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--dur-fast) var(--ease),
+              color var(--dur-fast) var(--ease),
+              background-color var(--dur-fast) var(--ease);
+}
+
+.auto-var-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-weak);
+}
+
+.auto-var-chip em {
+  font-style: normal;
+  font-family: inherit;
+  color: var(--text3);
+  margin-left: 4px;
+  font-size: 10.5px;
+}
+
+/* 调度弹窗：Cron 预览与 Webhook 地址卡 */
+.auto-cron-preview {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--soft);
+  border: 1px solid var(--soft-border);
+  font-size: 11.5px;
+  color: var(--text2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.auto-cron-preview.is-err {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 35%, transparent);
+  background: var(--red-bg, rgba(239, 68, 68, .08));
+}
+
+.auto-cron-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--text3);
+}
+
+.auto-cron-times span {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--card);
+  border: 1px solid var(--soft-border);
+}
+
+.auto-webhook-box {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--soft);
+  border: 1px solid var(--soft-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.auto-webhook-url {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  word-break: break-all;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+/* 历史详情弹窗：AI 根因诊断卡 + 产出 Diff 视图 */
+.auto-hist-diag {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: var(--primary-weak);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.auto-diff-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--soft);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.6;
+  max-height: 36vh;
+  overflow-y: auto;
+  padding: 6px 0;
+}
+
+.auto-diff-line {
+  padding: 1px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.auto-diff-line.is-add {
+  background: rgba(34, 197, 94, .12);
+  color: var(--green);
+}
+
+.auto-diff-line.is-del {
+  background: rgba(239, 68, 68, .12);
+  color: var(--red);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auto-node,
+  .auto-edge-line,
+  .auto-edge-draft,
+  .auto-layer,
+  .auto-inspector,
+  .auto-aibar,
+  .auto-aibar-collapsed,
+  .auto-runhud-dot,
+  .auto-aibar-dot,
+  .auto-card-bar {
+    animation: none !important;
+    transition: none !important;
+  }
+  .auto-edge-particle {
+    display: none;
   }
 }

@@ -38,6 +38,7 @@
 """
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import os
@@ -45,6 +46,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -81,7 +83,7 @@ _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 # AI 自愈：只服务「确定性失败」的节点——SQL 写错表、路径拼错、命令退出码非零、
 # 接口地址拼错。ai_generate / condition 的失败多是网络或配置，参数没修的价值。
-REPAIRABLE_TYPES = ("local_fetch", "shell_run", "script_run", "http_fetch")
+REPAIRABLE_TYPES = ("local_fetch", "shell_run", "script_run", "http_fetch", "ssh_exec")
 MAX_REPAIRS_PER_RUN = 3       # 单次运行的自愈总预算，防长链路烧钱
 
 # 「AI 查证」工具模式（ai_generate with_tools=on）：只读三件套，次数/轮次有上限
@@ -200,6 +202,7 @@ from .auto_executors import (  # noqa: E402, F401
     _exec_save_file,
     _exec_script,
     _exec_shell,
+    _exec_ssh,
     _exec_write_inbox,
     _format_rows,
     _guard_dirs,
@@ -477,7 +480,8 @@ def _exec_condition(node: dict, inputs: list, cfg: dict | None = None,
 def _run_node_once(node: dict, storage, inputs: list, cfg: dict | None, scene,
                    branch_of: dict, memories: dict | None = None,
                    notifier=None, outputs: dict | None = None,
-                   usage_out: dict | None = None) -> tuple:
+                   usage_out: dict | None = None,
+                   should_stop=None, secret_bag: set | None = None) -> tuple:
     """执行单个节点一次，返回 (产出, 结果摘要)。condition 会就地写入 branch_of。
 
     execute_graph 的重试循环与自愈重跑共用这一份——改执行语义只改这里。
@@ -501,7 +505,8 @@ def _run_node_once(node: dict, storage, inputs: list, cfg: dict | None, scene,
     if kind == "foreach":
         from . import reports
         def _http_get_one(url: str) -> str:
-            return _exec_http({"params": {"method": "GET", "url": url, "timeout_sec": 12, "max_chars": 2000}})
+            return _exec_http({"params": {"method": "GET", "url": url, "timeout_sec": 12, "max_chars": 2000}},
+                              storage=storage, secret_bag=secret_bag)
         out, summary, stats = auto_tools.exec_foreach(
             node.get("params") or {}, _join_inputs(inputs),
             outputs=outputs, storage=storage, cfg=cfg, scene=scene,
@@ -511,11 +516,15 @@ def _run_node_once(node: dict, storage, inputs: list, cfg: dict | None, scene,
             usage_out.update(stats)
         return out, summary
     if kind == "shell_run":
-        return _exec_shell(node, inputs, storage), ""
+        return _exec_shell(node, inputs, storage, should_stop=should_stop), ""
     if kind == "script_run":
-        return _exec_script(node, inputs, storage), ""
+        return _exec_script(node, inputs, storage, should_stop=should_stop), ""
+    if kind == "ssh_exec":
+        return _exec_ssh(node, storage, inputs, outputs=outputs,
+                         should_stop=should_stop, secret_bag=secret_bag), ""
     if kind == "http_fetch":
-        return _exec_http(node, inputs, outputs=outputs), ""
+        return _exec_http(node, inputs, outputs=outputs, storage=storage,
+                          secret_bag=secret_bag), ""
     if kind == "save_file":
         return _exec_save_file(node, inputs, storage, outputs=outputs), ""
     if kind == "notify":
@@ -548,6 +557,10 @@ def _node_brief(node: dict) -> str:
         cmd = str(p.get("command") or "").replace("\n", " ")
         return (f" 命令={cmd[:180]!r} cwd={p.get('cwd') or '.'}"
                 f" 超时={p.get('timeout_sec', 30)}s")
+    if kind == "ssh_exec":
+        cmd = str(p.get("command") or "").replace("\n", " ")
+        return (f" SSH主机={p.get('host_id') or ''} 命令={cmd[:160]!r}"
+                f" 超时={p.get('timeout_sec', 20)}s")
     if kind == "script_run":
         body = str(p.get("script") or "").replace("\n", " ")
         return (f" 语言={p.get('language', 'python')}"
@@ -588,11 +601,21 @@ def check_graph(storage, graph):
     nodes = graph["nodes"]
     by_id = {node["id"]: node for node in nodes}
     for node in nodes:
+        if node.get("disabled"):
+            continue
         kind, params, nid = node["type"], node["params"], node["id"]
         errors = []
         for field in auto_graph.NODE_TYPES[kind]["fields"]:
             if field.get("required") and not str(params.get(field["key"], "")).strip():
                 errors.append("请填写" + field["label"])
+        if kind == "ssh_exec":
+            hid = str(params.get("host_id") or "").strip()
+            if hid:
+                try:
+                    if not storage.get_ssh_host(int(hid)):
+                        errors.append("所选 SSH 主机不存在")
+                except (TypeError, ValueError):
+                    errors.append("所选 SSH 主机无效")
         if kind == "local_fetch":
             if params["source"] == "sqlite" and not params["sql"].strip():
                 errors.append("请填写 SQL 查询")
@@ -660,8 +683,8 @@ def check_graph(storage, graph):
 def execute_graph(storage, graph, *, on_step=None, should_stop=None,
                   stop_at=None, cached_outputs=None, memories=None,
                   allow_repair=False, dry_run=False, notifier=None,
-                  event_payload=None) -> dict:
-    """按拓扑序执行一张已规范化的图，**不落库**。
+                  event_payload=None, timeout_sec: int = 0) -> dict:
+    """按拓扑波次执行一张已规范化的图，**不落库**。
 
     正式留痕（run_task）与节点单步调试（/api/auto/run-node）共用这一份：
     stop_at=只跑到指定节点，且只执行它的上游闭包（调试「这一格到底行不行」）；
@@ -669,10 +692,12 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
     memories={"last":…, "external":…}=跨次记忆，供 ai_generate 按节点设置取用；
     allow_repair=节点失败后允许 AI 自愈改参重跑一次（单步调试保持确定性，不开）；
     dry_run=编译自检：只真跑 local_fetch（SQL/路径高频错误源），其余节点占位——
-    shell/脚本/http 有真实副作用，必须等用户确认图之后才会执行；
-    notifier=通知节点的发送渠道（调试不传，只留痕）。
+    shell/脚本/http/ssh 有真实副作用，必须等用户确认图之后才会执行；
+    notifier=通知节点的发送渠道（调试不传，只留痕）；
+    timeout_sec=整次运行最大时限（0=不限）；同波次互不依赖节点自动并行执行（≤4 并发）；
+    节点 disabled=True 时标记 skipped 并透传上游文本，便于调试跳过。
     on_step(steps) 每次步骤变化后回调（live 列表，末条就是刚变化的那步）。
-    返回 {status, error, steps, outputs, output}。
+    返回 {status, error, steps, outputs, output, tokens_total}。
     """
     cached = dict(cached_outputs or {})
     memories = memories if isinstance(memories, dict) else {}
@@ -682,7 +707,7 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
     if stop_at:
         if stop_at not in by_id:
             return {"status": "failed", "error": f"节点不存在：{stop_at}",
-                    "steps": [], "outputs": {}, "output": ""}
+                    "steps": [], "outputs": {}, "output": "", "tokens_total": 0}
         needed, stack = set(), [stop_at]
         while stack:
             nid = stack.pop()
@@ -691,6 +716,17 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
             needed.add(nid)
             stack.extend(upstream.get(nid, []))
         order = [nid for nid in order if nid in needed]
+
+    # 计算拓扑波次：同一波次内节点互无依赖，可安全并发执行
+    order_set = set(order)
+    depth_of: dict[str, int] = {}
+    for nid in order:
+        ups = [u for u in upstream.get(nid, []) if u in order_set]
+        depth_of[nid] = (max(depth_of[u] for u in ups) + 1) if ups else 0
+    waves_map: dict[int, list[str]] = {}
+    for nid in order:
+        waves_map.setdefault(depth_of[nid], []).append(nid)
+    waves = [waves_map[d] for d in sorted(waves_map)]
 
     # ---- 分支感知：condition 决定后，只挂在被选出口上的下游保持活跃 ----
     branch_of: dict = {}      # condition 节点 id → "yes" / "no"
@@ -703,15 +739,17 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
         if not active.get(edge["from"]):
             return False
         decided = branch_of.get(edge["from"])
-        # 普通连线（source 不是 condition）永远活跃；condition 的出口线
-        # 只有 branch 与判定结果一致才活跃
         return decided is None or decided == edge.get("branch", "")
 
-    log.info("执行开始：共 %d 个节点%s 顺序=%s",
-             len(order),
+    log.info("执行开始：共 %d 个节点（%d 波次）%s 顺序=%s",
+             len(order), len(waves),
              f"（只跑到 {stop_at} 及其上游）" if stop_at else "",
              " → ".join(order) or "（空）")
 
+    run_started = time.monotonic()
+    timeout_limit = max(0, int(timeout_sec or 0))
+    state_lock = threading.RLock()
+    secret_bag: set[str] = set()
     steps: list = []
     outputs: dict = {}
     if event_payload is not None:
@@ -724,69 +762,68 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
         except (TypeError, ValueError):
             outputs["event"] = str(event_payload)[:8000]
     error = ""
-    cfg = None
-    scene = None
-    # 自愈预算可在「设置 → 报告与 AI → 自动化 AI」放宽（0 = 内置 3 次）。
-    # 这里只读场景设置——连接配置仍然延迟到真要用模型时再取（cfg/scene）。
+    cancelled = False
+    skipped_run = False
+    cfg_box = [None, None]  # [cfg, scene]
+
     from .settings_contract import ai_scene_settings
     repair_left = [limit_of(ai_scene_settings(storage, "auto"), "max_repairs",
                              MAX_REPAIRS_PER_RUN)]
 
+    def _mask(text: str) -> str:
+        return auto_tools.mask_secrets_with_bag(text, secret_bag)
+
+    def _check_stop() -> tuple[bool, bool, str]:
+        """返回 (是否应停止, 是否属于手动取消, 停止原因)。"""
+        if should_stop and should_stop():
+            return True, True, "任务已被手动停止"
+        if timeout_limit > 0 and (time.monotonic() - run_started) >= timeout_limit:
+            return True, False, f"任务执行超过最大时限（{timeout_limit} 秒），已终止"
+        return False, False, ""
+
+    def _effective_stop() -> bool:
+        return _check_stop()[0]
+
+    def _ensure_llm():
+        with state_lock:
+            if cfg_box[0] is None:
+                cfg_box[0], cfg_box[1] = _llm_cfg(storage)
+            return cfg_box[0], cfg_box[1]
+
     def touch(**fields) -> None:
-        """带 node_id 时就地更新该节点那条——先落 running 让界面看到「正在跑谁」，
-        跑完改写成 ok/failed，时间线上一个节点只占一行。"""
-        step = {"node_id": "", "type": "", "title": "", "status": "",
-                "detail": "", "result": "", "error": "", "ms": 0}
-        step.update(fields)
-        node_id = step.get("node_id")
-        if node_id:
-            for i in range(len(steps) - 1, -1, -1):
-                if steps[i].get("node_id") == node_id:
-                    steps[i] = step
-                    break
+        with state_lock:
+            step = {"node_id": "", "type": "", "title": "", "status": "",
+                    "detail": "", "result": "", "error": "", "ms": 0}
+            step.update(fields)
+            for k in ("detail", "result", "error"):
+                if step.get(k):
+                    step[k] = _mask(str(step[k]))
+            node_id = step.get("node_id")
+            if node_id:
+                for i in range(len(steps) - 1, -1, -1):
+                    if steps[i].get("node_id") == node_id:
+                        steps[i] = step
+                        break
+                else:
+                    steps.append(step)
             else:
                 steps.append(step)
-        else:
-            steps.append(step)
+            snapshot = list(steps)
         if on_step:
             try:
-                on_step(steps)
+                on_step(snapshot)
             except Exception:  # noqa: BLE001 - 回调失败不影响执行
                 log.exception("自动化步骤回调失败")
 
-    for node_id in order:
-        if should_stop and should_stop():
-            error = "任务已被停止"
-            log.warning("执行被停止（should_stop）于节点 %s 之前", node_id)
-            break
+    def _execute_single(node_id: str) -> tuple[str, str]:
+        """执行单个活跃且未缓存的节点。返回 ('ok'|'skipped_run'|'cancelled'|'failed', err_msg)。"""
         node = by_id[node_id]
-        # 分支活性：拓扑序保证判定到本节点时所有上游都已处理完
-        incoming = ins.get(node_id) or []
-        active[node_id] = (not incoming) or any(edge_is_active(e) for e in incoming)
-        if not active[node_id]:
-            touch(node_id=node_id, type=node["type"], title=node["title"],
-                  status="skipped", detail="上游条件未满足，本分支已跳过", ms=0)
-            log.info("节点未执行（分支未选中）id=%s title=%s", node_id, node["title"])
-            continue
-        if dry_run and node["type"] != "local_fetch":
-            # 编译自检：有副作用的节点只占位不执行（见函数 docstring）
-            placeholder = f"（试跑占位：{node['title']}）"
-            outputs[node_id] = placeholder
-            touch(node_id=node_id, type=node["type"], title=node["title"],
-                  status="ok", detail="编译自检：该节点不在此阶段执行",
-                  result="试跑占位", ms=0)
-            log.info("试跑占位 id=%s type=%s", node_id, node["type"])
-            continue
-        if cached.get(node_id):
-            # 续跑：这一格的产出上次已经算出来，直接复用（不重复烧钱/耗时）
-            outputs[node_id] = cached[node_id]
-            log.info("节点复用上次产出 id=%s title=%s 产出=%d字",
-                     node_id, node["title"], len(str(cached[node_id])))
-            touch(node_id=node_id, type=node["type"], title=node["title"],
-                  status="ok", detail="续跑：复用上次运行的产出",
-                  result=_brief(cached[node_id]), ms=0)
-            continue
-        inputs = [outputs[u] for u in upstream.get(node_id, []) if outputs.get(u)]
+        stopped, is_cancel, stop_msg = _check_stop()
+        if stopped:
+            return ("cancelled" if is_cancel else "failed"), stop_msg
+        with state_lock:
+            inputs = [outputs[u] for u in upstream.get(node_id, []) if outputs.get(u)]
+            outputs_snap = dict(outputs)
         retries = _retry_limit(node)
         started = time.time()
         log.info("节点开始 [%s] id=%s title=%s 上游=%d条/%d字 重试=%d%s",
@@ -804,63 +841,82 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
             or (node["type"] == "foreach"
                 and str((node.get("params") or {}).get("action") or "") == "ai_each")
         )
+        local_cfg, local_scene = None, None
+        local_branch: dict = {}
+        local_secrets: set[str] = set()
         try:
-            # 配置类检查放重试之外：没配 Key 是确定性失败，重试没意义还会
-            # 把「去哪配」（_NO_KEY_HINT）的提示换成模型的裸报错
-            if needs_ai and cfg is None:
-                cfg, scene = _llm_cfg(storage)
-                if not str(cfg.get("api_key") or "").strip():
+            if needs_ai:
+                local_cfg, local_scene = _ensure_llm()
+                if not str(local_cfg.get("api_key") or "").strip():
                     raise RuntimeError(_NO_KEY_HINT)
             produced = ""
             result_text = ""
             for attempt in range(retries + 1):
+                stopped, is_cancel, stop_msg = _check_stop()
+                if stopped:
+                    raise RuntimeError(stop_msg)
                 try:
                     if node["type"] == "ai_generate" and attempt == 0:
                         log.info("节点 %s 调用模型生成（temperature=%s）…",
-                                 node_id, _scene_temp(scene, NODE_TEMPERATURE))
+                                 node_id, _scene_temp(local_scene, NODE_TEMPERATURE))
                     usage_stats.clear()
+                    local_branch.clear()
                     produced, result_text = _run_node_once(
-                        node, storage, inputs, cfg, scene, branch_of,
+                        node, storage, inputs, local_cfg, local_scene, local_branch,
                         memories=memories, notifier=notifier,
-                        outputs=outputs, usage_out=usage_stats)
+                        outputs=outputs_snap, usage_out=usage_stats,
+                        should_stop=_effective_stop, secret_bag=local_secrets)
                     break
                 except Exception as exc:
-                    if attempt >= retries:
+                    stopped, is_cancel, stop_msg = _check_stop()
+                    if stopped or attempt >= retries:
                         raise
                     log.warning("节点 %s 第 %d/%d 次尝试失败，将重试：%s",
                                 node_id, attempt + 1, retries + 1, exc)
                     time.sleep(min(1.0 + attempt, 3.0))
         except Exception as exc:  # noqa: BLE001 - 重试耗尽，给自愈一次机会
+            with state_lock:
+                secret_bag.update(local_secrets)
+            stopped, is_cancel, stop_msg = _check_stop()
+            if stopped:
+                touch(node_id=node_id, type=node["type"], title=node["title"],
+                      status="cancelled" if is_cancel else "failed",
+                      detail=_brief(_join_inputs(inputs)),
+                      error=stop_msg,
+                      ms=int((time.time() - started) * 1000))
+                return ("cancelled" if is_cancel else "failed"), stop_msg
             healed = False
-            if (not dry_run and allow_repair and repair_left[0] > 0
-                    and node["type"] in REPAIRABLE_TYPES):
-                repair_left[0] -= 1
+            can_repair = False
+            if not dry_run and allow_repair and node["type"] in REPAIRABLE_TYPES:
+                with state_lock:
+                    if repair_left[0] > 0:
+                        repair_left[0] -= 1
+                        can_repair = True
+            if can_repair:
                 try:
-                    if cfg is None:
-                        cfg, scene = _llm_cfg(storage)
-                    if not str(cfg.get("api_key") or "").strip():
+                    local_cfg, local_scene = _ensure_llm()
+                    if not str(local_cfg.get("api_key") or "").strip():
                         log.info("节点 %s 自愈跳过：未配置 AI", node_id)
                     else:
                         fixed = repair_node_params(
                             storage, node, str(exc),
                             _brief(_join_inputs(inputs), 600))
                         if fixed and fixed != (node.get("params") or {}):
-                            log.info("节点 %s AI 自愈生效，按修正参数重跑一次",
-                                     node_id)
+                            log.info("节点 %s AI 自愈生效，按修正参数重跑一次", node_id)
                             usage_stats.clear()
+                            local_branch.clear()
                             produced, result_text = _run_node_once(
                                 {**node, "params": fixed}, storage, inputs,
-                                cfg, scene, branch_of,
+                                local_cfg, local_scene, local_branch,
                                 memories=memories, notifier=notifier,
-                                outputs=outputs, usage_out=usage_stats)
+                                outputs=outputs_snap, usage_out=usage_stats,
+                                should_stop=_effective_stop, secret_bag=local_secrets)
                             healed = True
                             healed_fixed = fixed
                         else:
-                            log.info("节点 %s 自愈：参数无需修改，保持原失败",
-                                     node_id)
+                            log.info("节点 %s 自愈：参数无需修改，保持原失败", node_id)
                 except Exception:
-                    log.warning("节点 %s AI 自愈失败：%s", node_id,
-                                sys.exc_info()[1])
+                    log.warning("节点 %s AI 自愈失败：%s", node_id, sys.exc_info()[1])
             if not healed:
                 log.exception("节点失败 [%s] id=%s title=%s", node["type"],
                               node_id, node["title"])
@@ -868,27 +924,27 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
                       status="failed", detail=_brief(_join_inputs(inputs)),
                       error=str(exc),
                       ms=int((time.time() - started) * 1000))
-                error = f"节点「{node['title']}」执行失败：{exc}"
-                break
+                return "failed", f"节点「{node['title']}」执行失败：{exc}"
             repair_note = (f"首次失败：{_brief(str(exc), 200)}\n"
                            "AI 自愈：已修正参数并重跑成功")
-        else:
-            repair_note = ""
 
-        # 「取不到数据就跳过」：定时任务没新数据时不跑下游、不发失败通知
+        with state_lock:
+            secret_bag.update(local_secrets)
+            branch_of.update(local_branch)
+
         if (node["type"] == "local_fetch"
                 and str((node.get("params") or {}).get("skip_empty") or "off") == "skip"
-                and produced.strip() in _EMPTY_FETCH_RESULTS):
+                and str(produced or "").strip() in _EMPTY_FETCH_RESULTS):
             touch(node_id=node_id, type=node["type"], title=node["title"],
                   status="skipped",
                   detail="取不到数据，已按节点设置跳过本次执行",
                   ms=int((time.time() - started) * 1000))
             log.info("取数为空，整次运行标记 skipped id=%s", node_id)
-            return {"status": "skipped", "error": "", "steps": steps,
-                    "outputs": outputs, "output": ""}
+            return "skipped_run", ""
 
-        produced = str(produced or "")[:NODE_OUTPUT_MAX]
-        outputs[node_id] = produced
+        produced = _mask(str(produced or "")[:NODE_OUTPUT_MAX])
+        with state_lock:
+            outputs[node_id] = produced
         ms = int((time.time() - started) * 1000)
         log.info("节点完成 [%s] id=%s title=%s 耗时=%dms 产出=%d字",
                  node["type"], node_id, node["title"], ms, len(produced))
@@ -905,23 +961,115 @@ def execute_graph(storage, graph, *, on_step=None, should_stop=None,
               status="ok",
               detail=(repair_note or _brief(_join_inputs(inputs))) + tools_note,
               result=_brief(result_text or produced), ms=ms, **success_extra)
+        return "ok", ""
+
+    for wave in waves:
+        stopped, is_cancel, stop_msg = _check_stop()
+        if stopped:
+            error = stop_msg
+            cancelled = is_cancel
+            log.warning("执行被终止（%s）于波次 %s 之前", stop_msg, wave)
+            break
+
+        runnable: list[str] = []
+        for node_id in wave:
+            node = by_id[node_id]
+            incoming = ins.get(node_id) or []
+            active[node_id] = (not incoming) or any(edge_is_active(e) for e in incoming)
+            if not active[node_id]:
+                touch(node_id=node_id, type=node["type"], title=node["title"],
+                      status="skipped", detail="上游条件未满足，本分支已跳过", ms=0)
+                log.info("节点未执行（分支未选中）id=%s title=%s", node_id, node["title"])
+                continue
+            if node.get("disabled"):
+                pass_through = _join_inputs([outputs[u] for u in upstream.get(node_id, []) if outputs.get(u)])
+                outputs[node_id] = pass_through
+                touch(node_id=node_id, type=node["type"], title=node["title"],
+                      status="skipped", detail="节点已设为跳过，已透传上游数据",
+                      result=_brief(pass_through), ms=0)
+                log.info("节点已禁用跳过 id=%s title=%s", node_id, node["title"])
+                continue
+            if dry_run and node["type"] != "local_fetch":
+                placeholder = f"（试跑占位：{node['title']}）"
+                outputs[node_id] = placeholder
+                touch(node_id=node_id, type=node["type"], title=node["title"],
+                      status="ok", detail="编译自检：该节点不在此阶段执行",
+                      result="试跑占位", ms=0)
+                log.info("试跑占位 id=%s type=%s", node_id, node["type"])
+                continue
+            if cached.get(node_id):
+                outputs[node_id] = cached[node_id]
+                log.info("节点复用上次产出 id=%s title=%s 产出=%d字",
+                         node_id, node["title"], len(str(cached[node_id])))
+                touch(node_id=node_id, type=node["type"], title=node["title"],
+                      status="ok", detail="续跑：复用上次运行的产出",
+                      result=_brief(cached[node_id]), ms=0)
+                continue
+            runnable.append(node_id)
+
+        if not runnable:
+            continue
+
+        if len(runnable) == 1 or dry_run:
+            for nid in runnable:
+                kind_res, err_msg = _execute_single(nid)
+                if kind_res == "skipped_run":
+                    skipped_run = True
+                    break
+                if kind_res == "cancelled":
+                    cancelled = True
+                    error = err_msg
+                    break
+                if kind_res == "failed":
+                    error = err_msg
+                    break
+        else:
+            log.info("并发执行波次（%d 个节点）：%s", len(runnable), ", ".join(runnable))
+            with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=min(4, len(runnable)),
+                    thread_name_prefix="vigil-auto-wave") as pool:
+                futs = {pool.submit(_execute_single, nid): nid for nid in runnable}
+                for fut in concurrent.futures.as_completed(futs):
+                    kind_res, err_msg = fut.result()
+                    if kind_res == "skipped_run" and not error:
+                        skipped_run = True
+                    elif kind_res == "cancelled" and not error:
+                        cancelled = True
+                        error = err_msg
+                    elif kind_res == "failed" and not error:
+                        error = err_msg
+
+        if skipped_run or error or cancelled:
+            break
+
+    if skipped_run:
+        return {"status": "skipped", "error": "", "steps": steps,
+                "outputs": outputs, "output": "",
+                "tokens_total": sum(int(s.get("tokens") or 0) for s in steps)}
 
     output_md = ""
-    if not error:
-        # 终点取拓扑序最后一个有产出的节点：多分支时它就是最后收敛的那个
+    if not error and not cancelled:
         for node_id in reversed(order):
             if outputs.get(node_id):
                 output_md = outputs[node_id]
                 break
-        output_md = output_md[:REPORT_MAX_CHARS]
-    status = "ok" if (not error and output_md.strip()) else "failed"
-    if not error and not output_md.strip():
-        error = "流程跑完了，但没有产出任何内容"
-        touch(title="检查产出", status="failed", error=error)
+        output_md = _mask(output_md[:REPORT_MAX_CHARS])
+
+    if cancelled:
+        status = "cancelled"
+        error = error or "任务已被手动停止"
+    elif not error and output_md.strip():
+        status = "ok"
+    else:
+        status = "failed"
+        if not error and not output_md.strip():
+            error = "流程跑完了，但没有产出任何内容"
+            touch(title="检查产出", status="failed", error=error)
+
     tokens_total = sum(int(s.get("tokens") or 0) for s in steps)
     log.info("执行结束：status=%s 产出=%d字 tokens=%d%s",
              status, len(output_md), tokens_total, f" error={error}" if error else "")
-    return {"status": status, "error": error, "steps": steps,
+    return {"status": status, "error": _mask(error), "steps": steps,
             "outputs": outputs, "output": output_md, "tokens_total": tokens_total}
 
 
@@ -1051,10 +1199,17 @@ def run_task(storage, task: dict, *, trigger: str = "schedule", run_id=None,
     except Exception:  # noqa: BLE001 - 记忆拿不到不该挡住执行
         log.exception("解析跨任务记忆失败 task=%s", task.get("id"))
 
+    deliver_cfg = task.get("deliver") if isinstance(task.get("deliver"), dict) else {}
+    try:
+        timeout_sec = max(0, min(int(deliver_cfg.get("timeout_sec") or 0), 3600))
+    except (TypeError, ValueError):
+        timeout_sec = 0
+
     outcome = execute_graph(storage, graph, on_step=persist,
                             should_stop=should_stop, cached_outputs=cached,
                             memories=memories, allow_repair=allow_repair,
-                            notifier=notifier, event_payload=event_payload)
+                            notifier=notifier, event_payload=event_payload,
+                            timeout_sec=timeout_sec)
     steps[:] = outcome["steps"]
     status = outcome["status"]
     error = outcome["error"]

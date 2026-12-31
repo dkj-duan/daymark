@@ -13,9 +13,11 @@ import DownloadButton from '../../components/DownloadButton.jsx';
 import { fmtTime } from '../../lib/util.js';
 import { api } from '../../lib/api.js';
 import { suggestInboxActions } from './inboxSuggest.js';
+import InboxContentView from './InboxContentView.jsx';
 
 const SOURCES = {
   quick: { label: '速记', tone: 'cyan', icon: <ThunderboltOutlined /> },
+  auto: { label: '自动化', tone: 'blue', icon: <ThunderboltOutlined /> },
   ocr: { label: '截图识字', tone: 'purple', icon: <PictureOutlined /> },
   clipboard: { label: '剪贴板', tone: 'blue', icon: <SnippetsOutlined /> },
   proxy: { label: '网络抓包', tone: 'blue', icon: <RadarChartOutlined /> },
@@ -100,7 +102,6 @@ export default function InboxDetail({ item, working, onOrganize, onDelete, go })
     () => (item.state === 'pending' ? suggestInboxActions(item) : []),
     [item],
   );
-  const lineCount = bodyText ? bodyText.split(/\r?\n/).length : 0;
   const charCount = bodyText.length;
 
   const runLocalSuggestion = async (s) => {
@@ -190,16 +191,7 @@ export default function InboxDetail({ item, working, onOrganize, onDelete, go })
       <div className="rw-detail-body ib-detail-body">
         {bodyText && (
           <section className="ib-copy-card">
-            <div className="ib-copy-head">
-              <span className="ib-copy-label">
-                原文内容
-                <em>{charCount} 字{lineCount > 1 ? ` · ${lineCount} 行` : ''}</em>
-              </span>
-              <Button size="small" type="text" icon={<CopyOutlined />} onClick={() => copyText(bodyText)}>
-                复制
-              </Button>
-            </div>
-            <div className="ib-copy-body">{bodyText}</div>
+            <InboxContentView text={bodyText} itemId={item.id} onCopy={copyText} />
             {urls.length > 0 && (
               <div className="ib-links">
                 <span className="ib-links-label"><LinkOutlined /> 识别到链接</span>

@@ -28,9 +28,18 @@ function fmtListTime(ts) {
   return d.isSame(dayjs(), 'day') ? d.format('HH:mm') : d.format('MM-DD HH:mm');
 }
 
+function stripMdInline(text) {
+  return String(text || '')
+    .replace(/```[\s\S]*?```/g, ' [代码] ')
+    .replace(/\[([^\]]+)\]\([^)\s]+\)/g, '$1')
+    .replace(/[*_~`#>]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function cleanPreview(item) {
-  const preview = String(item.preview || '').trim();
-  const title = String(item.title || '').trim();
+  const preview = stripMdInline(item.preview);
+  const title = stripMdInline(item.title);
   if (!preview || preview === title) return '';
   if (title && preview.startsWith(title)) {
     return preview.slice(title.length).replace(/^[\s\-—·:：]+/, '').trim();

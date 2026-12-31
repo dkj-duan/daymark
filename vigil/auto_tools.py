@@ -122,9 +122,58 @@ def _stringify_val(val: Any) -> str:
     return str(val)
 
 
+def _resolve_vault_ref(storage, expr: str) -> str | None:
+    """解析 `vault.<条目名或ID>` / `vault.<条目名或ID>.username` / `.password`。
+
+    密码库未解锁时抛出明确 RuntimeError；解析结果绝不落盘，仅在当次运行内存使用。
+    """
+    if storage is None:
+        return None
+    ref = expr[len("vault."):].strip()
+    if not ref:
+        return None
+    field = "password"
+    if ref.endswith(".username"):
+        field, ref = "username", ref[:-len(".username")].strip()
+    elif ref.endswith(".password"):
+        field, ref = "password", ref[:-len(".password")].strip()
+    elif ref.endswith(".url"):
+        field, ref = "url", ref[:-len(".url")].strip()
+    if not ref:
+        return None
+    from . import passwords as pw_mod
+    try:
+        listed = pw_mod.list_entries(storage)
+    except pw_mod.PasswordError as exc:
+        if exc.code == "locked":
+            raise RuntimeError(f"引用了密码库凭据 {{{{{expr}}}}}，请先解锁「密码管理」后再执行") from exc
+        raise RuntimeError(f"读取密码库失败：{exc.message}") from exc
+    target_id = ""
+    for it in listed.get("items") or []:
+        if str(it.get("id") or "") == ref or str(it.get("title") or "").strip() == ref:
+            target_id = str(it["id"])
+            break
+    if not target_id:
+        raise RuntimeError(f"密码库中未找到条目「{ref}」")
+    entry = pw_mod.get_entry(storage, target_id)
+    return str(entry.get(field) or "")
+
+
+def mask_secrets_with_bag(text: str, secret_bag: set[str] | None) -> str:
+    """把运行期从密码库解析出来的明文凭据统一脱敏为 ***，绝不进入步骤日志与产出。"""
+    s = str(text or "")
+    if not s or not secret_bag:
+        return s
+    for sec in sorted(secret_bag, key=len, reverse=True):
+        if sec and len(sec) >= 3 and sec in s:
+            s = s.replace(sec, "***")
+    return s
+
+
 def render_templates(text: str, *, outputs: dict | None = None,
                      upstream: str = "", extra: dict | None = None,
-                     now: _dt.datetime | None = None) -> str:
+                     now: _dt.datetime | None = None,
+                     storage=None, secret_bag: set[str] | None = None) -> str:
     """渲染安全变量模板。未识别的占位符原样保留，避免误伤 JSON/正则/代码。
 
     支持：
@@ -132,6 +181,7 @@ def render_templates(text: str, *, outputs: dict | None = None,
       - {{upstream}}
       - {{n1}} / {{n1.text}}
       - {{n1.json.a.b.0}} / {{upstream.json.data.count}}
+      - {{vault.<条目标题或ID>}} / {{vault.<条目>.username}}（运行期解出并自动登记脱敏）
       - extra 里的自定义变量（如 foreach 中的 {{item}} / {{index}} / {{item.field}}）
     """
     raw = str(text or "")
@@ -157,6 +207,12 @@ def render_templates(text: str, *, outputs: dict | None = None,
             return builtin[expr]
         if expr in ext:
             return _stringify_val(ext[expr])
+        if expr.startswith("vault.") and storage is not None:
+            val = _resolve_vault_ref(storage, expr)
+            if val is not None:
+                if secret_bag is not None and val and not expr.endswith(".url"):
+                    secret_bag.add(val)
+                return val
         if expr.startswith("item.") and "item" in ext:
             item_obj = ext["item"]
             if not isinstance(item_obj, (dict, list)):

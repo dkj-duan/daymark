@@ -98,14 +98,16 @@ def _make_js_api_class(storage, api_holder=None):
         def pick_save_path(self, start_dir="", default_name=""):
             """另存为对话框，返回目标文件路径（取消返回空串）。
 
-            写文件节点用：选「保存到哪」，可带默认文件名。SAVE_DIALOG 返回
-            单个字符串（与 OPEN 的列表不同），旧版 pywebview 不认识
-            save_filename 参数时退回基础对话框。
+            写文件节点与桌面导出共用：兼容 pywebview 新旧 API（FileDialog.SAVE /
+            SAVE_DIALOG）以及单字符串或单元素元组/列表返回值。
             """
             try:
                 import webview as wv
                 win = wv.windows[0] if wv.windows else None
-                kind = getattr(wv, "SAVE_DIALOG", None)
+                fd = getattr(wv, "FileDialog", None)
+                kind = getattr(fd, "SAVE", None) if fd is not None else None
+                if kind is None:
+                    kind = getattr(wv, "SAVE_DIALOG", None)
                 if not win or kind is None:
                     return ""
                 kwargs = {}
@@ -121,6 +123,8 @@ def _make_js_api_class(storage, api_holder=None):
                               else win.create_file_dialog(kind))
                 except (TypeError, ValueError):
                     result = win.create_file_dialog(kind)
+                if isinstance(result, (list, tuple)):
+                    result = result[0] if result else ""
                 return str(result or "").strip()
             except Exception:
                 log.exception("选择保存位置失败")

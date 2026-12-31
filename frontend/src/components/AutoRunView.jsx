@@ -11,9 +11,9 @@ import AutoResult from './AutoResult.jsx';
 import { Markdown } from '../lib/markdown.jsx';
 import { fmtAgo, fmtDuration } from '../lib/util.js';
 
-const RUN_TAG = { ok: 'success', failed: 'error', running: 'processing', skipped: 'default' };
-const RUN_TEXT = { ok: '成功', failed: '失败', running: '执行中', skipped: '已跳过' };
-const TRIGGER_TEXT = { manual: '手动', schedule: '定时', resume: '续跑', launcher: '启动器' };
+const RUN_TAG = { ok: 'success', failed: 'error', running: 'processing', skipped: 'default', cancelled: 'warning' };
+const RUN_TEXT = { ok: '成功', failed: '失败', running: '执行中', skipped: '已跳过', cancelled: '已停止' };
+const TRIGGER_TEXT = { manual: '手动', schedule: '定时', resume: '续跑', launcher: '启动器', webhook: 'Webhook', chain: '链式' };
 
 export function triggerText(trigger) {
   return TRIGGER_TEXT[trigger] || trigger || '手动';

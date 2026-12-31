@@ -1,14 +1,37 @@
 import React, { useState } from 'react';
 import { Button, Input, Segmented, Select } from 'antd';
-import { CheckSquareOutlined, FileTextOutlined, CalendarOutlined, BarChartOutlined,
-  RobotOutlined, SearchOutlined, ArrowRightOutlined } from '@ant-design/icons';
+import {
+  AlertOutlined, ApiOutlined, ArrowRightOutlined, BarChartOutlined,
+  CalendarOutlined, CheckSquareOutlined, CloudServerOutlined,
+  FileTextOutlined, FireOutlined, RobotOutlined, SearchOutlined,
+} from '@ant-design/icons';
 import { templates, templateTask } from './automation.js';
 
-const icons = [CheckSquareOutlined, FileTextOutlined, CalendarOutlined, BarChartOutlined];
+const ICON_MAP = {
+  todo: CheckSquareOutlined,
+  report: FileTextOutlined,
+  calendar: CalendarOutlined,
+  fire: FireOutlined,
+  alert: AlertOutlined,
+  api: ApiOutlined,
+  ssh: CloudServerOutlined,
+  chart: BarChartOutlined,
+};
+
+function tplSub(t) {
+  const s = t.schedule || {};
+  const when = s.kind === 'cron' ? `Cron ${s.expr}`
+    : s.kind === 'event' ? '事件触发'
+      : s.time || '';
+  return `${t.category || '模板'} · ${when}`;
+}
 
 export function TaskStart({ onDraft, onPlan }) {
   const [text, setText] = useState('');
+  const [cat, setCat] = useState('全部');
   const submit = () => { if (text.trim()) onPlan(text.trim()); };
+  const cats = ['全部', '日常', '研发', '运维', '效率'];
+  const shown = cat === '全部' ? templates : templates.filter((t) => t.category === cat);
   return <section className="au-start">
     <div className="au-compose">
       <RobotOutlined />
@@ -18,12 +41,16 @@ export function TaskStart({ onDraft, onPlan }) {
         placeholder="描述任务，例如每周五整理本周工作记录，列出成果和风险" />
       <Button type="primary" disabled={!text.trim()} onClick={submit}>生成流程 <ArrowRightOutlined /></Button>
     </div>
+    <div className="au-tpl-head">
+      <span className="au-tpl-label">快速模板</span>
+      <Segmented size="small" value={cat} onChange={setCat} options={cats} />
+    </div>
     <div className="au-templates">
-      {templates.map((t, i) => {
-        const Icon = icons[i];
+      {shown.map((t) => {
+        const Icon = ICON_MAP[t.icon] || FileTextOutlined;
         return <button type="button" key={t.name} onClick={() => onDraft(templateTask(t))}
           title={t.goal + ' · 创建后默认关闭调度'}>
-          <Icon /><span><b>{t.name}</b><small>{t.prompt ? 'AI 生成' : '本地查询'} · {t.schedule.time}</small></span>
+          <Icon /><span><b>{t.name}</b><small>{tplSub(t)}</small></span>
         </button>;
       })}
     </div>

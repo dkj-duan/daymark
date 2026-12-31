@@ -104,11 +104,12 @@ export default function EntryModal({ open, item, tagOptions = [], saving = false
         <Button key="save" type="primary" loading={saving} onClick={submit}>保存</Button>,
       ]}
     >
-      <div className="pw-form">
+      <form className="pw-form" autoComplete="off" onSubmit={(e) => e.preventDefault()}>
         <div className="pw-form-top-row">
           <div style={{ flex: 1 }}>
             <label className="pw-label" htmlFor="pw-title">标题</label>
-            <Input id="pw-title" value={title} maxLength={120} autoFocus
+            <Input id="pw-title" value={title} maxLength={120} autoFocus autoComplete="off"
+              name="entry-title-no-autofill"
               placeholder="例如：GitHub、阿里云生产服" onChange={(e) => setTitle(e.target.value)} />
           </div>
           <div className="pw-fav-toggle">
@@ -186,6 +187,7 @@ export default function EntryModal({ open, item, tagOptions = [], saving = false
                 size="small"
                 placeholder="字段名"
                 maxLength={60}
+                autoComplete="off"
                 value={f.label}
                 onChange={(e) => updateField(f._k, { label: e.target.value })}
                 style={{ width: 126 }}
@@ -195,6 +197,7 @@ export default function EntryModal({ open, item, tagOptions = [], saving = false
                   size="small"
                   placeholder="敏感内容（默认打码）"
                   maxLength={2000}
+                  autoComplete="new-password"
                   value={f.value}
                   onChange={(e) => updateField(f._k, { value: e.target.value })}
                   style={{ flex: 1 }}
@@ -204,6 +207,7 @@ export default function EntryModal({ open, item, tagOptions = [], saving = false
                   size="small"
                   placeholder="字段内容"
                   maxLength={2000}
+                  autoComplete="off"
                   value={f.value}
                   onChange={(e) => updateField(f._k, { value: e.target.value })}
                   style={{ flex: 1 }}
@@ -230,12 +234,12 @@ export default function EntryModal({ open, item, tagOptions = [], saving = false
         </div>
 
         <label className="pw-label" htmlFor="pw-notes">备注</label>
-        <Input.TextArea id="pw-notes" value={notes} rows={3} maxLength={20000}
+        <Input.TextArea id="pw-notes" value={notes} rows={3} maxLength={20000} autoComplete="off"
           placeholder="恢复码、绑定邮箱、续费日期等（同样加密保存）"
           onChange={(e) => setNotes(e.target.value)} />
 
         <div className="pw-form-tip">全部字段与密钥均采用本地 AES-256-GCM 加密，绝不上传。</div>
-      </div>
+      </form>
     </Modal>
   );
 }

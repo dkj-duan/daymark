@@ -406,22 +406,26 @@ def run_push(storage, client, cfg: dict) -> dict:
     # 水位取快照生成时刻：上传期间（T0–T1）被编辑的行 updated_at 可能 < now，
     # 若盖 now 会被 is_dirty 误判为已同步而漏推到下一轮才带上。
     storage.set_sync_state("last_push_at", int(snap.get("generated_at") or now_ms()))
-    storage.set_sync_state("last_push_count", len(snap["notes"]))
+    n_notes = sum(1 for n in snap["notes"] if n.get("deleted_at") is None)
+    n_notes_del = len(snap["notes"]) - n_notes
+    storage.set_sync_state("last_push_count", n_notes)
     storage.set_sync_state("last_push_bytes", len(data))
     storage.set_sync_state("last_error", "")
-    n_files = len(snap.get("uploads") or [])
+    # uploads 用 0/NULL 表示未删除；gh_favs 与 notes 用 NULL 表示未删除
+    n_files = sum(1 for u in snap.get("uploads") or [] if not u.get("deleted_at"))
     n_favs = sum(1 for f in snap.get("gh_favs") or []
                  if f.get("deleted_at") is None)
-    push_msg = (f"{len(snap['notes'])} 篇笔记"
+    push_msg = (f"{n_notes} 篇笔记"
+                + (f"（含 {n_notes_del} 条回收站/删除同步记录）" if n_notes_del else "")
                 + (f"、{n_files} 条文件记录" if n_files else "")
                 + (f"、{n_favs} 个收藏" if n_favs else "")
                 + f" · {len(data)} 字节")
     set_progress(kind="push", status="done", phase="done", percent=100,
                  bytes_done=len(data), bytes_total=len(data), message=push_msg)
-    log.info("快照已推送：%s（%s 篇笔记、%s 条文件记录、%s 个收藏，gzip %s 字节）",
-             key, len(snap["notes"]), n_files, n_favs, len(data))
-    return {"notes": len(snap["notes"]), "files": n_files, "favs": n_favs,
-            "bytes": len(data), "key": key}
+    log.info("快照已推送：%s（%s 篇笔记/%s 条删除记录、%s 条文件记录、%s 个收藏，gzip %s 字节）",
+             key, n_notes, n_notes_del, n_files, n_favs, len(data))
+    return {"notes": n_notes, "notes_deleted": n_notes_del, "files": n_files,
+            "favs": n_favs, "bytes": len(data), "key": key}
 
 
 def _pull_snapshot(storage, snap, device):

@@ -202,8 +202,10 @@ class Scheduler(SchedulerAutoMixin):
         self._trending_fired = set()  # 本次运行已自动落库的日期（防重复打 API）
         self._report_fired = set()   # 本次运行已自动生成的 (kind, period, 触发日)
         self._devlog_fired = set()   # 本次运行已提醒过的日期
-        self._auto_fired = set()     # 本次运行已触发的 (task_id, 日期)
+        self._auto_fired = set()     # 本次运行已触发的 (task_id, 日期/分钟)
         self._auto_inflight = set()  # 正在执行的自动化任务 id（防并发重入）
+        self._auto_run_stops = {}    # run_id -> threading.Event（支持手动停止执行中的任务）
+        self._auto_stop_lock = threading.Lock()
         self._event_cooldowns = {}   # (task_id, event_name) -> 上次触发 monotonic 秒数
         self._closeout_fired = set() # 本次运行已发过今日收尾提醒的日期
         self._renewing = set()       # 正在跑续期命令的监控 id（同目标不许并发）

@@ -236,7 +236,109 @@ def _stdin_payload(inputs) -> str:
     return _join_inputs(inputs or [])
 
 
-def _exec_shell(node: dict, inputs: list | None = None, storage=None) -> str:
+def _kill_process_tree(proc) -> None:
+    """强制终止子进程及其派生进程树（Windows 下 cmd /c 会派生孙进程并占用管道）。"""
+    if proc is None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True, timeout=6,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.debug("taskkill 进程树 %s 忽略：%s", proc.pid, exc)
+    try:
+        proc.kill()
+    except OSError as exc:
+        log.debug("终止子进程 %s 忽略：%s", proc.pid, exc)
+    try:
+        proc.wait(timeout=2.0)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.debug("等待子进程 %s 回收忽略：%s", proc.pid, exc)
+
+
+def _run_popen_interruptible(cmd, *, shell: bool, cwd: str, timeout: float,
+                             payload: str, env: dict | None = None,
+                             should_stop=None, label: str = "命令"):
+    """支持 should_stop 即时中止的子进程执行器；返回 (returncode, stdout_bytes, stderr_bytes)。
+
+    stdin 写入与 stdout/stderr 排空全部在独立后台线程并发进行：
+    Windows 匿名管道缓冲区仅 4KB，若在主线程同步 write(stdin) 而子进程不读 stdin
+    却往 stdout 写超过 4KB，父子进程会形成典型管道死锁且永远到不了超时检查。
+    """
+    proc = subprocess.Popen(
+        cmd, shell=shell, cwd=cwd, env=env,
+        stdin=subprocess.PIPE if payload else subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        creationflags=_CREATE_NO_WINDOW,
+    )
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    import threading as _th
+
+    def _drain(stream, bucket):
+        try:
+            data = stream.read()
+            if data:
+                bucket.append(data)
+        except OSError as exc:
+            log.debug("读取子进程管道结束：%s", exc)
+
+    def _feed(stream, data_bytes: bytes):
+        try:
+            stream.write(data_bytes)
+        except OSError as exc:
+            log.debug("写入子进程 stdin 结束（子进程可能未读 stdin）：%s", exc)
+        finally:
+            try:
+                stream.close()
+            except OSError as exc:
+                log.debug("关闭子进程 stdin 忽略：%s", exc)
+
+    t_out = _th.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = _th.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+    t_in = None
+    if payload and proc.stdin is not None:
+        t_in = _th.Thread(target=_feed, args=(proc.stdin, payload.encode("utf-8")), daemon=True)
+        t_in.start()
+
+    deadline = time.monotonic() + timeout
+    try:
+        while proc.poll() is None:
+            if should_stop and should_stop():
+                _kill_process_tree(proc)
+                raise RuntimeError("任务已被手动停止")
+            if time.monotonic() >= deadline:
+                _kill_process_tree(proc)
+                raise RuntimeError(f"{label}超过 {timeout:g} 秒未完成，已终止")
+            time.sleep(0.08)
+    finally:
+        if proc.poll() is None:
+            _kill_process_tree(proc)
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except OSError as exc:
+                log.debug("收尾关闭子进程 stdin 忽略：%s", exc)
+        t_out.join(timeout=1.5)
+        t_err.join(timeout=1.5)
+        if t_in is not None:
+            t_in.join(timeout=0.5)
+        for s in (proc.stdout, proc.stderr):
+            if s is not None:
+                try:
+                    s.close()
+                except OSError as exc:
+                    log.debug("关闭子进程管道失败：%s", exc)
+    return proc.returncode, b"".join(out_chunks), b"".join(err_chunks)
+
+
+def _exec_shell(node: dict, inputs: list | None = None, storage=None,
+                should_stop=None) -> str:
     """执行一条本地命令。上游产出经 **stdin** 喂入（没有上游 = DEVNULL 立即 EOF，
     绝不继承控制台 stdin 干等——真实卡死：`[Console]::In.ReadToEnd()` 等到天荒地老）。
     危险判定在落图（normalize）已过一道，这里是执行边界兜底。"""
@@ -258,21 +360,153 @@ def _exec_shell(node: dict, inputs: list | None = None, storage=None) -> str:
     log.info("命令开始 timeout=%ss stdin=%d字 cwd=%s cmd=%s",
              timeout, len(payload), cwd, command.replace("\n", " ")[:240])
     started = time.time()
+    if should_stop is None:
+        try:
+            proc = subprocess.run(
+                effective, shell=True, cwd=cwd, timeout=timeout,
+                input=payload.encode("utf-8") if payload else None,
+                stdin=None if payload else subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"命令超过 {timeout} 秒未完成，已终止") from None
+        except OSError as exc:
+            raise RuntimeError(f"命令无法执行：{exc}") from None
+        log.info("命令返回 耗时=%dms 退出码=%s",
+                 int((time.time() - started) * 1000), proc.returncode)
+        return _proc_text(proc, limit=limit)
     try:
-        proc = subprocess.run(
-            effective, shell=True, cwd=cwd, capture_output=True, timeout=timeout,
-            input=payload.encode("utf-8") if payload else None,
-            stdin=None if payload else subprocess.DEVNULL,
-            creationflags=_CREATE_NO_WINDOW)   # 桌面端别闪黑窗
-    except subprocess.TimeoutExpired:
-        # shell=True 超时杀的是 cmd 外壳，孙进程可能残留——这是已知取舍：
-        # 换 CreateJobObject 代价大，先靠超时 + 输出截断兜住主路径
-        raise RuntimeError(f"命令超过 {timeout:g} 秒未完成，已终止") from None
+        rc, out_b, err_b = _run_popen_interruptible(
+            effective, shell=True, cwd=cwd, timeout=timeout,
+            payload=payload, should_stop=should_stop, label="命令")
     except OSError as exc:
         raise RuntimeError(f"命令无法执行：{exc}") from None
     log.info("命令返回 耗时=%dms 退出码=%s",
-             int((time.time() - started) * 1000), proc.returncode)
-    return _proc_text(proc, limit=limit)
+             int((time.time() - started) * 1000), rc)
+    fake = subprocess.CompletedProcess(effective, rc, out_b, err_b)
+    return _proc_text(fake, limit=limit)
+
+
+def _exec_ssh(node: dict, storage, inputs: list | None = None,
+              outputs: dict | None = None, should_stop=None,
+              secret_bag: set[str] | None = None) -> str:
+    """在已保存的 SSH 主机上执行只读/受控命令（自动支持 ProxyJump 跳板机与密码库凭据）。"""
+    from . import ssh_config, ssh_tools
+    from .history_qa import redact_secrets
+    from .ssh_ai_agent import strip_ansi
+
+    params = node.get("params") or {}
+    raw_hid = str(params.get("host_id") or "").strip()
+    if not raw_hid:
+        raise RuntimeError("未选择目标 SSH 主机")
+    try:
+        hid = int(raw_hid)
+    except ValueError:
+        raise RuntimeError(f"无效的 SSH 主机 ID：{raw_hid}") from None
+    profile = storage.get_ssh_host(hid)
+    if not profile:
+        raise RuntimeError(f"SSH 主机不存在（id={hid}），可能已被删除")
+    if not ssh_tools.paramiko_available():
+        raise RuntimeError("SSH 远端命令需要安装 paramiko 组件")
+
+    upstream_text = _join_inputs(inputs or [])
+    command = auto_tools.render_templates(
+        str(params.get("command") or "").strip(),
+        outputs=outputs, upstream=upstream_text,
+        storage=storage, secret_bag=secret_bag,
+    )
+    if not command:
+        raise RuntimeError("没有填写远端命令")
+    reason = auto_graph.command_reject_reason(command)
+    if reason:
+        raise RuntimeError(f"出于安全考虑，拒绝执行远端命令：{reason}")
+
+    resolved_pw = profile["password"]
+    vid = str(profile.get("vault_item_id") or "").strip()
+    if vid and profile.get("auth_type") == "password":
+        from . import passwords as pw_mod
+        try:
+            entry = pw_mod.get_entry(storage, vid)
+        except pw_mod.PasswordError as exc:
+            if exc.code == "locked":
+                raise RuntimeError("目标 SSH 主机引用了密码库凭据，请先解锁「密码管理」") from exc
+            raise RuntimeError(f"读取 SSH 关联密码库失败：{exc.message}") from exc
+        resolved_pw = str(entry.get("password") or "")
+        if secret_bag is not None and resolved_pw:
+            secret_bag.add(resolved_pw)
+
+    try:
+        jump_chain = ssh_config.resolve_jump_chain(storage, profile)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+
+    timeout = max(2, min(int(params.get("timeout_sec") or 20), 180))
+    limit = int(params.get("max_chars") or 8000)
+    jump_clients: list = []
+    client = None
+    started = time.time()
+    try:
+        client = ssh_tools.SshSessionManager._dial_client(
+            host=profile["host"], port=int(profile["port"] or 22),
+            username=profile["username"], auth_type=profile["auth_type"],
+            password=resolved_pw, key_path=profile["key_path"],
+            key_passphrase=profile["key_passphrase"], timeout=min(15, timeout),
+            jump_chain=jump_chain or None, jump_clients_out=jump_clients,
+        )
+        stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
+        try:
+            stdin.close()
+        except Exception as exc:  # noqa: BLE001
+            log.debug("关闭远端 stdin 忽略：%s", exc)
+        chan = stdout.channel
+        chan.settimeout(0.25)
+        out_buf = bytearray()
+        err_buf = bytearray()
+        deadline = time.monotonic() + timeout
+        while True:
+            if should_stop and should_stop():
+                try:
+                    chan.close()
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("中止 SSH 通道关闭忽略：%s", exc)
+                raise RuntimeError("任务已被手动停止")
+            if chan.recv_ready():
+                out_buf.extend(chan.recv(8192))
+            if chan.recv_stderr_ready():
+                err_buf.extend(chan.recv_stderr(4096))
+            if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
+                break
+            if time.monotonic() >= deadline:
+                try:
+                    chan.close()
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("超时关闭 SSH 通道忽略：%s", exc)
+                raise RuntimeError(f"SSH 远端命令超过 {timeout} 秒未完成，已终止")
+            time.sleep(0.08)
+        rc = chan.recv_exit_status()
+        out_text = redact_secrets(strip_ansi(out_buf.decode("utf-8", "replace"))).strip()
+        err_text = redact_secrets(strip_ansi(err_buf.decode("utf-8", "replace"))).strip()
+        log.info("SSH 远端命令结束 host=%s 耗时=%dms 退出码=%s",
+                 profile.get("name") or profile["host"], int((time.time() - started) * 1000), rc)
+        if rc != 0:
+            detail = (err_text or out_text)[-500:] or "（无输出）"
+            raise RuntimeError(f"远端命令退出码 {rc}：{detail}")
+        text = out_text or err_text
+        return text[:limit] if text else "（远端命令执行成功，无输出）"
+    except ssh_tools.SshError as exc:
+        raise RuntimeError(exc.message) from None
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("关闭 SSH 执行客户端失败：%s", exc)
+        for jc in reversed(jump_clients):
+            try:
+                jc.close()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("关闭 SSH 跳板客户端失败：%s", exc)
 
 
 def _python_executable() -> str:
@@ -306,7 +540,8 @@ def _python_executable() -> str:
     return ""
 
 
-def _exec_script(node: dict, inputs: list | None = None, storage=None) -> str:
+def _exec_script(node: dict, inputs: list | None = None, storage=None,
+                 should_stop=None) -> str:
     """执行一段脚本（Python 随应用自带 / JavaScript 走 Node）。
 
     上游产出经 **stdin** 喂入（没有上游 = DEVNULL 立即 EOF，脚本里
@@ -350,26 +585,44 @@ def _exec_script(node: dict, inputs: list | None = None, storage=None) -> str:
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
                "PYTHONNOUSERSITE": "1"}
         started = time.time()
+        if should_stop is None:
+            try:
+                proc = subprocess.run(
+                    [argv0, script_path], cwd=cwd, timeout=timeout, env=env,
+                    input=payload.encode("utf-8") if payload else None,
+                    stdin=None if payload else subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+            except FileNotFoundError:
+                if language == "javascript":
+                    raise RuntimeError(
+                        "找不到 node 命令，请安装 Node.js 并加入 PATH，"
+                        "或改用 Python 脚本") from None
+                raise RuntimeError(f"找不到脚本解释器：{argv0}") from None
+            except subprocess.TimeoutExpired:
+                raise RuntimeError(f"脚本超过 {timeout} 秒未完成，已终止") from None
+            except OSError as exc:
+                raise RuntimeError(f"脚本无法执行：{exc}") from None
+            log.info("脚本返回 耗时=%dms 退出码=%s",
+                     int((time.time() - started) * 1000), proc.returncode)
+            return _proc_text(proc, limit=limit, label="脚本")
         try:
-            proc = subprocess.run(
-                [argv0, script_path], cwd=cwd, capture_output=True,
-                timeout=timeout, env=env,
-                input=payload.encode("utf-8") if payload else None,
-                stdin=None if payload else subprocess.DEVNULL,
-                creationflags=_CREATE_NO_WINDOW)
+            rc, out_b, err_b = _run_popen_interruptible(
+                [argv0, script_path], shell=False, cwd=cwd, timeout=timeout,
+                payload=payload, env=env, should_stop=should_stop, label="脚本")
         except FileNotFoundError:
             if language == "javascript":
                 raise RuntimeError(
                     "找不到 node 命令，请安装 Node.js 并加入 PATH，"
                     "或改用 Python 脚本") from None
             raise RuntimeError(f"找不到脚本解释器：{argv0}") from None
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"脚本超过 {timeout:g} 秒未完成，已终止") from None
         except OSError as exc:
             raise RuntimeError(f"脚本无法执行：{exc}") from None
         log.info("脚本返回 耗时=%dms 退出码=%s",
-                 int((time.time() - started) * 1000), proc.returncode)
-        return _proc_text(proc, limit=limit, label="脚本")
+                 int((time.time() - started) * 1000), rc)
+        fake = subprocess.CompletedProcess([argv0, script_path], rc, out_b, err_b)
+        return _proc_text(fake, limit=limit, label="脚本")
     finally:
         if script_path:
             try:
@@ -382,11 +635,12 @@ def _exec_script(node: dict, inputs: list | None = None, storage=None) -> str:
 
 
 def _exec_http(node: dict, inputs: list | None = None,
-               outputs: dict | None = None) -> str:
+               outputs: dict | None = None, storage=None,
+               secret_bag: set[str] | None = None) -> str:
     """HTTP 请求节点：响应正文（带状态码前缀）即节点产出。
 
     仅 http(s)；非 2xx 按失败处理（错误里带状态码与响应开头，自愈靠它改参数）。
-    url / params / body 支持变量模板（如 {{today}} / {{n1.json.id}}）；headers 不插值。
+    url / params / body / headers 支持变量模板与 {{vault.*}} 密码库引用（自动脱敏）。
     """
     params = node.get("params") or {}
     upstream_text = _join_inputs(inputs or [])
@@ -394,7 +648,8 @@ def _exec_http(node: dict, inputs: list | None = None,
     if method not in ("GET", "POST", "PUT", "DELETE"):
         method = "GET"
     url = auto_tools.render_templates(str(params.get("url") or "").strip(),
-                                      outputs=outputs, upstream=upstream_text)
+                                      outputs=outputs, upstream=upstream_text,
+                                      storage=storage, secret_bag=secret_bag)
     if not url:
         raise RuntimeError("没有填写请求地址")
     if not url.lower().startswith(("http://", "https://")):
@@ -406,11 +661,15 @@ def _exec_http(node: dict, inputs: list | None = None,
         name, _, value = line.partition(":")
         name = name.strip()
         if name:
-            headers[name] = value.strip()
+            headers[name] = auto_tools.render_templates(
+                value.strip(), outputs=outputs, upstream=upstream_text,
+                storage=storage, secret_bag=secret_bag,
+            )
     # URL 参数：每行 key=value → 查询串（自动转义），追加到地址后面
     query = []
     params_raw = auto_tools.render_templates(str(params.get("params") or ""),
-                                             outputs=outputs, upstream=upstream_text)
+                                             outputs=outputs, upstream=upstream_text,
+                                             storage=storage, secret_bag=secret_bag)
     for line in params_raw.splitlines():
         line = line.strip()
         if not line or "=" not in line:
@@ -424,7 +683,8 @@ def _exec_http(node: dict, inputs: list | None = None,
     # text（原样）。请求头里已写 Content-Type 时以用户写的为准。
     body_type = str(params.get("body_type") or "json").strip()
     body = (auto_tools.render_templates(str(params.get("body") or ""),
-                                        outputs=outputs, upstream=upstream_text)
+                                        outputs=outputs, upstream=upstream_text,
+                                        storage=storage, secret_bag=secret_bag)
             if method != "GET" else None)
     if body is not None and body.strip():
         if body_type == "json":

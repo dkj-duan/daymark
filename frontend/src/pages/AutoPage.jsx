@@ -23,9 +23,9 @@ import {
 import dayjs from 'dayjs';
 import {
   ArrowLeftOutlined, ClockCircleOutlined, CloseOutlined,
-  DeleteOutlined, HistoryOutlined, MoreOutlined,
+  DeleteOutlined, DownloadOutlined, HistoryOutlined, LinkOutlined, MoreOutlined,
   PlayCircleOutlined, PlusOutlined, RedoOutlined, ReloadOutlined,
-  ThunderboltOutlined, UndoOutlined, CopyOutlined, CheckCircleOutlined,
+  StopOutlined, ThunderboltOutlined, UndoOutlined, UploadOutlined, CopyOutlined, CheckCircleOutlined,
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import { fmtAgo, fmtDuration } from '../lib/util.js';
@@ -51,12 +51,13 @@ const EMPTY_GRAPH = { nodes: [], edges: [] };
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const DAILY_SCHEDULE = { kind: 'daily', time: '09:00' };
 
-const RUN_TAG = { ok: 'success', failed: 'error', running: 'processing', skipped: 'default' };
-const RUN_TEXT = { ok: '成功', failed: '失败', running: '执行中', skipped: '已跳过' };
-const NODE_TAG = { ok: 'success', failed: 'error', running: 'processing', skipped: 'default' };
+const RUN_TAG = { ok: 'success', failed: 'error', running: 'processing', skipped: 'default', cancelled: 'warning' };
+const RUN_TEXT = { ok: '成功', failed: '失败', running: '执行中', skipped: '已跳过', cancelled: '已停止' };
+const NODE_TAG = { ok: 'success', failed: 'error', running: 'processing', skipped: 'default', cancelled: 'warning' };
 // 跑完提醒（deliver.notify）：定时任务无人值守，成败得能推得到人
 const NOTIFY_OPTIONS = [
   { value: 'failure', label: '失败时提醒' },
+  { value: 'on_change', label: '仅状态变化（失败去重+恢复通知）' },
   { value: 'always', label: '每次都提醒' },
   { value: 'never', label: '不提醒' },
 ];
@@ -64,6 +65,16 @@ const STATUS_DOT = {
   ok: 'var(--green)',
   failed: 'var(--red)',
   skipped: 'var(--text3)',
+  cancelled: 'var(--orange)',
+};
+const NODE_TONE_COLOR = {
+  cyan: 'var(--cyan)',
+  purple: 'var(--purple)',
+  blue: 'var(--primary)',
+  gold: 'var(--gold)',
+  pink: 'var(--pink)',
+  green: 'var(--green)',
+  orange: 'var(--orange)',
 };
 
 const EVENT_OPTIONS = [
@@ -89,6 +100,12 @@ const EVENT_SHORT = {
 
 function scheduleText(schedule, tasks) {
   const kind = schedule?.kind || 'daily';
+  if (kind === 'cron') {
+    return `Cron：${schedule?.expr || '* * * * *'}`;
+  }
+  if (kind === 'webhook') {
+    return schedule?.has_token ? 'Webhook 触发' : 'Webhook（待生成地址）';
+  }
   if (kind === 'event') {
     const ev = schedule?.event || 'monitor.down';
     const kw = schedule?.match ? ` · 含「${schedule.match}」` : '';
@@ -168,11 +185,17 @@ export default function AutoPage({ route }) {
   const [activeRun, setActiveRun] = useState(null);   // 进行中/最近一次：驱动画布状态点
   const [runId, setRunId] = useState(null);
   const [starting, setStarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [canvasDragging, setCanvasDragging] = useState(false);  // 拖动期间隐藏检查器
   const [resultRun, setResultRun] = useState(null);   // 跑完的那次：runbar/结果弹窗
   const [resultOpen, setResultOpen] = useState(false);
   const [diagnoseState, setDiagnoseState] = useState({ busy: false, runId: 0, text: '' });
   const [historyTask, setHistoryTask] = useState(null);  // 历史弹窗对应的任务
+  const [sourcesMeta, setSourcesMeta] = useState({ ssh_hosts: [], vault_items: [], vault_unlocked: false });
+  const [cronPreview, setCronPreview] = useState(null);
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [webhookBusy, setWebhookBusy] = useState(false);
+  const importInputRef = useRef(null);
 
   const runAiDiagnose = useCallback(async (targetRun) => {
     const rid = targetRun?.id;
@@ -205,6 +228,8 @@ export default function AutoPage({ route }) {
     setSavedAt(0);
     setSaveErr('');
     setSeed('');
+    setWebhookUrl('');
+    setCronPreview(null);
   }, [resetStream]);
   const applyTask = useCallback((task) => {
     resetWorkspace();
@@ -231,11 +256,17 @@ export default function AutoPage({ route }) {
     setLoading(true);
     setLoadError('');
     try {
-      const [taskRes, typeRes] = await Promise.all([
+      const [taskRes, typeRes, srcRes] = await Promise.all([
         api('GET', '/api/auto/tasks'),
         api('GET', '/api/auto/node_types').catch(() => ({ types: [] })),
+        api('GET', '/api/auto/sources').catch(() => ({})),
       ]);
       setTypes(typeRes.types || []);
+      setSourcesMeta({
+        ssh_hosts: srcRes.ssh_hosts || [],
+        vault_items: srcRes.vault_items || [],
+        vault_unlocked: !!srcRes.vault_unlocked,
+      });
       const list = taskRes.tasks || [];
       setTasks(list);
       if (keepId) {
@@ -250,6 +281,23 @@ export default function AutoPage({ route }) {
   }, [applyTask]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
+
+  // Cron 表达式实时预览（防抖 280ms 调 /api/auto/cron/preview）
+  const cronExprVal = current?.schedule?.kind === 'cron' ? String(current?.schedule?.expr || '').trim() : '';
+  useEffect(() => {
+    if (current?.schedule?.kind !== 'cron') { setCronPreview(null); return undefined; }
+    if (!cronExprVal) {
+      setCronPreview({ ok: false, error: '请输入 5 字段 Cron 表达式（如 0 9 * * 1-5）', desc: '', next_runs: [] });
+      return undefined;
+    }
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      api('POST', '/api/auto/cron/preview', { expr: cronExprVal })
+        .then((res) => { if (alive) setCronPreview(res); })
+        .catch(() => {});
+    }, 280);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [current?.schedule?.kind, cronExprVal]);
 
   // 运行中轮询：只喂画布——进度看 HUD（画布顶部中央），跑完同位换成收尾条。
   // 不再发应用内通知卡：完成反馈只留画布一处，人不在画布前由
@@ -313,6 +361,21 @@ export default function AutoPage({ route }) {
     });
     return map;
   }, [activeRun]);
+
+  const stepsById = useMemo(() => {
+    const map = {};
+    const src = (activeRun?.steps?.length ? activeRun : resultRun)?.steps || [];
+    src.forEach((step) => {
+      if (step.node_id) map[step.node_id] = step;
+    });
+    return map;
+  }, [activeRun, resultRun]);
+
+  const typeToneMap = useMemo(() => {
+    const map = {};
+    (types || []).forEach((t) => { map[t.type] = NODE_TONE_COLOR[t.tone] || 'var(--primary)'; });
+    return map;
+  }, [types]);
 
   // 画布运行 HUD 的进度：x/y + 当前节点
   const runStats = useMemo(() => {
@@ -408,8 +471,12 @@ export default function AutoPage({ route }) {
         goal: current.goal || '',
         graph: { nodes, edges },
         schedule: current.schedule,
-        // 只回传 notify：headers 等敏感字段不在前端，留空=保持原值（服务端合并）
-        deliver: { notify: current?.deliver?.notify || 'failure' },
+        // headers 等敏感字段不在前端，留空=保持原值（服务端合并）
+        deliver: {
+          notify: current?.deliver?.notify || 'failure',
+          ai_diagnose: !!current?.deliver?.ai_diagnose,
+          timeout_sec: Number(current?.deliver?.timeout_sec || 0),
+        },
         enabled: current.enabled,
       });
       api('GET', '/api/auto/tasks').then((t) => setTasks(t.tasks || [])).catch(() => {});
@@ -731,6 +798,148 @@ export default function AutoPage({ route }) {
     }
   }, [current, dirty, nodes.length, flushSave, message]);
 
+  const stopActiveRun = useCallback(async () => {
+    if (!activeRun?.id || stopping) return;
+    setStopping(true);
+    try {
+      await api('POST', `/api/auto/runs/${activeRun.id}/stop`, {});
+      message.info('已发送停止信号，正在收尾…');
+    } catch (err) {
+      message.error(err.message || '停止失败');
+    } finally {
+      setStopping(false);
+    }
+  }, [activeRun?.id, stopping, message]);
+
+  const generateWebhookUrl = useCallback(async () => {
+    if (webhookBusy) return;
+    setWebhookBusy(true);
+    try {
+      const saved = (current?.id && !dirty) ? current : await flushSave();
+      if (!saved?.id) {
+        message.warning('请先给任务命名并保存后再生成 Webhook 地址');
+        return;
+      }
+      const res = await api('POST', `/api/auto/tasks/${saved.id}/webhook-token`, {});
+      const url = res.url || '';
+      setWebhookUrl(url);
+      if (res.task?.schedule) {
+        setCurrent((c) => (c ? { ...c, schedule: res.task.schedule } : c));
+      }
+      if (url && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(url).catch(() => {});
+        message.success('已生成新 Webhook 地址并复制到剪贴板');
+      } else {
+        message.success('已生成新 Webhook 地址');
+      }
+    } catch (err) {
+      message.error(err.message || '生成 Webhook 地址失败');
+    } finally {
+      setWebhookBusy(false);
+    }
+  }, [current, dirty, flushSave, webhookBusy, message]);
+
+  const cloneTask = useCallback(async (task) => {
+    if (!task?.id) return;
+    try {
+      const res = await api('POST', `/api/auto/tasks/${task.id}/clone`, {});
+      message.success('已克隆任务（默认停用并脱敏敏感凭据）');
+      const list = await api('GET', '/api/auto/tasks');
+      setTasks(list.tasks || []);
+      if (res.task) openTask(res.task);
+    } catch (err) {
+      message.error(err.message || '克隆失败');
+    }
+  }, [message, openTask]);
+
+  const exportTaskJson = useCallback(async (taskObj) => {
+    const t = taskObj || current;
+    if (!t) return;
+    const sched = { ...(t.schedule || DAILY_SCHEDULE) };
+    delete sched.token;
+    delete sched.has_token;
+    const deliv = { ...(t.deliver || {}) };
+    delete deliv.headers;
+    const payload = {
+      format: 'daymark-auto-v1',
+      exported_at: new Date().toISOString(),
+      name: t.name || '未命名任务',
+      goal: t.goal || '',
+      schedule: sched,
+      deliver: deliv,
+      graph: taskObj ? (t.graph || EMPTY_GRAPH) : { nodes, edges },
+    };
+    const jsonText = JSON.stringify(payload, null, 2);
+    const filename = `${(payload.name || 'auto-flow').replace(/[\\/:*?"<>|]/g, '_')}.json`;
+    const desktop = window.pywebview?.api;
+    if (desktop?.save_text_file) {
+      try {
+        const res = await desktop.save_text_file(jsonText, filename);
+        if (res?.cancelled) return;
+        if (!res?.ok) throw new Error(res?.error || '写入文件失败');
+        message.success(`已导出到 ${res.path}（已自动脱敏敏感凭据）`);
+      } catch (err) {
+        message.error(err?.message || '导出失败');
+      }
+      return;
+    }
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    message.success('已导出流程 JSON（已自动脱敏敏感凭据）');
+  }, [current, nodes, edges, message]);
+
+  const handleImportFile = useCallback(async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const graph = parsed?.graph;
+      if (!graph || !Array.isArray(graph.nodes) || !graph.nodes.length) {
+        throw new Error('JSON 中缺少有效的 graph.nodes 流程节点');
+      }
+      const sched = parsed.schedule && parsed.schedule.kind ? { ...parsed.schedule } : DAILY_SCHEDULE;
+      delete sched.token;
+      startDraft({
+        name: String(parsed.name || file.name.replace(/\.json$/i, '')).slice(0, 120),
+        goal: String(parsed.goal || '').slice(0, 2000),
+        schedule: sched,
+        deliver: {
+          notify: parsed.deliver?.notify || 'failure',
+          ai_diagnose: !!parsed.deliver?.ai_diagnose,
+          timeout_sec: Number(parsed.deliver?.timeout_sec || 0),
+        },
+        graph,
+      });
+      message.success('已导入流程为草稿，检查后即可保存运行');
+    } catch (err) {
+      message.error(`导入失败：${err.message || 'JSON 格式错误'}`);
+    }
+  }, [startDraft, message]);
+
+  const resumeFromHistory = useCallback(async (task, resumeRunId) => {
+    if (!task?.id || !resumeRunId) return;
+    try {
+      const res = await api('POST', '/api/auto/tasks/run', { id: task.id, resume_run_id: resumeRunId });
+      const full = tasks.find((t) => t.id === task.id) || task;
+      if (view === 'browse') openTask(full);
+      setResultRun(null);
+      setResultOpen(false);
+      setActiveRun(null);
+      setRunId(res.run_id);
+      applyFold(true);
+      message.info('已从上次失败处继续执行');
+    } catch (err) {
+      message.error(err.message || '续跑失败');
+    }
+  }, [tasks, view, openTask, applyFold, message]);
+
   /** 固化自愈参数：把这次运行里 AI 修正过的参数回写进任务图（经过人手确认）。 */
   const applyRepair = useCallback(async () => {
     if (!resultRun?.id) return;
@@ -815,9 +1024,19 @@ export default function AutoPage({ route }) {
           sub="编排流程，按计划执行"
           acts={(
             <>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                style={{ display: 'none' }}
+                onChange={handleImportFile}
+              />
               <Tooltip title="刷新">
                 <Button icon={<ReloadOutlined />} onClick={() => loadAll()} />
               </Tooltip>
+              <Button icon={<UploadOutlined />} onClick={() => importInputRef.current?.click()}>
+                导入流程
+              </Button>
               <Button type="primary" icon={<PlusOutlined />} onClick={() => startDraft()}>
                 新建任务
               </Button>
@@ -879,16 +1098,48 @@ export default function AutoPage({ route }) {
                 <div className="au-next"><ClockCircleOutlined /> {dueLabel(task, clock)}
                   <span>{task.graph?.nodes?.length || 0} 个节点</span>
                 </div>
+                {(task.graph?.nodes?.length > 0) && (
+                  <div className="auto-card-flow">
+                    {task.graph.nodes.slice(0, 4).map((nd, idx) => (
+                      <React.Fragment key={nd.id || idx}>
+                        {idx > 0 && <span className="auto-card-arrow">→</span>}
+                        <span className="auto-card-chip" title={nd.title}>
+                          <span
+                            className="auto-card-chip-dot"
+                            style={{ background: typeToneMap[nd.type] || 'var(--primary)' }}
+                          />
+                          {nd.title || nd.type}
+                        </span>
+                      </React.Fragment>
+                    ))}
+                    {task.graph.nodes.length > 4 && (
+                      <span className="auto-card-arrow">+{task.graph.nodes.length - 4}</span>
+                    )}
+                  </div>
+                )}
                 {task.goal ? <div className="auto-card-goal">{task.goal}</div> : null}
 
                 {task.stats?.runs ? (
-                  <div className="auto-card-stats">
-                    <b className={task.stats.ok_rate >= 80 ? 'is-ok' : 'is-warn'}>
-                      {task.stats.ok_rate}%</b> 成功率
-                    {task.stats.avg_ms
-                      ? <span> · 均 {fmtDuration(task.stats.avg_ms)}</span> : null}
-                    {task.stats.repairs
-                      ? <span> · 自愈 {task.stats.repairs} 次</span> : null}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <div className="auto-card-stats">
+                      <b className={task.stats.ok_rate >= 80 ? 'is-ok' : 'is-warn'}>
+                        {task.stats.ok_rate}%</b> 成功率
+                      {task.stats.avg_ms
+                        ? <span> · 均 {fmtDuration(task.stats.avg_ms)}</span> : null}
+                      {task.stats.repairs
+                        ? <span> · 自愈 {task.stats.repairs} 次</span> : null}
+                    </div>
+                    {(task.stats.recent?.length > 0) && (
+                      <div className="auto-card-bars" title="最近 10 次执行记录（左旧右新）">
+                        {task.stats.recent.map((r) => (
+                          <span
+                            key={r.id}
+                            className={`auto-card-bar st-${r.status}`}
+                            title={`#${r.id} · ${RUN_TEXT[r.status] || r.status}${r.ms ? ` · ${fmtDuration(r.ms)}` : ''}`}
+                          />
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ) : null}
 
@@ -900,11 +1151,15 @@ export default function AutoPage({ route }) {
                     {RUN_TEXT[task.last_status] || '未运行'}
                   </Tag>
                   <span className="auto-card-foot-gap" />
-                  <Button type="text" size="small" icon={<CopyOutlined />} title="复制流程和调度，默认不启用"
-                    aria-label="复制任务" onClick={e => {
+                  <Button type="text" size="small" icon={<CopyOutlined />} title="克隆任务（默认停用并脱敏敏感凭据）"
+                    aria-label="克隆任务" onClick={e => {
                       e.stopPropagation();
-                      startDraft({ name: task.name.slice(0, 115) + ' 副本', goal: task.goal,
-                        graph: task.graph, schedule: task.schedule });
+                      cloneTask(task);
+                    }} />
+                  <Button type="text" size="small" icon={<DownloadOutlined />} title="导出流程 JSON"
+                    aria-label="导出流程" onClick={e => {
+                      e.stopPropagation();
+                      exportTaskJson(task);
                     }} />
                   <Button size="small" type="text" icon={<PlayCircleOutlined />} disabled={!task.graph?.nodes?.length || starting}
                     onClick={async e => {
@@ -956,6 +1211,7 @@ export default function AutoPage({ route }) {
           task={historyTask}
           open={!!historyTask}
           onClose={() => setHistoryTask(null)}
+          onResumeRun={resumeFromHistory}
         />
       </div>
     );
@@ -984,25 +1240,63 @@ export default function AutoPage({ route }) {
       <div className="auto-sched-row">
         <Segmented size="small" value={current?.schedule?.kind || 'daily'}
           options={[{ label: '每天', value: 'daily' },
-            { label: '周一至周五', value: 'weekdays' },
+            { label: '工作日', value: 'weekdays' },
             { label: '每周', value: 'weekly' },
             { label: '间隔', value: 'interval' },
+            { label: 'Cron', value: 'cron' },
+            { label: 'Webhook', value: 'webhook' },
             { label: '链式', value: 'chain' },
             { label: '事件', value: 'event' }]}
           onChange={(kind) => patchCurrent({
             schedule: kind === 'interval'
               ? { kind, hours: current?.schedule?.hours ?? 24 }
-              : kind === 'chain'
-                ? { kind, task_id: current?.schedule?.task_id ?? null }
-                : kind === 'event'
-                  ? {
-                    kind: 'event',
-                    event: current?.schedule?.event || 'monitor.down',
-                    match: current?.schedule?.match || '',
-                    cooldown_sec: current?.schedule?.cooldown_sec ?? 60,
-                  }
-                  : { ...(current?.schedule || DAILY_SCHEDULE), kind },
+              : kind === 'cron'
+                ? { kind: 'cron', expr: current?.schedule?.expr || '0 9 * * 1-5' }
+                : kind === 'webhook'
+                  ? { kind: 'webhook', has_token: !!current?.schedule?.has_token }
+                  : kind === 'chain'
+                    ? { kind, task_id: current?.schedule?.task_id ?? null }
+                    : kind === 'event'
+                      ? {
+                        kind: 'event',
+                        event: current?.schedule?.event || 'monitor.down',
+                        match: current?.schedule?.match || '',
+                        cooldown_sec: current?.schedule?.cooldown_sec ?? 60,
+                      }
+                      : { ...(current?.schedule || DAILY_SCHEDULE), kind },
           })} />
+        {current?.schedule?.kind === 'cron' && (
+          <Input
+            size="small"
+            style={{ width: '100%', fontFamily: 'ui-monospace, Consolas, monospace' }}
+            placeholder="分 时 日 月 周（例如：*/15 * * * * 或 0 9 * * 1-5）"
+            value={current?.schedule?.expr || ''}
+            onChange={(e) => patchCurrent({
+              schedule: { kind: 'cron', expr: e.target.value },
+            })}
+          />
+        )}
+        {current?.schedule?.kind === 'webhook' && (
+          <div className="auto-webhook-box" style={{ width: '100%' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span>
+                {current?.schedule?.has_token ? '已配置令牌（DPAPI 加密存储）' : '尚未生成触发地址'}
+              </span>
+              <Button size="small" type="primary" ghost icon={<LinkOutlined />}
+                loading={webhookBusy} onClick={generateWebhookUrl}>
+                {current?.schedule?.has_token ? '重置地址并复制' : '生成地址并复制'}
+              </Button>
+            </div>
+            {webhookUrl && (
+              <>
+                <div className="auto-webhook-url">{webhookUrl}</div>
+                <div style={{ fontSize: 11, color: 'var(--text3)' }}>
+                  仅展示本次；POST JSON 载荷可在节点中通过 {'{{event.json.字段}}'} 读取。
+                </div>
+              </>
+            )}
+          </div>
+        )}
         {current?.schedule?.kind === 'event' && (
           <>
             <Select size="small" className="auto-sched-field"
@@ -1050,9 +1344,7 @@ export default function AutoPage({ route }) {
             onChange={(hours) => patchCurrent({
               schedule: { kind: 'interval', hours: hours || 24 },
             })} />
-        ) : (current?.schedule?.kind === 'chain' || current?.schedule?.kind === 'event') ? null : (
-          /* 时刻用选择器，别让人手敲「09:00」——手写框能存进任何字符串，
-             还得靠后端 _valid_schedule 兜底报错 */
+        ) : ['chain', 'event', 'cron', 'webhook'].includes(current?.schedule?.kind) ? null : (
           <TimePicker size="small" className="auto-sched-time" format="HH:mm"
             allowClear={false}
             value={dayjs('2000-01-01T' + (current?.schedule?.time || '09:00'))}
@@ -1062,6 +1354,22 @@ export default function AutoPage({ route }) {
             })} />
         )}
       </div>
+      {current?.schedule?.kind === 'cron' && cronPreview && (
+        <div className={`auto-cron-preview${cronPreview.ok ? '' : ' is-err'}`}>
+          {cronPreview.ok ? (
+            <>
+              <div>{cronPreview.desc || '有效 Cron 表达式'}</div>
+              {cronPreview.next_runs?.length > 0 && (
+                <div className="auto-cron-times">
+                  {cronPreview.next_runs.map((ts) => <span key={ts}>{ts}</span>)}
+                </div>
+              )}
+            </>
+          ) : (
+            <div>{cronPreview.error || '无效的 Cron 表达式'}</div>
+          )}
+        </div>
+      )}
       <div className="auto-sched-row">
         <span className="auto-sched-label">跑完提醒</span>
         <Select size="small" className="auto-sched-field"
@@ -1070,7 +1378,16 @@ export default function AutoPage({ route }) {
           onChange={(notify) => patchCurrent({
             deliver: { ...(current?.deliver || {}), notify },
           })} />
-        <span className="auto-sched-hint">走「设置 → 通知渠道」的弹窗/Toast/Webhook/邮件</span>
+      </div>
+      <div className="auto-sched-row">
+        <span className="auto-sched-label">运行超时</span>
+        <InputNumber size="small" style={{ width: 140 }} min={0} max={3600}
+          addonAfter="秒"
+          value={Number(current?.deliver?.timeout_sec || 0)}
+          onChange={(timeout_sec) => patchCurrent({
+            deliver: { ...(current?.deliver || {}), timeout_sec: timeout_sec || 0 },
+          })} />
+        <span className="auto-sched-hint">0 表示不限；超时将自动中止任务</span>
       </div>
       <div className="auto-sched-row">
         <span className="auto-sched-label">失败诊断</span>
@@ -1086,7 +1403,7 @@ export default function AutoPage({ route }) {
         <Switch size="small"
           checked={!!current?.enabled}
           onChange={(enabled) => patchCurrent({ enabled })} />
-        {!current?.enabled ? <span className="auto-sched-hint">停用后不再定时执行</span> : null}
+        {!current?.enabled ? <span className="auto-sched-hint">停用后不再自动触发</span> : null}
       </div>
       {current?.enabled && <div className="auto-sched-note">{dueLabel(current, clock)} · 应用需保持运行</div>}
     </div>
@@ -1142,10 +1459,17 @@ export default function AutoPage({ route }) {
         <Dropdown
           trigger={['click']}
           menu={{
-            items: [{
-              key: 'del', danger: true, icon: <DeleteOutlined />, label: '删除任务',
-            }],
-            onClick: ({ key }) => { if (key === 'del') confirmDeleteCurrent(); },
+            items: [
+              ...(current?.id ? [{ key: 'clone', icon: <CopyOutlined />, label: '克隆为新任务' }] : []),
+              { key: 'export', icon: <DownloadOutlined />, label: '导出流程 JSON' },
+              { type: 'divider' },
+              { key: 'del', danger: true, icon: <DeleteOutlined />, label: '删除任务' },
+            ],
+            onClick: ({ key }) => {
+              if (key === 'clone') cloneTask(current);
+              else if (key === 'export') exportTaskJson();
+              else if (key === 'del') confirmDeleteCurrent();
+            },
           }}
         >
           <Button icon={<MoreOutlined />} title="更多操作" />
@@ -1158,16 +1482,22 @@ export default function AutoPage({ route }) {
             nodes={nodes}
             edges={edges}
             types={types}
+            fitKey={current?.id || workId.current}
             onChange={handleGraphChange}
             onSelect={setSelectedId}
             onOpenNode={(node) => setSelectedId(node.id)}
             selectedId={selectedId}
             statusById={statusById}
+            stepsById={stepsById}
+            onInspectStep={() => {
+              if (resultRun) setResultOpen(true);
+              else if (current?.id) setHistoryTask({ id: current.id, name: current.name });
+            }}
             onDraggingChange={setCanvasDragging}
             onBlankPress={() => applyFold(true)}
           />
 
-          {/* 运行 HUD：进度 x/y + 当前节点，一只眼就能看出跑到哪了 */}
+          {/* 运行 HUD：进度 x/y + 当前节点 + 一键停止 */}
           {activeRun?.status === 'running' && (
             <div className="auto-runhud">
               <span className="auto-runhud-dot" />
@@ -1182,6 +1512,16 @@ export default function AutoPage({ route }) {
                     : 0}%`,
                 }} />
               </span>
+              <Button
+                size="small"
+                danger
+                type="text"
+                icon={<StopOutlined />}
+                loading={stopping}
+                onClick={stopActiveRun}
+              >
+                停止
+              </Button>
             </div>
           )}
 
@@ -1244,21 +1584,18 @@ export default function AutoPage({ route }) {
             onReview={() => { setProposal(candidate); setCandidate(null); }}
             onDiscard={() => setCandidate(null)} />
 
-          {/* 节点检查器：唯一编辑入口，选中即开、点空白处即关；
-              悬浮在画布右缘，拖动画布/节点期间自动隐藏 */}
-          {selectedNode && selectedSpec && (
-            <AutoNodePanel
-              key={selectedNode.id}
-              node={selectedNode}
-              spec={selectedSpec}
-              graph={{ nodes, edges }}
-              goal={current?.goal || ''}
-              hidden={canvasDragging}
-              onClose={() => setSelectedId(null)}
-              onPatch={patchNode}
-              onDelete={deleteSelectedNode}
-            />
-          )}
+          {/* 节点检查器：常驻以播放 180ms 纯 GPU 滑出退场动效，拖动画布/节点期间自动隐藏 */}
+          <AutoNodePanel
+            node={selectedNode}
+            spec={selectedSpec}
+            graph={{ nodes, edges }}
+            goal={current?.goal || ''}
+            hidden={canvasDragging}
+            sourcesMeta={sourcesMeta}
+            onClose={() => setSelectedId(null)}
+            onPatch={patchNode}
+            onDelete={deleteSelectedNode}
+          />
         </div>
       </div>
 
@@ -1374,6 +1711,7 @@ export default function AutoPage({ route }) {
         task={historyTask}
         open={!!historyTask}
         onClose={() => setHistoryTask(null)}
+        onResumeRun={resumeFromHistory}
       />
     </div>
   );

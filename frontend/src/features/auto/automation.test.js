@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { changes, filteredTasks, nextDue, scheduleHint, templates, templateTask } from './automation.js';
+import { changes, dueLabel, filteredTasks, nextDue, scheduleHint, templates, templateTask } from './automation.js';
 
-test('新建模板默认手动执行，有两个模板完全不调用模型', () => {
+test('新建模板默认手动执行，含多个零模型本地与多域模板', () => {
   const tasks = templates.map(templateTask);
-  assert.ok(tasks.every(t => !t.enabled && t.graph.nodes[0].params.source === 'sqlite'));
-  assert.equal(tasks.filter(t => t.graph.nodes.length === 1).length, 2);
+  assert.ok(tasks.length >= 8);
+  assert.ok(tasks.every(t => !t.enabled && Array.isArray(t.graph.nodes) && t.graph.nodes.length >= 1));
+  assert.ok(tasks.filter(t => !t.graph.nodes.some(n => n.type === 'ai_generate')).length >= 3);
   assert.deepEqual(filteredTasks(tasks, '小结 今日记录', 'paused', 'name').map(t => t.name), ['下班小结']);
   assert.equal(filteredTasks(tasks, '', 'enabled', 'last').length, 0);
+  assert.match(dueLabel({ enabled: true, schedule: { kind: 'cron', expr: '0 9 * * 1-5' } }), /Cron/);
+  assert.match(dueLabel({ enabled: true, schedule: { kind: 'webhook', has_token: true } }), /Webhook/);
 });
 
 test('周五已执行后跳过周末，间隔以创建或运行时间为准', () => {

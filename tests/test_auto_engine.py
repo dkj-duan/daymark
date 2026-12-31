@@ -343,7 +343,7 @@ class RunFlowTest(EngineTestBase):
         with self.llm(), self.cfg():
             result = E.run_task(self.storage, self.make_task(self._chain()),
                                 should_stop=lambda: True)
-        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["status"], "cancelled")
         self.assertIn("停止", result["error"])
 
     def test_task_status_written_back(self):

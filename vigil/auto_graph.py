@@ -332,6 +332,32 @@ NODE_TYPES: dict = {
              "help": "非零退出码通常是确定性问题，重试意义不大；超时类可设 1 次。"},
         ],
     },
+    "ssh_exec": {
+        "label": "SSH 远端命令",
+        "desc": "连接已保存的 SSH 主机（自动支持跳板机与密码库凭据）执行只读/受控命令，把远端输出交给下游分析",
+        "tone": "purple",
+        "icon": "terminal",
+        "fields": [
+            {"key": "host_id", "label": "目标 SSH 主机", "type": "text", "required": True,
+             "default": "", "max_len": 40,
+             "picker": "ssh_host",
+             "placeholder": "选择或填写已保存的 SSH 主机 ID",
+             "help": "复用「SSH 终端」里的主机配置、跳板机与密码库凭据。"},
+            {"key": "command", "label": "远端命令", "type": "textarea", "required": True,
+             "default": "", "max_len": MAX_CMD,
+             "placeholder": "如 tail -n 80 /var/log/nginx/error.log 或 docker ps --format '{{.Names}} {{.Status}}'",
+             "help": "支持 {{today}} / {{event.json.*}} / {{n1.text}} 变量模板；破坏性高危命令在落图与执行两道门均会拦截。"},
+            {"key": "timeout_sec", "label": "超时秒数", "type": "number",
+             "default": 20, "min": 2, "max": 180,
+             "help": "到点自动断开远端执行通道。"},
+            {"key": "max_chars", "label": "最多取多少字符", "type": "number",
+             "default": 8000, "min": 200, "max": 200_000,
+             "help": "远端输出自动脱敏并截断，防撑爆下游提示词。"},
+            {"key": "retry", "label": "失败重试", "type": "number",
+             "default": 1, "min": 0, "max": 3,
+             "help": "网络抖动可设 1 次重试。"},
+        ],
+    },
     "script_run": {
         "label": "执行脚本",
         "desc": "写一小段脚本在本机跑（多步取数 / 格式转换 / 组合调用），"
@@ -703,8 +729,11 @@ def _clean_node(raw, index: int) -> dict:
     except (TypeError, ValueError):
         x = y = 0
     title = str(raw.get("title") or "").strip()[:MAX_TITLE] or NODE_TYPES[type_key]["label"]
-    return {"id": node_id, "type": type_key, "title": title,
-            "x": x, "y": y, "params": clean_params(type_key, raw.get("params"))}
+    out = {"id": node_id, "type": type_key, "title": title,
+           "x": x, "y": y, "params": clean_params(type_key, raw.get("params"))}
+    if raw.get("disabled"):
+        out["disabled"] = True
+    return out
 
 
 def _clean_edge(raw, index: int, ids: set) -> dict:
@@ -757,8 +786,8 @@ def normalize(graph, limits=None) -> dict:
         if node["id"] in seen:
             raise GraphInvalid(f"节点 id 重复：{node['id']}")
         seen.add(node["id"])
-        if node["type"] in ("shell_run", "script_run"):
-            key = "command" if node["type"] == "shell_run" else "script"
+        if node["type"] in ("shell_run", "script_run", "ssh_exec"):
+            key = "script" if node["type"] == "script_run" else "command"
             reason = command_reject_reason(node["params"].get(key))
             if reason:
                 raise GraphInvalid(

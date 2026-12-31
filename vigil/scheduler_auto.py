@@ -4,8 +4,10 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import threading
 import time
 
+from . import auto_cron
 from .storage import now_ms
 
 log = logging.getLogger("vigil.scheduler")
@@ -64,22 +66,56 @@ class SchedulerAutoMixin:
     """定时/间隔/链式/事件驱动自动化任务调度与结果通知 Mixin。"""
 
     CHAIN_DEPTH_MAX = 5
-    MANUAL_TRIGGERS = ("manual", "resume", "launcher")
+    MANUAL_TRIGGERS = ("manual", "resume", "launcher", "webhook")
+
+    def _stop_registry(self):
+        if not hasattr(self, "_auto_stop_lock"):
+            self._auto_stop_lock = threading.Lock()
+        if not hasattr(self, "_auto_run_stops"):
+            self._auto_run_stops = {}
+        return self._auto_stop_lock, self._auto_run_stops
+
+    def stop_auto_run(self, run_id: int) -> bool:
+        """向正在执行的自动化任务发送停止信号。返回是否命中活跃执行。"""
+        lock, reg = self._stop_registry()
+        with lock:
+            ev = reg.get(int(run_id))
+        if ev is not None:
+            ev.set()
+            log.info("已向自动化执行 run=%s 发送停止信号", run_id)
+            return True
+        return False
 
     def _check_auto_tasks(self):
         from .scheduler import _SCHED_CLOCK_SKEW_MS, _missed_today, _parse_hhmm
         try:
             now = datetime.datetime.now()
             today = now.strftime("%Y-%m-%d")
+            minute_stamp = now.strftime("%Y-%m-%d %H:%M")
             if len(self._auto_fired) > 200:
-                self._auto_fired = {k for k in self._auto_fired if k[1] == today}
+                self._auto_fired = {k for k in self._auto_fired if str(k[1]).startswith(today)}
             for task in self.storage.list_enabled_auto_tasks():
                 task_id = task["id"]
                 if task_id in self._auto_inflight:
                     continue
                 schedule = task.get("schedule") or {}
                 kind = str(schedule.get("kind") or "daily")
-                if kind in ("chain", "event"):
+                if kind in ("chain", "event", "webhook"):
+                    continue
+                if kind == "cron":
+                    expr = str(schedule.get("expr") or "").strip()
+                    if not expr or not auto_cron.matches_cron(expr, now):
+                        continue
+                    key = (task_id, minute_stamp)
+                    if key in self._auto_fired:
+                        continue
+                    minute_floor_ms = int(now.replace(second=0, microsecond=0).timestamp() * 1000)
+                    if int(task.get("last_run") or 0) >= minute_floor_ms:
+                        continue
+                    self._auto_fired.add(key)
+                    log.info("自动化任务 Cron 到点执行 id=%s name=%s expr=%s",
+                             task_id, task.get("name"), expr)
+                    self._submit_auto(task_id, fired_key=key)
                     continue
                 if kind == "interval":
                     try:
@@ -143,8 +179,9 @@ class SchedulerAutoMixin:
         return True
 
     def submit_auto_run(self, task_id: int, run_id: int, trigger: str = "manual",
-                        resume_run_id=None):
-        self._submit_auto(task_id, run_id, trigger, resume_run_id)
+                        resume_run_id=None, event_payload=None):
+        self._submit_auto(task_id, run_id, trigger, resume_run_id,
+                          event_payload=event_payload)
 
     def _abandon_run(self, run_id, task_id: int, reason: str) -> None:
         log.warning("自动化任务未正常完成 id=%s run=%s：%s", task_id, run_id, reason)
@@ -173,6 +210,8 @@ class SchedulerAutoMixin:
     def _run_auto_task(self, task_id: int, run_id=None, trigger: str = "schedule",
                        resume_run_id=None, depth: int = 0, event_payload=None):
         started = time.time()
+        stop_ev = threading.Event()
+        registered_run_id = None
         try:
             task = self.storage.get_auto_task(task_id)
             if not task:
@@ -181,9 +220,16 @@ class SchedulerAutoMixin:
             if not task["enabled"] and trigger not in self.MANUAL_TRIGGERS:
                 self._abandon_run(run_id, task_id, "任务已停用，未执行")
                 return
+            if run_id is None:
+                run_id = self.storage.start_auto_run(task_id, trigger)
+            registered_run_id = int(run_id)
+            lock, reg = self._stop_registry()
+            with lock:
+                reg[registered_run_id] = stop_ev
             from . import auto_engine
             result = auto_engine.run_task(self.storage, task, trigger=trigger,
                                           run_id=run_id,
+                                          should_stop=stop_ev.is_set,
                                           resume_run_id=resume_run_id,
                                           notifier=self.notifier,
                                           event_payload=event_payload)
@@ -195,6 +241,10 @@ class SchedulerAutoMixin:
             log.exception("自动化任务执行异常 id=%s", task_id)
             self._abandon_run(run_id, task_id, f"执行异常：{exc}")
         finally:
+            if registered_run_id is not None:
+                lock, reg = self._stop_registry()
+                with lock:
+                    reg.pop(registered_run_id, None)
             self._auto_inflight.discard(task_id)
 
     def fire_event(self, event_name: str, payload: dict | None = None) -> int:
@@ -262,14 +312,49 @@ class SchedulerAutoMixin:
     def _notify_auto_result(self, task: dict, result: dict, duration_ms: int):
         conf = task.get("deliver") if isinstance(task.get("deliver"), dict) else {}
         mode = str((conf or {}).get("notify") or "failure")
-        if mode not in ("failure", "always"):
+        if mode not in ("failure", "on_change", "always"):
             return
         status = str(result.get("status") or "")
-        if mode == "failure" and status == "ok":
+        if status == "cancelled" and mode != "always":
+            return
+        recovered = False
+        if mode == "on_change":
+            prev_status = ""
+            cur_id = result.get("run_id")
+            try:
+                for row in self.storage.list_auto_runs(task["id"], 6):
+                    if cur_id and row.get("id") == cur_id:
+                        continue
+                    if row.get("status") in ("ok", "failed"):
+                        prev_status = str(row["status"])
+                        break
+            except Exception as exc:  # noqa: BLE001
+                log.debug("读取上次运行状态失败（降级按普通告警处理）：%s", exc)
+            if status == "ok":
+                if prev_status != "failed":
+                    return
+                recovered = True
+            elif status == "failed":
+                if prev_status == "failed":
+                    log.info("自动化任务连续失败，on_change 模式已静默重复告警 task=%s", task.get("id"))
+                    return
+            else:
+                return
+        elif mode == "failure" and status in ("ok", "skipped"):
             return
         ok = status == "ok"
         skipped = status == "skipped"
-        head = "执行成功" if ok else ("已跳过" if skipped else "执行失败")
+        cancelled = status == "cancelled"
+        if recovered:
+            head = "已恢复正常"
+        elif ok:
+            head = "执行成功"
+        elif skipped:
+            head = "已跳过"
+        elif cancelled:
+            head = "已手动停止"
+        else:
+            head = "执行失败"
         bits = [f"{head} · 耗时 {max(1, int(duration_ms / 1000))}s"]
         if ok:
             bits.append(f"产出 {len(result.get('output_md') or '')} 字")
@@ -279,6 +364,8 @@ class SchedulerAutoMixin:
                 bits.append(digest)
         elif skipped:
             bits.append("上游无数据，已按节点设置跳过本次执行")
+        elif cancelled:
+            bits.append("执行过程已按请求终止")
         else:
             bits.append(str(result.get("error") or "未知原因")[:300])
             if conf.get("ai_diagnose"):
