@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import time
 
 log = logging.getLogger("vigil.workspace_bundle")
@@ -19,6 +20,8 @@ _SECRET_KEYS = frozenset({
     "ui_password_hash", "ui_password", "translate_app_secret", "translate_secret_key",
     "secret_key", "app_secret", "key",
 })
+# 导入时不碰的本机项：设备标识 / 机器名跟着机器走，换机后照搬过去只会撞车
+_MACHINE_KEY_RE = re.compile(r"device|machine|hostname", re.I)
 
 
 def _strip_secrets(obj):
@@ -31,6 +34,33 @@ def _strip_secrets(obj):
     if isinstance(obj, list):
         return [_strip_secrets(x) for x in obj]
     return obj
+
+
+def _id_list(value) -> bool:
+    """元素都带 id 的字典列表（模型连接、提示词……）：可以按 id 对齐而不是整列替换。"""
+    return (isinstance(value, list) and bool(value)
+            and all(isinstance(x, dict) and x.get("id") is not None for x in value))
+
+
+def _merge_settings(local, incoming):
+    """把迁移包里的设置合并到本机现值上：包里的值覆盖，包里没有的键保留。
+
+    包里的密钥字段已被 _strip_secrets 摘掉，所以从本机现值起做深合并，已填的
+    api_key / token 原样留着；带 id 的列表按 id 对齐（同一连接改了名字就改名，
+    不会因为整列替换把本机的 key 弄丢）。键名含 device / machine / hostname 的
+    任何域都不导。
+    """
+    if isinstance(local, dict) and isinstance(incoming, dict):
+        out = dict(local)
+        for key, value in incoming.items():
+            if _MACHINE_KEY_RE.search(str(key)):
+                continue
+            out[key] = _merge_settings(local.get(key), value)
+        return out
+    if _id_list(local) and _id_list(incoming):
+        by_id = {str(x.get("id")): x for x in local}
+        return [_merge_settings(by_id.get(str(x.get("id")), {}), x) for x in incoming]
+    return incoming
 
 
 def _checksum(payload: dict) -> str:
@@ -137,7 +167,7 @@ def import_bundle(storage, bundle: dict) -> dict:
 
     counts = {
         "monitors": 0, "proxy_rules": 0, "auto_tasks": 0,
-        "ssh_hosts": 0, "ssh_snips": 0, "countdowns": 0,
+        "ssh_hosts": 0, "ssh_snips": 0, "countdowns": 0, "settings": 0,
     }
 
     # 监控站点（按 target 去重；add_monitor 接收 config["interval"]，无 interval_sec 形参）
@@ -250,6 +280,17 @@ def import_bundle(storage, bundle: dict) -> dict:
                         storage.add_note_group(gname)
                     except Exception as exc:
                         log.debug("导入笔记分组 %s 跳过：%s", gname, exc)
+        # 脱敏设置：模块说明和前端都写着「迁移脱敏设置」，但以前这里只消费
+        # ai_prompts，导出的另外 11 个域被静默丢弃。合并规则见 _merge_settings；
+        # lan 整域不导（设备标识 / 配对码 / 收件目录都是本机的）
+        for dom, incoming in (payload.get("settings") or {}).items():
+            if dom in ("ai_prompts", "lan") or not isinstance(incoming, dict):
+                continue
+            local = storage.get_setting(dom)
+            merged = _merge_settings(local if isinstance(local, dict) else {}, incoming)
+            if merged != local:
+                storage.set_setting(dom, merged)
+                counts["settings"] += 1
         prompts_in = ((payload.get("settings") or {}).get("ai_prompts"))
         if isinstance(prompts_in, list) and prompts_in:
             cur_prompts = storage.get_setting("ai_prompts", []) or []

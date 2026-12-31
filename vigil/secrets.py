@@ -255,12 +255,18 @@ def import_bundle(storage, path: str, passphrase: str) -> dict:
         storage.set_setting(domain, value)
         restored += 1
 
-    by_id = {int(h["id"]): h for h in storage.list_ssh_hosts()}
-    by_addr = {(h["host"], h["username"]): h for h in storage.list_ssh_hosts()}
+    # 先按「地址 + 用户名」认主机。id 是自增主键，换机后重建顺序不同时，备份里
+    # A 服务器的密码会被写到本机同 id 的 B 服务器上——轻则登录失败，重则被
+    # fail2ban 封禁。id 相同但地址/用户名对不上的，宁可跳过也不写。
+    hosts = storage.list_ssh_hosts()
+
+    def _addr(h):
+        return (str(h.get("host") or ""), int(h.get("port") or 22), str(h.get("username") or ""))
+
+    by_addr = {_addr(h): h for h in hosts}
     ssh_done = 0
     for item in payload.get("ssh_hosts") or []:
-        target = by_id.get(int(item.get("id") or 0)) or by_addr.get(
-            (item.get("host"), item.get("username")))
+        target = by_addr.get(_addr(item))
         if not target:
             log.warning("备份里的 SSH 主机在本机不存在，跳过：%s@%s",
                         item.get("username"), item.get("host"))

@@ -111,6 +111,58 @@ class SettingsDomainsMixin:
                    for c in (new.get("connections") or [])}
             new["default_id"] = did if did in ids else ""
         self.storage.set_setting("llm", new)
+        removed = ({str((c or {}).get("id") or "")
+                    for c in (old.get("connections") or []) if isinstance(c, dict)}
+                   - {c["id"] for c in (new.get("connections") or [])})
+        removed.discard("")
+        if removed:
+            self._prune_removed_conn_refs(removed)
+
+    def _prune_removed_conn_refs(self, removed: set) -> None:
+        """连接被删后，清掉 AI 场景 / 报告分期 / 开发日志里指向它的引用。
+
+        这三个域各自独立保存；设置页删连接时只改了本地 state，而 doSave 的
+        payload 并不带它们，库里就一直留着悬空 connection_id——设置页回读后
+        还是「场景指着已删除的连接」，运行时则悄悄回落默认连接。连接注册表
+        是它们的唯一真源，所以删连接时在这里一次性收口。"""
+        def _fix(obj: dict) -> bool:
+            main_hit = obj.get("connection_id") in removed
+            review_hit = obj.get("review_connection_id") in removed
+            if main_hit:
+                obj["connection_id"] = ""
+                obj["model"] = ""
+                obj["reasoning_effort"] = ""
+            if review_hit:
+                obj["review_connection_id"] = ""
+                for key in ("review_model", "review_reasoning_effort"):
+                    if key in obj:
+                        obj[key] = ""
+            return main_hit or review_hit
+
+        ai = self.storage.get_setting("ai", {})
+        if isinstance(ai, dict):
+            hit = False
+            for value in ai.values():
+                if isinstance(value, dict) and _fix(value):
+                    hit = True
+            if hit:
+                self.storage.set_setting("ai", ai)
+        report = self.storage.get_setting("report", {})
+        if isinstance(report, dict):
+            hit = False
+            by_kind = report.get("llm_by_kind")
+            if isinstance(by_kind, dict):
+                for value in by_kind.values():
+                    if isinstance(value, dict) and _fix(value):
+                        hit = True
+            legacy = report.get("llm")
+            if isinstance(legacy, dict) and _fix(legacy):
+                hit = True
+            if hit:
+                self.storage.set_setting("report", report)
+        devlog = self.storage.get_setting("devlog", {})
+        if isinstance(devlog, dict) and isinstance(devlog.get("llm"), dict) and _fix(devlog["llm"]):
+            self.storage.set_setting("devlog", devlog)
 
     def _save_report_settings(self, r_in):
         from .. import reports as reports_mod
