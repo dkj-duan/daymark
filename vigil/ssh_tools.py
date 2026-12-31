@@ -536,6 +536,34 @@ DIAG_SNAPSHOT_CMDS = (
 )
 
 
+class _HostKeyGate:
+    """缺失主机密钥策略：有记录指纹就地在握手阶段比对，不一致直接抛错。
+
+    paramiko 的 missing_host_key 回调发生在密钥交换之后、用户认证之前，
+    是唯一能在「密码还没发出去」之前拦下中间人的位置。AutoAddPolicy 一律
+    放行，等 connect() 返回再到应用层比指纹，密钥变更时凭据已经发出去了。
+    没有记录时不用这个类（调用方仍给 AutoAddPolicy，首连指纹由调用方落库）。
+    """
+
+    def __init__(self, stored: str, label_prefix: str = ""):
+        self._stored = str(stored or "").strip()
+        self.label_prefix = str(label_prefix or "")
+        self.seen_fp = ""
+
+    def missing_host_key(self, client, hostname, key):
+        fp = fingerprint_of_key(key)
+        self.seen_fp = fp
+        if self._stored and fp != self._stored:
+            raise _require_paramiko().BadHostKeyException(hostname, key, key)
+
+
+def _host_key_mismatch_error(stored: str, seen: str, label_prefix: str = "") -> "SshError":
+    return SshError(
+        400, f"{label_prefix}主机密钥与首次连接时不一致（可能存在中间人风险）。\n"
+             f"已记录：{stored}\n本次：{seen}\n"
+             f"确认服务器重装过的话，在主机管理里删除该主机后重新添加。")
+
+
 class SshSessionManager:
     """会话注册表：连接 / 输入输出 / SFTP / 关闭。挂在 Api 实例上。"""
 
@@ -556,9 +584,16 @@ class SshSessionManager:
                      auth_type: str, password: str, key_path: str,
                      key_passphrase: str, timeout: float = 12,
                      sock=None, label_prefix: str = "",
-                     legacy_algos: bool = False):
+                     legacy_algos: bool = False, stored_host_key: str = ""):
         client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        # 指纹比对前移到「握手之后、认证之前」：有记录就用 _HostKeyGate 在
+        # missing_host_key 回调里比，不一致抛 BadHostKeyException，认证不会开始。
+        gate = None
+        if stored_host_key:
+            gate = _HostKeyGate(stored_host_key, label_prefix)
+            client.set_missing_host_key_policy(gate)
+        else:
+            client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         connect_kwargs = dict(
             hostname=host, port=int(port), username=username,
             password=password or None if auth_type == "password" else None,
@@ -577,6 +612,12 @@ class SshSessionManager:
             except TypeError:
                 connect_kwargs.pop("disabled_algorithms", None)
                 client.connect(**connect_kwargs)
+        except paramiko.BadHostKeyException as e:
+            client.close()
+            raise _host_key_mismatch_error(
+                str(stored_host_key or ""),
+                gate.seen_fp if gate is not None else "",
+                label_prefix) from e
         except paramiko.AuthenticationException as e:
             client.close()
             raise SshError(403, f"{label_prefix}认证失败：用户名、密码或私钥不正确") from e
@@ -593,7 +634,7 @@ class SshSessionManager:
                      password: str, key_path: str, key_passphrase: str,
                      timeout: float = 12, jump_chain: list[dict] | None = None,
                      jump_clients_out: list | None = None,
-                     legacy_algos: bool = False):
+                     legacy_algos: bool = False, stored_host_key: str = ""):
         """建立一条已认证的 SSHClient（支持可选 ProxyJump 跳板机链）。
 
         jump_chain 按由外到内排序：[outer_bastion, ..., inner_bastion]。
@@ -617,6 +658,7 @@ class SshSessionManager:
                     timeout=timeout, sock=sock,
                     label_prefix=f"跳板机「{hname}」",
                     legacy_algos=legacy_algos,
+                    stored_host_key=str(hop.get("host_key") or ""),
                 )
                 jumps.append(jc)
                 tr = jc.get_transport()
@@ -637,6 +679,7 @@ class SshSessionManager:
                 paramiko, host=host, port=int(port), username=username,
                 auth_type=auth_type, password=password, key_path=key_path,
                 key_passphrase=key_passphrase, timeout=timeout, sock=sock,
+                stored_host_key=stored_host_key,
             )
             if jumps:
                 if jump_clients_out is not None:
@@ -683,7 +726,13 @@ class SshSessionManager:
                                    password, key_path, key_passphrase,
                                    jump_chain=jump_chain,
                                    jump_clients_out=jump_clients,
-                                   legacy_algos=legacy_algos)
+                                   legacy_algos=legacy_algos,
+                                   # 临时 / 堡垒机会话本来就允许指纹不一致（下面只记日志），
+                                   # 所以这两类不在握手阶段拦，行为保持不变
+                                   stored_host_key=(
+                                       stored_host_key
+                                       if stored_host_key and not (skip_tofu_fail or ephemeral)
+                                       else ""))
 
         # 从握手到终端成功创建前，任何一步失败都不能留下后台连接。
         with ExitStack() as cleanup:
@@ -744,8 +793,10 @@ class SshSessionManager:
                     try:
                         data = channel.recv(65536)
                     except socket.timeout:
-                        _logger.info("[%s] 15s 无入站数据（keepalive 探活）",
-                                     session.id[:6])
+                        # keepalive 回包不产生 channel 数据，空闲会话必然 15s 超时一次：
+                        # 这是常态不是事件，INFO 级会把 5MB×3 的轮转日志刷满（实测每月上千条）
+                        _logger.debug("[%s] 15s 无入站数据（keepalive 探活）",
+                                      session.id[:6])
                         # 注意 self 是 Manager；会话关闭标记在 session 上
                         if session.closed or not client.get_transport() \
                                 or not client.get_transport().is_active():

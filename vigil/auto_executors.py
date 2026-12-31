@@ -453,6 +453,8 @@ def _exec_ssh(node: dict, storage, inputs: list | None = None,
             password=resolved_pw, key_path=profile["key_path"],
             key_passphrase=profile["key_passphrase"], timeout=min(15, timeout),
             jump_chain=jump_chain or None, jump_clients_out=jump_clients,
+            # 自动化无人值守：有记录的指纹必须在认证前比对
+            stored_host_key=str(profile.get("host_key") or ""),
         )
         stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
         try:

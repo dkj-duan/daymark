@@ -454,6 +454,8 @@ def _inspect_one_host(storage, manager, profile: dict[str, Any], *,
                 key_passphrase=profile.get("key_passphrase") or "",
                 timeout=min(10.0, float(timeout)),
                 jump_chain=jump_chain or None,
+                # 首连之后的巡检同样在认证前比对指纹（下面那段事后比对只兜首连）
+                stored_host_key=profile.get("host_key") or "",
             )
             tr = temp_client.get_transport()
             if tr is not None:
@@ -684,12 +686,21 @@ def run_scheduled_inspect(
     if not target_ids:
         return {"ok": True, "skipped": True, "reason": "没有可巡检的 SSH 主机", "alerts": []}
 
-    mgr = manager or ssh_tools.SshManager()
-    report = run_batch_inspect(
-        storage, mgr, target_ids,
-        preset=c["preset"] or "health",
-        timeout=DEFAULT_INSPECT_TIMEOUT,
-    )
+    # 定时巡检没有常驻会话管理器可传：自建一个，用完把里面的连接收干净
+    own_mgr = manager is None
+    mgr = ssh_tools.SshSessionManager() if own_mgr else manager
+    try:
+        report = run_batch_inspect(
+            storage, mgr, target_ids,
+            preset=c["preset"] or "health",
+            timeout=DEFAULT_INSPECT_TIMEOUT,
+        )
+    finally:
+        if own_mgr:
+            try:
+                mgr.close_all()
+            except Exception as exc:  # noqa: BLE001 - 收尾失败不该盖掉巡检结果
+                log.debug("关闭巡检临时会话忽略：%s", exc)
     alerts = evaluate_inspect_alerts(report, c)
     if alerts:
         summary = "；".join(f"{a['name']}：{'，'.join(a['reasons'])}" for a in alerts[:4])

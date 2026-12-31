@@ -100,19 +100,23 @@ _EXTRA_DANGER_RULES: tuple[tuple[str, str], ...] = (
     (r">\s*/etc/|>>\s*/etc/", "重定向写入 /etc 系统配置目录"),
 )
 
-# 严格只读命令白名单（单个命令段的程序名）
+# 严格只读命令白名单（单个命令段的程序名）。
+# 光看程序名判不了只读的不进这张表，由 _param_reason 按参数逐个判：
+# hostname / date / env / sort / tree / uniq / sar；ifconfig、dmesg 则一律按变更处理。
 _READONLY_CMDS = frozenset({
-    "ls", "ll", "la", "dir", "pwd", "whoami", "id", "groups", "hostname",
-    "uname", "uptime", "date", "cal", "which", "whereis", "type", "stat",
+    "ls", "ll", "la", "dir", "pwd", "whoami", "id", "groups",
+    "uname", "uptime", "cal", "which", "whereis", "type", "stat",
     "file", "readlink", "realpath", "du", "df", "free", "nproc", "lscpu",
-    "lsblk", "lsmod", "lsof", "env", "printenv", "ps", "pgrep", "ss",
-    "netstat", "ifconfig", "dig", "nslookup", "host", "cat", "head", "tail",
-    "wc", "grep", "egrep", "fgrep", "zgrep", "zcat", "sort", "uniq", "cut",
+    "lsblk", "lsmod", "lsof", "printenv", "ps", "pgrep", "ss",
+    "netstat", "dig", "nslookup", "host", "cat", "head", "tail",
+    "wc", "grep", "egrep", "fgrep", "zgrep", "zcat", "cut",
     "tr", "jq", "echo", "printf", "basename", "dirname", "md5sum",
-    "sha256sum", "sha1sum", "diff", "cmp", "dmesg", "last", "who", "w",
-    "ulimit", "vmstat", "iostat", "mpstat", "sar", "free", "tree",
+    "sha256sum", "sha1sum", "diff", "cmp", "last", "who", "w",
+    "ulimit", "vmstat", "iostat", "mpstat",
     "test", "[", "true", "false",
 })
+# 需要按参数再筛一遍的程序名（_param_reason 返回空才算只读）
+_PARAM_CHECKED_CMDS = frozenset({"env", "hostname", "date", "sort", "tree", "uniq", "sar"})
 
 # 子命令级只读白名单
 _READONLY_SUBCMDS: dict[str, frozenset[str]] = {
@@ -153,7 +157,9 @@ _READONLY_SUBCMDS: dict[str, frozenset[str]] = {
 }
 
 _SENSITIVE_PATH_RE = re.compile(
-    r"(?i)(?:^|/)(?:\.env(?:\.[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|"
+    r"(?i)(?:^|/)(?:\.env(?:\.[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?"
+    # 密钥文件的备份副本同样是密钥：id_rsa.bak / id_ed25519.old 不能靠加后缀绕过
+    r"(?:[.\-_~](?:bak|old|orig|original|backup|copy|tmp|save|swp|rej|txt|key))*|"
     r"shadow|gshadow|sudoers(?:\.d(?:/|$))?|credentials|authorized_keys|"
     r"\.aws/|\.ssh/|\.gnupg/|[^/]*\.(?:pem|key|p12|pfx|keystore|jks))$"
 )
@@ -164,7 +170,29 @@ _CRITICAL_WRITE_PREFIXES = (
 )
 
 _RE_SHELL_SUBST = re.compile(r"\$\(|`")
-_RE_SHELL_REDIR = re.compile(r"(?<![0-9])>{1,2}|&>|<>")
+# 清掉 2>/dev/null、2>&1 之后只要还剩一个 > 就是重定向，含 1>、2>、>> 这类带 fd
+# 前缀的写法（早先的 (?<![0-9])> 恰好把 `ls 2>/tmp/y` 漏成只读）；<( 是进程替换，
+# 括号里的命令照样会跑
+_RE_SHELL_REDIR = re.compile(r">|<\(")
+# sed 的 e（执行命令）与 w / W（写文件）：出现在表达式开头、; { } 换行之后，
+# 或者作为 s/// 的标志位
+_SED_WRITE_CMD_RE = re.compile(
+    r"(?:^|[;{}\n])\s*(?:/[^/\n]*/|/[^/\n]*/,/[^/\n]*/|\$|\d+(?:,\d*)?)?\s*[!]?\s*[ewW](?![A-Za-z])")
+_SED_S_FLAG_RE = re.compile(
+    r"s([^\w\s\n])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[A-Za-z]*[ew]")
+# ip 的变更动作：`ip link set eth0 down` 的子命令 link 本身在只读名单里，得看后面的动词
+_IP_MUTATING = frozenset({"add", "del", "delete", "set", "flush", "replace",
+                          "change", "append", "chaddr"})
+_GIT_MUTATING_SUBS = frozenset({"branch", "tag", "remote"})
+_GIT_MUTATING_FLAGS = {
+    "branch": {"-d", "-D", "--delete", "-m", "-M", "--move", "-b", "-B", "-c", "-C",
+               "--create", "--copy", "-u", "--set-upstream", "--unset-upstream",
+               "--edit-description"},
+    "tag": {"-d", "-D", "--delete", "-a", "--annotate", "-s", "--sign", "-f", "--force",
+            "-u", "--local-user", "-m", "--message", "-F", "--file"},
+}
+_GIT_REMOTE_MUTATING = frozenset({"add", "remove", "rm", "rename", "set-url",
+                                  "set-head", "prune", "update"})
 
 
 def strip_ansi(text: str) -> str:
@@ -219,12 +247,20 @@ def _split_segments(command: str) -> list[str]:
             cur = []
             i += 2 if i + 1 < n and s[i + 1] == "|" else 1
             continue
-        if ch == "&" and i + 1 < n and s[i + 1] == "&":
+        if ch == "&":
+            # && 是逻辑与；>& <& &> 是重定向记号；其余单个 & 是「后台执行」，和 ;
+            # 一样是命令分隔符——不拆的话 `true & nc -e ...` 整段被当成 true 的参数放行
+            nxt = s[i + 1] if i + 1 < n else ""
+            prv = s[i - 1] if i > 0 else ""
+            if nxt in (">", "<") or prv in (">", "<"):
+                cur.append(ch)
+                i += 1
+                continue
             seg = "".join(cur).strip()
             if seg:
                 segs.append(seg)
             cur = []
-            i += 2
+            i += 2 if nxt == "&" else 1
             continue
         cur.append(ch)
         i += 1
@@ -232,6 +268,53 @@ def _split_segments(command: str) -> list[str]:
     if last:
         segs.append(last)
     return segs
+
+
+def _git_param_reason(rest: list[str]) -> str:
+    """git 只读子命令里藏着写操作的写法：branch/tag 带名字就是新建、-D 是删，
+    remote 的 add/remove/set-url 改配置，log/diff/show 的 --output 写文件。"""
+    sub, args = rest[0], rest[1:]
+    if sub in ("branch", "tag"):
+        if any(not a.startswith("-") for a in args):
+            return f"git {sub} 带名称参数会新建{'分支' if sub == 'branch' else '标签'}"
+        if any(a.split("=", 1)[0] in _GIT_MUTATING_FLAGS[sub] for a in args):
+            return f"git {sub} 含删除 / 改名 / 签名参数"
+    elif sub == "remote":
+        if args and args[0] in _GIT_REMOTE_MUTATING:
+            return f"git remote {args[0]} 会改写仓库配置"
+    elif any(a.startswith("--output") for a in args):
+        return "git 的 --output 会写文件"
+    return ""
+
+
+def _param_reason(prog: str, rest: list[str]) -> str:
+    """光看程序名判不了只读的命令：按参数再筛一遍，非空返回值表示「有写操作嫌疑」。
+    ip / git 的子命令已经由调用方校验过，这里只看子命令后面的参数。"""
+    if prog == "git":
+        return _git_param_reason(rest) if rest else ""
+    if prog == "ip":
+        if any(t in _IP_MUTATING for t in rest[1:]):
+            return "ip 含变更动作（add/del/set/flush…）"
+        return ""
+    if prog == "env":
+        i = 0
+        while i < len(rest) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", rest[i]):
+            i += 1
+        if i < len(rest):
+            return "env 会执行后面的命令（env bash x.sh）"
+    elif prog == "hostname":
+        if any(not t.startswith("-") or t in ("-F", "--file", "-b", "--boot") for t in rest):
+            return "hostname 带名称或 -F 会改主机名"
+    elif prog == "date":
+        if any(t in ("-s", "--set") or t.startswith("--set=") for t in rest):
+            return "date -s 会改系统时间"
+    elif prog in ("sort", "tree", "sar"):
+        if any(t.startswith(("-o", "--output")) for t in rest):
+            return f"{prog} 的 -o 会写文件"
+    elif prog == "uniq":
+        if sum(1 for t in rest if not t.startswith("-")) > 1:
+            return "uniq 的第二个文件参数是输出文件"
+    return ""
 
 
 def _is_segment_readonly(seg: str) -> tuple[bool, str]:
@@ -267,14 +350,26 @@ def _is_segment_readonly(seg: str) -> tuple[bool, str]:
     if prog in ("sudo", "su", "doas"):
         return False, "涉及提权（sudo/su）"
     if prog == "find":
-        bad_flags = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf", "-fls"}
-        if any(t in bad_flags for t in rest):
+        if any(t.startswith(("-exec", "-ok", "-delete", "-fprint", "-fls")) for t in rest):
             return False, "find 包含执行或删除参数"
         return True, ""
     if prog == "sed":
-        if any(t == "-i" or t.startswith("-i") or t.startswith("--in-place") for t in rest):
-            return False, "sed 包含原地修改参数（-i）"
+        if any(t == "-i" or t.startswith("-i") or t.startswith("--in-place")
+               or t.startswith("-f") or t.startswith("--file") for t in rest):
+            return False, "sed 的 -i / -f 会原地改文件或从文件读脚本"
+        for t in rest:
+            if t.startswith("-e"):
+                t = t[2:]
+            elif t.startswith("--expression="):
+                t = t.split("=", 1)[1]
+            elif t.startswith("-"):
+                continue
+            if _SED_WRITE_CMD_RE.search(t) or _SED_S_FLAG_RE.search(t):
+                return False, "sed 脚本含 e（执行命令）或 w（写文件）"
         return True, ""
+    if prog in _PARAM_CHECKED_CMDS:
+        reason = _param_reason(prog, rest)
+        return (False, reason) if reason else (True, "")
     if prog == "journalctl":
         bad_flags = {"--rotate", "--vacuum-time", "--vacuum-size", "--vacuum-files", "--flush", "--sync"}
         if any(t.split("=", 1)[0] in bad_flags for t in rest):
@@ -310,6 +405,9 @@ def _is_segment_readonly(seg: str) -> tuple[bool, str]:
         if allowed is not None:
             if not rest or rest[0] not in allowed:
                 return False, f"{prog} 子命令不属于只读白名单"
+            extra = _param_reason(prog, rest)
+            if extra:
+                return False, extra
             # 防止 docker logs -f / kubectl logs -f 阻塞
             if prog == "kubectl" and rest[0] == "logs" and any(t in ("-f", "--follow") for t in rest):
                 return False, "kubectl logs -f 会持续阻塞"

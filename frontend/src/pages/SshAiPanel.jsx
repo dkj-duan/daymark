@@ -10,6 +10,7 @@ import { attachmentToPayload, extractAiAttachments } from '../lib/aiAttachments.
 import SshAiComposer from '../features/ssh/SshAiComposer.jsx';
 import { SshAiApprovalCard } from '../features/ssh/SshAiCollabCards.jsx';
 import SshAiMessage from '../features/ssh/SshAiMessage.jsx';
+import { dropSshAiJob, putSshAiJob, sshAiJobKey, takeSshAiJob } from '../features/ssh/sshAiJobs.js';
 import SshFileReview from '../features/ssh/SshFileReview.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
 
@@ -487,6 +488,99 @@ export default function SshAiPanel({
     return () => window.removeEventListener('vigil-ssh-ai-attach', onAttach);
   }, []);
 
+  const saveMsgRef = useRef(saveMsg);
+  saveMsgRef.current = saveMsg;
+  // 本实例当前「活着」的终端 key：面板卸载或切终端后置空，旧 job 的轮询据此停手
+  const liveKeyRef = useRef('');
+
+  // 跟着一个协作 job 轮询到终态。快照 snap 同时登记在 sshAiJobs 里：面板按终端 key
+  // 重挂时旧实例停手、新实例领回快照接着轮询。以前的循环没有任何中止条件，卸载后
+  // 还在每 250ms 请求并 setState；pendingApproval 又只存在组件 state——切一下终端标签，
+  // 等待审批的命令卡就再也找不回来，协作会话卡死到后端超时。
+  const followJob = useCallback(async (jobKey, snap) => {
+    const live = () => liveKeyRef.current === jobKey;
+    const updateReply = (patch) => setChat((prev) => prev.map((m) => (m.streaming ? { ...m, ...patch } : m)));
+    putSshAiJob(jobKey, snap);
+    activeJobRef.current = snap.jobId;
+    sending.current = true;
+    setAiBusy(true);
+    try {
+      for (;;) {
+        if (!live()) return;                       // 卸载 / 切终端：快照留在 store，不再碰 state
+        // eslint-disable-next-line no-await-in-loop
+        const r = await api('GET',
+          `/api/ssh/ai/result?job_id=${encodeURIComponent(snap.jobId)}`);
+        if (r.done) {
+          dropSshAiJob(jobKey);
+          const finalText = r.error ? `AI 出错：${r.error}` : (r.text || '');
+          const finalErr = !!r.error;
+          // 终态落库（含 reasoning/error）；流式中间态不落；空回复且非错误不落（防 400）。
+          // 面板不在时也要落，否则这段回答就丢了
+          if (finalText.trim() || finalErr) {
+            // eslint-disable-next-line no-await-in-loop
+            const sid2 = await saveMsgRef.current(snap.chatSid, {
+              role: 'assistant', content: finalText, reasoning: r.reasoning || '', error: finalErr,
+            });
+            snap.chatSid = sid2;
+            if (live()) setChatSid(sid2);
+          }
+          if (live()) {
+            setPendingApproval(null);
+            updateReply({
+              content: finalText, reasoning: r.reasoning || '', error: finalErr,
+              actions: r.actions || [], statusLabel: r.status_label || '', streaming: false,
+            });
+            if (!openRef.current) onNotifyRef.current?.(finalErr ? 'error' : 'done');
+          }
+          return;
+        }
+        snap.pendingApproval = r.pending_approval || null;
+        snap.reply = {
+          content: r.text || '', reasoning: r.reasoning || '',
+          actions: r.actions || [], statusLabel: r.status_label || '',
+        };
+        if (live()) {
+          if (r.pending_approval && !openRef.current) onNotifyRef.current?.('approval');
+          setPendingApproval(snap.pendingApproval);
+          updateReply(snap.reply);
+        }
+        await new Promise((res) => setTimeout(res, 250));   // 250ms 轮询，流式更跟手
+      }
+    } catch (e) {
+      dropSshAiJob(jobKey);
+      if (live()) {
+        setPendingApproval(null);
+        updateReply({ content: e.message || 'AI 调用失败', error: true, streaming: false });
+        const sid2 = await saveMsgRef.current(snap.chatSid, {
+          role: 'assistant', content: e.message || 'AI 调用失败', error: true,
+        });
+        setChatSid(sid2);
+      }
+    } finally {
+      if (live()) {
+        activeJobRef.current = '';
+        sending.current = false;
+        setAiBusy(false);
+      }
+    }
+  }, []);
+
+  // 面板（重）挂载或切终端：登记本实例活着的终端 key；有在途 job 就领回来接着轮询
+  useEffect(() => {
+    const jobKey = sshAiJobKey(sessionId, hostKey);
+    liveKeyRef.current = jobKey;
+    const snap = takeSshAiJob(jobKey);
+    if (snap) {
+      setChat([snap.userMsg, { role: 'assistant', ...snap.reply, streaming: true, startedAt: Date.now() }]);
+      setChatSid(snap.chatSid || null);
+      setPendingApproval(snap.pendingApproval);
+      followJob(jobKey, snap);
+    }
+    return () => { liveKeyRef.current = ''; };
+    // followJob 只依赖 ref；按 sessionId/hostKey 重新认领即可
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, hostKey]);
+
   const sendAi = async (quick) => {
     const opt = typeof quick === 'string' ? { prompt: quick } : (quick || {});
     const reviewing = opt.excerpt != null;
@@ -538,42 +632,17 @@ export default function SshAiPanel({
         file_excerpt: opt.excerpt,
         attachments: attsToSend.length ? attsToSend.map(attachmentToPayload).filter(Boolean) : undefined,
       });
-      activeJobRef.current = d.job_id;
-      // 流式轮询 job：增量刷新最后一条 assistant 消息（正文 + 思考过程 + 协作动作与审批）
-      let finalText = ''; let finalReason = ''; let finalErr = false; let finalActions = [];
-      for (;;) {
-        const r = await api('GET',
-          `/api/ssh/ai/result?job_id=${encodeURIComponent(d.job_id)}`);
-        if (r.done) {
-          finalText = r.error ? `AI 出错：${r.error}` : (r.text || '');
-          finalReason = r.reasoning || '';
-          finalErr = !!r.error;
-          finalActions = r.actions || [];
-          setPendingApproval(null);
-          updateReply({
-            content: finalText, reasoning: finalReason, error: finalErr,
-            actions: finalActions, statusLabel: r.status_label || '', streaming: false,
-          });
-          if (!openRef.current) onNotifyRef.current?.(finalErr ? 'error' : 'done');
-          break;
-        }
-        if (r.pending_approval && !openRef.current) onNotifyRef.current?.('approval');
-        setPendingApproval(r.pending_approval || null);
-        updateReply({
-          content: r.text || '', reasoning: r.reasoning || '',
-          actions: r.actions || [], statusLabel: r.status_label || '',
-        });
-        await new Promise((res) => setTimeout(res, 250));   // 250ms 轮询，流式更跟手
-      }
-      // 终态落库（含 reasoning/error）；流式中间态不落；空回复且非错误不落（防 400）
-      if (finalText.trim() || finalErr) {
-        sid = await saveMsg(sid, {
-          role: 'assistant', content: finalText, reasoning: finalReason,
-          error: finalErr,
-        });
-        setChatSid(sid);
-      }
+      // 轮询交给 followJob：面板被切走（按终端 key 重挂）时 job 留在 store 里，回到这个
+      // 终端就接着轮询，审批卡也不会丢
+      await followJob(sshAiJobKey(sessionId, hostKey), {
+        jobId: d.job_id,
+        chatSid: sid,
+        userMsg: { role: 'user', content: prompt, attachments: attsToSend.length ? attsToSend : undefined },
+        reply: { content: '', reasoning: '', actions: [], statusLabel: '' },
+        pendingApproval: null,
+      });
     } catch (e) {
+      // job 还没起来就失败（网络 / 4xx）：没有 job 可跟，就地报错
       setPendingApproval(null);
       updateReply({ content: e.message || 'AI 调用失败', error: true, streaming: false });
       sid = await saveMsg(sid, {
@@ -581,10 +650,11 @@ export default function SshAiPanel({
       });
       setChatSid(sid);
     } finally {
-      activeJobRef.current = '';
-      setPendingApproval(null);
-      sending.current = false;
-      setAiBusy(false);
+      // followJob 正常收尾时已经自己复位；这里兜「job 没起来」的分支，且不碰已切走的终端
+      if (liveKeyRef.current === sshAiJobKey(sessionId, hostKey)) {
+        sending.current = false;
+        setAiBusy(false);
+      }
     }
   };
   sendAiRef.current = sendAi;
