@@ -189,6 +189,25 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
     [meta, scope],
   );
 
+  // 后端「今天还没抓到就先回上一期快照、后台刷新」：拿到 refreshing 就静默再拉，
+  // 直到新榜落地。两次拉取间隔 5 秒，最多追 2 分钟，之后交给用户手动刷新。
+  const repollTimerRef = useRef(null);
+  const repollTriesRef = useRef(0);
+  const loadBoardRef = useRef(null);
+
+  const scheduleBoardRepoll = useCallback((key) => {
+    if (repollTimerRef.current || repollTriesRef.current >= 24) return;
+    repollTriesRef.current += 1;
+    repollTimerRef.current = setTimeout(() => {
+      repollTimerRef.current = null;
+      loadBoardRef.current?.({ ...key, silent: true });
+    }, 5000);
+  }, []);
+
+  useEffect(() => () => {
+    if (repollTimerRef.current) clearTimeout(repollTimerRef.current);
+  }, []);
+
   const loadBoard = useCallback(async (opts = {}) => {
     const sc = opts.scope ?? scope;
     const lg = opts.lang ?? lang;
@@ -196,6 +215,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
     const force = Boolean(opts.refresh);
     const silent = Boolean(opts.silent);
     const reqId = ++boardReqIdRef.current;
+    if (!silent) repollTriesRef.current = 0;
     if (force) setBusy(true);
     else if (!silent) setLoading(true);
     try {
@@ -214,6 +234,12 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
       if (Array.isArray(res.starred_repos)) setStarredSet(new Set(res.starred_repos));
       if (res.prefs) setPrefs(res.prefs);
       if (force) message.success('榜单已刷新');
+      if (res.refreshing && !force) {
+        scheduleBoardRepoll({ scope: sc, lang: lg, date: dt });
+      } else if (repollTimerRef.current) {
+        clearTimeout(repollTimerRef.current);
+        repollTimerRef.current = null;
+      }
     } catch (e) {
       if (reqId !== boardReqIdRef.current) return;
       if (!force && !silent) {
@@ -228,6 +254,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
       }
     }
   }, [scope, lang, date, message]);
+  loadBoardRef.current = loadBoard;
 
   const loadFavs = useCallback(async () => {
     try {
@@ -1011,6 +1038,13 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
               <span className="trend-loading-pill" role="status" aria-live="polite">
                 <LoadingOutlined />
                 <span>{busy ? '正在刷新榜单…' : `正在加载${scopeMeta?.label || '榜单'}…`}</span>
+              </span>
+            )}
+            {/* 今天的新榜还在后台抓：先把上一期摆出来看，标一句免得当成今天的数据 */}
+            {!isBoardLoading && !busy && data?.stale && data?.refreshing && (
+              <span className="trend-loading-pill is-stale" role="status" aria-live="polite">
+                <SyncOutlined spin />
+                <span>正在更新，先看 {(data.stale_date || '').slice(5)} 的榜</span>
               </span>
             )}
             <Space size={8} wrap style={{ marginLeft: 'auto' }}>

@@ -118,6 +118,13 @@
   animation: fadeIn .16s var(--ease) both;
 }
 
+/* 「先看上一期」：榜已经能看，只是后台在换新——灰色低调度，别用主色抢眼 */
+.trend-loading-pill.is-stale {
+  background: var(--surface-2);
+  color: var(--text3);
+  font-weight: 400;
+}
+
 .trend-toolbar-row {
   display: flex;
   align-items: center;

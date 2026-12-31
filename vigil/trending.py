@@ -181,6 +181,29 @@ def _github_request(url: str, token: str = "", *, accept: str = "") -> urllib.re
     return request
 
 
+def _open_read(req: urllib.request.Request, timeout: float, attempts: int = 2) -> bytes:
+    """urlopen 并整段读出；连接级瞬断重试一次，最终失败统一抛 URLError。
+
+    resp.read() 在分块传输半途断开时抛 http.client.IncompleteRead——它是
+    HTTPException 不是 OSError，urllib 不会包成 URLError，get_day 的
+    「网络失败退回缓存」兜底接不住，热榜页直接 500（2026-12-23 真机日志，
+    读了 363KB 断在半路）。HTTPError 不重试：4xx/5xx 是源的问题，交给调用方。
+    """
+    import http.client
+    last: Exception | None = None
+    for attempt in range(max(1, attempts)):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError:
+            raise
+        except (http.client.HTTPException, OSError, TimeoutError) as e:
+            last = e
+            if attempt + 1 < attempts:
+                time.sleep(0.6)
+    raise urllib.error.URLError(f"读取中断：{last}") from last
+
+
 def _gh_token(storage) -> str:
     """设置里的 GitHub Token（没有 storage / 没配就空串，_headers 再回落环境变量）。"""
     try:
@@ -205,8 +228,7 @@ def fetch_items(scope: str, today: str, fetcher=None, token: str = "",
         raw = fetcher(scope, today) or {}
     else:
         req = _github_request(f"{API_URL}?{q}", token)
-        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
+        raw = json.loads(_open_read(req, FETCH_TIMEOUT_S).decode("utf-8"))
     out = []
     for it in (raw.get("items") or [])[:TOP_PER_PAGE]:
         if not isinstance(it, dict) or it.get("private"):
@@ -527,8 +549,7 @@ def fetch_html_items(since: str, lang: str = "", fetcher=None, storage=None) -> 
         html = fetcher(url) or ""
     else:
         req = urllib.request.Request(url, headers=_HTML_HEADERS)
-        with urllib.request.urlopen(req, timeout=HTML_TIMEOUT_S) as resp:
-            html = resp.read().decode("utf-8", "replace")
+        html = _open_read(req, HTML_TIMEOUT_S).decode("utf-8", "replace")
     items = parse_trending_html(html)
     if len(items) >= HTML_MIN_ITEMS:
         return items
@@ -808,6 +829,31 @@ def _decorate(row: dict, storage, date: str, scope: str, lang: str,
     return row
 
 
+_REFRESH_LOCK = threading.Lock()
+_REFRESHING: set[str] = set()
+
+
+def _refresh_in_background(storage, scope: str, lang: str, date: str) -> bool:
+    """后台抓今天这个榜并落库；同一个 key 同一时刻只抓一次。返回是否真的起了线程。"""
+    key = cache_key(date, scope, lang)
+    with _REFRESH_LOCK:
+        if key in _REFRESHING:
+            return False
+        _REFRESHING.add(key)
+
+    def _work():
+        try:
+            get_day(storage, scope, date, refresh=True, lang=lang)
+        except Exception:  # noqa: BLE001 - 后台刷新不能把线程打死
+            log.warning("热榜后台刷新异常（%s/%s）", scope, lang, exc_info=True)
+        finally:
+            with _REFRESH_LOCK:
+                _REFRESHING.discard(key)
+
+    threading.Thread(target=_work, name=f"trending-refresh-{scope}", daemon=True).start()
+    return True
+
+
 def get_day(storage, scope: str, date: str | None = None,
             refresh: bool = False, lang: str = "") -> dict:
     """取某天某榜（可选语言）：缓存命中直接回；否则抓取并落库（不做整榜总结）。
@@ -816,6 +862,8 @@ def get_day(storage, scope: str, date: str | None = None,
           error?}；单项解读在 items[i].ai（summarize_item 写入），
     与上一期相比的字段在 items[i].delta_stars / rank_change / new_entry / streak_days，
     官方榜自带 gained（页面标注的新增 star），疑似刷星在 items[i].suspect。
+    今天还没抓过时先回这个榜上一期的快照（stale=True、refreshing=True），抓取放到
+    后台：以前是在请求线程里等 GitHub，网络一慢页面就挂住（实测最长 115 秒）。
     """
     scope = norm_scope(scope)
     lang = norm_lang(lang)
@@ -826,6 +874,16 @@ def get_day(storage, scope: str, date: str | None = None,
         hit = storage.gh_trending_get(key)
         if hit is not None:
             return _decorate(hit, storage, date, scope, lang, cached=True)
+        if date == _today_str() and hasattr(storage, "gh_trending_latest_before"):
+            stale = storage.gh_trending_latest_before(date, scope, lang)
+            if stale is not None and (stale.get("payload") or {}).get("items"):
+                _refresh_in_background(storage, scope, lang, date)
+                snapshot = json.loads(json.dumps(stale["payload"]))
+                out = _decorate(snapshot, storage, date, scope, lang, cached=True)
+                out["stale"] = True
+                out["stale_date"] = stale["date"]
+                out["refreshing"] = True
+                return out
     # 历史日期只读已有缓存：现在去抓过去日期拿到的是「当前星标」重算的窗口，
     # 不是当天的真实榜，宁缺毋滥（刷新入口也只对今天开放）
     if date != _today_str():
