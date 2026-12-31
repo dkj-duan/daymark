@@ -186,12 +186,19 @@ class AiChatStorageMixin:
                     (tid, sid, seq, question, answer, reasoning,
                      json.dumps(meta, ensure_ascii=False), t_at),
                 )
-            # 控制总会话上限，按未置顶最旧淘汰
-            self._db.execute(
-                "DELETE FROM global_chat_sessions WHERE id IN ("
+            # 控制总会话上限，按未置顶最旧淘汰。schema 里声明了 ON DELETE CASCADE，
+            # 但连接从没开 PRAGMA foreign_keys（SQLite 默认关），级联不会触发——
+            # 必须先删消息，否则每淘汰一个会话就留一整套孤儿消息（含缩略图）
+            evicted = (
                 "  SELECT id FROM global_chat_sessions "
                 "  ORDER BY pinned DESC, updated_at DESC LIMIT -1 OFFSET ?"
-                ")",
+            )
+            self._db.execute(
+                "DELETE FROM global_chat_messages WHERE session_id IN (" + evicted + ")",
+                (MAX_SESSIONS,),
+            )
+            self._db.execute(
+                "DELETE FROM global_chat_sessions WHERE id IN (" + evicted + ")",
                 (MAX_SESSIONS,),
             )
         return {"id": sid, "title": title, "pinned": bool(pinned), "turns": len(turns)}

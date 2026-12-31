@@ -721,6 +721,29 @@ def llm_call(messages: list, cfg: dict, *, temperature=None, max_tokens=None,
     return None, err_msg
 
 
+def llm_chat_once(cfg: dict, *, system: str, user: str, max_tokens=None,
+                  temperature=None, scene: str = "") -> str:
+    """一问一答的便捷封装，给「非对话场景」的一次性调用用（自动化失败诊断等）。
+
+    返回正文文本；失败抛 RuntimeError，由调用方按「诊断不可用」降级——不必让每个
+    调用点各自拆 (文本, 错误) 二元组。scene 只影响用量看板里的场景标签。
+    scheduler_auto.diagnose_auto_failure 一直在调这个名字，但在本函数补上之前
+    它根本不存在：诊断每次都抛 AttributeError 被吞成「调用失败」，测试又直接
+    patch 了 diagnose_auto_failure 本体，所以测试全绿、功能全死。
+    """
+    cfg = dict(cfg or {})
+    if scene:
+        cfg["_scene"] = scene
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": user})
+    text, err = llm_call(messages, cfg, temperature=temperature, max_tokens=max_tokens)
+    if err or not text:
+        raise RuntimeError(err or "LLM 返回为空")
+    return text
+
+
 def llm_tool_turn(messages: list, cfg: dict, *, tools: list,
                   temperature=None, max_tokens=None, on_content=None,
                   on_reasoning=None, meta: dict | None = None,

@@ -21,9 +21,12 @@ def diagnose_auto_failure(storage, task: dict, run_or_result: dict) -> dict:
     """
     from . import reports
     from .history_qa import redact_secrets
-    from .settings_contract import resolve_llm_config
+    from .settings_contract import llm_config
 
-    cfg = resolve_llm_config(storage, scene="auto")
+    # 统一入口就叫 llm_config（scene="auto" 走 AI 场景里给自动化配的连接）。
+    # 以前这里写的是不存在的 resolve_llm_config：ImportError 发生在 try 之外，
+    # 诊断和外面那条失败通知一起死。
+    cfg = llm_config(storage, scene="auto")
     if not cfg.get("api_key"):
         return {"ok": False, "diagnosis": "", "error": "未配置可用的 AI 模型 Key"}
 

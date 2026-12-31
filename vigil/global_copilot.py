@@ -1102,7 +1102,9 @@ def execute_approved_actions(storage, actions: list[dict], *, scheduler=None) ->
                 if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
                     day = _dt.date.today().isoformat()
                 proj_id = int(raw.get("project_id") or 0) or None
-                eid = storage.add_entry(
+                # 日报条目的入口是 add_report_entry；以前写成不存在的 add_entry，
+                # 确认卡点了「同意」之后每一步都 AttributeError。
+                eid = storage.add_report_entry(
                     day=day, content=content, title=title,
                     source="manual", project_id=proj_id,
                 )
@@ -1382,6 +1384,11 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
                     "tool_call_id": tc.get("id") or f"call_{total_calls}",
                     "content": json.dumps(res, ensure_ascii=False)[:8000],
                 })
+
+            # 用户点停止 / 工具预算用尽时中途 break：剩下的 tool_call 也要有 tool 消息，
+            # 否则带着这对不上的历史再请求一轮就是 400
+            from . import auto_tools
+            auto_tools.pad_unanswered_tool_calls(work_msgs, assistant_msg)
 
             with job["lock"]:
                 job["activity"] = {"text": "正在整理答复…", "at": time.time()}

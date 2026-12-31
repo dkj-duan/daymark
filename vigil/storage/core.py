@@ -287,6 +287,24 @@ class Storage(
             self.set_setting("memory_fts_v1", True)
         # 文件索引已迁独立库（file_index.db）：清掉主库里的三张旧表
         self._drop_legacy_file_index()
+        self._prune_orphan_global_chat_messages()
+
+    def _prune_orphan_global_chat_messages(self) -> None:
+        """全局 AI 会话淘汰曾依赖从不生效的级联删除（连接没开 foreign_keys），
+        老库里可能积着无主消息。每次启动顺手清一遍：按 session_id 索引删，量很小，
+        不值得为它单独设一次性标记。"""
+        logger = logging.getLogger("vigil.storage")
+        try:
+            with self._lock:
+                cur = self._db.execute(
+                    "DELETE FROM global_chat_messages WHERE session_id NOT IN "
+                    "(SELECT id FROM global_chat_sessions)")
+                self._commit()
+        except sqlite3.Error as e:
+            logger.warning("清理全局 AI 孤儿消息失败：%s", e)
+            return
+        if cur.rowcount > 0:
+            logger.info("已清理 %d 条无主的全局 AI 消息", cur.rowcount)
 
     def _rebuild_entry_ref_index(self):
         """按 IFNULL(project_id, 0) 口径建/重建 report_entries 的 ref 去重唯一索引。

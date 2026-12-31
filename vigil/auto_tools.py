@@ -966,3 +966,35 @@ def _run_git_short(path: str, git_args: list[str]) -> str:
     except Exception as exc:
         log.debug("probe_git 子命令失败 %s: %s", git_args, exc)
         return ""
+
+
+def pad_unanswered_tool_calls(messages: list, assistant_msg: dict, *,
+                              note: str = "已跳过：本轮工具调用预算已用完或已停止，未执行。") -> int:
+    """给 assistant 消息里没人应答的 tool_call 补一条占位 tool 消息，返回补了几条。
+
+    OpenAI 兼容接口要求 assistant.tool_calls 里的每个 id 后面都紧跟一条同 id 的
+    tool 消息，缺一个下一轮请求就 400（且 400 不在可重试名单里，整节点/整轮直接
+    失败）。并行调用超过每轮上限、预算中途用尽、用户点停止、对话编排同一回合
+    既探测又出图——这些路径都会「msg 整条入历史却只应答了前几个」，必须在循环
+    之后收口。history 里有同 id 的 tool 消息就算已应答。
+    """
+    calls = (assistant_msg or {}).get("tool_calls") or []
+    wanted: list[str] = []
+    seen: set[str] = set()
+    for call in calls:
+        cid = str((call or {}).get("id") or "")
+        if cid and cid not in seen:
+            seen.add(cid)
+            wanted.append(cid)
+    if not wanted:
+        return 0
+    answered = {str(m.get("tool_call_id") or "") for m in messages
+                if isinstance(m, dict) and m.get("role") == "tool"}
+    padded = 0
+    for cid in wanted:
+        if cid not in answered:
+            messages.append({"role": "tool", "tool_call_id": cid, "content": note})
+            padded += 1
+    if padded:
+        log.info("为 %d 个未应答的 tool_call 补了占位结果（避免下一轮 400）", padded)
+    return padded

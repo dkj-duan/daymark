@@ -737,6 +737,8 @@ def flow_chat_turn(storage, history, *, name: str = "", base_graph=None,
                 log.info("编排探测 [%d] %s → %d 字", turn + 1, t_name, len(t_res))
                 messages.append({"role": "tool", "tool_call_id": call.get("id"),
                                  "content": t_res})
+            # 一轮最多探 4 个：多出来的补占位结果
+            auto_tools.pad_unanswered_tool_calls(messages, msg)
             continue
         if mode == "discuss":
             reply = str((msg or {}).get("content") or "").strip() or "没有收到方案，请重新描述需求。"
@@ -809,6 +811,9 @@ def flow_chat_turn(storage, history, *, name: str = "", base_graph=None,
         messages.append({"role": "tool",
                          "tool_call_id": emit_call.get("id"),
                          "content": feedback})
+        # 同一回合既探测又出图时探测没执行：补占位，否则下一轮必 400
+        auto_tools.pad_unanswered_tool_calls(
+            messages, msg, note="已跳过：本轮已按提交的流程处理，这次探测未执行。")
     if graph is not None and not reply:
         reply = "候选流程已通过结构校验，请审核后应用。"
     if graph is None and not reply:

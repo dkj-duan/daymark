@@ -425,6 +425,8 @@ def _exec_ai_generate_with_tools(node: dict, inputs: list, cfg: dict,
             log.info("AI 查证 [%s] %s → %d 字", node.get("id"), name, len(result))
             messages.append({"role": "tool", "tool_call_id": call.get("id"),
                              "content": result})
+        # 预算中途用尽 / 模型一次回了超过 4 个并行调用：剩下的也要有 tool 消息兜着
+        auto_tools.pad_unanswered_tool_calls(messages, msg)
         if used >= calls_max:
             messages.append({"role": "system",
                              "content": f"工具调用次数（{calls_max} 次）已用完，"

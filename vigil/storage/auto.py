@@ -21,6 +21,7 @@ log = logging.getLogger("vigil.storage.auto")
 STEP_MAX = 200          # 单次执行的步骤条数上限
 STEP_TEXT_MAX = 4000    # 单条步骤内文本字段上限（字符）
 OUTPUT_MAX = 200_000    # 产物正文上限（字符）
+RUNS_KEEP = 50          # 每个任务保留的执行记录条数（超出按 id 倒序淘汰）
 
 
 def _loads(text, fallback):
@@ -290,8 +291,24 @@ class AutoStorageMixin:
             " WHERE id = ?",
             (str(status or "failed")[:20], _dump(list(steps or [])[:STEP_MAX]),
              _clip(output_md, OUTPUT_MAX), 1 if deliver_ok else 0,
-             _clip(deliver_msg, STEP_TEXT_MAX), _clip(error, STEP_TEXT_MAX),
-             now_ms(), run_id))
+            _clip(deliver_msg, STEP_TEXT_MAX), _clip(error, STEP_TEXT_MAX),
+            now_ms(), run_id))
+        # 每个任务只留最近 RUNS_KEEP 次执行。prune_auto_runs 写好以来从没人调用过：
+        # 每行带着 steps / output_md / node_outputs（最多上百万字），只增不删
+        task_id = self._fetch_one("SELECT task_id FROM auto_runs WHERE id = ?",
+                                  (run_id,), lambda r: r["task_id"])
+        if task_id:
+            self.prune_auto_runs(task_id, RUNS_KEEP)
+
+    def prune_all_auto_runs(self, keep: int = RUNS_KEEP):
+        """所有任务各自只留最近 keep 次。跑完会 prune 的任务不会积压，但已经停用、
+        不再运行的任务留下的历史只能靠这种启动期维护收口。"""
+        keep = max(1, int(keep or RUNS_KEEP))
+        self._execute(
+            "DELETE FROM auto_runs WHERE id IN ("
+            "  SELECT id FROM (SELECT id, ROW_NUMBER() OVER "
+            "                  (PARTITION BY task_id ORDER BY id DESC) AS rn"
+            "                  FROM auto_runs) WHERE rn > ?)", (keep,))
 
     def get_auto_run(self, run_id: int):
         return self._fetch_one("SELECT * FROM auto_runs WHERE id = ?",
@@ -340,7 +357,7 @@ class AutoStorageMixin:
             (task_id, limit))
         return sum(1 for r in rows if '"fixed_params"' in (r["steps"] or ""))
 
-    def prune_auto_runs(self, task_id: int, keep: int = 50):
+    def prune_auto_runs(self, task_id: int, keep: int = RUNS_KEEP):
         """每个任务只留最近 keep 次执行：留痕有价值但不必无限增长。"""
         keep = max(1, int(keep or 50))
         self._execute(

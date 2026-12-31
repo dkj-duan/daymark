@@ -155,6 +155,7 @@ class Scheduler(SchedulerAutoMixin):
     TRENDING_RETRY_AFTER = 1800  # 抓取失败后的退避（秒）——别每 10 分钟重打一次 API
     GH_WATCH_EVERY = 1800        # 个人仓库新 Issue/PR/Star 巡检周期（30 分钟）
     SSH_INSPECT_CHECK_EVERY = 60  # SSH 定时自动批量巡检到点检查周期（秒）
+    SSH_INSPECT_RETRY_SEC = 1800  # 巡检失败后的退避：半小时内不再重试
     FILES_INDEX_CHECK_EVERY = 60  # 文件索引增量刷新的检查周期（秒）
     MODEL_IDLE_CHECK_EVERY = 2    # 本地模型会话空闲释放的检查周期（秒）
 
@@ -176,6 +177,9 @@ class Scheduler(SchedulerAutoMixin):
             max_workers=1, thread_name_prefix="vigil-sync")
         self._sync_pending = set()
         self._sync_lock = threading.Lock()
+        # SSH 定时巡检的重入闸：靠内存标记而不是「先写游标」，游标写在前的话
+        # 这一轮失败当天就不会再试
+        self._ssh_inspect_busy = False
         self.monitors = {}   # id -> monitor dict（数据库缓存）
         self.runtime = {}    # id -> Runtime
         self._inflight = set()
@@ -196,6 +200,7 @@ class Scheduler(SchedulerAutoMixin):
         self._last_trending_check = time.time()
         self._last_gh_watch_check = time.time()
         self._files_index_retry_at = 0.0   # 增量扫描失败后的退避截止（秒）
+        self._files_index_err_sig = None   # 上轮「目录读取失败」的签名：同一批不再重复告警
         self._last_files_index_check = time.time()
         self._last_model_idle_check = time.time()
         self._trending_retry_at = 0.0
@@ -216,6 +221,11 @@ class Scheduler(SchedulerAutoMixin):
             self.storage.mark_interrupted_runs()
         except Exception:
             log.exception("收尾中断的自动化执行记录失败")
+        # 停用任务留下的历史执行记录只能靠启动期收口（运行中的任务跑完会自己 prune）
+        try:
+            self.storage.prune_all_auto_runs()
+        except Exception:
+            log.exception("清理过期的自动化执行记录失败")
         self._thread = None
         self._notice_pool = None
         self.memory = None           # MemoryService（屏幕记忆/时间追踪采集线程）
@@ -410,8 +420,16 @@ class Scheduler(SchedulerAutoMixin):
                 "last_error_count": len(stats["errors"]),
             })
             if stats["errors"]:
-                log.warning("文件索引增量完成，%d 条目录读取失败（首条：%s）",
-                            len(stats["errors"]), stats["errors"][0])
+                # 系统目录（Public\My Videos 等）永久不可读：首轮告警一次，之后同一批
+                # 只记 debug，别每轮增量都把日志刷满同一条
+                sig = (len(stats["errors"]), stats["errors"][0])
+                if sig != self._files_index_err_sig:
+                    self._files_index_err_sig = sig
+                    log.warning("文件索引增量完成，%d 条目录读取失败（首条：%s）",
+                                len(stats["errors"]), stats["errors"][0])
+                else:
+                    log.debug("文件索引增量完成，%d 条目录仍不可读（已告警过，首条：%s）",
+                              len(stats["errors"]), stats["errors"][0])
             else:
                 log.info("文件索引增量完成：扫 %d 项，更新 %d，清除 %d",
                          stats["scanned"], stats["updated"], stats["removed"])
@@ -553,6 +571,14 @@ class Scheduler(SchedulerAutoMixin):
                 return
             now_dt = datetime.datetime.now()
             now_ts = int(time.time())
+            # 上一轮没跑成就隔半小时再试：检查周期只有 60 秒，不退避的话
+            # 同一条失败告警会每分钟刷一次
+            try:
+                last_fail = int(self.storage.get_sync_state("ssh_inspect_last_fail_ts", "0") or 0)
+            except ValueError:
+                last_fail = 0
+            if last_fail > 0 and now_ts - last_fail < self.SSH_INSPECT_RETRY_SEC:
+                return
             due = False
             if cfg["mode"] == "daily":
                 today = now_dt.strftime("%Y-%m-%d")
@@ -572,18 +598,30 @@ class Scheduler(SchedulerAutoMixin):
                     due = True
             if not due:
                 return
-            # 先写游标防并发重入
+            if self._ssh_inspect_busy:
+                return
+            self._ssh_inspect_busy = True
+            try:
+                ssh_ops.run_scheduled_inspect(
+                    self.storage,
+                    manager=None,
+                    cfg=cfg,
+                    source="scheduled",
+                    notifier=self.notifier,
+                    fire_event=self.fire_event,
+                )
+            except Exception:
+                try:
+                    self.storage.set_sync_state("ssh_inspect_last_fail_ts", str(now_ts))
+                except Exception:  # noqa: BLE001 - 记不下失败时刻也照样往上抛
+                    log.debug("记录巡检失败时刻忽略", exc_info=True)
+                raise
+            finally:
+                self._ssh_inspect_busy = False
+            # 跑成功才推进游标：失败的那一轮下次到点还会再试
             if cfg["mode"] == "daily":
                 self.storage.set_sync_state("ssh_inspect_last_day", now_dt.strftime("%Y-%m-%d"))
             self.storage.set_sync_state("ssh_inspect_last_ts", str(now_ts))
-            ssh_ops.run_scheduled_inspect(
-                self.storage,
-                manager=None,
-                cfg=cfg,
-                source="scheduled",
-                notifier=self.notifier,
-                fire_event=self.fire_event,
-            )
         except Exception:
             log.warning("SSH 定时自动巡检执行失败", exc_info=True)
 
