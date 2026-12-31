@@ -16,6 +16,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../lib/api.js';
+import { COVER_TYPES, readCover, saveCountdown } from '../features/countdown/cover.js';
 import { bigNumber, fullDayText, isToday as isTodayItem, nextDayText, progressOf, REPEAT_LABEL } from '../features/countdown/dates.js';
 import PageHead from '../components/PageHead.jsx';
 import { BackToTop } from '../lib/ui.jsx';
@@ -181,7 +182,10 @@ export default function CountdownPage() {
   const [detail, setDetail] = useState(null);      // 查看详情的条目
   const scrollRef = useRef(null);
   const [saving, setSaving] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const coverInput = useRef(null);
+  const [readingCover, setReadingCover] = useState(false);
+  const coverPreview = editor?.pendingCover ?? editor?.cover_url;
+  const busy = saving || readingCover;
   const [lunarInfo, setLunarInfo] = useState({
     available: false, months: [], days: [], leap_month: 0, lunar_year: 0,
   });
@@ -244,7 +248,6 @@ export default function CountdownPage() {
     uid: '', title: '', day: dayjs().add(1, 'month').format('YYYY-MM-DD'),
     kind: 'countdown', note: '', remind: 1, remind_at: '09:00', cover_url: '',
     repeat: 'none', lunar: 0, lunar_y: 0, lunar_m: 0, lunar_d: 0, lunar_preview: '',
-    pendingCover: '',                      // 新建时先选的封面：保存后再落到 uid 上
   });
 
   const openEdit = (it) => {
@@ -288,7 +291,7 @@ export default function CountdownPage() {
   };
 
   const save = async () => {
-    if (!editor) return;
+    if (!editor || busy) return;
     const title = String(editor.title || '').trim();
     if (!title) { message.warning('写个标题吧'); return; }
     if (!editor.day) { message.warning('选个日期'); return; }
@@ -307,13 +310,12 @@ export default function CountdownPage() {
           ? { lunar_m: editor.lunar_m, lunar_d: editor.lunar_d, lunar_y: editor.lunar_y }
           : null),
       };
-      const d = editor.uid
-        ? await api('PUT', `/api/countdowns/${editor.uid}`, payload)
-        : await api('POST', '/api/countdowns', payload);
-      const uid = editor.uid || d.item.uid;
-      if (editor.pendingCover) {
-        // 新建时先选的封面：这里补传（上传接口按 uid 走）
-        await api('POST', `/api/countdowns/${uid}/cover`, { image: editor.pendingCover });
+      const { item, coverError } = await saveCountdown(api, editor, payload);
+      if (coverError) {
+        setEditor((cur) => cur && { ...cur, uid: item.uid });
+        message.warning(`日子已保存，封面未更新。${coverError}，请重新选择或点击保存重试。`);
+        await load();
+        return;
       }
       if (!editor.uid) message.success('已添加');
       setEditor(null);
@@ -335,43 +337,18 @@ export default function CountdownPage() {
     }
   };
 
-  const uploadCover = (file) => {
-    if (!file || !editor) return;
-    if (!editor.uid) {
-      // 还没保存：先留在本地预览，保存时跟着创建一起提交
-      const reader = new FileReader();
-      reader.onload = () => setEditor((cur) => (cur
-        ? { ...cur, pendingCover: reader.result, cover_url: reader.result } : cur));
-      reader.readAsDataURL(file);
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = async () => {
-      setUploading(true);
-      try {
-        const d = await api('POST', `/api/countdowns/${editor.uid}/cover`, { image: reader.result });
-        setEditor((cur) => (cur ? { ...cur, ...d.item } : cur));
-        await load();
-      } catch (e) {
-        message.error(e.message || '封面上传失败');
-      } finally {
-        setUploading(false);
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const clearCover = async () => {
-    if (!editor?.uid) {
-      setEditor((cur) => ({ ...cur, cover_url: '', pendingCover: '' }));
-      return;
-    }
+  const pickCover = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !editor || busy) return;
+    setReadingCover(true);
     try {
-      const d = await api('DELETE', `/api/countdowns/${editor.uid}/cover`);
-      setEditor((cur) => (cur ? { ...cur, ...d.item } : cur));
-      await load();
+      const pendingCover = await readCover(file);
+      setEditor((cur) => cur && { ...cur, pendingCover });
     } catch (e) {
-      message.error(e.message || '移除失败');
+      message.error(e.message || '读取封面失败');
+    } finally {
+      setReadingCover(false);
     }
   };
 
@@ -487,42 +464,39 @@ export default function CountdownPage() {
       <Modal
         open={!!editor}
         title={editor?.uid ? '编辑日子' : '记一个日子'}
-        onCancel={() => setEditor(null)}
+        onCancel={() => { if (!busy) setEditor(null); }}
         onOk={save}
         okText="保存"
         cancelText="取消"
         confirmLoading={saving}
+        okButtonProps={{ disabled: busy }}
+        cancelButtonProps={{ disabled: busy }}
+        closable={!busy}
         width={540}
         className="cd-edit-modal"
         destroyOnClose
       >
         {editor ? (
           <div className="cd-form">
-            {/* 封面横幅：整张图完整显示（contain），空出来的边用同图模糊铺底 */}
-            <div className={`cd-banner${editor.cover_url ? ' has' : ''}`}
-              style={{ '--hue': hueOf(editor.title) }}>
-              {editor.cover_url ? (
-                <img className="cd-banner-img" src={editor.cover_url} alt="" />
+            <div className="cd-banner">
+              <input ref={coverInput} type="file" accept={COVER_TYPES} hidden disabled={busy} onChange={pickCover} />
+              {coverPreview ? (
+                <>
+                  <img className="cd-banner-img" src={coverPreview} alt="封面预览" />
+                  <div className="cd-banner-acts">
+                    <Button size="small" icon={<CameraOutlined />} disabled={busy} loading={readingCover}
+                      onClick={() => coverInput.current?.click()}>更换封面</Button>
+                    <Button size="small" disabled={busy}
+                      onClick={() => setEditor((cur) => ({ ...cur, pendingCover: '' }))}>移除封面</Button>
+                  </div>
+                </>
               ) : (
-                <label className="cd-banner-empty">
-                  <CameraOutlined />
-                  <span>加一张封面（可选）</span>
-                  <em>PNG / JPEG / WebP，20MB 内</em>
-                  <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden
-                    onChange={(e) => { uploadCover(e.target.files?.[0]); e.target.value = ''; }} />
-                </label>
-              )}
-              {editor.cover_url ? (
-                <div className="cd-banner-acts">
-                  <label className="ant-btn ant-btn-default ant-btn-sm cd-upload">
-                    <CameraOutlined />
-                    <span>{uploading ? '上传中…' : '换封面'}</span>
-                    <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden
-                      onChange={(e) => { uploadCover(e.target.files?.[0]); e.target.value = ''; }} />
-                  </label>
-                  <Button size="small" onClick={clearCover}>移除</Button>
+                <div className="cd-banner-empty">
+                  <Button icon={<CameraOutlined />} loading={readingCover} disabled={busy}
+                    onClick={() => coverInput.current?.click()}>选择封面图片</Button>
+                  <em>可选 · PNG / JPEG / WebP / GIF · 最大 20 MB</em>
                 </div>
-              ) : null}
+              )}
             </div>
 
             <div className="cd-form-sec">基本信息</div>

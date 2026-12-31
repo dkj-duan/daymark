@@ -210,14 +210,12 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 8px;
   width: 100%;
   min-height: 140px;
   color: var(--text3);
   font-size: 12.5px;
-  cursor: pointer;
 }
-.cd-banner-empty .anticon { font-size: 22px; opacity: .8; }
 .cd-banner-empty em { font-style: normal; font-size: 11px; opacity: .75; }
 .cd-banner-acts { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 6px; z-index: 2; }
 .cd-banner-acts .ant-btn { background: rgba(15, 23, 42, .55); color: #fff; border-color: transparent; }
@@ -229,7 +227,6 @@
   padding-top: 4px;
   border-top: 1px dashed var(--border);
 }
-.cd-upload { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .cd-hint { font-size: 11.5px; color: var(--text3); }
 
 .cd-field { display: flex; align-items: flex-start; gap: 10px; }
