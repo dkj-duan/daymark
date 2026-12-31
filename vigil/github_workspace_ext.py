@@ -159,7 +159,6 @@ def fetch_recent_stargazers(token: str, slug: str, total_stars: int = 0, limit: 
         "GET",
         f"/repos/{slug}/stargazers?per_page={per_page}&page={page}",
         accept="application/vnd.github.star+json",
-        timeout=15,
     )
     rows = _json.loads(raw.decode("utf-8", "replace")) if raw and raw.strip() else []
     if not isinstance(rows, list):
@@ -201,7 +200,7 @@ def notifications(storage, *, include_all: bool = False, limit: int = 30) -> dic
     per_page = max(1, min(50, int(limit or 30)))
     qs = urlencode({"all": "true" if include_all else "false", "per_page": per_page})
     try:
-        rows, _ = gh._request(token, "GET", f"/notifications?{qs}", timeout=15)
+        rows, _ = gh._request(token, "GET", f"/notifications?{qs}")
     except gh.GithubRepoError as exc:
         if exc.status in (401, 403):
             return {
@@ -250,9 +249,9 @@ def mark_notification_read(storage, thread_id: str = "") -> dict:
     if tid:
         if not re.fullmatch(r"[0-9]{1,20}", tid):
             raise gh.GithubRepoError(400, "通知 ID 无效。")
-        gh._request(token, "PATCH", f"/notifications/threads/{tid}", timeout=15)
+        gh._request(token, "PATCH", f"/notifications/threads/{tid}")
         return {"ok": True, "thread_id": tid}
-    gh._request(token, "PUT", "/notifications", {"read": True}, timeout=15)
+    gh._request(token, "PUT", "/notifications", {"read": True})
     return {"ok": True, "all": True}
 
 
@@ -537,7 +536,7 @@ def read_ext(repo, view: str, fields: dict):
         try:
             raw, _, _ = gh._request_raw(
                 repo.token, "GET", f"/repos/{repo.slug}/actions/jobs/{job_id}/logs",
-                accept="*/*", timeout=25, max_bytes=2 * 1024 * 1024,
+                accept="*/*", max_bytes=2 * 1024 * 1024,
             )
         except gh.GithubRepoError as exc:
             raise _actions_hint(exc) from None
@@ -561,7 +560,7 @@ def read_ext(repo, view: str, fields: dict):
             "contributors": lambda: repo.get("/contributors", per_page=12),
             "stargazers": lambda: fetch_recent_stargazers(repo.token, repo.slug, total_stars, limit=30),
             "activity": lambda: gh._request_raw(
-                repo.token, "GET", f"/repos/{repo.slug}/stats/commit_activity", timeout=15
+                repo.token, "GET", f"/repos/{repo.slug}/stats/commit_activity"
             ),
         }
         out: dict = {"errors": {}, "activity_computing": False, "stargazers_total": total_stars}

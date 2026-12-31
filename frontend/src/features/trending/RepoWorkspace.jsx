@@ -23,7 +23,7 @@ import RepoOverview from './RepoOverview.jsx';
 import RepoReleases from './RepoReleases.jsx';
 import { RepoMarkdown } from './RepoWorkspaceParts.jsx';
 import {
-  REPOS_API, RepoContext, WORKSPACE_API, formatContext, useRepo,
+  REPOS_API, RepoContext, WORKSPACE_API, formatContext, readRepo, useRepo,
 } from './repoWorkspace.js';
 
 const TABS = [
@@ -382,7 +382,7 @@ export default function RepoWorkspace({
     setLoadingOverview(true);
     try {
       const query = new URLSearchParams(identity).toString();
-      const loaded = await api('GET', `${WORKSPACE_API}/overview?${query}`);
+      const loaded = await readRepo(`${WORKSPACE_API}/overview?${query}`);
       setOverviewData(loaded);
       return loaded;
     } finally {

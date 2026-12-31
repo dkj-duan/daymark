@@ -8,12 +8,11 @@ import {
   PlusOutlined, ReloadOutlined, RobotOutlined, SyncOutlined, TagsOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { api } from '../../lib/api.js';
 import { parsePatchLines } from '../git/gitUtils.js';
 import SearchInput from '../../components/SearchInput.jsx';
 import { TaxonomyModal, TodoToIssueModal } from './RepoTaxonomyModals.jsx';
 import { RepoDetailSkeleton, RepoListSkeleton, RepoMarkdown, WorkspacePages, WorkspaceRecord, WorkspaceState } from './RepoWorkspaceParts.jsx';
-import { WORKSPACE_API, useRepo, useRepoData } from './repoWorkspace.js';
+import { WORKSPACE_API, readRepo, useRepo, useRepoData } from './repoWorkspace.js';
 import '../../styles/git.css';
 
 const FILTERS = [{ value: 'open', label: '打开' }, { value: 'closed', label: '已关闭' }, { value: 'all', label: '全部' }];
@@ -194,7 +193,7 @@ function PullEditor({ item, initialHead = '', close, saved }) {
       setError('');
       try {
         const q = new URLSearchParams({ ...identity, base, head }).toString();
-        const cmp = await api('GET', `${WORKSPACE_API}/compare?${q}`);
+        const cmp = await readRepo(`${WORKSPACE_API}/compare?${q}`);
         const commitsText = (cmp.commits || []).slice(0, 40)
           .map((c) => `${c.sha.slice(0, 7)} ${c.message.split('\n')[0]}`).join('\n');
         const filesText = (cmp.files || []).slice(0, 30)
@@ -498,7 +497,7 @@ function DraftButton({ item, comments, mode, apply, files }) {
       setLoadingFiles(true);
       try {
         const q = new URLSearchParams({ ...identity, number: item.number, page: 1 });
-        loadedFiles = await api('GET', `${WORKSPACE_API}/files?${q}`);
+        loadedFiles = await readRepo(`${WORKSPACE_API}/files?${q}`);
       } catch (err) {
         message.error(err.message || '加载 PR 改动文件失败');
         setLoadingFiles(false);

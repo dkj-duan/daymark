@@ -1,6 +1,7 @@
 """Manage personal GitHub repositories from the local Trending workspace."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -16,6 +17,7 @@ from .settings_contract import github_token
 API_ROOT = "https://api.github.com"
 UPLOAD_ROOT = "https://uploads.github.com"
 PAGE_SIZE = 30
+REQUEST_TIMEOUT_S = 8  # 常规工作台请求，Release 附件上传单独设置时限
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
 REPO_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
 TOPIC_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,49}")
@@ -101,9 +103,19 @@ def _github_error(exc: urllib.error.HTTPError, method: str) -> GithubRepoError:
     return GithubRepoError(502, f"GitHub 请求失败（HTTP {status}），请稍后重试。")
 
 
+def _network_error(exc, method: str, timeout: int) -> GithubRepoError:
+    # urllib 会把建连超时包装成 URLError，读取超时则直接抛 TimeoutError。
+    reason = getattr(exc, "reason", exc)
+    message = (f"GitHub 请求超时（{timeout} 秒）。" if isinstance(reason, TimeoutError)
+               else "未收到有效的 GitHub 响应。")
+    if method == "GET":
+        return GithubRepoError(502, message + "请检查网络或代理后重试。")
+    return GithubRepoError(502, message + "写入结果未知，请先刷新确认，再决定是否重试。")
+
+
 def _request(token: str, method: str, path: str, payload: dict | None = None, *,
              url_override: str | None = None, raw_body: bytes | None = None,
-             content_type: str = "application/json", timeout: int = 15):
+             content_type: str = "application/json", timeout: int = REQUEST_TIMEOUT_S):
     target = url_override or (API_ROOT + path)
     parsed = urllib.parse.urlsplit(target)
     if parsed.scheme != "https" or parsed.hostname not in ("api.github.com", "uploads.github.com"):
@@ -134,14 +146,12 @@ def _request(token: str, method: str, path: str, payload: dict | None = None, *,
         with exc:
             _record_rate_limit(exc.headers)
             raise _github_error(exc, method) from None
-    except (OSError, ValueError):
-        message = ("未收到 GitHub 的写入结果。请先刷新仓库列表，再决定是否重试。"
-                   if method != "GET" else "无法读取 GitHub 响应，请检查网络后重试。")
-        raise GithubRepoError(502, message) from None
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise _network_error(exc, method, timeout) from None
 
 
 def _request_raw(token: str, method: str, path: str, *, accept: str = "application/vnd.github+json",
-                 timeout: int = 20, max_bytes: int = 2 * 1024 * 1024) -> tuple[bytes, int, object]:
+                 timeout: int = REQUEST_TIMEOUT_S, max_bytes: int = 2 * 1024 * 1024) -> tuple[bytes, int, object]:
     """Send a GitHub API request and return raw bytes + HTTP status + headers.
     Uses add_unredirected_header so Authorization is stripped on 302 (e.g. job logs)."""
     request = urllib.request.Request(
@@ -163,8 +173,8 @@ def _request_raw(token: str, method: str, path: str, *, accept: str = "applicati
         with exc:
             _record_rate_limit(exc.headers)
             raise _github_error(exc, method) from None
-    except OSError:
-        raise GithubRepoError(502, "无法读取 GitHub 响应，请检查网络后重试。") from None
+    except (OSError, http.client.HTTPException) as exc:
+        raise _network_error(exc, method, timeout) from None
 
 
 def _stream_upload_asset(token: str, slug: str, release_id: int, file_path: str,

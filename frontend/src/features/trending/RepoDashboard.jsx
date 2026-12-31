@@ -6,7 +6,7 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../../lib/api.js';
-import { REPOS_API } from './repoWorkspace.js';
+import { REPOS_API, readRepo } from './repoWorkspace.js';
 import { RepoListSkeleton } from './RepoWorkspaceParts.jsx';
 
 const REASON_LABELS = {
@@ -37,11 +37,11 @@ export default function RepoDashboard({ repoCount, onOpenRepo }) {
     const controller = new AbortController();
     setState((prev) => ({ ...prev, pending: true, error: '' }));
     setNotifs((prev) => ({ ...prev, pending: true, error: '' }));
-    api('GET', `${REPOS_API}/dashboard?scope=${scope}`, undefined, { signal: controller.signal }).then(
+    readRepo(`${REPOS_API}/dashboard?scope=${scope}`, controller.signal).then(
       (data) => { if (!controller.signal.aborted) setState({ pending: false, data, error: '' }); },
       (err) => { if (!controller.signal.aborted) setState({ pending: false, data: null, error: err.message || '读取跨仓库总览失败' }); },
     );
-    api('GET', `${REPOS_API}/notifications`, undefined, { signal: controller.signal }).then(
+    readRepo(`${REPOS_API}/notifications`, controller.signal).then(
       (res) => {
         if (!controller.signal.aborted) {
           setNotifs({

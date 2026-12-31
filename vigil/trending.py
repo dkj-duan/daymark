@@ -938,7 +938,7 @@ _AUTH_LOCK = threading.Lock()
 _AUTH_MAX_SESSIONS = 20
 
 
-def _gh_oauth_post(url: str, data: dict, timeout: int = 15):
+def _gh_oauth_post(url: str, data: dict, timeout: int = REQUEST_TIMEOUT_S):
     """GitHub OAuth 表单 POST；返回 (status, dict)，网络错 status=-1。"""
     req = urllib.request.Request(
         url, data=urllib.parse.urlencode(data).encode("utf-8"),
@@ -953,7 +953,8 @@ def _gh_oauth_post(url: str, data: dict, timeout: int = 15):
         try:
             raw = e.read().decode("utf-8", "replace")
             return e.code, (json.loads(raw) if raw.strip() else {})
-        except Exception:               # noqa: BLE001 - 422 HTML 之类非 JSON 错误页
+        except Exception as exc:
+            log.debug("GitHub 授权错误页解析失败，HTTP %s（%s）", e.code, type(exc).__name__)
             return e.code, {}
     except Exception as e:               # noqa: BLE001 - 超时/代理抖动
         return -1, {"error": type(e).__name__, "error_description": str(e)}
@@ -978,6 +979,8 @@ def device_auth_start() -> dict:
     _prune_auth_sessions()
     st, body = _gh_oauth_post(GH_DEVICE_CODE_URL,
                               {"client_id": GH_OAUTH_CLIENT_ID, "scope": GH_REPO_SCOPE})
+    if st == -1:
+        raise RuntimeError("无法连接 GitHub，请检查网络或代理后重试。")
     if st != 200 or not body.get("device_code"):
         raise RuntimeError(f"HTTP {st} {body.get('error') or body.get('error_description') or ''}".strip())
     device_code = str(body["device_code"])
@@ -1003,18 +1006,20 @@ def _gh_validate_token(token: str) -> dict:
     """确认 token 可用并读配额；网络抖动不挡保存（device flow 成功已是凭证证明）。"""
     req = _github_request("https://api.github.com/rate_limit", token)
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
             try:
                 core = (json.loads(resp.read().decode("utf-8"))
                         .get("resources", {}).get("core", {}))
                 return {"limit": str(core.get("limit") or "")}
-            except Exception:           # noqa: BLE001
+            except Exception as exc:
+                log.debug("GitHub 配额响应解析失败，改读响应头（%s）", type(exc).__name__)
                 return {"limit": resp.headers.get("X-RateLimit-Limit", "")}
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             raise RuntimeError(f"Token 校验失败（HTTP {e.code}）")
         return {"limit": ""}
-    except Exception:                   # noqa: BLE001 - 端点偶发不通就算了
+    except Exception as exc:
+        log.debug("GitHub 配额查询失败，保留已取得的授权（%s）", type(exc).__name__)
         return {"limit": ""}
 
 

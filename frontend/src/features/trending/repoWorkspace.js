@@ -6,6 +6,29 @@ export const WORKSPACE_API = `${REPOS_API}/workspace`;
 export const RepoContext = createContext(null);
 export const useRepo = () => useContext(RepoContext);
 
+// 一次工作台读取可能串行查询账号、仓库和栏目。总时限只约束读取，
+// 不打断写操作或 Release 上传。换页取消与超时分开，前者不用报错。
+export async function readRepo(path, signal) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel();
+  signal?.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(cancel, 10_000);
+  try {
+    const result = await api('GET', path, undefined, { signal: controller.signal });
+    controller.signal.throwIfAborted();
+    return result;
+  } catch (error) {
+    if (controller.signal.aborted && !signal?.aborted) {
+      throw new Error('GitHub 工作台读取超时（10 秒），请检查网络或代理后重试。');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
 export function useRepoData(view, params = {}, enabled = true) {
   const { identity } = useRepo();
   const path = `${WORKSPACE_API}/${view}?${new URLSearchParams({ ...identity, ...params })}`;
@@ -16,7 +39,7 @@ export function useRepoData(view, params = {}, enabled = true) {
   useEffect(() => {
     if (!enabled) return undefined;
     const controller = new AbortController();
-    api('GET', path, undefined, { signal: controller.signal }).then(
+    readRepo(path, controller.signal).then(
       (data) => { if (!controller.signal.aborted) setResult({ key, data }); },
       (error) => { if (!controller.signal.aborted) setResult({ key, error: error.message }); },
     );

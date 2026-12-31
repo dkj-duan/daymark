@@ -5,9 +5,8 @@ import {
   ReloadOutlined, RobotOutlined, SyncOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { api } from '../../lib/api.js';
 import { RepoListSkeleton, WorkspaceState } from './RepoWorkspaceParts.jsx';
-import { WORKSPACE_API, useRepo, useRepoData } from './repoWorkspace.js';
+import { WORKSPACE_API, readRepo, useRepo, useRepoData } from './repoWorkspace.js';
 
 function RunTag({ status, conclusion }) {
   if (status !== 'completed') return <Tag color="processing" icon={<SyncOutlined spin />}>{status || '运行中'}</Tag>;
@@ -27,7 +26,7 @@ function RunDetailDrawer({ run, onClose, onRerun }) {
     setLogBusyId(jobId);
     try {
       const q = new URLSearchParams({ ...identity, job_id: jobId }).toString();
-      const res = await api('GET', `${WORKSPACE_API}/workflow-job-logs?${q}`);
+      const res = await readRepo(`${WORKSPACE_API}/workflow-job-logs?${q}`);
       setLogsMap((prev) => ({ ...prev, [jobId]: res }));
       return res;
     } catch (e) {

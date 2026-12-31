@@ -12,7 +12,7 @@ import SearchInput from '../../components/SearchInput.jsx';
 import RepoDashboard from './RepoDashboard.jsx';
 import RepoWorkspace from './RepoWorkspace.jsx';
 import { RepoRailSkeleton, RepoWorkspaceShellSkeleton } from './RepoWorkspaceParts.jsx';
-import { REPOS_API, WORKSPACE_API, buildRepoContext, formatContext } from './repoWorkspace.js';
+import { REPOS_API, WORKSPACE_API, buildRepoContext, formatContext, readRepo } from './repoWorkspace.js';
 import '../../styles/repo-workspace.css';
 
 const GITIGNORE_OPTIONS = ['Python', 'Node', 'Go', 'Rust', 'Java', 'C++', 'VisualStudio', 'macOS', 'Windows']
@@ -254,7 +254,7 @@ export default function MyReposPanel({ onAuth, authRevision, initialRepo = null,
         let page = 1;
         let next;
         do {
-          next = await api('GET', `${REPOS_API}?page=${page}&page_size=100&affiliation=${affiliation}`, undefined, { signal: controller.signal });
+          next = await readRepo(`${REPOS_API}?page=${page}&page_size=100&affiliation=${affiliation}`, controller.signal);
           if (controller.signal.aborted) return;
           if (login && next.login !== login) {
             setResult({ key: requestKey, error: 'GitHub 账号已变更，请重新刷新。' });
@@ -366,7 +366,7 @@ export default function MyReposPanel({ onAuth, authRevision, initialRepo = null,
       try {
         const identity = { login, owner: repo.owner || login, name: repo.name, id: repo.id };
         const query = new URLSearchParams(identity).toString();
-        const ov = await api('GET', `${WORKSPACE_API}/overview?${query}`);
+        const ov = await readRepo(`${WORKSPACE_API}/overview?${query}`);
         const ctx = formatContext(buildRepoContext(ov, { includeDiscussions: false, maxReadme: 8000 }));
         const res = await api('POST', `${WORKSPACE_API}/ai`, {
           ...identity,
@@ -449,7 +449,7 @@ export default function MyReposPanel({ onAuth, authRevision, initialRepo = null,
   const subject = dialog?.repo && (dialog.repo.full_name || `${dialog.login}/${dialog.repo.name}`);
   const refreshRateLimit = async () => {
     try {
-      const info = await api('GET', `${REPOS_API}/rate-limit?refresh=1`);
+      const info = await readRepo(`${REPOS_API}/rate-limit?refresh=1`);
       if (info?.limit) setRateLimit(info);
     } catch (e) {
       message.warning(e.message || '刷新配额失败');
