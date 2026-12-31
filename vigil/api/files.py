@@ -719,6 +719,11 @@ class FilesApiMixin:
                 _index_state.update(running=False, phase=state.get("phase") or "done")
             state["running"] = False
         meta = self.storage.get_setting("files_index_meta", {}) or {}
+        # 调度器增量扫描与手动任务共用扫描锁，但没有 API 工作线程或可停止的进度。
+        # 只更新本次响应，不能把调度器的状态写回手动任务注册表。
+        if not state["running"] and file_index.scan_active():
+            state.update(running=True, phase="scheduled", stop=False, started_at=0,
+                         scanned=0, percent=0, current="", error="")
         phase = state.get("phase", "")
         # 索引库正被扫描 / VACUUM / 清库占用时跳过读库统计，直接回缓存，避免 status 轮询
         # 被卡死。以前只在 optimizing / clearing 阶段跳过，但增量扫描期间（几十万行的库

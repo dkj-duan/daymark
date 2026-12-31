@@ -1180,7 +1180,8 @@ export default function FilesPage({ go }) {
               <DatabaseOutlined />
               <span>
                 {idx?.running
-                  ? (idx.phase === 'clearing' ? '删除中…' : idx.phase === 'optimizing' ? '优化中…' : `索引中 ${Number(idx.scanned || 0).toLocaleString()}`)
+                  ? (idx.phase === 'clearing' ? '删除中…' : idx.phase === 'optimizing' ? '优化中…'
+                    : idx.phase === 'scheduled' ? '自动更新中…' : `索引中 ${Number(idx.scanned || 0).toLocaleString()}`)
                   : (idx?.count ? `索引 ${Number(idx.count).toLocaleString()}` : '建立索引')}
               </span>
             </button>
@@ -1193,9 +1194,10 @@ export default function FilesPage({ go }) {
           <span>
             {idx.phase === 'clearing' ? '正在删除索引…'
               : idx.phase === 'optimizing' ? '正在优化压缩索引库（FTS 段合并 + VACUUM）…'
-                : `正在建立索引：已扫描 ${idx.scanned} 项`}
+                : idx.phase === 'scheduled' ? '正在自动更新文件索引…'
+                  : `正在建立索引：已扫描 ${idx.scanned} 项`}
           </span>
-          {idx.phase !== 'clearing' && idx.phase !== 'optimizing' && (
+          {idx.phase === 'scan' && (
             <Button size="small" onClick={stopIndex} loading={stopping || idx.stopping}>停止</Button>
           )}
         </div>

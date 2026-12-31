@@ -123,10 +123,11 @@ export default function FmIndexModal({
                   ? (idx.current || '正在优化压缩索引库…')
                   : isClearing
                     ? '正在删除索引并压缩数据库…'
-                    : `正在扫描：已处理 ${Number(idx.scanned || 0).toLocaleString()} 项`}
+                    : idx.phase === 'scheduled' ? '正在自动更新文件索引…'
+                      : `正在扫描：已处理 ${Number(idx.scanned || 0).toLocaleString()} 项`}
               </span>
               <span className="fm-idx-prog-meta">
-                {idx.elapsed_sec > 0 ? `已用 ${fmtElapsed(idx.elapsed_sec)}` : '刚刚开始'}
+                {idx.phase !== 'scheduled' && (idx.elapsed_sec > 0 ? `已用 ${fmtElapsed(idx.elapsed_sec)}` : '刚刚开始')}
                 {isOptimizing && idx.percent > 0 ? ` · ${idx.percent}%` : ''}
               </span>
             </div>

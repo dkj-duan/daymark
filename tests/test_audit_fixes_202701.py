@@ -541,6 +541,36 @@ class RetentionTest(unittest.TestCase):
 # ---------------------------------------------------------------- A10 慢接口
 
 class SlowEndpointTest(_ApiCase):
+    def test_scheduled_index_scan_returns_cache_and_resumes_live_stats_afterwards(self):
+        from vigil import file_index
+        from vigil.api import files as files_api
+        self.storage.set_setting("files", {"roots": [os.getcwd()], "auto_interval_min": 10})
+        observed = []
+
+        def during_scan(*args, **kwargs):
+            observed.append((file_index.scan_active(),
+                             self.api.files_index_status(None, {"details": ["1"]}, {})[1]))
+            return dict(scanned=0, updated=0, removed=0, content_capped=False, aborted=False, errors=[])
+
+        with mock.patch.dict(files_api._index_state, running=False, cached_count=12,
+                             cached_content_bytes=34, scanned=999), \
+                mock.patch.object(file_index, "scan", side_effect=during_scan), \
+                mock.patch.object(self.storage, "file_index_count", return_value=56) as count, \
+                mock.patch.object(self.storage, "file_index_content_bytes", return_value=78) as size, \
+                mock.patch.object(self.storage, "file_index_roots_stats", return_value=[]) as details:
+            self.scheduler._files_index_incremental()
+            active, payload = observed[0]
+            self.assertTrue(active and payload["running"])
+            self.assertEqual(payload["phase"], "scheduled")
+            self.assertEqual((payload["count"], payload["content_used_bytes"]), (12, 34))
+            self.assertEqual(payload["scanned"], 0)
+            for fn in (count, size, details):
+                fn.assert_not_called()
+            after = self.api.files_index_status(None, {"details": ["1"]}, {})[1]
+            self.assertFalse(after["running"])
+            self.assertEqual((after["count"], after["content_used_bytes"]), (56, 78))
+            details.assert_called_once()
+
     def test_index_status_serves_cached_counts_while_scan_running(self):
         from vigil.api import files as files_api
         with files_api._index_lock:
