@@ -302,6 +302,67 @@ class FileIndexCompatTest(unittest.TestCase):
 # ---------------------------------------------------------------- A9 迁移包 / 备份
 
 class WorkspaceBundleSettingsTest(_ApiCase):
+    def test_import_keeps_credentials_bound_to_their_local_destinations(self):
+        from vigil import sync, workspace_bundle as wb
+        local = {"provider": "webdav", "webdav_url": "https://local.invalid/",
+                 "webdav_user": "local", "webdav_password": "local-password", "auto_sync": False}
+        self.storage.set_setting("sync", local)
+        other = Storage(":memory:")
+        self.addCleanup(other.close)
+        for change in ({"webdav_url": "https://other.invalid/"}, {"webdav_user": "other"},
+                       {"provider": "oss", "bucket": "other"}, {}):
+            with self.subTest(change=change):
+                other.set_setting("sync", {**local, **change, "auto_sync": True})
+                wb.import_bundle(self.storage, wb.export_bundle(other))
+                self.assertEqual(self.storage.get_setting("sync"), local)
+                self.assertFalse(sync.auto_sync_on(self.storage))
+
+        # 即使手工构造含密钥的包，也不能覆盖本机凭据或改写它对应的地址。
+        email = {"host": "mail.local", "user": "me", "password": "local-password"}
+        self.storage.set_setting("notify", {"email": email})
+        incoming = {"notify": {"email": {"host": "mail.other", "password": "other"}},
+                    "github": {"token": "other", "auto_fetch": True}}
+        wb.import_bundle(self.storage, {"format": wb.BUNDLE_FORMAT, "payload": {"settings": incoming}})
+        self.assertEqual(self.storage.get_setting("notify")["email"], email)
+        self.assertNotIn("token", self.storage.get_setting("github"))
+
+    def test_sync_import_on_clean_device_and_existing_oss_account(self):
+        from vigil import sync, workspace_bundle as wb
+        other = Storage(":memory:")
+        self.addCleanup(other.close)
+        other.set_setting("sync", {"provider": "oss", "bucket": "source", "auto_sync": True,
+                                    "access_key_id": "source-id", "access_key_secret": "source-key"})
+        bundle = wb.export_bundle(other)
+        wb.import_bundle(self.storage, bundle)
+        cfg = sync.settings(self.storage)
+        self.assertEqual(cfg["bucket"], "source")
+        self.assertFalse(cfg["auto_sync"])
+        self.assertNotIn("access_key_secret", cfg)
+        local = {"provider": "oss", "bucket": "local", "auto_sync": True,
+                 "access_key_id": "local-id", "access_key_secret": "local-key"}
+        self.storage.set_setting("sync", local)
+        wb.import_bundle(self.storage, bundle)
+        self.assertEqual(self.storage.get_setting("sync"), local)
+
+    def test_local_connections_survive_different_empty_and_conflicting_lists(self):
+        from vigil import workspace_bundle as wb
+        local = {"id": "mine", "provider": "custom", "base_url": "https://local.invalid/",
+                 "api_key": "local-key"}
+        self.storage.set_setting("llm", {"connections": [local], "default_id": "mine"})
+        other = Storage(":memory:")
+        self.addCleanup(other.close)
+        for connections in ([{"id": "new", "name": "新增", "api_key": "source-key"}], [],
+                            [{"id": "mine", "base_url": "https://other.invalid/"}],
+                            [{"id": "mine", "provider": "other"}], [{"name": "无 id"}]):
+            with self.subTest(connections=connections):
+                other.set_setting("llm", {"connections": connections})
+                bundle = wb.export_bundle(other)
+                wb.import_bundle(self.storage, bundle)
+                wb.import_bundle(self.storage, bundle)
+                saved = self.storage.get_setting("llm")
+                self.assertEqual(saved["connections"], [local, {"id": "new", "name": "新增"}])
+                self.assertEqual(saved["default_id"], "mine")
+
     def test_import_merges_settings_and_keeps_local_secrets(self):
         from vigil import workspace_bundle as wb
         self.call("POST", "/api/settings", {"llm": {
@@ -352,6 +413,31 @@ class SecretsBundleHostMatchTest(unittest.TestCase):
         storage = Storage(":memory:")
         self.addCleanup(storage.close)
         return storage
+
+    def test_custom_port_round_trip_does_not_overwrite_standard_port(self):
+        from vigil import secrets
+        try:
+            import cryptography  # noqa: F401
+        except ImportError:
+            self.skipTest("未安装 cryptography")
+        source, target = self._storage(), self._storage()
+        source.add_ssh_host("A", "example.invalid", 2222, "ops", "password", password="saved")
+        standard = target.add_ssh_host("B", "example.invalid", 22, "ops", "password", password="keep")
+        custom = target.add_ssh_host("A", "example.invalid", 2222, "ops", "password", password="old")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "backup.json")
+            secrets.export_bundle(source, path, "passphrase-1")
+            out = secrets.import_bundle(target, path, "passphrase-1")
+        self.assertEqual((out["ssh_hosts"], out["ssh_skipped"]), (1, 0))
+        self.assertEqual(target.get_ssh_host(standard)["password"], "keep")
+        self.assertEqual(target.get_ssh_host(custom)["password"], "saved")
+
+    def test_missing_port_and_ambiguous_hosts_are_never_guessed(self):
+        from vigil import secrets
+        legacy = {"host": "example.invalid", "username": "ops"}
+        standard = dict(legacy, port=22)
+        self.assertEqual(secrets._unique_ssh_hosts([legacy]), {})
+        self.assertEqual(secrets._unique_ssh_hosts([standard, dict(standard, id=2)]), {})
 
     def test_restore_matches_host_by_address_not_by_row_id(self):
         from vigil import secrets

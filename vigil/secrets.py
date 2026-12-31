@@ -205,7 +205,8 @@ def export_bundle(storage, path: str, passphrase: str) -> dict:
         if full.get("password") or full.get("key_passphrase"):
             ssh_hosts.append({
                 "id": full.get("id"), "name": full.get("name"),
-                "host": full.get("host"), "username": full.get("username"),
+                "host": full.get("host"), "port": int(full["port"]),
+                "username": full.get("username"),
                 "password": full.get("password") or "",
                 "key_passphrase": full.get("key_passphrase") or "",
             })
@@ -226,7 +227,7 @@ def export_bundle(storage, path: str, passphrase: str) -> dict:
 
 
 def import_bundle(storage, path: str, passphrase: str) -> dict:
-    """还原 export_bundle 的产物：设置整域覆盖，SSH 按 id→(host,user) 匹配。"""
+    """还原设置，SSH 仅按明确且唯一的 (host, port, username) 匹配。"""
     try:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
@@ -255,21 +256,14 @@ def import_bundle(storage, path: str, passphrase: str) -> dict:
         storage.set_setting(domain, value)
         restored += 1
 
-    # 先按「地址 + 用户名」认主机。id 是自增主键，换机后重建顺序不同时，备份里
-    # A 服务器的密码会被写到本机同 id 的 B 服务器上——轻则登录失败，重则被
-    # fail2ban 封禁。id 相同但地址/用户名对不上的，宁可跳过也不写。
-    hosts = storage.list_ssh_hosts()
-
-    def _addr(h):
-        return (str(h.get("host") or ""), int(h.get("port") or 22), str(h.get("username") or ""))
-
-    by_addr = {_addr(h): h for h in hosts}
+    # 老备份没保存端口，无法区分 22 与自定义端口。跨机也不能用自增 id 猜。
+    by_addr = _unique_ssh_hosts(storage.list_ssh_hosts())
+    saved = payload.get("ssh_hosts") or []
+    sources = _unique_ssh_hosts(saved)
     ssh_done = 0
-    for item in payload.get("ssh_hosts") or []:
-        target = by_addr.get(_addr(item))
+    for addr, item in sources.items():
+        target = by_addr.get(addr)
         if not target:
-            log.warning("备份里的 SSH 主机在本机不存在，跳过：%s@%s",
-                        item.get("username"), item.get("host"))
             continue
         fields = {}
         if item.get("password"):
@@ -279,4 +273,22 @@ def import_bundle(storage, path: str, passphrase: str) -> dict:
         if fields:
             storage.update_ssh_host(int(target["id"]), fields)
             ssh_done += 1
-    return {"domains": restored, "ssh_hosts": ssh_done}
+    skipped = len(saved) - ssh_done
+    if skipped:
+        log.warning("跳过 %d 条 SSH 凭据，缺少端口或无法唯一匹配主机，请核对并重新导出", skipped)
+    return {"domains": restored, "ssh_hosts": ssh_done, "ssh_skipped": skipped}
+
+
+def _unique_ssh_hosts(hosts):
+    """同一地址可能配置了多条不同跳板路径，来源和目标都需要唯一。"""
+    result = {}
+    for h in hosts:
+        try:
+            port = int(h.get("port"))
+        except (TypeError, ValueError):
+            continue  # 由导入方汇总报告未匹配的条数
+        if not h.get("host") or not h.get("username") or not 1 <= port <= 65535:
+            continue
+        addr = (h["host"], port, h["username"])
+        result[addr] = None if addr in result else h
+    return {addr: h for addr, h in result.items() if h is not None}

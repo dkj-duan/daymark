@@ -70,7 +70,7 @@ export default function DataPanel({ dataDir, changeFolder, moving, exporting, do
             </Button>
           </div>
         </SettingTile>
-        <SettingTile label="工作区迁移包" description="含监控/抓包规则/自动化任务/SSH 元信息/倒数日（不含密钥）">
+        <SettingTile label="工作区迁移包" description="导入脱敏设置、监控、抓包规则、自动化任务、SSH 主机信息和倒数日。保留本机模型连接和自动同步开关，服务地址或账号冲突时保留本机凭据及对应配置。">
           <div className="settings-inline-actions">
             <Button icon={<ExportOutlined />} onClick={exportWorkspace}>导出配置包</Button>
             <Button icon={<ImportOutlined />} onClick={() => wsInputRef.current?.click()}>导入配置包</Button>

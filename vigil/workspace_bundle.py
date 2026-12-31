@@ -11,15 +11,21 @@ import logging
 import re
 import time
 
+from .secrets import SECRET_KEYS
+
 log = logging.getLogger("vigil.workspace_bundle")
 
 BUNDLE_FORMAT = "daymark-workspace-v1"
-_SECRET_KEYS = frozenset({
-    "api_key", "password", "pass", "token", "secret", "access_key_id",
-    "access_key_secret", "webdav_password", "private_key", "passphrase",
+_SECRET_KEYS = SECRET_KEYS | {
+    "pass", "private_key",
     "ui_password_hash", "ui_password", "translate_app_secret", "translate_secret_key",
-    "secret_key", "app_secret", "key",
-})
+    "key",
+}
+# 这些字段决定本机凭据的使用对象。地址或账号变化时保留整组本机配置。
+_DESTINATION_KEYS = (
+    "provider", "base_url", "webdav_url", "webdav_user", "region", "bucket",
+    "prefix", "space_id", "host", "port", "user", "ssl", "app_id", "app_key",
+)
 # 导入时不碰的本机项：设备标识 / 机器名跟着机器走，换机后照搬过去只会撞车
 _MACHINE_KEY_RE = re.compile(r"device|machine|hostname", re.I)
 
@@ -39,7 +45,7 @@ def _strip_secrets(obj):
 def _id_list(value) -> bool:
     """元素都带 id 的字典列表（模型连接、提示词……）：可以按 id 对齐而不是整列替换。"""
     return (isinstance(value, list) and bool(value)
-            and all(isinstance(x, dict) and x.get("id") is not None for x in value))
+            and all(isinstance(x, dict) and x.get("id") not in (None, "") for x in value))
 
 
 def _merge_settings(local, incoming):
@@ -50,16 +56,31 @@ def _merge_settings(local, incoming):
     不会因为整列替换把本机的 key 弄丢）。键名含 device / machine / hostname 的
     任何域都不导。
     """
-    if isinstance(local, dict) and isinstance(incoming, dict):
+    if isinstance(incoming, dict):
+        local = local if isinstance(local, dict) else {}
+        if (any(local.get(k) for k in _SECRET_KEYS)
+                and any(k in incoming and incoming[k] != local.get(k) for k in _DESTINATION_KEYS)):
+            log.warning("迁移包中的服务地址或账号与本机凭据不匹配，保留本机配置")
+            return local
         out = dict(local)
         for key, value in incoming.items():
-            if _MACHINE_KEY_RE.search(str(key)):
+            if _MACHINE_KEY_RE.search(str(key)) or key.lower() in _SECRET_KEYS:
+                continue
+            if key == "connections" and not _id_list(value):
+                # 空列表不能清掉本机连接，缺 id 的列表也不能整列替换。
+                if value != []:
+                    log.warning("跳过迁移包中格式错误的模型连接列表")
                 continue
             out[key] = _merge_settings(local.get(key), value)
         return out
-    if _id_list(local) and _id_list(incoming):
-        by_id = {str(x.get("id")): x for x in local}
-        return [_merge_settings(by_id.get(str(x.get("id")), {}), x) for x in incoming]
+    if _id_list(incoming) or (_id_list(local) and incoming == []):
+        by_id = {str(x["id"]): x for x in local} if _id_list(local) else {}
+        for item in incoming:
+            cid = str(item["id"])
+            by_id[cid] = _merge_settings(by_id.get(cid), item)
+        return list(by_id.values())
+    if isinstance(incoming, list):
+        return [_merge_settings(None, item) for item in incoming]
     return incoming
 
 
@@ -288,6 +309,12 @@ def import_bundle(storage, bundle: dict) -> dict:
                 continue
             local = storage.get_setting(dom)
             merged = _merge_settings(local if isinstance(local, dict) else {}, incoming)
+            if dom == "sync":
+                # 启停自动同步是本机决定，不能由配置包触发第一次上传。
+                if isinstance(local, dict) and "auto_sync" in local:
+                    merged["auto_sync"] = local["auto_sync"]
+                else:
+                    merged.pop("auto_sync", None)
             if merged != local:
                 storage.set_setting(dom, merged)
                 counts["settings"] += 1
