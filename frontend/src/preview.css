@@ -1,21 +1,10 @@
-/* 独立 WebView 入口，与主窗共用预览组件和主题变量。 */
+/* 独立 WebView 入口，与主窗共用预览组件与 palettes.css 主题变量。 */
 .pk-root {
-  --soft: var(--surface-3); --surface: var(--card);
-  --card: #ffffff; --bg: #f6f7f9; --surface-2: #f2f4f8; --surface-3: #e8ecf3;
-  --primary: #2563eb; --primary-weak: #eef4ff;
-  --border: rgba(15, 23, 42, .09); --soft-border: rgba(15, 23, 42, .055);
-  --text: #181c23; --text2: #4a5568; --text3: #647084; --hover: #edf1f6;
   height: 100dvh; overflow: hidden; display: flex;
   font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   color: var(--text); background: var(--card);
-}
-html[data-theme='dark'] .pk-root {
-  --card: #1c1e24; --bg: #151619; --surface-2: #22252d; --surface-3: #2a2e38;
-  --primary: #3b82f6; --primary-weak: #1b2a44;
-  --border: rgba(255, 255, 255, .085); --soft-border: rgba(255, 255, 255, .055);
-  --text: #eff2f6; --text2: #b8c0cd; --text3: #8e97a6; --hover: #252933;
 }
 .pk-root .pv-head { cursor: grab; border-bottom: 1px solid var(--soft-border); }
 .pk-root .pv-head:active { cursor: grabbing; }

@@ -119,11 +119,13 @@ export function watchPalette(onChange) {
   const onStorage = (e) => { if (!e.key || e.key === 'vigil_palette') check(); };
   window.addEventListener('storage', onStorage);
   window.addEventListener('focus', check);
+  window.addEventListener('vigil-reshow', check);
   document.addEventListener('visibilitychange', check);
   const timer = setInterval(check, 2500);
   return () => {
     window.removeEventListener('storage', onStorage);
     window.removeEventListener('focus', check);
+    window.removeEventListener('vigil-reshow', check);
     document.removeEventListener('visibilitychange', check);
     clearInterval(timer);
   };
@@ -237,11 +239,13 @@ export function watchDarkPalette(onChange) {
   const onStorage = (e) => { if (!e.key || e.key === 'vigil_dark_palette') check(); };
   window.addEventListener('storage', onStorage);
   window.addEventListener('focus', check);
+  window.addEventListener('vigil-reshow', check);
   document.addEventListener('visibilitychange', check);
   const timer = setInterval(check, 2500);
   return () => {
     window.removeEventListener('storage', onStorage);
     window.removeEventListener('focus', check);
+    window.removeEventListener('vigil-reshow', check);
     document.removeEventListener('visibilitychange', check);
     clearInterval(timer);
   };
@@ -316,11 +320,13 @@ export function watchTheme(onChange) {
   const onStorage = (e) => { if (!e.key || e.key === 'vigil_theme') check(); };
   window.addEventListener('storage', onStorage);
   window.addEventListener('focus', check);
+  window.addEventListener('vigil-reshow', check);
   document.addEventListener('visibilitychange', check);
   const timer = setInterval(check, 2500);
   return () => {
     window.removeEventListener('storage', onStorage);
     window.removeEventListener('focus', check);
+    window.removeEventListener('vigil-reshow', check);
     document.removeEventListener('visibilitychange', check);
     clearInterval(timer);
   };
@@ -418,6 +424,7 @@ export function antdTheme(mode, { algorithm, palette, darkPalette } = {}) {
     ...(algorithm ? { algorithm } : {}),
     token: {
       colorPrimary: isDark ? dp.primary : lp.primary,
+      colorLink: isDark ? dp.primary : lp.primary,
       borderRadius: 12,
       colorBgLayout: isDark ? dp.bg : lp.bg,
       colorBgContainer: isDark ? dp.card : lp.card,

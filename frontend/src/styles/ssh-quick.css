@@ -1,60 +1,12 @@
 /* SSH 快捷终端小窗（/ssh-quick，热键 Ctrl+Alt+S 呼出，再按隐藏）。
-   自包含双主题令牌：顶栏/侧栏/底栏跟随主题，终端配色跟随主题。 */
+   核心色板与动效令牌继承 palettes.css，终端底色随主题表面自适应。 */
 
 :root {
-  --bg: #f6f7f9;
-  --card: #ffffff;
-  --border: rgba(15, 23, 42, .09);
-  --text: #181c23;
-  --text2: #4a5568;
-  --text3: #647084;
-  --primary: #2563eb;
-  --primary-weak: #eef4ff;
-  --green: #16a34a;
-  --green-bg: #e8f8ee;
-  --orange: #d97706;
-  --orange-bg: #fef3c7;
-  --red: #e5484d;
-  --red-bg: #feeceb;
-  --gold: #d97706;
-  --surface-2: #f2f4f8;
-  --surface-3: #e8ecf3;
-  --hover: #edf1f6;
-  --soft-border: rgba(15, 23, 42, .055);
-  --term-bg: #ffffff;
-  --shadow-1: 0 1px 2px rgba(15, 23, 42, .05), 0 2px 6px rgba(15, 23, 42, .04);
-  --dur-fast: .15s;
-  --dur: .22s;
-  --dur-slow: .3s;
-  --ease: cubic-bezier(.22, .61, .36, 1);
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-slide: cubic-bezier(.645, .045, .355, 1);
-  --enter-y: 8px;
-  color-scheme: light;
+  --term-bg: var(--card);
 }
 
 html[data-theme="dark"] {
-  --bg: #151619;
-  --card: #1c1e24;
-  --border: rgba(255, 255, 255, .085);
-  --text: #eff2f6;
-  --text2: #b8c0cd;
-  --text3: #8e97a6;
-  --primary: #3b82f6;
-  --primary-weak: #1b2a44;
-  --green: #34d399;
-  --green-bg: rgba(34, 197, 94, .16);
-  --orange: #fbbf24;
-  --orange-bg: rgba(245, 158, 11, .16);
-  --red: #f87171;
-  --red-bg: rgba(239, 68, 68, .18);
-  --gold: #fbbf24;
-  --surface-2: #22252d;
-  --surface-3: #2a2e38;
-  --hover: #252933;
-  --soft-border: rgba(255, 255, 255, .055);
-  --term-bg: #181a20;
-  color-scheme: dark;
+  --term-bg: var(--soft);
 }
 
 * { box-sizing: border-box; }

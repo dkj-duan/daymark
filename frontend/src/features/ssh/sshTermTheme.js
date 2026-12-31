@@ -1,30 +1,45 @@
-import { getStoredTheme, watchTheme } from '../../lib/util.js';
+import {
+  DARK_PALETTES, LIGHT_PALETTES,
+  getStoredDarkPalette, getStoredPalette, getStoredTheme,
+  normalizeDarkPalette, normalizePalette,
+  watchDarkPalette, watchPalette, watchTheme,
+} from '../../lib/util.js';
 
-/* 终端配色：跟随项目主题（浅色 = 白底深字，深色 = 现款），与 ssh.css / ssh-quick.css
+/* 终端配色：跟随项目主题与当前浅/深配色方案，与 ssh.css / ssh-quick.css
  * 的 `--term-bg` 令牌保持一致。两份消费方（主窗口 SshTermView、快捷终端 SshQuick）
- * 共用这一份，别各自抄。
- *
- * 为什么需要 watchTermTheme：xterm 的颜色是**创建时**写进实例的，切主题不会自己重绘——
- * 页面 CSS 变量翻了，终端画布还是老配色（真实反馈："连接服务器后切换深浅都不变色"）。
- * 所以切主题后必须显式把新 theme 写回每个实例。 */
-export const TERM_THEMES = {
-  light: {
-    background: '#ffffff', foreground: '#1d2129',
-    cursor: '#2563eb', selectionBackground: 'rgba(37, 99, 235, 0.25)',
-  },
-  dark: {
-    background: '#1f1f1f', foreground: '#e8e8e8',
-    cursor: '#3b82f6', selectionBackground: 'rgba(59, 130, 246, 0.4)',
-  },
-};
+ * 共用这一份，别各自抄。 */
+function hexToRgba(hex, alpha) {
+  const clean = String(hex || '').replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return `rgba(59, 130, 246, ${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
 
-export function termTheme(mode) {
-  return TERM_THEMES[mode === 'dark' ? 'dark' : 'light'];
+export function termTheme(mode, palette, darkPalette) {
+  const isDark = mode === 'dark';
+  if (isDark) {
+    const dp = DARK_PALETTES.find((x) => x.id === normalizeDarkPalette(darkPalette || getStoredDarkPalette())) || DARK_PALETTES[0];
+    return {
+      background: dp.bg,
+      foreground: dp.text,
+      cursor: dp.primary,
+      selectionBackground: hexToRgba(dp.primary, 0.38),
+    };
+  }
+  const lp = LIGHT_PALETTES.find((x) => x.id === normalizePalette(palette || getStoredPalette())) || LIGHT_PALETTES[0];
+  return {
+    background: lp.card,
+    foreground: lp.text,
+    cursor: lp.primary,
+    selectionBackground: hexToRgba(lp.primary, 0.22),
+  };
 }
 
 /** 把新配色写回实例；`items` 支持裸 term 或 {term, fit} 两种形状。 */
-export function applyTermTheme(items, mode) {
-  const theme = termTheme(mode);
+export function applyTermTheme(items, mode, palette, darkPalette) {
+  const theme = termTheme(mode, palette, darkPalette);
   for (const it of items || []) {
     const term = it?.term || it;
     if (!term) continue;
@@ -36,12 +51,20 @@ export function applyTermTheme(items, mode) {
 }
 
 /**
- * 订阅主题变化，跟着刷新一组终端。
+ * 订阅主题与配色变化，跟着刷新一组终端。
  * `getItems` 传函数（每次取值，避免拿到旧数组）或直接传数组。
  * 返回取消订阅函数。
  */
 export function watchTermTheme(getItems) {
   const pick = () => (typeof getItems === 'function' ? getItems() : getItems) || [];
-  applyTermTheme(pick(), getStoredTheme());
-  return watchTheme((mode) => applyTermTheme(pick(), mode));
+  const sync = () => applyTermTheme(pick(), getStoredTheme(), getStoredPalette(), getStoredDarkPalette());
+  sync();
+  const stopTheme = watchTheme(sync);
+  const stopPalette = watchPalette(sync);
+  const stopDark = watchDarkPalette(sync);
+  return () => {
+    stopTheme();
+    stopPalette();
+    stopDark();
+  };
 }

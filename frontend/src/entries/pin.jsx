@@ -2,7 +2,12 @@
  * 刻意不引入 Ant Design 与中文语言包，保证钉图小窗毫秒级冷启动。 */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { applyTheme, getStoredTheme, watchTheme } from '../lib/util.js';
+import {
+  applyTheme, getStoredTheme, watchTheme,
+  applyPalette, getStoredPalette, watchPalette,
+  applyDarkPalette, getStoredDarkPalette, watchDarkPalette,
+} from '../lib/util.js';
+import '../styles/palettes.css';
 import '../styles/scrollbar.css';
 import '../styles/pin.css';
 
@@ -277,6 +282,10 @@ function PinApp() {
   );
 }
 
-applyTheme(getStoredTheme());
-watchTheme(applyTheme);
+applyTheme(getStoredTheme(), { persist: false });
+applyPalette(getStoredPalette(), { persist: false });
+applyDarkPalette(getStoredDarkPalette(), { persist: false });
+watchTheme((mode) => applyTheme(mode, { persist: false }));
+watchPalette((p) => applyPalette(p, { persist: false }));
+watchDarkPalette((dp) => applyDarkPalette(dp, { persist: false }));
 createRoot(document.getElementById('root')).render(<PinApp />);

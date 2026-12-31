@@ -1,52 +1,32 @@
-/* 快捷剪贴板：无边框浮层，SWR 秒开 + 紧凑横向图文卡片，沿用主程序深浅主题。 */
+/* 快捷剪贴板：无边框浮层，SWR 秒开 + 紧凑横向图文卡片，令牌直接继承 palettes.css。 */
 :root {
-  --cb-bg: #f6f7f9;
-  --cb-card: #ffffff;
-  --cb-surface: #f2f4f8;
-  --cb-surface-3: #e8ecf3;
-  --cb-border: rgba(15, 23, 42, .09);
-  --cb-soft-border: rgba(15, 23, 42, .055);
-  --cb-text: #181c23;
-  --cb-text2: #4a5568;
-  --cb-text3: #647084;
-  --cb-hover: #edf1f6;
-  --cb-primary: #2563eb;
-  --cb-primary-ink: #2563eb;
-  --cb-primary-weak: #eef4ff;
-  --cb-purple: #7c5cfc;
-  --cb-purple-bg: #f1edff;
-  --cb-orange: #d97706;
-  --cb-orange-bg: #fff6e6;
-  --cb-pink: #db2777;
-  --cb-pink-bg: #fdeef5;
-  --cb-shadow: 0 20px 52px rgba(15, 23, 42, .14), 0 2px 8px rgba(15, 23, 42, .05);
-  --cb-shadow-1: 0 1px 2px rgba(15, 23, 42, .05), 0 2px 6px rgba(15, 23, 42, .04);
+  --cb-bg: var(--bg);
+  --cb-card: var(--card);
+  --cb-surface: var(--surface-2);
+  --cb-surface-3: var(--surface-3);
+  --cb-border: var(--border);
+  --cb-soft-border: var(--soft-border);
+  --cb-text: var(--text);
+  --cb-text2: var(--text2);
+  --cb-text3: var(--text3);
+  --cb-hover: var(--hover);
+  --cb-primary: var(--primary);
+  --cb-primary-ink: var(--primary);
+  --cb-primary-weak: var(--primary-weak);
+  --cb-purple: var(--purple);
+  --cb-purple-bg: var(--purple-bg);
+  --cb-orange: var(--orange);
+  --cb-orange-bg: var(--orange-bg);
+  --cb-pink: var(--pink);
+  --cb-pink-bg: var(--pink-bg);
+  --cb-shadow: var(--shadow-3);
+  --cb-shadow-1: var(--shadow-1);
   --cb-dur-fast: .14s;
   --cb-ease: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 html[data-theme="dark"] {
-  --cb-bg: #151619;
-  --cb-card: #1c1e24;
-  --cb-surface: #22252d;
-  --cb-surface-3: #2a2e38;
-  --cb-border: rgba(255, 255, 255, .085);
-  --cb-soft-border: rgba(255, 255, 255, .055);
-  --cb-text: #eff2f6;
-  --cb-text2: #b8c0cd;
-  --cb-text3: #8e97a6;
-  --cb-hover: #252933;
-  --cb-primary: #3b82f6;
-  --cb-primary-ink: #93c5fd;
-  --cb-primary-weak: #1b2a44;
-  --cb-purple: #a78bfa;
-  --cb-purple-bg: rgba(167, 139, 250, .18);
-  --cb-orange: #fbbf24;
-  --cb-orange-bg: rgba(251, 191, 36, .16);
-  --cb-pink: #f472b6;
-  --cb-pink-bg: rgba(244, 114, 182, .16);
-  --cb-shadow: 0 20px 52px rgba(0, 0, 0, .48);
-  --cb-shadow-1: 0 1px 2px rgba(0, 0, 0, .28);
+  --cb-primary-ink: var(--primary-hover);
   color-scheme: dark;
 }
 

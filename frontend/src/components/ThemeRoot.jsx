@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ConfigProvider, App as AntApp, Button } from 'antd';
 import { theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
+import '../styles/palettes.css';
 import {
   antdTheme as brandTheme,
   getStoredTheme, applyTheme, reportTheme, watchTheme,

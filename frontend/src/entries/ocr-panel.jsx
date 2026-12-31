@@ -7,7 +7,10 @@ import '../styles/base.css';
 import '../styles/ocr-panel.css';
 import OcrResultPanel from '../components/OcrResultPanel.jsx';
 import {
-  antdTheme as brandTheme, applyTheme, getStoredTheme, watchTheme,
+  antdTheme as brandTheme,
+  applyTheme, getStoredTheme, watchTheme,
+  applyPalette, getStoredPalette, watchPalette,
+  applyDarkPalette, getStoredDarkPalette, watchDarkPalette,
 } from '../lib/util.js';
 
 document.title = '日迹 · 识别文字';
@@ -19,21 +22,31 @@ const initialTheme = (queryTheme === 'dark' || queryTheme === 'light')
   ? queryTheme
   : getStoredTheme();
 applyTheme(initialTheme, { persist: false });
+applyPalette(getStoredPalette(), { persist: false });
+applyDarkPalette(getStoredDarkPalette(), { persist: false });
 
 function OcrPanelRoot() {
   const [mode, setMode] = useState(initialTheme);
+  const [palette, setPalette] = useState(getStoredPalette);
+  const [darkPalette, setDarkPalette] = useState(getStoredDarkPalette);
 
   useEffect(() => {
     applyTheme(mode, { persist: false });
-  }, [mode]);
+    applyPalette(palette, { persist: false });
+    applyDarkPalette(darkPalette, { persist: false });
+  }, [mode, palette, darkPalette]);
 
-  // 主窗切主题时跟着变；本窗绝不用 persist=true 回写共享快取
+  // 主窗切主题/配色时跟着变；本窗绝不用 persist=true 回写共享快取
   useEffect(() => watchTheme(setMode), []);
+  useEffect(() => watchPalette(setPalette), []);
+  useEffect(() => watchDarkPalette(setDarkPalette), []);
 
   return (
     <ConfigProvider
       locale={zhCN}
       theme={brandTheme(mode, {
+        palette,
+        darkPalette,
         algorithm: mode === 'dark'
           ? antdTheme.darkAlgorithm
           : antdTheme.defaultAlgorithm,

@@ -18,7 +18,7 @@ body { background: var(--bg); }
   scrollbar-gutter: stable;
   padding: 10px 12px 14px; background: var(--surface-2);
 }
-html[data-theme="dark"] .ipq-body { background: #14161a; }
+html[data-theme="dark"] .ipq-body { background: var(--bg); }
 .ipq-body .card { box-shadow: none; border: 1px solid var(--soft-border); border-radius: 12px; }
 .ipq-body .ipq-address {
   border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer;

@@ -92,7 +92,7 @@ html body { background: var(--card); }
   border-radius: 10px;
   resize: none;
 }
-html[data-theme="dark"] .ocrp-body .ocrp-ta.ant-input { background: #14161a; }
+html[data-theme="dark"] .ocrp-body .ocrp-ta.ant-input { background: var(--soft); }
 .ocrp-body .ocrp-ta.dim { color: var(--text3); }
 
 /* 译文块：翻译后原文/译文上下分栏（原文可继续编辑，译文只读） */
@@ -112,7 +112,7 @@ html[data-theme="dark"] .ocrp-body .ocrp-ta.ant-input { background: #14161a; }
   display: flex;
   flex-direction: column;
 }
-html[data-theme="dark"] .ocrp-trans { background: #14161a; }
+html[data-theme="dark"] .ocrp-trans { background: var(--soft); }
 .ocrp-trans-head {
   display: flex;
   align-items: center;

@@ -1,41 +1,9 @@
-/* 速记 & 启动器小窗：quick.html 独立入口，不加载主 app.css */
+/* 速记 & 启动器小窗：quick.html 独立入口，核心色板继承 palettes.css */
 :root {
-  --bg: #FDFDFC;
-  --card: #ffffff;
-  --surface-2: #f5f7fb;
-  --surface-3: #ebeff6;
-  --hover: #f2f5fa;
-  --border: #e5eaf2;
-  --soft-border: #edf1f7;
-  --text: #1d2129;
-  --text2: #4e5969;
-  --text3: #657184;
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
-  --primary-weak: #eef4ff;
-  --purple: #7c3aed;
-  --purple-bg: #f3e8ff;
-  --green: #16a34a;
-  --green-bg: #e8f8ee;
-  --orange: #d97706;
-  --orange-bg: #fef3c7;
-  --cyan: #0891b2;
-  --cyan-bg: #e0f7fa;
   --indigo: #4f46e5;
   --indigo-bg: #eef2ff;
   --amber: #b45309;
   --amber-bg: #fef3c7;
-  --pink: #db2777;
-  --pink-bg: #fce7f3;
-  --red: #dc2626;
-  --red-bg: #fee2e2;
-  --dur-fast: .15s;
-  --dur: .22s;
-  --dur-slow: .3s;
-  --ease: cubic-bezier(.22, .61, .36, 1);
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-slide: cubic-bezier(.645, .045, .355, 1);
-  --enter-y: 8px;
 }
 
 * { box-sizing: border-box; }
@@ -53,38 +21,12 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* 暗色：与主应用共享同一套表面层级 */
+/* 暗色补充令牌：核心表面与主色继承 palettes.css */
 html[data-theme="dark"] {
-  --bg: #151619;
-  --card: #1c1e24;
-  --surface-2: #22252d;
-  --surface-3: #2a2e38;
-  --hover: #252933;
-  --border: rgba(255, 255, 255, .085);
-  --soft-border: rgba(255, 255, 255, .055);
-  --text: #eff2f6;
-  --text2: #b8c0cd;
-  --text3: #8e97a6;
-  --primary: #3b82f6;
-  --primary-hover: #60a5fa;
-  --primary-weak: #1b2a44;
-  --purple: #a78bfa;
-  --purple-bg: rgba(139, 92, 246, .18);
-  --green: #4ade80;
-  --green-bg: rgba(34, 197, 94, .16);
-  --orange: #fbbf24;
-  --orange-bg: rgba(245, 158, 11, .16);
-  --cyan: #22d3ee;
-  --cyan-bg: rgba(6, 182, 212, .16);
   --indigo: #818cf8;
   --indigo-bg: rgba(99, 102, 241, .18);
   --amber: #f59e0b;
   --amber-bg: rgba(245, 158, 11, .16);
-  --pink: #f472b6;
-  --pink-bg: rgba(236, 72, 153, .16);
-  --red: #f87171;
-  --red-bg: rgba(239, 68, 68, .18);
-  color-scheme: dark;
 }
 
 /* ============================================================
