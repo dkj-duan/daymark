@@ -1,12 +1,10 @@
 {
-  "version": "2.7.0",
+  "version": "2.7.1-beta.1",
   "channel": "slim",
-  "notes": "全局 AI Copilot · 开发者离线工具台 · SSH 堡垒机直连/跳板机与异步直传 · 自动化引擎全面增强 · 全站静默工作台与 8 套浅/深色配色",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.0/DaymarkSetup-slim-2.7.0.exe",
-  "fallback_urls": [
-    "https://gitee.com/duan_kangjia/vigil/releases/download/v2.7.0/DaymarkSetup-slim-2.7.0.exe"
-  ],
-  "size": 183052258,
-  "published_at": "2026-12-31",
-  "sha256": "d5ae8beeb06b5be1a9b7eba5f15acd0c44301caf8dda951c2c3ec6510fe0f101"
+  "notes": "深浅色切换动画 · 倒数日封面上传 · SSH、热榜与本机索引修复",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.1-beta.1/DaymarkSetup-slim-2.7.1-beta.1.exe",
+  "fallback_urls": [],
+  "size": 183094340,
+  "published_at": "2027-01-01",
+  "sha256": "4f6f8388e43d57aac91e98172e1670dfade8f8c310c88552785afcaafef7cc4e"
 }
