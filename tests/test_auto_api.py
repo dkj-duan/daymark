@@ -413,7 +413,7 @@ class AutoApiTest(unittest.TestCase):
         _, data = self.call("GET", "/api/auto/node_types")
         keys = {t["type"] for t in data["types"]}
         self.assertEqual(keys, {"local_fetch", "ai_generate", "condition",
-                                "shell_run", "script_run", "http_fetch",
+                                "shell_run", "ssh_exec", "script_run", "http_fetch",
                                 "save_file", "notify",
                                 "create_todo", "append_note", "write_inbox",
                                 "transform", "foreach"})

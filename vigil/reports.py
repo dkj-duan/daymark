@@ -122,6 +122,7 @@ from .llm_providers import (  # noqa: E402, F401
     _THINK_SPECS,
     _ensure_json_word,
     _json_block,
+    _jsonschema,
     _validate_builtin,
     is_local_llm_url,
     json_mode_supported,

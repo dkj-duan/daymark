@@ -20,6 +20,7 @@ class AiRenameTest(unittest.TestCase):
 
     def _write(self, name: str, text: str) -> str:
         p = os.path.join(self.dir, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w", encoding="utf-8") as f:
             f.write(text)
         return p
@@ -105,8 +106,8 @@ class AiRenameTest(unittest.TestCase):
         self.assertEqual(view["ai"]["files"]["system_extra"], "简短中文")
 
     def test_hybrid_template_slot_filling(self):
-        p1 = self._write("scan1.pdf", "dummy")
-        p2 = self._write("scan2.pdf", "dummy")
+        p1 = self._write("docs/scan1.pdf", "dummy")
+        p2 = self._write("docs/scan2.pdf", "dummy")
 
         def fake_llm(messages, cfg, **kw):
             return json.dumps({
@@ -123,9 +124,8 @@ class AiRenameTest(unittest.TestCase):
             {"model": "m", "api_key": "k"},
             llm_fn=fake_llm,
         )
-        parent = os.path.basename(self.tmp.name)
-        self.assertEqual(res["rows"][0]["new"], f"{parent}_采购合同_01.pdf")
-        self.assertEqual(res["rows"][1]["new"], f"{parent}_报销单_02.pdf")
+        self.assertEqual(res["rows"][0]["new"], "docs_采购合同_01.pdf")
+        self.assertEqual(res["rows"][1]["new"], "docs_报销单_02.pdf")
         self.assertEqual(res["rows"][0]["ext"], ".pdf")
 
     def test_cross_batch_passes_style_examples(self):

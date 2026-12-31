@@ -168,7 +168,8 @@ class MainWindowCaptionContractTest(unittest.TestCase):
 
     def test_main_window_shows_brand_caption(self):
         src = inspect.getsource(desktop)
-        self.assertIn('wv.create_window("", url', src)
+        self.assertIn('win_url = f"{url}/#/ssh" if external_ssh_req else url', src)
+        self.assertIn('wv.create_window("", win_url', src)
         self.assertIn("win.events.loaded += _apply_caption_brand", src)
         self.assertIn("win.events.shown += _apply_caption_brand", src)
         self.assertIn("set_caption_title(win)", src)

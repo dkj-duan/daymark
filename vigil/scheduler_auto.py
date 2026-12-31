@@ -221,7 +221,7 @@ class SchedulerAutoMixin:
                 self._abandon_run(run_id, task_id, "任务已停用，未执行")
                 return
             if run_id is None:
-                run_id = self.storage.start_auto_run(task_id, trigger)
+                run_id = self._latest_running_run(task_id) or self.storage.start_auto_run(task_id, trigger)
             registered_run_id = int(run_id)
             lock, reg = self._stop_registry()
             with lock:
@@ -340,7 +340,7 @@ class SchedulerAutoMixin:
                     return
             else:
                 return
-        elif mode == "failure" and status in ("ok", "skipped"):
+        elif mode == "failure" and status == "ok":
             return
         ok = status == "ok"
         skipped = status == "skipped"

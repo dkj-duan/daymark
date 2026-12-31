@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import posixpath
 import re
 import threading
 import time
@@ -222,10 +223,16 @@ def track_cwd_from_input(current_cwd: str, cmd_text: str, prev_cwd: str = "") ->
         return "/" if norm == "/" else norm.rstrip("/")
     if current_cwd == "~" or current_cwd.startswith("~/"):
         base = "/" if current_cwd == "~" else "/" + current_cwd[2:]
-        joined = os.path.normpath(base + "/" + target).replace("\\", "/")
+        raw = re.sub(r"/{2,}", "/", f"{base}/{target}")
+        joined = posixpath.normpath(raw)
+        if joined.startswith("//"):
+            joined = "/" + joined.lstrip("/")
         return "~" if joined == "/" else "~" + joined
     if current_cwd and current_cwd.startswith("/"):
-        joined = os.path.normpath(current_cwd + "/" + target).replace("\\", "/")
+        raw = re.sub(r"/{2,}", "/", f"{current_cwd}/{target}")
+        joined = posixpath.normpath(raw)
+        if joined.startswith("//"):
+            joined = "/" + joined.lstrip("/")
         return joined if joined.startswith("/") else None
     return None
 

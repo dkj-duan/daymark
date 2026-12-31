@@ -665,20 +665,34 @@ class OcrPanelLifetimeTest(unittest.TestCase):
 
 
 class OcrPanelDesignTokenTest(unittest.TestCase):
-    """识别结果窗配色必须取自前端设计令牌（frontend/src/styles/base.css 的
+    """识别结果窗配色必须取自前端设计令牌（frontend/src/styles/palettes.css 的
     [data-theme="dark"]——面板悬浮在压暗截图上走黑夜令牌）。两边一起改，
     防止 Tk 面板和 Web 界面漂移成两套设计语言。"""
 
     def _dark_token(self, name):
         import re
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        path = os.path.join(root, "frontend", "src", "styles", "base.css")
+        path = os.path.join(root, "frontend", "src", "styles", "palettes.css")
         with open(path, encoding="utf-8") as f:
             css = f.read()
-        dark = css.split('html[data-theme="dark"]', 1)[1]
-        m = re.search(r"--%s:\s*(#[0-9a-fA-F]{6})" % re.escape(name), dark)
-        self.assertIsNotNone(m, f"base.css 黑夜主题缺 --{name}")
-        return m.group(1).lower()
+        dark = css.split('html[data-theme="dark"] {', 1)[1].split('}', 1)[0]
+        m = re.search(r"--%s:\s*(#[0-9a-fA-F]{6}|rgba\([^)]+\))" % re.escape(name), dark)
+        self.assertIsNotNone(m, f"palettes.css 黑夜主题缺 --{name}")
+        val = m.group(1).lower()
+        if val.startswith("#"):
+            return val
+        # Tk 不支持 rgba：半透明令牌按 --card 底色做 alpha 合成校验
+        card_m = re.search(r"--card:\s*(#[0-9a-fA-F]{6})", dark)
+        self.assertIsNotNone(card_m)
+        bg_hex = card_m.group(1).lstrip("#")
+        br, bg, bb = int(bg_hex[0:2], 16), int(bg_hex[2:4], 16), int(bg_hex[4:6], 16)
+        nums = [float(x.strip()) for x in val[5:-1].split(",")]
+        r, g, b, a = nums[0], nums[1], nums[2], nums[3]
+        return "#{:02x}{:02x}{:02x}".format(
+            round(br + (r - br) * a),
+            round(bg + (g - bg) * a),
+            round(bb + (b - bb) * a),
+        )
 
     def test_panel_tokens_match_dark_theme(self):
         from vigil.tools import ocr_tools

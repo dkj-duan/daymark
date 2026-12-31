@@ -163,20 +163,22 @@ class FrontendContractTest(unittest.TestCase):
     def test_phase_fallback_is_labelled(self):
         src = self._page()
         self.assertIn("快速相位抵消", src)
-        self.assertIn("分不出人声与伴奏", src)
+        self.assertIn("无法替代 AI 源分离", src)
 
     def test_model_strip_outside_empty_state(self):
-        """模型下载入口必须渲染在舞台外的参数条里。
+        """模型下载入口必须渲染在舞台外的右侧参数坞里。
 
         放空态里面的话，用户没加文件时只看到一句提示、连下载按钮都没有，
         就会以为"点了没反应"（真实投诉：装完轻量包点下载模型没反应）。
         """
         src = self._page()
-        self.assertIn("aud-sep-params", src)
-        strip_at = src.index("aud-sep-params")
-        empty_at = src.index("stageEmpty ?")
-        self.assertLess(strip_at, empty_at,
-                        "模型条排在了空态分支之后——空态下看不到下载入口")
+        self.assertIn("分离模型未下载", src)
+        self.assertIn("downloadSepModel", src)
+        # 右侧控制坞 aud-inspector 独立于左侧舞台 stageEmpty ? 之外
+        stage_empty_block = src.split("stageEmpty ?", 1)[1].split("<aside className=\"aud-inspector\">", 1)[0]
+        self.assertNotIn("downloadSepModel", stage_empty_block,
+                         "模型下载入口不能藏在空态分支里")
+        self.assertIn("{renderInspectorBody()}", src.split("<aside className=\"aud-inspector\">", 1)[1])
 
 
 class ApiContractTest(unittest.TestCase):

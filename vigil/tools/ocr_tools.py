@@ -1022,17 +1022,17 @@ _HANDLE_CURSORS = ["top_left_corner", "top_side", "top_right_corner", "right_sid
 
 _SNIP_LABELS = {act: label for label, act in _SNIP_TOOLS + _SNIP_ACTIONS}
 
-# ---------- 识别结果窗：日迹设计令牌（对齐 frontend/src/styles/base.css） ----------
+# ---------- 识别结果窗：日迹设计令牌（对齐 frontend/src/styles/palettes.css） ----------
 # 面板悬浮在压暗截图上，取 [data-theme="dark"] 令牌；改色两处一起改
 # （契约测试锁定，见 tests/test_ocr_tools.py::OcrPanelDesignTokenTest）。
-_PN_CARD = "#181818"           # --card
-_PN_BORDER = "#30353e"         # --border
-_PN_TEXT = "#eff1f5"           # --text
-_PN_TEXT2 = "#bac1cd"          # --text2
-_PN_TEXT3 = "#929aa8"          # --text3
+_PN_CARD = "#1c1e24"           # --card
+_PN_BORDER = "#2f3137"         # --border (rgba(255,255,255,.085) over --card)
+_PN_TEXT = "#eff2f6"           # --text
+_PN_TEXT2 = "#b8c0cd"          # --text2
+_PN_TEXT3 = "#8e97a6"          # --text3
 _PN_PRIMARY = "#3b82f6"        # --primary
 _PN_PRIMARY_HOVER = "#60a5fa"  # --primary-hover
-_PN_HOVER = "#292e36"          # --hover
+_PN_HOVER = "#252933"          # --hover
 _PN_RADIUS = 12                # 卡片圆角（screenshot.css .card 12px）
 _PN_KEY = "#010203"            # -transparentcolor 角料透传色，别与面板配色撞车
 

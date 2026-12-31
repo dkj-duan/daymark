@@ -1,12 +1,12 @@
 {
-  "version": "2.7.0-beta.5",
+  "version": "2.7.0",
   "channel": "slim",
-  "notes": "全站 DESIGN.md 静默工作台重构 · 8 套浅/深色可切换配色 · 剪贴板秒切零闪屏 · 全部快捷小窗与关于/更新日志改版",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.0-beta.5/DaymarkSetup-slim-2.7.0-beta.5.exe",
+  "notes": "全局 AI Copilot · 开发者离线工具台 · SSH 堡垒机直连/跳板机与异步直传 · 自动化引擎全面增强 · 全站静默工作台与 8 套浅/深色配色",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.0/DaymarkSetup-slim-2.7.0.exe",
   "fallback_urls": [
-    "https://gitee.com/duan_kangjia/vigil/releases/download/v2.7.0-beta.5/DaymarkSetup-slim-2.7.0-beta.5.exe"
+    "https://gitee.com/duan_kangjia/vigil/releases/download/v2.7.0/DaymarkSetup-slim-2.7.0.exe"
   ],
-  "size": 166040886,
+  "size": 183052258,
   "published_at": "2026-12-31",
-  "sha256": "56f4beab10dd59f493f812da8a0145f4dcf2e38d02c4ec93582a78e573c2d7c0"
+  "sha256": "d5ae8beeb06b5be1a9b7eba5f15acd0c44301caf8dda951c2c3ec6510fe0f101"
 }
