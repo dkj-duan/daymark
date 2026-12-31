@@ -4,6 +4,24 @@
 
 const jobs = new Map();
 
+// 面板重挂需要完整的展示记录。发给模型时才过滤执行回显和错误、裁剪历史。
+export function createSshAiJob(chat, userMsg, chatSid) {
+  return {
+    messages: [...chat, userMsg], chatSid, pendingApproval: null,
+    reply: { content: '', reasoning: '', actions: [], statusLabel: '' },
+    startedAt: Date.now(),
+  };
+}
+
+export function sshAiMessages(job) {
+  return [...job.messages, { role: 'assistant', ...job.reply, streaming: true, startedAt: job.startedAt }];
+}
+
+export function sshAiHistory(chat) {
+  return chat.filter((m) => !m.error && m.role !== 'exec').slice(-60)
+    .map((m) => ({ role: m.role, content: m.content }));
+}
+
 export function sshAiJobKey(sessionId, hostKey) {
   return sessionId || hostKey || '';
 }

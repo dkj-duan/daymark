@@ -10,7 +10,9 @@ import { attachmentToPayload, extractAiAttachments } from '../lib/aiAttachments.
 import SshAiComposer from '../features/ssh/SshAiComposer.jsx';
 import { SshAiApprovalCard } from '../features/ssh/SshAiCollabCards.jsx';
 import SshAiMessage from '../features/ssh/SshAiMessage.jsx';
-import { dropSshAiJob, putSshAiJob, sshAiJobKey, takeSshAiJob } from '../features/ssh/sshAiJobs.js';
+import {
+  createSshAiJob, dropSshAiJob, putSshAiJob, sshAiHistory, sshAiJobKey, sshAiMessages, takeSshAiJob,
+} from '../features/ssh/sshAiJobs.js';
 import SshFileReview from '../features/ssh/SshFileReview.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
 
@@ -403,21 +405,6 @@ export default function SshAiPanel({
     }
   };
 
-  /* 外部唤起：SshPage 的「选中即问 / 报错感知」经 askReq 驱动（n 变一次触发一次） */
-  useEffect(() => {
-    if (!askReq?.n) return;
-    setView('chat');
-    if (askReq.mode === 'file') {
-      setReview(askReq.path);
-    } else if (askReq.mode === 'fill') {
-      setAiInput((prev) => (prev ? `${prev}\n` : '') + askReq.text);
-      setTimeout(() => aiInputRef.current?.focus(), 80);
-    } else {
-      sendAi({ prompt: askReq.text });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [askReq?.n]);
-
   // 存档一条消息：失败只提醒、绝不打断聊天。返回会话 id——
   // 不带 session_id 时后端建新会话并回传。会话已被修剪/删除（404）时
   // 回 null，让下一次存档自动建新会话，避免死会话 id 永久 404。
@@ -490,41 +477,51 @@ export default function SshAiPanel({
 
   const saveMsgRef = useRef(saveMsg);
   saveMsgRef.current = saveMsg;
-  // 本实例当前「活着」的终端 key：面板卸载或切终端后置空，旧 job 的轮询据此停手
-  const liveKeyRef = useRef('');
+  // 每次认领生成新标记，旧请求在面板重挂后返回也不能改写新实例的快照。
+  const followerRef = useRef(null);
 
   // 跟着一个协作 job 轮询到终态。快照 snap 同时登记在 sshAiJobs 里：面板按终端 key
   // 重挂时旧实例停手、新实例领回快照接着轮询。以前的循环没有任何中止条件，卸载后
   // 还在每 250ms 请求并 setState；pendingApproval 又只存在组件 state——切一下终端标签，
   // 等待审批的命令卡就再也找不回来，协作会话卡死到后端超时。
   const followJob = useCallback(async (jobKey, snap) => {
-    const live = () => liveKeyRef.current === jobKey;
+    const follower = {};
+    followerRef.current = follower;
+    const live = () => followerRef.current === follower;
     const updateReply = (patch) => setChat((prev) => prev.map((m) => (m.streaming ? { ...m, ...patch } : m)));
     putSshAiJob(jobKey, snap);
-    activeJobRef.current = snap.jobId;
+    activeJobRef.current = snap.jobId || '';
     sending.current = true;
     setAiBusy(true);
     try {
+      // 用户消息落库和创建任务期间也可能切走；重挂后共用同一次请求。
+      if (!snap.jobId) {
+        const result = await snap.start;
+        if (!live()) return;
+        snap.jobId = result.job_id;
+        activeJobRef.current = snap.jobId;
+        setChatSid(snap.chatSid);
+      }
       for (;;) {
         if (!live()) return;                       // 卸载 / 切终端：快照留在 store，不再碰 state
         // eslint-disable-next-line no-await-in-loop
         const r = await api('GET',
           `/api/ssh/ai/result?job_id=${encodeURIComponent(snap.jobId)}`);
+        if (!live()) return;
         if (r.done) {
-          dropSshAiJob(jobKey);
           const finalText = r.error ? `AI 出错：${r.error}` : (r.text || '');
           const finalErr = !!r.error;
           // 终态落库（含 reasoning/error）；流式中间态不落；空回复且非错误不落（防 400）。
-          // 面板不在时也要落，否则这段回答就丢了
+          // 存档期间切换标签也只写一次。
           if (finalText.trim() || finalErr) {
-            // eslint-disable-next-line no-await-in-loop
-            const sid2 = await saveMsgRef.current(snap.chatSid, {
+            snap.saving ??= saveMsgRef.current(snap.chatSid, {
               role: 'assistant', content: finalText, reasoning: r.reasoning || '', error: finalErr,
             });
-            snap.chatSid = sid2;
-            if (live()) setChatSid(sid2);
+            snap.chatSid = await snap.saving;
+            if (live()) setChatSid(snap.chatSid);
           }
           if (live()) {
+            dropSshAiJob(jobKey);
             setPendingApproval(null);
             updateReply({
               content: finalText, reasoning: r.reasoning || '', error: finalErr,
@@ -547,14 +544,14 @@ export default function SshAiPanel({
         await new Promise((res) => setTimeout(res, 250));   // 250ms 轮询，流式更跟手
       }
     } catch (e) {
-      dropSshAiJob(jobKey);
       if (live()) {
+        dropSshAiJob(jobKey);
         setPendingApproval(null);
         updateReply({ content: e.message || 'AI 调用失败', error: true, streaming: false });
         const sid2 = await saveMsgRef.current(snap.chatSid, {
           role: 'assistant', content: e.message || 'AI 调用失败', error: true,
         });
-        setChatSid(sid2);
+        if (live()) setChatSid(sid2);
       }
     } finally {
       if (live()) {
@@ -565,21 +562,18 @@ export default function SshAiPanel({
     }
   }, []);
 
-  // 面板（重）挂载或切终端：登记本实例活着的终端 key；有在途 job 就领回来接着轮询
+  // 先恢复在途任务，再处理外部唤起，避免新问题覆盖未完成的对话。
   useEffect(() => {
     const jobKey = sshAiJobKey(sessionId, hostKey);
-    liveKeyRef.current = jobKey;
     const snap = takeSshAiJob(jobKey);
     if (snap) {
-      setChat([snap.userMsg, { role: 'assistant', ...snap.reply, streaming: true, startedAt: Date.now() }]);
+      setChat(sshAiMessages(snap));
       setChatSid(snap.chatSid || null);
       setPendingApproval(snap.pendingApproval);
       followJob(jobKey, snap);
     }
-    return () => { liveKeyRef.current = ''; };
-    // followJob 只依赖 ref；按 sessionId/hostKey 重新认领即可
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, hostKey]);
+    return () => { followerRef.current = null; };
+  }, [sessionId, hostKey, followJob]);
 
   const sendAi = async (quick) => {
     const opt = typeof quick === 'string' ? { prompt: quick } : (quick || {});
@@ -596,35 +590,28 @@ export default function SshAiPanel({
     // 条数上限与后端 SSH_HISTORY_MAX 对齐：谁该退出上下文由「设置 → AI 设置 →
     // 会话上下文」的预算决定（超临界会压成摘要），别在这里再掐一次小的
     historyRequest.current++;
-    const history = reviewing ? [] : chat.filter((m) => !m.error && m.role !== 'exec').slice(-60)
-      .map((m) => ({ role: m.role, content: m.content }));
-    const reply = { role: 'assistant', content: '', reasoning: '', streaming: true, startedAt: Date.now() };
-    const updateReply = patch => setChat(prev => prev.map(m => m.streaming ? { ...m, ...patch } : m));
-    setChat((prev) => [
-      ...(reviewing ? [] : prev),
-      { role: 'user', content: prompt, attachments: attsToSend.length ? attsToSend : undefined },
-      reply,
-    ]);
+    const previous = reviewing ? [] : chat;
+    const job = createSshAiJob(previous, {
+      role: 'user', content: prompt, attachments: attsToSend.length ? attsToSend : undefined,
+    }, reviewing ? null : chatSid);
+    setChat(sshAiMessages(job));
     if (reviewing) { setAiFile(''); setAiSnap(false); setAiCtx(false); }
     if (opt.prompt == null) { setAiInput(''); setLocalAtts([]); }
-    sending.current = true;
-    setAiBusy(true);
     stickRef.current = true;   // 主动提问后恢复贴底跟滚
     // 存档用户消息（首条消息会建会话拿回 session_id）；不存 base64，只记简短附件名
     const attTag = attsToSend.length
       ? `${attsToSend.map((a) => `[${a.kind === 'image' ? '图片' : '文件'}: ${a.name}]`).join(' ')}\n`
       : '';
-    let sid = await saveMsg(reviewing ? null : chatSid, { role: 'user', content: `${attTag}${prompt}` });
-    setChatSid(sid);
-    try {
+    job.start = (async () => {
+      job.chatSid = await saveMsg(job.chatSid, { role: 'user', content: `${attTag}${prompt}` });
       const useMode = (!reviewing && aiMode === 'collab' && sessionId && !sessionDown) ? 'collab' : 'advisor';
-      const d = await api('POST', '/api/ssh/ai', {
+      return api('POST', '/api/ssh/ai', {
         prompt,
-        history,
+        history: sshAiHistory(previous),
         mode: useMode,
         echo_to_terminal: useMode === 'collab' ? echoTerm : false,
         session_id: sessionId,
-        chat_session: sid || '',
+        chat_session: job.chatSid || '',
         host_key: hostKey || '',
         include_screen: !reviewing && aiCtx && !!sessionId,
         include_snapshot: !reviewing && snap && !!sessionId,
@@ -632,32 +619,24 @@ export default function SshAiPanel({
         file_excerpt: opt.excerpt,
         attachments: attsToSend.length ? attsToSend.map(attachmentToPayload).filter(Boolean) : undefined,
       });
-      // 轮询交给 followJob：面板被切走（按终端 key 重挂）时 job 留在 store 里，回到这个
-      // 终端就接着轮询，审批卡也不会丢
-      await followJob(sshAiJobKey(sessionId, hostKey), {
-        jobId: d.job_id,
-        chatSid: sid,
-        userMsg: { role: 'user', content: prompt, attachments: attsToSend.length ? attsToSend : undefined },
-        reply: { content: '', reasoning: '', actions: [], statusLabel: '' },
-        pendingApproval: null,
-      });
-    } catch (e) {
-      // job 还没起来就失败（网络 / 4xx）：没有 job 可跟，就地报错
-      setPendingApproval(null);
-      updateReply({ content: e.message || 'AI 调用失败', error: true, streaming: false });
-      sid = await saveMsg(sid, {
-        role: 'assistant', content: e.message || 'AI 调用失败', error: true,
-      });
-      setChatSid(sid);
-    } finally {
-      // followJob 正常收尾时已经自己复位；这里兜「job 没起来」的分支，且不碰已切走的终端
-      if (liveKeyRef.current === sshAiJobKey(sessionId, hostKey)) {
-        sending.current = false;
-        setAiBusy(false);
-      }
-    }
+    })();
+    await followJob(sshAiJobKey(sessionId, hostKey), job);
   };
   sendAiRef.current = sendAi;
+
+  useEffect(() => {
+    if (!askReq?.n) return;
+    setView('chat');
+    if (askReq.mode === 'file') {
+      setReview(askReq.path);
+    } else if (askReq.mode === 'fill') {
+      setAiInput((prev) => (prev ? `${prev}\n` : '') + askReq.text);
+      setTimeout(() => aiInputRef.current?.focus(), 80);
+    } else {
+      sendAiRef.current({ prompt: askReq.text });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askReq?.n]);
 
   const handleApprove = async (decision) => {
     const jid = activeJobRef.current;

@@ -20,6 +20,7 @@ import HostLibrary from '../features/ssh/HostLibrary.jsx';
 import TerminalPanes, { SplitTools } from '../features/ssh/TerminalPanes.jsx';
 import { initialLayout, readPref, sessionTitle, workspace, writePref } from '../features/ssh/workspace.js';
 import SshAiPanel from './SshAiPanel.jsx';
+import { dropSshAiJob } from '../features/ssh/sshAiJobs.js';
 import SshCommandBar from './SshCommandBar.jsx';
 import SshHostModal from './SshHostModal.jsx';
 import SshSearchPalette, { SSH_ACTIONS } from './SshSearchPalette.jsx';
@@ -556,6 +557,7 @@ export default function SshPage({ go }) {
   const dropSession = useCallback((sid) => {
     drafts.current.delete(sid);
     aiDrafts.current.delete(sid);
+    dropSshAiJob(sid);
     delete pendingRef.current[sid];
     delete sinceRef.current[sid];
     delete payloadsRef.current[sid];
