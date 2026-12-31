@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConfigProvider, App as AntApp, theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
@@ -9,11 +9,12 @@ import 'antd/dist/reset.css';
 import './styles/index.css';
 import App from './App.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
+import { transitionTheme } from './lib/themeTransition.js';
 import {
   antdTheme as brandTheme,
   applyDarkPalette, applyPalette, applyTheme,
   getStoredDarkPalette, getStoredPalette, getStoredTheme,
-  reportTheme,
+  normalizeDarkPalette, normalizePalette, reportTheme,
   watchDarkPalette, watchPalette, watchTheme,
 } from './lib/util.js';
 
@@ -44,27 +45,36 @@ function Root() {
   const [darkPalette, setDarkPalette] = useState(() => getStoredDarkPalette());
   // 本次启动里用户是否手动切过主题/配色（切过就不再被服务端那份覆盖）
   const userToggled = useRef(false);
-  const toggle = useCallback(() => {
+  const toggle = useCallback((event) => {
     userToggled.current = true;
-    setMode((prev) => applyTheme(prev === 'dark' ? 'light' : 'dark'));
+    transitionTheme(event, () => setMode((prev) => prev === 'dark' ? 'light' : 'dark'));
   }, []);
-  const changePalette = useCallback((next) => {
+  const changePalette = useCallback((next, event) => {
     userToggled.current = true;
-    const applied = applyPalette(next);
-    setPalette(applied);
-    setMode(applyTheme('light'));
-  }, []);
-  const changeDarkPalette = useCallback((next) => {
+    const apply = () => {
+      setPalette(normalizePalette(next));
+      setMode('light');
+    };
+    if (mode === 'light') apply();
+    else transitionTheme(event, apply);
+  }, [mode]);
+  const changeDarkPalette = useCallback((next, event) => {
     userToggled.current = true;
-    const applied = applyDarkPalette(next);
-    setDarkPalette(applied);
-    setMode(applyTheme('dark'));
-  }, []);
+    const apply = () => {
+      setDarkPalette(normalizeDarkPalette(next));
+      setMode('dark');
+    };
+    if (mode === 'dark') apply();
+    else transitionTheme(event, apply);
+  }, [mode]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyTheme(mode);
     applyPalette(palette);
     applyDarkPalette(darkPalette);
+  }, [mode, palette, darkPalette]);
+
+  useEffect(() => {
     reportTheme(mode, palette, darkPalette);
   }, [mode, palette, darkPalette]);
 

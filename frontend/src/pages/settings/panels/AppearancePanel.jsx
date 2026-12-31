@@ -37,7 +37,7 @@ export default function AppearancePanel({
         <SettingTile label="颜色模式" description={themeMode === 'dark' ? '当前使用深色界面' : '当前使用浅色界面'}>
           <Switch
             checked={themeMode === 'dark'}
-            onChange={(v) => onToggleTheme?.(v === true ? 'dark' : 'light')}
+            onChange={(v, event) => onToggleTheme?.(v ? 'dark' : 'light', event)}
           />
           <span className="sf-unit">{themeMode === 'dark' ? '深色' : '浅色'}</span>
           <span className="settings-instant-pill">即改即生效</span>
@@ -57,7 +57,7 @@ export default function AppearancePanel({
                   role="radio"
                   aria-checked={active}
                   className={`palette-card${active ? ' on' : ''}`}
-                  onClick={() => onChangePalette?.(p.id)}
+                  onClick={(event) => onChangePalette?.(p.id, event)}
                 >
                   <div className="palette-preview" style={{ background: p.bg, borderColor: p.border }}>
                     <div className="palette-prev-side" style={{ background: p.side, borderRightColor: p.borderSoft }}>
@@ -105,7 +105,7 @@ export default function AppearancePanel({
                   role="radio"
                   aria-checked={active}
                   className={`palette-card${active ? ' on' : ''}`}
-                  onClick={() => onChangeDarkPalette?.(p.id)}
+                  onClick={(event) => onChangeDarkPalette?.(p.id, event)}
                 >
                   <div className="palette-preview" style={{ background: p.bg, borderColor: p.border }}>
                     <div className="palette-prev-side" style={{ background: p.side, borderRightColor: p.borderSoft }}>

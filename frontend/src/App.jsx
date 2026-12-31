@@ -575,11 +575,11 @@ export default function App({
                     darkPalette={darkPalette}
                     onChangeDarkPalette={onChangeDarkPalette}
                     initialSection={dialogRoute.section}
-                    onToggleTheme={(want) => {
+                    onToggleTheme={(want, event) => {
                       if (!onToggleTheme) return;
                       // want 可为 true/false 或 'dark'/'light'；不能用 !!want（'light' 也是真值）
                       const nextDark = want === true || want === 'dark';
-                      if ((themeMode === 'dark') !== nextDark) onToggleTheme();
+                      if ((themeMode === 'dark') !== nextDark) onToggleTheme(event);
                     }}
                   />
                 )}

@@ -103,7 +103,7 @@ export default function CommandPalette({
       title: themeMode === 'dark' ? '切换到浅色模式' : '切换到深色模式',
       sub: '即时切换外观主题，不离开当前页面',
       icon: <BulbOutlined />,
-      run: () => onToggleTheme?.(),
+      run: (event) => onToggleTheme?.(event),
     },
     {
       id: 'cmd-dnd',
@@ -493,12 +493,12 @@ export default function CommandPalette({
     setLoading(true);
   };
 
-  const commit = useCallback(async (item) => {
+  const commit = useCallback(async (item, event) => {
     if (!item) return;
     if (typeof item.run === 'function') {
       onClose();
       try {
-        await item.run();
+        await item.run(event);
       } catch (e) {
         message.error(e.message || '执行快捷指令失败');
       }
@@ -573,7 +573,7 @@ export default function CommandPalette({
                   type="button"
                   className={`cmdk-item${it._idx === active ? ' active' : ''}`}
                   onMouseEnter={() => setActive(it._idx)}
-                  onClick={() => commit(it)}
+                  onClick={(event) => commit(it, event)}
                 >
                   <span className="cmdk-item-ico">{it.icon}</span>
                   <span className="cmdk-item-body">

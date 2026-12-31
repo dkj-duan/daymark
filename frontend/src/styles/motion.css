@@ -9,6 +9,41 @@
   outline-offset: 2px;
 }
 
+/* 只捕获旧主题。新主题保留真实控件，避免快照拦截下一次点击。 */
+html.theme-reveal {
+  view-transition-name: none;
+}
+
+html.theme-reveal::view-transition {
+  pointer-events: none;
+}
+
+/* 避免各组件自身的渐变透出旧主题。 */
+html.theme-reveal *,
+html.theme-reveal *::before,
+html.theme-reveal *::after {
+  transition: none !important;
+}
+
+@property --theme-cutout {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html.theme-reveal::view-transition-old(root) {
+    mask-image: radial-gradient(circle at var(--theme-origin),
+      transparent var(--theme-cutout), #000 calc(var(--theme-cutout) + 8px));
+    animation: theme-reveal 450ms cubic-bezier(.22, .68, .28, 1) both;
+  }
+}
+
+@keyframes theme-reveal {
+  from { --theme-cutout: 0px; }
+  to { --theme-cutout: var(--theme-radius); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: .01ms !important;
