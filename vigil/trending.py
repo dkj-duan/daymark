@@ -879,7 +879,9 @@ def get_day(storage, scope: str, date: str | None = None,
             if stale is not None and (stale.get("payload") or {}).get("items"):
                 _refresh_in_background(storage, scope, lang, date)
                 snapshot = json.loads(json.dumps(stale["payload"]))
-                out = _decorate(snapshot, storage, date, scope, lang, cached=True)
+                # 环比基准跟随快照日期，避免把昨天的榜与它自己比较。
+                out = _decorate(snapshot, storage, stale["date"], scope, lang, cached=True)
+                out["date"] = date
                 out["stale"] = True
                 out["stale_date"] = stale["date"]
                 out["refreshing"] = True

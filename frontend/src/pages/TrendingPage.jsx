@@ -18,6 +18,7 @@ import SegTabs from '../components/SegTabs.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
 import { BackToTop, FreshAt, PageEmpty } from '../lib/ui.jsx';
 import { Sparkline } from '../features/trending/Sparkline.jsx';
+import { createBoardRequests } from '../features/trending/boardRequests.js';
 import RepoDetailDrawer from '../features/trending/RepoDetailDrawer.jsx';
 import CompareModal from '../features/trending/CompareModal.jsx';
 import PrefsModal from '../features/trending/PrefsModal.jsx';
@@ -119,7 +120,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
   const [boardKey, setBoardKey] = useState('');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
-  const boardReqIdRef = useRef(0);
+  const boardRequests = useMemo(() => createBoardRequests(), []);
 
   // 视图与二次筛选状态
   const [viewMode, setViewMode] = useState(() => localStorage.getItem('vigil_trend_view') || 'card');
@@ -191,22 +192,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
 
   // 后端「今天还没抓到就先回上一期快照、后台刷新」：拿到 refreshing 就静默再拉，
   // 直到新榜落地。两次拉取间隔 5 秒，最多追 2 分钟，之后交给用户手动刷新。
-  const repollTimerRef = useRef(null);
-  const repollTriesRef = useRef(0);
-  const loadBoardRef = useRef(null);
-
-  const scheduleBoardRepoll = useCallback((key) => {
-    if (repollTimerRef.current || repollTriesRef.current >= 24) return;
-    repollTriesRef.current += 1;
-    repollTimerRef.current = setTimeout(() => {
-      repollTimerRef.current = null;
-      loadBoardRef.current?.({ ...key, silent: true });
-    }, 5000);
-  }, []);
-
-  useEffect(() => () => {
-    if (repollTimerRef.current) clearTimeout(repollTimerRef.current);
-  }, []);
+  useEffect(() => boardRequests.cancel, [boardRequests]);
 
   const loadBoard = useCallback(async (opts = {}) => {
     const sc = opts.scope ?? scope;
@@ -214,8 +200,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
     const dt = opts.date ?? date;
     const force = Boolean(opts.refresh);
     const silent = Boolean(opts.silent);
-    const reqId = ++boardReqIdRef.current;
-    if (!silent) repollTriesRef.current = 0;
+    const request = boardRequests.begin(silent);
     if (force) setBusy(true);
     else if (!silent) setLoading(true);
     try {
@@ -223,8 +208,11 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
       if (lg) qs.set('lang', lg);
       if (force) qs.set('refresh', '1');
       const res = await api('GET', `/api/trending?${qs.toString()}`);
-      if (reqId !== boardReqIdRef.current) return;
-      setData(res);
+      if (!request.current()) return;
+      const polling = res.refreshing && !force && request.repoll(
+        () => loadBoard({ scope: sc, lang: lg, date: dt, silent: true }),
+      );
+      setData(res.refreshing && !polling ? { ...res, refreshing: false } : res);
       setBoardKey(`${sc}|${lg}|${dt}`);
       if (res.scopes && res.langs) {
         metaCache = { scopes: res.scopes, langs: res.langs };
@@ -233,28 +221,23 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
       if (Array.isArray(res.read_repos)) setReadSet(new Set(res.read_repos));
       if (Array.isArray(res.starred_repos)) setStarredSet(new Set(res.starred_repos));
       if (res.prefs) setPrefs(res.prefs);
-      if (force) message.success('榜单已刷新');
-      if (res.refreshing && !force) {
-        scheduleBoardRepoll({ scope: sc, lang: lg, date: dt });
-      } else if (repollTimerRef.current) {
-        clearTimeout(repollTimerRef.current);
-        repollTimerRef.current = null;
-      }
+      if (force && res.ok && !res.stale_error) message.success('榜单已刷新');
     } catch (e) {
-      if (reqId !== boardReqIdRef.current) return;
+      if (!request.current()) return;
       if (!force && !silent) {
         setData({ items: [], error: e.message || '加载热榜失败' });
         setBoardKey(`${sc}|${lg}|${dt}`);
+      } else {
+        setData((prev) => (prev?.refreshing ? { ...prev, refreshing: false } : prev));
       }
       message.error(e.message || '加载热榜失败');
     } finally {
-      if (reqId === boardReqIdRef.current) {
+      if (request.current()) {
         setLoading(false);
         setBusy(false);
       }
     }
-  }, [scope, lang, date, message]);
-  loadBoardRef.current = loadBoard;
+  }, [scope, lang, date, message, boardRequests]);
 
   const loadFavs = useCallback(async () => {
     try {
@@ -269,8 +252,8 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
   useEffect(() => { loadFavs(); }, [loadFavs]);
   useEffect(() => {
     bodyRef.current?.scrollTo?.({ top: 0 });
-    loadBoard({ scope, lang, date });
-  }, [scope, lang, date]);
+    loadBoard();
+  }, [loadBoard]);
   useEffect(() => {
     const onSyncDone = () => {
       loadFavs();
@@ -1041,10 +1024,10 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
               </span>
             )}
             {/* 今天的新榜还在后台抓：先把上一期摆出来看，标一句免得当成今天的数据 */}
-            {!isBoardLoading && !busy && data?.stale && data?.refreshing && (
+            {!isBoardLoading && !busy && data?.stale && (
               <span className="trend-loading-pill is-stale" role="status" aria-live="polite">
-                <SyncOutlined spin />
-                <span>正在更新，先看 {(data.stale_date || '').slice(5)} 的榜</span>
+                {data.refreshing && <SyncOutlined spin />}
+                <span>{data.refreshing ? '正在更新，先看' : '未获取新榜，当前显示'} {(data.stale_date || '').slice(5)} 的榜</span>
               </span>
             )}
             <Space size={8} wrap style={{ marginLeft: 'auto' }}>

@@ -595,6 +595,45 @@ class SlowEndpointTest(_ApiCase):
 
 
 class TrendingStaleWhileRevalidateTest(_ApiCase):
+    def test_scheduler_retries_failed_fetch_and_only_notifies_for_today(self):
+        from vigil import trending, trending_extra
+        self.storage.set_setting("github", {"auto_fetch": True, "fetch_time": "00:00"})
+        today = "2027-01-01"
+        key = trending.cache_key(today, "hot")
+        self.storage.gh_trending_set(trending.cache_key("2026-12-31", "hot"),
+                                     {"items": [{"full_name": "old/repo"}]})
+        with mock.patch.object(trending, "_today_str", return_value=today), \
+                mock.patch.object(trending, "SCOPES", ("hot",)), \
+                mock.patch.object(trending, "_refresh_in_background") as background, \
+                mock.patch.object(trending, "fetch_html_items",
+                                  side_effect=[OSError("offline"), [{"full_name": "today/repo"}]]) as fetch, \
+                mock.patch.object(trending_extra, "match_subscriptions", return_value=[]) as match:
+            self.scheduler._trending_daily_fetch()
+            self.assertNotIn(today, self.scheduler._trending_fired)
+            self.assertIsNone(self.storage.gh_trending_get(key))
+            self.assertGreater(self.scheduler._trending_retry_at, time.time())
+            match.assert_not_called()
+            self.scheduler._trending_daily_fetch()
+            self.assertEqual(fetch.call_count, 1)
+            self.scheduler._trending_retry_at = 0
+            self.scheduler._trending_daily_fetch()
+            self.assertIn(today, self.scheduler._trending_fired)
+            self.assertEqual(self.storage.gh_trending_get(key)["items"][0]["full_name"], "today/repo")
+            match.assert_called_once()
+            self.assertEqual(match.call_args.args[1][0]["full_name"], "today/repo")
+            background.assert_not_called()
+
+    def test_stale_board_compares_against_the_day_before_the_snapshot(self):
+        from vigil import trending
+        for day, stars in (("2026-12-30", 10), ("2026-12-31", 30)):
+            self.storage.gh_trending_set(trending.cache_key(day, "hot"),
+                                         {"items": [{"full_name": "a/b", "stars": stars}]})
+        with mock.patch.object(trending, "_today_str", return_value="2027-01-01"), \
+                mock.patch.object(trending, "_refresh_in_background"):
+            out = trending.get_day(self.storage, "hot")
+        self.assertEqual(out["items"][0]["delta_stars"], 20)
+        self.assertEqual(out["stale_date"], "2026-12-31")
+
     def test_today_miss_returns_previous_snapshot_and_refreshes_in_background(self):
         from vigil import trending
         today = trending._today_str()

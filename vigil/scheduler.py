@@ -665,8 +665,9 @@ class Scheduler(SchedulerAutoMixin):
             if self.storage.gh_trending_get(
                     trending.cache_key(today, scope)) is not None:
                 continue
-            out = trending.get_day(self.storage, scope, today)
-            if out.get("ok"):
+            # 页面可先展示上一期，调度器必须等当日结果再通知订阅、推进游标。
+            out = trending.get_day(self.storage, scope, today, refresh=True)
+            if out.get("ok") and not out.get("stale"):
                 items = out.get("items") or []
                 fresh_items.extend(items)
                 log.info("热榜自动落库 scope=%s（%d 项）",
