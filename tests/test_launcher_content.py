@@ -213,16 +213,27 @@ class LanSendActionTest(unittest.TestCase):
                                    "192.168.1.20", 45301, key_ver=ver)
 
     def test_file_content_lists_lan_action_per_peer(self):
-        self._peer("dev-a", "张三的电脑")
-        self._peer("dev-b", "办公室台式机")
+        # 存储按配对时间倒序返回，不能依赖两次写入恰好在同一毫秒。
+        with mock.patch("vigil.storage.lan.now_ms", side_effect=[1000, 2000]):
+            self._peer("dev-a", "张三的电脑")
+            self._peer("dev-b", "办公室台式机")
         got = lc.detect_content(self.storage, paths=[self.file])
         lan_actions = [a for a in got["actions"] if a["tool"] == "lan"]
         self.assertEqual(len(lan_actions), 2)
         self.assertEqual([a["peer_name"] for a in lan_actions],
-                         ["张三的电脑", "办公室台式机"])
+                         ["办公室台式机", "张三的电脑"])
         self.assertEqual(lan_actions[0]["paths"], [self.file])
         # 局域网动作排在工具动作前面（它更贴近「把文件给对面」的意图）
         self.assertEqual(got["actions"][0]["tool"], "lan")
+
+    def test_malformed_peer_is_logged_without_dropping_valid_peers(self):
+        self._peer()
+        rows = [{"key_ver": "bad"}, *self.storage.list_lan_peers()]
+        with mock.patch.object(self.storage, "list_lan_peers", return_value=rows), \
+                self.assertLogs(lc.log, level="DEBUG") as logs:
+            targets = lc._lan_targets(self.storage)
+        self.assertEqual([row["peer_id"] for row in targets], ["dev-a"])
+        self.assertIn("无效的局域网设备记录", logs.output[0])
 
     def test_stale_peer_is_not_listed(self):
         from vigil import lan_transfer

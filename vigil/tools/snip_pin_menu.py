@@ -45,6 +45,7 @@ def _font(size: int, bold: bool = False):
         try:
             return ImageFont.truetype(name, size)
         except Exception:
+            _log.debug("钉图菜单字体 %s 加载失败，尝试备用字体", name, exc_info=True)
             continue
     return ImageFont.load_default()
 

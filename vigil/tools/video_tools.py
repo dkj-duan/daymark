@@ -1116,7 +1116,8 @@ def extract_frames(src: str, count: int = 12, width: int = 96,
             r = subprocess.run(
                 build_frame_args(ffmpeg, src, ts, width),
                 capture_output=True, timeout=8, **_child_kwargs())
-        except Exception:      # noqa: BLE001 - 单帧超时/失败不影响其余
+        except Exception as exc:
+            log.debug("跳过无法提取的视频帧，时间点 %s（%s）", ts, type(exc).__name__)
             continue
         if r.returncode != 0 or not r.stdout:
             continue

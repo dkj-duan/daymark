@@ -48,7 +48,7 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
-        pass
+        logging.getLogger("vigil.desktop").debug("终端不支持 UTF-8 重配置，沿用默认编码", exc_info=True)
     from vigil.desktop import run_desktop
     sys.exit(run_desktop(start_hidden="--tray" in sys.argv, argv=sys.argv[1:]) or 0)
 

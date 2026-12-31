@@ -9,12 +9,15 @@ PIL 超采样绘制，Tk 侧只贴图和接线。
 """
 from __future__ import annotations
 
+import logging
 import os
 from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from ..paths import static_dir
+
+_log = logging.getLogger("vigil.snip_toolbar")
 
 # ---------- 逻辑尺寸（会再乘 DPI scale） ----------
 TB_H = 46              # 主工具条高度
@@ -98,6 +101,7 @@ def _font(size: int, bold: bool = False):
         try:
             return ImageFont.truetype(name, size)
         except Exception:
+            _log.debug("截图工具条字体 %s 加载失败，尝试备用字体", name, exc_info=True)
             continue
     return ImageFont.load_default()
 

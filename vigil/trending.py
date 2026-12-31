@@ -44,6 +44,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .github_repos import REQUEST_TIMEOUT_S
+
 log = logging.getLogger("vigil.trending")
 
 API_URL = "https://api.github.com/search/repositories"
@@ -209,7 +211,8 @@ def _gh_token(storage) -> str:
     try:
         from .settings_contract import github_token
         return github_token(storage)
-    except Exception:               # noqa: BLE001 - 凭证缺失不该挡抓取
+    except Exception as exc:
+        log.debug("热榜未能读取 GitHub 凭据，回落默认配置（%s）", type(exc).__name__)
         return ""
 
 
@@ -489,7 +492,8 @@ def _parse_html_with_llm(html: str, since: str, storage) -> list[dict]:
         return []
     try:
         cfg, _scene = _llm_cfg(storage)
-    except Exception:  # noqa: BLE001 - 拿不到配置就是没有这项能力
+    except Exception as exc:
+        log.warning("读取热榜 AI 配置失败，跳过 AI 解析（%s）", type(exc).__name__)
         return []
     if not (cfg.get("api_key") and cfg.get("base_url")):
         log.info("Trending 页解析异常且未配置 AI：跳过 AI 解析兜底")
@@ -600,9 +604,8 @@ def fetch_readme(repo: str, token: str = "") -> str:
     for name in README_RAW_NAMES:
         try:
             text = _get_readme_url(README_RAW_URL.format(repo=repo, name=name), ua)
-        except urllib.error.HTTPError:
-            break                 # 源级故障（403/5xx）→ 换官方 API
-        except Exception:         # noqa: BLE001 - 该源网络不通 → 换官方 API
+        except Exception as exc:
+            log.debug("README 原始文件源读取失败，改用 GitHub API（%s）", type(exc).__name__)
             break
         if text:
             return text[:README_MAX_CHARS]
@@ -625,7 +628,8 @@ def fetch_readme(repo: str, token: str = "") -> str:
         try:
             text = _get_readme_url(README_CDN_URL.format(repo=repo, name=name),
                                    ua, attempts=1)
-        except Exception:         # noqa: BLE001 - CDN 也不通 → 抛 API 的错（更有信息量）
+        except Exception as exc:
+            log.debug("README CDN 读取失败，保留 GitHub API 的错误（%s）", type(exc).__name__)
             break
         if text:
             return text[:README_MAX_CHARS]

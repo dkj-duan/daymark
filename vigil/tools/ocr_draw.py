@@ -163,6 +163,7 @@ def _annot_font(size: int, bold: bool = False):
         try:
             return ImageFont.truetype(name, max(8, int(size)))
         except Exception:
+            log.debug("OCR 标注字体 %s 加载失败，尝试备用字体", name, exc_info=True)
             continue
     return ImageFont.load_default()
 

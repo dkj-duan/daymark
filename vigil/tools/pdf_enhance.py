@@ -361,7 +361,8 @@ def do_ocr(fitz, doc, options: dict, out_dir: str, stem: str,
                         render_mode=3,   # 3 = 不可见，仅可搜索/复制
                         overlay=True,
                     )
-                except Exception:
+                except Exception as exc:
+                    _log.debug("PDF 第 %d 页跳过无法叠加的 OCR 文本行（%s）", pno + 1, type(exc).__name__)
                     continue
             if progress:
                 progress((idx + 1) / max(1, len(pages)))

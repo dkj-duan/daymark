@@ -55,7 +55,8 @@ def _schema_digest(db_path: str) -> str:
     for name in real[:80]:
         try:
             info = auto_sql.describe_table(db_path, name)
-        except Exception:  # noqa: BLE001 - 单表读不到就跳过
+        except Exception as exc:
+            log.warning("自动化编排跳过无法读取结构的表 %s（%s）", name, type(exc).__name__)
             continue
         cols = ",".join(str(c.get("name")) for c in info.get("columns") or [])
         lines.append(f"- {name}({cols[:220]})")

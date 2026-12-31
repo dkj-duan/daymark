@@ -47,6 +47,7 @@ def _handle_to_int(handle):
             try:
                 return int(conv())
             except Exception:
+                log.debug("窗口句柄 %s 转换失败，尝试其他转换方式", name, exc_info=True)
                 continue
     return None
 

@@ -85,6 +85,7 @@ def _load_font(size: int):
             try:
                 return ImageFont.truetype(path, size=size)
             except Exception:
+                log.debug("图片字体 %s 加载失败，尝试下一种", os.path.basename(path), exc_info=True)
                 continue
     try:
         return ImageFont.load_default(size=size)

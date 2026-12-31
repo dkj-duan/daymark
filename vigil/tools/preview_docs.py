@@ -328,7 +328,8 @@ def _read_msg_preview(full: str) -> dict:
             if ole.exists(name):
                 try:
                     return ole.openstream(name).read().decode(enc, "replace").rstrip("\x00")
-                except Exception:
+                except Exception as exc:
+                    log.debug("邮件属性 %s 读取失败，尝试备用编码（%s）", name, type(exc).__name__)
                     continue
         return ""
 
@@ -1092,7 +1093,8 @@ def render_dxf_preview(full: str) -> dict:
                         rendered += 1
                 elif etype == "INSERT" and depth < 2:
                     _visit(e.virtual_entities(), depth + 1)
-            except Exception:
+            except Exception as exc:
+                log.debug("DXF 预览跳过无法解析的实体 %s（%s）", etype, type(exc).__name__)
                 continue
 
     _visit(msp)

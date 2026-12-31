@@ -46,7 +46,7 @@ def redact(text) -> str:
         s = _URL_SECRET_RE.sub(r"\1***", s)
         return _SECRET_RE.sub(_mask_kv, s)
     except Exception:
-        return s
+        return "日志脱敏失败，原始内容已隐藏"
 
 
 class _RedactFilter(logging.Filter):
@@ -55,9 +55,10 @@ class _RedactFilter(logging.Filter):
             record.msg = redact(record.getMessage())
             record.args = ()
         except Exception:
-            # 这里不能打日志：Filter 在日志发射路径上，递归发日志会自我放大。
-            # 脱敏失败最坏结果是原文通过——可接受，静默跳过是刻意取舍。
-            pass
+            # 过滤器内再次发日志会递归，直接替换当前记录，避免未脱敏内容落盘。
+            record.msg = "日志格式化失败，原始内容已隐藏"
+            record.args = ()
+            record.exc_info = record.exc_text = record.stack_info = None
         return True
 
 

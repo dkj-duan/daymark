@@ -357,6 +357,7 @@ def _audio_wav_writer(spec: dict, abort: threading.Event):
                         try:
                             silence_stream.write(zeros)
                         except Exception:
+                            log.debug("录音静音流写入失败，结束静音馈入", exc_info=True)
                             break
 
                 threading.Thread(target=_feed_silence,

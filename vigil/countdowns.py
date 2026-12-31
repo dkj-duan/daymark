@@ -10,7 +10,10 @@
 否则迟早出现「界面说还有 3 天、提醒按 4 天算」这种对不上的口径。
 """
 import calendar
+import logging
 from datetime import date, timedelta
+
+log = logging.getLogger("vigil.countdowns")
 
 KINDS = ("countdown", "anniversary")
 REPEATS = ("none", "week", "month", "year")
@@ -112,7 +115,8 @@ def solar_to_lunar(day) -> tuple:
     try:
         lunar = Solar.fromYmd(d.year, d.month, d.day).getLunar()
         return int(lunar.getMonth()), int(lunar.getDay())
-    except Exception:
+    except Exception as exc:
+        log.debug("倒数日公历转农历失败（%s）", type(exc).__name__)
         return None
 
 
@@ -145,7 +149,8 @@ def lunar_to_solar(year: int, month: int, day: int):
     """
     try:
         from lunar_python import Lunar
-    except Exception:
+    except Exception as exc:
+        log.debug("倒数日农历组件不可用（%s）", type(exc).__name__)
         return None
     months = [month, -month] if month < 0 else [month]
     for m in months:
@@ -155,8 +160,11 @@ def lunar_to_solar(year: int, month: int, day: int):
             try:
                 s = Lunar.fromYmd(year, m, d).getSolar()
                 return date(int(s.getYear()), int(s.getMonth()), int(s.getDay()))
-            except Exception:
+            except Exception as exc:
+                log.debug("农历换算尝试失败，继续查找可用日期 %s/%s/%s（%s）",
+                          year, m, d, type(exc).__name__)
                 continue
+    log.warning("倒数日农历换算失败，所有候选日期均不可用 %s/%s/%s", year, month, day)
     return None
 
 
@@ -167,7 +175,8 @@ def lunar_leap_month(year: int) -> int:
         ly = LunarYear.fromYear(int(year))
         m = ly.getLeapMonth()
         return int(m or 0)
-    except Exception:
+    except Exception as exc:
+        log.debug("倒数日闰月查询失败，按无闰月处理（%s）", type(exc).__name__)
         return 0
 
 
@@ -180,7 +189,8 @@ def lunar_year_of(day=None) -> int:
         return (d or date.today()).year
     try:
         return int(Solar.fromYmd(d.year, d.month, d.day).getLunar().getYear())
-    except Exception:
+    except Exception as exc:
+        log.debug("倒数日农历年份查询失败，回落公历年份（%s）", type(exc).__name__)
         return (d or date.today()).year
 
 

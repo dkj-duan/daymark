@@ -55,7 +55,7 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
-        pass
+        logging.getLogger("vigil").debug("终端不支持 UTF-8 重配置，沿用默认编码", exc_info=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s",
                         datefmt="%H:%M:%S")
     log = logging.getLogger("vigil")

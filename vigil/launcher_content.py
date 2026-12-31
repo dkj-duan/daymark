@@ -178,6 +178,7 @@ def _lan_targets(storage) -> list:
         from .lan_transfer import KEY_VER
         rows = storage.list_lan_peers() or []
     except Exception:
+        log.debug("启动器读取局域网设备列表失败", exc_info=True)
         return []
     out = []
     for row in rows:
@@ -194,7 +195,8 @@ def _lan_targets(storage) -> list:
                 "addr": f"{row.get('last_ip') or '地址未知'}:{port}" if port
                         else str(row.get("last_ip") or "地址未知"),
             })
-        except Exception:
+        except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+            log.debug("启动器跳过无效的局域网设备记录（%s）", type(exc).__name__)
             continue
     return out
 

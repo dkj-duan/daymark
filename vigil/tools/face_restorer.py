@@ -151,6 +151,7 @@ def enhance_faces(arr_rgb, data_dir: str = "", max_faces: int = 12,
         try:
             restored = _restore_face_crop(crop)
         except Exception:
+            log.debug("第 %d 张人脸增强失败，保留原图区域", i + 1, exc_info=True)
             continue
         restored = cv2.resize(restored, (x1 - x0, y1 - y0),
                               interpolation=cv2.INTER_CUBIC)
