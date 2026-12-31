@@ -27,7 +27,7 @@
   gap: 4px;
 }
 .ssh-fm-acts .ant-btn { border-radius: 8px; }
-.ssh-fm-acts .anticon-down { font-size: 9px; color: var(--text3); }
+.ssh-fm-acts .anticon-down { font-size: 10px; color: var(--text3); }
 .ssh-fm-workspace { flex: 1; min-height: 0; display: flex; gap: 12px; }
 .ssh-fm-workspace > .ssh-fm-body { min-width: 0; }
 .ssh-transfer-panel {
@@ -142,7 +142,7 @@
   display: flex;
   gap: 10px;
 }
-/* 左：目录树 */
+/* 左：目录树（凹槽导轨） */
 .ssh-fm-tree-wrap {
   flex: none;
   width: 216px;
@@ -154,6 +154,7 @@
   background: var(--surface-2);
   overflow: hidden;
 }
+html[data-theme="dark"] .ssh-fm-tree-wrap { background: #14161a; }
 .ssh-fm-col-t {
   flex: none;
   padding: 6px 10px;
@@ -249,9 +250,9 @@
   flex: none;
   height: 28px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text3);
-  background: var(--surface-2);
+  background: var(--card);
   border-bottom: 1px solid var(--soft-border, rgba(128, 128, 128, 0.1));
 }
 .ssh-fm-rows { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 3px 0; }

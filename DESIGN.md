@@ -4,32 +4,32 @@ description: 本地优先、冷静克制、层次清晰的单人 Windows 桌面�
 colors:
   accent-blue: "#2563eb"
   accent-blue-hover: "#1d4ed8"
-  accent-blue-weak: "#eef4ff"
+  accent-blue-weak: "#f1f5fe"
   accent-blue-dark: "#3b82f6"
   accent-blue-dark-hover: "#60a5fa"
   accent-blue-dark-weak: "#1b2a44"
-  canvas-light: "#f6f7f9"
+  canvas-light: "#fbfbfb"
   surface-light: "#ffffff"
-  recessed-light: "#f2f4f8"
-  track-light: "#e8ecf3"
-  hover-light: "#edf1f6"
+  recessed-light: "#f4f4f5"
+  track-light: "#e9e9ec"
+  hover-light: "#f3f3f5"
   canvas-dark: "#151619"
   surface-dark: "#1c1e24"
   recessed-dark: "#22252d"
   elevated-dark: "#232730"
   track-dark: "#2a2e38"
   hover-dark: "#252933"
-  ink-primary-light: "#181c23"
-  ink-secondary-light: "#4a5568"
-  ink-muted-light: "#647084"
+  ink-primary-light: "#18181b"
+  ink-secondary-light: "#52525b"
+  ink-muted-light: "#71717a"
   ink-primary-dark: "#eff2f6"
   ink-secondary-dark: "#b8c0cd"
   ink-muted-dark: "#8e97a6"
   status-green: "#16a34a"
-  status-orange: "#f59e0b"
-  status-red: "#e5484d"
+  status-orange: "#d97706"
+  status-red: "#dc2626"
   status-purple: "#7c5cfc"
-  status-cyan: "#0aa5c2"
+  status-cyan: "#0891b2"
 typography:
   page-title:
     fontFamily: "\"Segoe UI Variable Text\", system-ui, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif"
@@ -240,6 +240,19 @@ components:
 - 静态卡片使用 `--card` + `1px solid var(--border)` + `--shadow-1`；在设置弹窗等场景中，让舞台背景略退半档（`--bg` / `#181a20`），分组卡自然浮出。
 - 分组标题置于卡片外上方（间距 `8–9px`），行间用 `--soft-border` 内缩分隔，最后一行无底边。
 
+### Tables & List Footers
+- **禁止**在白色卡片内用 `var(--surface-2)` / `var(--surface-3)` 给 UI 列表表头、底栏铺厚灰带（会造成「白 | 灰 | 白 | 灰」夹心）。
+- UI 列表表头与底栏统一与卡片同底（`var(--card)` 或 `transparent`）+ `1px solid var(--soft-border)` 细分割线，列名使用 `font-weight: 500` + `--text3`；仅文档/Markdown/CSV 内嵌数据表保留浅灰表头以助扫读。
+- `var(--surface-2)` 只留给真正可交互的凹槽控件（分段切换轨道、搜索输入框、筛选槽）与局部状态徽章。
+
+### Light Palettes（浅色 4 套可实时切换）
+- 默认 `pure`（纯白清朗）：纯白侧栏 `#ffffff` + 近纯白画布 `#fbfbfb` + 零色偏灰凹槽 `#f4f4f5`。
+- 可选 `paper`（暖纸静墨，含暖调低饱和语义色）、`neutral`（零偏铅灰，Linear 风）、`slate`（青石松烟，Craft 深青蓝）。通过 `html[data-theme="light"][data-palette="..."]` 隔离，零干扰深色模式。
+
+### Dark Palettes（深色 4 套可实时切换）
+- 默认 `charcoal`（炭黑静谧）：`#151619` 画布 + `#1c1e24` 卡片 + `#22252d` 凹槽。
+- 可选 `midnight`（深海曜石，Linear 夜蓝 + 靛蓝 `#6366f1`）、`oled`（曜黑纯墨，`#000000` 真黑高对比）、`warm`（暖夜胡桃，`#171513` 暖灰棕 + 暖调语义色，契合「暖纸静墨」）。通过 `html[data-theme="dark"][data-dark-palette="..."]` 隔离。
+
 ### Navigation & Active State
 - **禁止**在圆角导航项一侧画生硬的 `2.5px–3px` 单边竖条作为唯一激活指示。
 - 统一采用 **柔和主色底 + 内环描边**（侧栏/报告/设置常规列表）或 **浮动卡片胶囊**（设置 V3 左轨：`#fff` 浅 / `#232730` 暗 + 细环）。
@@ -264,4 +277,5 @@ components:
 - **Don't** 使用未定义的 CSS 变量（如未兜底的自定义名称）；引用前在 `base.css` 确认已声明。
 - **Don't** 对用户可见报错/提示文字使用小于 `11px` 的字号。
 - **Don't** 在圆角盒子单侧画 `border-left: 3px` 或 `inset 3px 0 0` 竖条作为通用选中态。
+- **Don't** 在白卡内给 UI 列表表头/底栏铺 `var(--surface-2)` 厚灰带（改用 `var(--card)` / `transparent` + `--soft-border` 细线）。
 - **Don't** 在组件里裸写中性灰 hex（`#fff`、`#f8fafc`、`#e5e7eb`、`#64748b`、`#333`）替代 `--card` / `--surface-*` / `--border` / `--text*`（特殊媒体/终端/QR 表面除外）。

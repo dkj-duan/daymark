@@ -3,11 +3,11 @@ import {
   Alert, Button, Drawer, Input, Spin, Tag, Tooltip, message,
 } from 'antd';
 import {
-  BranchesOutlined, CheckOutlined, CheckSquareOutlined, CopyOutlined, DiffOutlined,
+  ArrowDownOutlined, BranchesOutlined, CheckOutlined, CheckSquareOutlined, CopyOutlined, DiffOutlined,
   DownOutlined, EyeOutlined, FileTextOutlined, GithubOutlined, InboxOutlined, IssuesCloseOutlined,
-  LeftOutlined, LineChartOutlined, ReadOutlined, ReloadOutlined, RightOutlined,
+  LeftOutlined, LineChartOutlined, LoadingOutlined, ReadOutlined, ReloadOutlined, RightOutlined,
   RobotOutlined, SafetyCertificateOutlined, SendOutlined, StarFilled, StarOutlined,
-  StopOutlined, TagOutlined, ThunderboltOutlined,
+  StopOutlined, TagOutlined,
 } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
 import GithubReadme from './GithubReadme.jsx';
@@ -79,10 +79,67 @@ export default function RepoDetailDrawer({
   const [aiError, setAiError] = useState('');
   const [aiModel, setAiModel] = useState('');
   const [thinkOpen, setThinkOpen] = useState(false);
+  const [expandedFollowReason, setExpandedFollowReason] = useState({});
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [question, setQuestion] = useState('');
   const [followups, setFollowups] = useState([]);
   const [copiedClone, setCopiedClone] = useState(false);
   const [copiedAi, setCopiedAi] = useState(false);
+
+  const aiScrollRef = useRef(null);
+  const stickToBottomRef = useRef(true);
+  const autoScrollingRef = useRef(false);
+
+  const scrollToLatest = useCallback((smooth = false) => {
+    const el = aiScrollRef.current;
+    if (!el) return;
+    stickToBottomRef.current = true;
+    setShowJumpBottom(false);
+    autoScrollingRef.current = true;
+    if (smooth) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      window.setTimeout(() => { autoScrollingRef.current = false; }, 320);
+    } else {
+      el.scrollTop = el.scrollHeight;
+      window.requestAnimationFrame(() => { autoScrollingRef.current = false; });
+    }
+  }, []);
+
+  const handleAiScroll = useCallback(() => {
+    const el = aiScrollRef.current;
+    if (!el || autoScrollingRef.current) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (dist <= 44) {
+      stickToBottomRef.current = true;
+      setShowJumpBottom(false);
+    } else if (dist > 72) {
+      stickToBottomRef.current = false;
+      setShowJumpBottom(true);
+    }
+  }, []);
+
+  const handleAiWheel = useCallback((e) => {
+    if (e.deltaY < 0) {
+      const el = aiScrollRef.current;
+      if (el && el.scrollHeight > el.clientHeight + 24) {
+        stickToBottomRef.current = false;
+        setShowJumpBottom(true);
+      }
+    }
+  }, []);
+
+  const lastFollow = followups[followups.length - 1];
+  useEffect(() => {
+    if (tab !== 'ai' || !stickToBottomRef.current) return;
+    const raf = window.requestAnimationFrame(() => {
+      const el = aiScrollRef.current;
+      if (!el || !stickToBottomRef.current) return;
+      autoScrollingRef.current = true;
+      el.scrollTop = el.scrollHeight;
+      window.requestAnimationFrame(() => { autoScrollingRef.current = false; });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [tab, aiText, aiReasoning, aiLoading, followups.length, lastFollow?.a, lastFollow?.reasoning, lastFollow?.done]);
 
   const activeRepoRef = useRef('');
   const detailAbortRef = useRef(null);
@@ -144,6 +201,10 @@ export default function RepoDetailDrawer({
     setDetail(null);
     setAiText('');
     setAiReasoning('');
+    setThinkOpen(false);
+    setExpandedFollowReason({});
+    setShowJumpBottom(false);
+    stickToBottomRef.current = true;
     setAiError('');
     setAiLoading(false);
     setAiElapsed(0);
@@ -205,6 +266,11 @@ export default function RepoDetailDrawer({
       const jobId = startRes.job_id;
       jobRef.current = { id: jobId, startedAt, isFollowup, q: askText };
       setAiModel(startRes.model || '');
+      stickToBottomRef.current = true;
+      setShowJumpBottom(false);
+      if (isFollowup) {
+        setFollowups((prev) => [...prev, { id: jobId, q: askText, a: '', reasoning: '', done: false }]);
+      }
 
       tickRef.current = setInterval(() => {
         setAiElapsed((Date.now() - startedAt) / 1000);
@@ -218,21 +284,25 @@ export default function RepoDetailDrawer({
           const res = await api('GET', `/api/ai/chat/result?job_id=${encodeURIComponent(jobId)}`);
           if (jobRef.current.id !== jobId || activeRepoRef.current !== curRepo) return;
           setAiElapsed((Date.now() - startedAt) / 1000);
-          setAiReasoning(res.reasoning || '');
           if (isFollowup) {
-            if (res.text) {
-              setFollowups((prev) => {
-                const idx = prev.findIndex((f) => f.id === jobId);
-                const entry = { id: jobId, q: askText, a: res.text, done: !!res.done };
-                if (idx >= 0) {
-                  const next = [...prev];
-                  next[idx] = entry;
-                  return next;
-                }
-                return [...prev, entry];
-              });
-            }
+            setFollowups((prev) => {
+              const idx = prev.findIndex((f) => f.id === jobId);
+              const entry = {
+                id: jobId,
+                q: askText,
+                a: res.text || '',
+                reasoning: res.reasoning || '',
+                done: !!res.done,
+              };
+              if (idx >= 0) {
+                const next = [...prev];
+                next[idx] = entry;
+                return next;
+              }
+              return [...prev, entry];
+            });
           } else {
+            setAiReasoning(res.reasoning || '');
             setAiText(res.text || '');
           }
           if (res.error && !res.text) setAiError(res.error);
@@ -707,48 +777,122 @@ export default function RepoDetailDrawer({
             {aiLoading && <span className="trd-ai-sweep" aria-hidden="true" />}
           </div>
 
-          <div className="trd-scroll">
-            {aiError && <Alert type="error" showIcon message={aiError} />}
+          <div
+            className="trd-scroll"
+            ref={aiScrollRef}
+            onScroll={handleAiScroll}
+            onWheel={handleAiWheel}
+          >
+            <div className="trd-chat-turns">
+              {aiError && <Alert type="error" showIcon message={aiError} />}
 
-            {aiReasoning && (
-              <div className={`trd-thinking${thinkOpen ? ' is-open' : ''}`}>
-                <button type="button" className="trd-thinking-head" onClick={() => setThinkOpen((v) => !v)}>
-                  <span className="trd-thinking-label">
-                    <ThunderboltOutlined className={aiLoading && !aiText ? 'is-pulse' : ''} />
-                    <span>思考过程</span>
-                    <em>{aiReasoning.length} 字</em>
-                  </span>
-                  <DownOutlined className="trd-thinking-arrow" />
-                </button>
-                <div className="trd-thinking-collapse">
-                  <div className="trd-thinking-inner">
-                    <pre className="trd-thinking-body">{aiReasoning}</pre>
+              {(aiText || aiReasoning || (aiLoading && !followups.length)) && (
+                <div className="trd-chat-turn">
+                  <div className="trd-user-row">
+                    <div className="trd-user-bubble">解读这个仓库：{repo.full_name}</div>
+                  </div>
+                  <div className="trd-ai-row">
+                    <div className="trd-ai-head">
+                      <span className="trd-ai-avatar"><RobotOutlined /></span>
+                      {aiLoading && !followups.length ? (
+                        <span className="trd-ai-status-inline is-busy">
+                          <LoadingOutlined spin />
+                          <span>{aiText ? '生成中…' : aiReasoning ? '深度思考中…' : '正在连接模型…'}</span>
+                        </span>
+                      ) : (
+                        <span className="trd-ai-status-inline">
+                          {aiModel || 'AI 助手'}
+                        </span>
+                      )}
+                      {aiReasoning && (
+                        <button
+                          type="button"
+                          className="trd-inline-btn"
+                          onClick={() => setThinkOpen((v) => !v)}
+                        >
+                          {thinkOpen ? <DownOutlined /> : <RightOutlined />}
+                          <span>思考过程</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {thinkOpen && aiReasoning && (
+                      <div className="trd-reasoning">{aiReasoning}</div>
+                    )}
+
+                    <div className={`trd-ai-content${aiLoading && !followups.length ? ' is-streaming' : ''}`}>
+                      {aiText ? (
+                        <AiText text={renderedAiText} streaming={aiLoading && !followups.length} />
+                      ) : (
+                        <div className="trd-ai-skeleton" aria-hidden="true">
+                          <span /><span /><span />
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {(aiText || (aiLoading && !followups.length)) && (
-              <div className={`trd-ai-card${aiLoading && !followups.length ? ' is-streaming' : ''}`}>
-                {aiText ? (
-                  <AiText text={renderedAiText} streaming={aiLoading && !followups.length} />
-                ) : (
-                  <div className="trd-ai-skeleton" aria-hidden="true">
-                    <span /><span /><span />
+              {followups.map((f) => {
+                const showFollowReason = !!expandedFollowReason[f.id];
+                const isFollowBusy = !f.done && aiLoading;
+                return (
+                  <div key={f.id} className="trd-chat-turn">
+                    <div className="trd-user-row">
+                      <div className="trd-user-bubble">{f.q}</div>
+                    </div>
+                    <div className="trd-ai-row">
+                      <div className="trd-ai-head">
+                        <span className="trd-ai-avatar"><RobotOutlined /></span>
+                        {isFollowBusy ? (
+                          <span className="trd-ai-status-inline is-busy">
+                            <LoadingOutlined spin />
+                            <span>{f.a ? '生成中…' : f.reasoning ? '深度思考中…' : '正在连接模型…'}</span>
+                          </span>
+                        ) : (
+                          <span className="trd-ai-status-inline">{aiModel || 'AI 助手'}</span>
+                        )}
+                        {f.reasoning && (
+                          <button
+                            type="button"
+                            className="trd-inline-btn"
+                            onClick={() => setExpandedFollowReason((p) => ({ ...p, [f.id]: !p[f.id] }))}
+                          >
+                            {showFollowReason ? <DownOutlined /> : <RightOutlined />}
+                            <span>思考过程</span>
+                          </button>
+                        )}
+                      </div>
+                      {showFollowReason && f.reasoning && (
+                        <div className="trd-reasoning">{f.reasoning}</div>
+                      )}
+                      <div className={`trd-ai-content${isFollowBusy ? ' is-streaming' : ''}`}>
+                        {f.a ? (
+                          <AiText text={isFollowBusy ? softenStreamingMd(f.a) : f.a} streaming={isFollowBusy} />
+                        ) : (
+                          <div className="trd-ai-skeleton" aria-hidden="true">
+                            <span /><span /><span />
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                )}
-              </div>
-            )}
-
-            {followups.map((f) => (
-              <div key={f.id} className="trd-followup">
-                <div className="trd-followup-q">{f.q}</div>
-                <div className={`trd-ai-card${!f.done && aiLoading ? ' is-streaming' : ''}`}>
-                  <AiText text={!f.done && aiLoading ? softenStreamingMd(f.a) : f.a} streaming={!f.done && aiLoading} />
-                </div>
-              </div>
-            ))}
+                );
+              })}
+            </div>
           </div>
+
+          {showJumpBottom && (aiText || followups.length > 0) && (
+            <button
+              type="button"
+              className={`trd-jump-btn${aiLoading ? ' is-streaming' : ''}`}
+              onClick={() => scrollToLatest(true)}
+            >
+              {aiLoading && <span className="trd-jump-dot" />}
+              <ArrowDownOutlined />
+              <span>{aiLoading ? '正在生成 · 回到底部' : '返回最新消息'}</span>
+            </button>
+          )}
         </div>
       )}
 

@@ -2,26 +2,27 @@
    自包含双主题令牌：顶栏/侧栏/底栏跟随主题，终端配色跟随主题。 */
 
 :root {
-  --bg: #FDFDFC;
+  --bg: #f6f7f9;
   --card: #ffffff;
-  --border: #e5eaf2;
-  --text: #1d2129;
-  --text2: #4e5969;
-  --text3: #657184;
+  --border: rgba(15, 23, 42, .09);
+  --text: #181c23;
+  --text2: #4a5568;
+  --text3: #647084;
   --primary: #2563eb;
   --primary-weak: #eef4ff;
   --green: #16a34a;
   --green-bg: #e8f8ee;
   --orange: #d97706;
   --orange-bg: #fef3c7;
-  --red: #dc2626;
-  --red-bg: #fee2e2;
+  --red: #e5484d;
+  --red-bg: #feeceb;
   --gold: #d97706;
-  --surface-2: #f7f9fc;
-  --surface-3: #edf1f7;
-  --hover: #f1f4f9;
-  --soft-border: #e9edf4;
+  --surface-2: #f2f4f8;
+  --surface-3: #e8ecf3;
+  --hover: #edf1f6;
+  --soft-border: rgba(15, 23, 42, .055);
   --term-bg: #ffffff;
+  --shadow-1: 0 1px 2px rgba(15, 23, 42, .05), 0 2px 6px rgba(15, 23, 42, .04);
   --dur-fast: .15s;
   --dur: .22s;
   --dur-slow: .3s;
@@ -63,6 +64,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 .sshq {
@@ -88,11 +90,10 @@ body {
 .sshq-bar .dot {
   width: 7px; height: 7px; border-radius: 50%; flex: none;
   background: var(--border);
-  transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+  transition: background-color var(--dur) var(--ease-out);
 }
 .sshq-bar .dot.on {
   background: var(--green);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--green) 58%, transparent);
 }
 .sshq-title {
   flex: none;
@@ -121,20 +122,27 @@ body {
   max-width: 190px;
   padding: 0 6px 0 9px;
   border-radius: 8px;
-  border: 1px solid var(--soft-border);
+  border: 1px solid transparent;
   background: var(--surface-2);
   color: var(--text2);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
 }
+.sshq-tab:active { transform: scale(.97); }
 .sshq-tab:hover { background: var(--hover); color: var(--text); }
 .sshq-tab.on {
-  background: var(--primary-weak);
-  border-color: color-mix(in srgb, var(--primary) 34%, transparent);
-  color: var(--primary);
+  background: var(--card);
+  border-color: var(--border);
+  box-shadow: var(--shadow-1, none);
+  color: var(--text);
   font-weight: 600;
+}
+html[data-theme="dark"] .sshq-tab.on {
+  background: var(--surface-3);
+  border-color: var(--border);
+  box-shadow: none;
 }
 .sshq-tab-label {
   overflow: hidden;
@@ -359,6 +367,7 @@ body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 4px 6px;
 }
 .sshq-sftp-msg {
@@ -421,7 +430,7 @@ body {
   flex: none;
   padding: 6px 10px;
   border-top: 1px solid var(--soft-border);
-  background: var(--surface-2);
+  background: var(--card);
   font-size: 11px;
   color: var(--text3);
 }

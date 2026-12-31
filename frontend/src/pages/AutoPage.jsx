@@ -154,7 +154,9 @@ export default function AutoPage({ route }) {
     return () => { window.clearInterval(timer); workId.current++; chatEpoch.current++; };
   }, []);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const hasLoadedRef = useRef(false);
 
   // 自动保存：saved / saving / dirty / error 四态，顶栏显示状态字
   const [saveState, setSaveState] = useState('saved');
@@ -252,15 +254,21 @@ export default function AutoPage({ route }) {
     setSelectedId(null);
   }, [resetWorkspace]);
 
-  const loadAll = useCallback(async (keepId) => {
-    setLoading(true);
-    setLoadError('');
+  const loadAll = useCallback(async (keepId, silent) => {
+    const isSilent = silent ?? hasLoadedRef.current;
+    if (isSilent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+      setLoadError('');
+    }
     try {
       const [taskRes, typeRes, srcRes] = await Promise.all([
         api('GET', '/api/auto/tasks'),
         api('GET', '/api/auto/node_types').catch(() => ({ types: [] })),
         api('GET', '/api/auto/sources').catch(() => ({})),
       ]);
+      hasLoadedRef.current = true;
       setTypes(typeRes.types || []);
       setSourcesMeta({
         ssh_hosts: srcRes.ssh_hosts || [],
@@ -269,14 +277,17 @@ export default function AutoPage({ route }) {
       });
       const list = taskRes.tasks || [];
       setTasks(list);
+      setLoadError('');
       if (keepId) {
         const pick = list.find((t) => t.id === keepId);
         if (pick) applyTask(pick);
       }
     } catch (err) {
-      setLoadError(err.message || '加载失败');
+      if (isSilent) message.error(err.message || '刷新失败');
+      else setLoadError(err.message || '加载失败');
     } finally {
-      setLoading(false);
+      if (isSilent) setRefreshing(false);
+      else setLoading(false);
     }
   }, [applyTask]);
 
@@ -1012,7 +1023,7 @@ export default function AutoPage({ route }) {
 
   const shownTasks = useMemo(() => filteredTasks(tasks, options.search, options.filter, options.sort), [tasks, options]);
   if (loading) return <PageLoadingDeferred minHeight={280} />;
-  if (loadError) return <PageError description={loadError} onRetry={() => loadAll()} />;
+  if (loadError) return <PageError description={loadError} onRetry={() => loadAll(undefined, false)} />;
 
   // ==================== 列表页 ====================
   if (view === 'browse') {
@@ -1032,7 +1043,11 @@ export default function AutoPage({ route }) {
                 onChange={handleImportFile}
               />
               <Tooltip title="刷新">
-                <Button icon={<ReloadOutlined />} onClick={() => loadAll()} />
+                <Button
+                  icon={<ReloadOutlined spin={refreshing} />}
+                  disabled={refreshing}
+                  onClick={() => loadAll(undefined, true)}
+                />
               </Tooltip>
               <Button icon={<UploadOutlined />} onClick={() => importInputRef.current?.click()}>
                 导入流程
@@ -1100,7 +1115,7 @@ export default function AutoPage({ route }) {
                 </div>
                 {(task.graph?.nodes?.length > 0) && (
                   <div className="auto-card-flow">
-                    {task.graph.nodes.slice(0, 4).map((nd, idx) => (
+                    {task.graph.nodes.slice(0, 2).map((nd, idx) => (
                       <React.Fragment key={nd.id || idx}>
                         {idx > 0 && <span className="auto-card-arrow">→</span>}
                         <span className="auto-card-chip" title={nd.title}>
@@ -1108,12 +1123,12 @@ export default function AutoPage({ route }) {
                             className="auto-card-chip-dot"
                             style={{ background: typeToneMap[nd.type] || 'var(--primary)' }}
                           />
-                          {nd.title || nd.type}
+                          <span className="auto-card-chip-txt">{nd.title || nd.type}</span>
                         </span>
                       </React.Fragment>
                     ))}
-                    {task.graph.nodes.length > 4 && (
-                      <span className="auto-card-arrow">+{task.graph.nodes.length - 4}</span>
+                    {task.graph.nodes.length > 2 && (
+                      <span className="auto-card-more">+{task.graph.nodes.length - 2}</span>
                     )}
                   </div>
                 )}
@@ -1151,17 +1166,51 @@ export default function AutoPage({ route }) {
                     {RUN_TEXT[task.last_status] || '未运行'}
                   </Tag>
                   <span className="auto-card-foot-gap" />
-                  <Button type="text" size="small" icon={<CopyOutlined />} title="克隆任务（默认停用并脱敏敏感凭据）"
-                    aria-label="克隆任务" onClick={e => {
-                      e.stopPropagation();
-                      cloneTask(task);
-                    }} />
-                  <Button type="text" size="small" icon={<DownloadOutlined />} title="导出流程 JSON"
-                    aria-label="导出流程" onClick={e => {
-                      e.stopPropagation();
-                      exportTaskJson(task);
-                    }} />
-                  <Button size="small" type="text" icon={<PlayCircleOutlined />} disabled={!task.graph?.nodes?.length || starting}
+                  <div className="auto-card-actions">
+                    <Button type="text" size="small" icon={<CopyOutlined />} title="克隆任务（默认停用并脱敏敏感凭据）"
+                      aria-label="克隆任务" onClick={e => {
+                        e.stopPropagation();
+                        cloneTask(task);
+                      }} />
+                    <Button type="text" size="small" icon={<DownloadOutlined />} title="导出流程 JSON"
+                      aria-label="导出流程" onClick={e => {
+                        e.stopPropagation();
+                        exportTaskJson(task);
+                      }} />
+                    <span className="auto-card-hist"
+                      role="button"
+                      tabIndex={-1}
+                      title="查看执行历史"
+                      onClick={(e) => { e.stopPropagation(); setHistoryTask(task); }}
+                      onKeyDown={(e) => e.stopPropagation()}
+                    >
+                      <HistoryOutlined />
+                    </span>
+                    <Popconfirm
+                      title={`删除「${task.name}」？`}
+                      description="执行记录会一并删除，不可恢复"
+                      okText="删除"
+                      cancelText="取消"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={(e) => { e?.stopPropagation?.(); removeTask(task); }}
+                      onCancel={(e) => e?.stopPropagation?.()}
+                    >
+                      <span
+                        className="auto-card-del"
+                        role="button"
+                        tabIndex={-1}
+                        title="删除任务"
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
+                        <DeleteOutlined />
+                      </span>
+                    </Popconfirm>
+                  </div>
+                  <button
+                    type="button"
+                    className="auto-card-run"
+                    disabled={!task.graph?.nodes?.length || starting}
                     onClick={async e => {
                       e.stopPropagation();
                       const key = workId.current;
@@ -1171,36 +1220,11 @@ export default function AutoPage({ route }) {
                         if (key === workId.current) { openTask(task); setRunId(res.run_id); applyFold(true); }
                       } catch (err) { message.error(err.message || '启动失败'); }
                       finally { setStarting(false); }
-                    }}>运行</Button>
-                  <span className="auto-card-hist"
-                    role="button"
-                    tabIndex={-1}
-                    title="查看执行历史"
-                    onClick={(e) => { e.stopPropagation(); setHistoryTask(task); }}
-                    onKeyDown={(e) => e.stopPropagation()}
+                    }}
                   >
-                    <HistoryOutlined /> 历史
-                  </span>
-                  <Popconfirm
-                    title={`删除「${task.name}」？`}
-                    description="执行记录会一并删除，不可恢复"
-                    okText="删除"
-                    cancelText="取消"
-                    okButtonProps={{ danger: true }}
-                    onConfirm={(e) => { e?.stopPropagation?.(); removeTask(task); }}
-                    onCancel={(e) => e?.stopPropagation?.()}
-                  >
-                    <span
-                      className="auto-card-del"
-                      role="button"
-                      tabIndex={-1}
-                      title="删除任务"
-                      onClick={(e) => e.stopPropagation()}
-                      onKeyDown={(e) => e.stopPropagation()}
-                    >
-                      <DeleteOutlined />
-                    </span>
-                  </Popconfirm>
+                    <PlayCircleOutlined />
+                    <span>运行</span>
+                  </button>
                 </div>
               </div>
             ))}
@@ -1437,6 +1461,7 @@ export default function AutoPage({ route }) {
           tabIndex={saveState === 'error' ? 0 : undefined}>
           {saveText}
         </span>
+        <span className="auto-work-sep" aria-hidden="true" />
         <Popover content={schedulePopover} trigger="click" placement="bottomRight"
           arrow={false}>
           <button type="button" className="auto-work-chip"

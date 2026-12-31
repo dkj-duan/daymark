@@ -220,7 +220,7 @@ export default function InboxDetail({ item, working, onOrganize, onDelete, go })
         {!!assets.length && <InboxAttachments itemId={item.id} assets={assets} />}
 
         {localSuggestions.length > 0 && (
-          <section className="ib-ai-bar" style={{ marginBottom: 10 }}>
+          <section className="ib-ai-bar is-local">
             <div className="ib-ai-bar-info">
               <span className="ib-ai-bar-ico"><ThunderboltOutlined /></span>
               <div>
@@ -228,7 +228,7 @@ export default function InboxDetail({ item, working, onOrganize, onDelete, go })
                 <span>{localSuggestions.map((s) => s.reason).join(' · ')}</span>
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <div className="ib-local-acts">
               {localSuggestions.map((s) => (
                 <Button
                   key={s.id}

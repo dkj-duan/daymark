@@ -29,15 +29,16 @@ function getThemeColors() {
   const isDark = typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark';
   return {
     isDark,
-    text: isDark ? '#e2e8f0' : '#1e293b',
-    subText: isDark ? '#94a3b8' : '#64748b',
-    cardBg: isDark ? 'rgba(22, 27, 38, 0.96)' : 'rgba(255, 255, 255, 0.97)',
-    border: isDark ? '#2d3748' : '#e2e8f0',
-    nodeBorder: isDark ? '#0f172a' : '#ffffff',
-    canvasBg: isDark ? '#111622' : '#f8fafc',
-    linkColor: isDark ? '#60a5fa' : '#2563eb',
-    folderEdge: isDark ? 'rgba(148, 163, 184, 0.28)' : 'rgba(100, 116, 139, 0.26)',
-    tagEdge: isDark ? 'rgba(34, 211, 238, 0.45)' : 'rgba(8, 145, 178, 0.42)',
+    text: isDark ? '#eff2f6' : '#181c23',
+    subText: isDark ? '#8e97a6' : '#647084',
+    cardBg: isDark ? 'rgba(28, 30, 36, 0.96)' : 'rgba(255, 255, 255, 0.98)',
+    legendBg: isDark ? 'rgba(20, 22, 26, 0.92)' : 'rgba(255, 255, 255, 0.92)',
+    border: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.09)',
+    nodeBorder: isDark ? '#14161a' : '#ffffff',
+    canvasBg: isDark ? '#14161a' : '#f6f7f9',
+    linkColor: isDark ? '#3b82f6' : '#2563eb',
+    folderEdge: isDark ? 'rgba(148, 163, 184, 0.24)' : 'rgba(100, 116, 139, 0.22)',
+    tagEdge: isDark ? 'rgba(34, 211, 238, 0.42)' : 'rgba(8, 145, 178, 0.38)',
   };
 }
 
@@ -73,7 +74,7 @@ export default function NoteGraphModal({ open, onClose, onOpenNote, onOpenProjec
 
   useEffect(() => {
     if (open) {
-      zoomRef.current = 1;
+      zoomRef.current = 0.84;
       load();
     }
   }, [open, load]);
@@ -317,7 +318,7 @@ export default function NoteGraphModal({ open, onClose, onOpenNote, onOpenProjec
           symbolSize = Math.max(symbolSize, 19);
         }
 
-        const shortLabel = nd.label.length > 15 ? `${nd.label.slice(0, 15)}…` : nd.label;
+        const shortLabel = nd.label.length > 13 ? `${nd.label.slice(0, 13)}…` : nd.label;
         return {
           id: nd.id,
           name: isFolder ? `${shortLabel} (${nd.note_count})` : shortLabel,
@@ -387,11 +388,15 @@ export default function NoteGraphModal({ open, onClose, onOpenNote, onOpenProjec
         tooltip: {
           trigger: 'item',
           confine: true,
+          showDelay: 90,
+          hideDelay: 0,
+          transitionDuration: 0.1,
+          alwaysShowContent: false,
           backgroundColor: tc.cardBg,
           borderColor: tc.border,
           borderWidth: 1,
           padding: [10, 13],
-          extraCssText: 'border-radius:10px;box-shadow:0 10px 28px rgba(15,23,42,0.18);max-width:300px;white-space:normal;',
+          extraCssText: 'border-radius:12px;box-shadow:0 12px 28px rgba(15,23,42,0.16);max-width:300px;white-space:normal;',
           formatter: (params) => {
             if (params.dataType !== 'node') return '';
             const m = nodeMetaRef.current.get(params.data?.id);
@@ -428,11 +433,16 @@ export default function NoteGraphModal({ open, onClose, onOpenNote, onOpenProjec
         },
         legend: [{
           type: 'scroll',
-          bottom: 8,
-          left: 14,
-          right: 14,
-          itemWidth: 10,
-          itemHeight: 10,
+          bottom: 10,
+          left: 'center',
+          itemWidth: 9,
+          itemHeight: 9,
+          itemGap: 14,
+          padding: [6, 14],
+          borderRadius: 99,
+          backgroundColor: tc.legendBg,
+          borderColor: tc.border,
+          borderWidth: 1,
           icon: 'circle',
           textStyle: { color: tc.subText, fontSize: 11.5 },
           pageIconColor: tc.text,
@@ -447,20 +457,20 @@ export default function NoteGraphModal({ open, onClose, onOpenNote, onOpenProjec
           draggable: layoutMode === 'force',
           scaleLimit: { min: 0.28, max: 4.2 },
           zoom: zoomRef.current,
-          top: 28,
-          bottom: 46,
-          left: 24,
-          right: 24,
+          top: 40,
+          bottom: 72,
+          left: 48,
+          right: 48,
           data: ecNodes,
           links: ecLinks,
           categories: graphModel.categories,
           circular: { rotateLabel: true },
           force: {
             initLayout: 'circular',
-            repulsion: nodeCount > 100 ? 220 : 320,
-            gravity: 0.14,
-            edgeLength: groupByFolder ? [56, 118] : [75, 145],
-            friction: 0.62,
+            repulsion: nodeCount > 100 ? 180 : 230,
+            gravity: 0.22,
+            edgeLength: groupByFolder ? [46, 96] : [64, 122],
+            friction: 0.64,
             layoutAnimation: true,
           },
           labelLayout: { hideOverlap: true },
@@ -517,8 +527,8 @@ export default function NoteGraphModal({ open, onClose, onOpenNote, onOpenProjec
   const resetCamera = () => {
     const inst = chartRef.current;
     if (!inst || inst.isDisposed?.()) return;
-    zoomRef.current = 1;
-    inst.setOption({ series: [{ zoom: 1, center: null }] });
+    zoomRef.current = 0.84;
+    inst.setOption({ series: [{ zoom: 0.84, center: null }] });
   };
 
   const exportPng = () => {

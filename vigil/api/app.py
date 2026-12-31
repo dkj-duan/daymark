@@ -36,6 +36,12 @@ class AppApiMixin:
         theme = str((body or {}).get("theme") or "").strip().lower()
         if theme not in ("dark", "light"):
             raise ApiError(400, "主题只能是 dark 或 light")
+        palette = str((body or {}).get("palette") or "").strip().lower()
+        if palette and palette not in ("pure", "paper", "neutral", "slate"):
+            raise ApiError(400, "浅色配色只能是 pure / paper / neutral / slate")
+        dark_palette = str((body or {}).get("dark_palette") or "").strip().lower()
+        if dark_palette and dark_palette not in ("charcoal", "midnight", "oled", "warm"):
+            raise ApiError(400, "深色配色只能是 charcoal / midnight / oled / warm")
 
         def _hex(key: str) -> str:
             """只接受 #RRGGBB——这几个值会被塞进 DWM，别让前端随便传。"""
@@ -43,13 +49,24 @@ class AppApiMixin:
             return raw if _HEX6.match(raw) else ""
 
         app = dict(self.storage.get_setting("app", {}) or {})
+        dirty = False
         if app.get("theme") != theme:
             app["theme"] = theme
+            dirty = True
+        if palette and app.get("light_palette") != palette:
+            app["light_palette"] = palette
+            dirty = True
+        if dark_palette and app.get("dark_palette") != dark_palette:
+            app["dark_palette"] = dark_palette
+            dirty = True
+        if dirty:
             self.storage.set_setting("app", app)
         from ..desktop import win32 as desktop_win32
         return 200, {
             "ok": True,
             "theme": theme,
+            "light_palette": app.get("light_palette") or "pure",
+            "dark_palette": app.get("dark_palette") or "charcoal",
             "windows": desktop_win32.apply_theme_to_windows(theme, {
                 "caption": _hex("caption"),
                 "text": _hex("text"),

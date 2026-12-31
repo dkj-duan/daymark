@@ -168,12 +168,12 @@
 .aud-est-row b.accent { color: var(--primary); }
 .aud-ins-foot {
   flex: none;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--soft-border);
   padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  background: var(--surface-2, var(--bg, #fafbfc));
+  background: transparent;
 }
 .aud-ins-fmt-row {
   display: flex;

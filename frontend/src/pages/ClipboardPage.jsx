@@ -221,8 +221,12 @@ export default function ClipboardPage({ initialQ = '' }) {
   const pageRef = useRef(1);
   const reqRef = useRef(0);
   const listRef = useRef(null);
+  /* 按筛选键（kind|q）缓存首屏列表，切 Tab 秒出零闪烁，再静默校验更新 */
+  const cacheRef = useRef(new Map());
+  const hasLoadedRef = useRef(false);
+  const [syncing, setSyncing] = useState(false);
 
-  const debouncedQ = useRef(debounce((v) => setQ(v), 300)).current;
+  const debouncedQ = useRef(debounce((v) => setQ(v), 240)).current;
   useEffect(() => () => debouncedQ.cancel(), [debouncedQ]);
   useEffect(() => { debouncedQ(qInput.trim()); }, [qInput, debouncedQ]);
   // 全局搜索跳转带入关键词（#/clipboard?q=...）
@@ -230,27 +234,38 @@ export default function ClipboardPage({ initialQ = '' }) {
     if (initialQ) { setQInput(initialQ); setQ(initialQ); }
   }, [initialQ]);
 
-  const fetchPage = useCallback(async (page, { reset = false } = {}) => {
+  const fetchPage = useCallback(async (page, { reset = false, targetKind = kind, targetQ = q } = {}) => {
     const rid = ++reqRef.current;
+    const key = `${targetKind}|${targetQ.trim()}`;
     const params = new URLSearchParams();
     params.set('page', String(page));
     params.set('page_size', String(PAGE_SIZE));
-    if (kind) params.set('kind', kind);
-    if (q.trim()) params.set('q', q.trim());
+    if (targetKind) params.set('kind', targetKind);
+    if (targetQ.trim()) params.set('q', targetQ.trim());
     try {
       const d = await api('GET', `/api/clipboard/list?${params.toString()}`);
       if (rid !== reqRef.current) return; // 过期响应丢弃
       const list = d.items || [];
-      setTotal(d.total || 0);
-      setItems((prev) => (reset || page === 1 ? list : [...(prev || []), ...list]));
+      const nextTotal = d.total || 0;
+      setTotal(nextTotal);
+      setItems((prev) => {
+        const merged = reset || page === 1 ? list : [...(prev || []), ...list];
+        if (reset || page === 1) {
+          cacheRef.current.set(key, { items: merged, total: nextTotal, page: 1 });
+        } else {
+          cacheRef.current.set(key, { items: merged, total: nextTotal, page });
+        }
+        return merged;
+      });
       pageRef.current = page;
+      hasLoadedRef.current = true;
       setFreshAt(Date.now());
       setLoadError(false);
-      return d.total || 0;
+      return nextTotal;
     } catch (e) {
       if (rid !== reqRef.current) return undefined;
       if (page === 1) {
-        setLoadError(true);
+        if (!hasLoadedRef.current) setLoadError(true);
         message.error(e.message);
       }
       return undefined;
@@ -271,17 +286,47 @@ export default function ClipboardPage({ initialQ = '' }) {
     } catch { /* 非关键 */ }
   }, []);
 
+  /* 手动刷新：清缓存并同步拉取列表与计数 */
   const load = useCallback(async () => {
+    cacheRef.current.clear();
     setBusy(true);
     await fetchPage(1, { reset: true });
     setBusy(false);
     loadStats();
   }, [fetchPage, loadStats]);
 
-  useEffect(() => { load(); }, [load]);
+  /* 首次加载：同时拉首屏和统计 */
+  useEffect(() => {
+    fetchPage(1, { reset: true });
+    loadStats();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* 切换 Tab / 搜索：优先命中缓存秒出，再静默校验；不重拉 5 个统计接口、不转刷新按钮 */
+  useEffect(() => {
+    if (!hasLoadedRef.current) return;
+    const key = `${kind}|${q.trim()}`;
+    const hit = cacheRef.current.get(key);
+    if (hit) {
+      setItems(hit.items);
+      setTotal(hit.total);
+      pageRef.current = hit.page || 1;
+      if (listRef.current) listRef.current.scrollTop = 0;
+    }
+    let alive = true;
+    setSyncing(true);
+    fetchPage(1, { reset: true, targetKind: kind, targetQ: q }).finally(() => {
+      if (alive) {
+        setSyncing(false);
+        if (!hit && listRef.current) listRef.current.scrollTop = 0;
+      }
+    });
+    return () => { alive = false; };
+  }, [kind, q, fetchPage]);
 
   useEffect(() => {
     const syncRefresh = () => {
+      cacheRef.current.clear();
       fetchPage(1, { reset: true });
       loadStats();
     };
@@ -305,11 +350,9 @@ export default function ClipboardPage({ initialQ = '' }) {
   useInfiniteScroll(listRef, { onLoadMore: loadMore, hasMore, loading: loadingMore });
 
   /* 所有 useMemo 必须在提前 return 之前：首屏 items 为 null 时若少跑一个钩子，
-     数据到达后再次渲染就会触发 React #310（钩子数量不一致） */
-  const shown = useMemo(
-    () => (items || []).filter((it) => !kind || it.kind === kind),
-    [items, kind],
-  );
+     数据到达后再次渲染就会触发 React #310（钩子数量不一致）。
+     切换 Tab 时保留已缓存/当前服务器页，不再提前用旧页前端过滤导致「闪烁 + 双跳」。 */
+  const shown = useMemo(() => items || [], [items]);
 
   const secretItems = useMemo(
     () => (items || []).filter((it) => it.kind === 'text' && detectSecret(it.content).isSecret),
@@ -336,6 +379,7 @@ export default function ClipboardPage({ initialQ = '' }) {
     }
     if (deleted > 0) {
       const delIds = new Set(secretItems.map((x) => x.id));
+      cacheRef.current.clear();
       setItems((prev) => (prev || []).filter((x) => !delIds.has(x.id)));
       setTotal((t) => Math.max(0, t - deleted));
       loadStats();
@@ -403,7 +447,8 @@ export default function ClipboardPage({ initialQ = '' }) {
   const copyItem = async (it) => {
     try {
       const d = await api('POST', `/api/clipboard/${it.id}/copy`, {});
-      // 后端已把该条刷成最新，本地同步重排，省得手动刷新才能看到它回到第一位
+      // 后端已把该条刷成最新，本地同步重排并清缓存，避免切回旧 Tab 时顺序过时
+      cacheRef.current.clear();
       setItems((prev) => sortItems((prev || []).map(
         (x) => (x.id === it.id ? { ...x, created_at: d.created_at || Date.now() } : x))));
       message.success('已复制，可直接粘贴');
@@ -423,6 +468,7 @@ export default function ClipboardPage({ initialQ = '' }) {
   const pinItem = async (it) => {
     try {
       const d = await api('POST', `/api/clipboard/${it.id}/pin`, { pinned: !it.pinned });
+      cacheRef.current.clear();
       setItems((prev) => sortItems((prev || []).map(
         (x) => (x.id === it.id ? { ...x, pinned: !!d.pinned } : x))));
       message.success(d.pinned ? '已置顶（不会被自动清理）' : '已取消置顶');
@@ -441,8 +487,10 @@ export default function ClipboardPage({ initialQ = '' }) {
   const deleteItem = async (it) => {
     try {
       await api('DELETE', `/api/clipboard/${it.id}`);
+      cacheRef.current.clear();
       setItems((prev) => (prev || []).filter((x) => x.id !== it.id));
       setTotal((t) => Math.max(0, t - 1));
+      loadStats();
       message.success('已删除');
     } catch (e) {
       message.error(e.message || '删除失败');
@@ -534,10 +582,10 @@ export default function ClipboardPage({ initialQ = '' }) {
           {q && <span className="clip-match">{total} 条匹配</span>}
         </div>
 
+        <div className={`clip-syncbar${syncing ? ' is-loading' : ''}`} aria-hidden="true" />
         <div className="clip-list" ref={listRef}>
-          {/* 切类型 / 搜索时内容重放一次进场。不要给 .clip-list 加 key：滚动容器重挂后
-              useInfiniteScroll 的监听还挂在旧节点上，下拉加载会静默失灵 */}
-          <div className="clip-switch switch-enter" key={`${kind}|${q}`}>
+          {/* 切类型 / 搜索时保持容器挂载（移除 key 与 switch-enter 淡入重挂），配合 SWR 缓存实现零闪屏秒切 */}
+          <div className="clip-switch">
             {shown.length === 0 ? (
               <Empty
                 style={{ padding: '56px 0' }}

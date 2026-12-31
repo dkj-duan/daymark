@@ -71,7 +71,11 @@ const ChangelogPage = lazy(() => import('./pages/ChangelogPage.jsx'));
 const DevToolsPage = lazy(() => import('./pages/DevToolsPage.jsx'));
 const GlobalAiChat = lazy(() => import('./components/GlobalAiChat.jsx'));
 
-export default function App({ themeMode = 'light', onToggleTheme }) {
+export default function App({
+  themeMode = 'light', onToggleTheme,
+  lightPalette = 'pure', onChangePalette,
+  darkPalette = 'charcoal', onChangeDarkPalette,
+}) {
   const { message } = AntApp.useApp();
   const initialRouteRef = useRef(null);
   if (!initialRouteRef.current) initialRouteRef.current = parseHash();
@@ -566,6 +570,10 @@ export default function App({ themeMode = 'light', onToggleTheme }) {
                     profile={profile}
                     onSaved={refreshProfile}
                     themeMode={themeMode}
+                    lightPalette={lightPalette}
+                    onChangePalette={onChangePalette}
+                    darkPalette={darkPalette}
+                    onChangeDarkPalette={onChangeDarkPalette}
                     initialSection={dialogRoute.section}
                     onToggleTheme={(want) => {
                       if (!onToggleTheme) return;

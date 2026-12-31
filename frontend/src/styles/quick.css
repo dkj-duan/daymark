@@ -98,7 +98,6 @@ html[data-theme="dark"] {
   min-height: 100%;
   background: var(--bg);
   user-select: none;
-  animation: lcFadeIn var(--dur-fast) var(--ease-out);
 }
 
 .qn-shell {
@@ -116,9 +115,10 @@ html[data-theme="dark"] {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  padding: 2px 16px 12px;
+  gap: 10px;
+  padding: 12px 16px 12px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .qn-targets {
@@ -266,11 +266,13 @@ html[data-theme="dark"] {
 }
 .qn-footer .ant-btn-primary {
   min-width: 98px;
-  height: 36px;
+  height: 34px;
   border-radius: 10px;
   font-weight: 600;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, .22);
+  box-shadow: none;
+  transition: background-color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
 }
+.qn-footer .ant-btn-primary:active:not(.ant-btn-disabled) { transform: scale(.97); }
 .qn-footer .ant-btn-primary:hover:not(.ant-btn-disabled) {
   background: var(--primary-hover);
 }
@@ -293,8 +295,8 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
 .lc-inputbar {
   flex: none;
   position: relative;
-  padding: 0 14px 10px;
-  border-bottom: 1px solid var(--border);
+  padding: 10px 14px 10px;
+  border-bottom: 1px solid var(--soft-border);
   background: var(--card);
   display: flex;
   flex-direction: column;
@@ -401,7 +403,7 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
   font-variant-numeric: tabular-nums;
 }
 
-/* 剪贴板/粘贴识别内容卡：紧凑单行垂直居中，图片支持点击放大 */
+/* 剪贴板/粘贴识别内容卡：紧凑单行垂直居中，图片支持点击放大（零延迟秒出） */
 .lc-content {
   flex: none;
   display: flex;
@@ -412,7 +414,6 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
   border: 1px solid color-mix(in srgb, var(--primary) 20%, var(--border));
   border-radius: 10px;
   background: color-mix(in srgb, var(--primary) 4%, var(--surface-2));
-  animation: lcCardIn var(--dur-fast) var(--ease-out);
 }
 .lc-thumb-btn {
   position: relative;
@@ -590,6 +591,7 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable;
   padding: 4px 10px 8px;
 }
 
@@ -625,25 +627,12 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
-.lc-item::before {
-  content: "";
-  position: absolute;
-  left: 3px;
-  top: 9px;
-  bottom: 9px;
-  width: 3px;
-  border-radius: 99px;
-  background: transparent;
-  transition: background var(--dur-fast) var(--ease);
-}
+.lc-item:active { transform: scale(.992); }
 .lc-item.active {
   background: var(--primary-weak);
-  border-color: color-mix(in srgb, var(--primary) 18%, transparent);
-}
-.lc-item.active::before {
-  background: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 24%, transparent);
 }
 .lc-item.is-instant {
   background: color-mix(in srgb, var(--green) 5%, var(--surface-2));
@@ -817,8 +806,8 @@ html[data-theme="dark"] .qn-chip { background: var(--surface-2) !important; }
   justify-content: space-between;
   gap: 10px;
   padding: 8px 14px;
-  border-top: 1px solid var(--border);
-  background: var(--surface-2);
+  border-top: 1px solid var(--soft-border);
+  background: var(--card);
 }
 .lc-foot-hint {
   font-size: 11.5px;

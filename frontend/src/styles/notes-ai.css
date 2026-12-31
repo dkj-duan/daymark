@@ -197,18 +197,30 @@
 }
 /* 版本对照保留原始 Markdown，以便准确查看将被恢复的内容。 */
 .note-history-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.note-history-column { min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.note-history-column {
+  min-width: 0; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface-2);
+}
 .note-history-column pre { max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 700px) { .note-history-grid { grid-template-columns: 1fr; } }
 
 /* 回收站：标题截断，操作区保持可见。 */
-.notes-trash-hint { color: var(--text-muted, #7c8490); font-size: 13px; margin: 4px 0 16px; }
+.notes-trash-hint { color: var(--text3); font-size: 12.5px; margin: 2px 0 12px; }
 .notes-trash-list { height: min(60vh, 520px); overflow-y: auto; }
 .notes-trash-empty { height: 100%; display: flex; align-items: center; justify-content: center; }
-.notes-trash-row { display: flex; align-items: center; gap: 16px; padding: 12px 4px; border-bottom: 1px solid var(--border-color, #edf0f3); }
+.notes-trash-row {
+  display: flex; align-items: center; gap: 16px;
+  padding: 11px 10px; border-radius: 10px;
+  border-bottom: 1px solid var(--soft-border);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .notes-trash-row:hover { background: var(--surface-2); }
+}
 .notes-trash-details { flex: 1; min-width: 0; }
-.notes-trash-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.notes-trash-date { margin-top: 4px; color: var(--text-muted, #8b929c); font-size: 12px; }
+.notes-trash-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--text); }
+.notes-trash-date { margin-top: 3px; color: var(--text3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .notes-trash-actions { display: flex; flex: none; gap: 8px; }
 
 /* 创建待办时内容长度变化不改变弹窗尺寸，小窗口仍可滚动。 */

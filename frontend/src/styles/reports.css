@@ -17,11 +17,12 @@
   --lib-w: 248px;
   position: relative;
   width: var(--lib-w); flex: none; min-height: 0;
-  background: var(--card); border: 1px solid var(--border);
-  border-radius: var(--radius); box-shadow: var(--shadow-1);
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--radius-panel, 16px); box-shadow: none;
   overflow: hidden;
   transition: width var(--dur-slow) var(--ease-slide);
 }
+html[data-theme="dark"] .reports-lib { background: #14161a; }
 .reports-lib.is-collapsed { width: 54px; }
 .rlib-full {
   position: absolute; inset: 0; width: var(--lib-w);
@@ -53,8 +54,8 @@
 .rlib-collapse {
   width: 28px; height: 28px; flex: none; display: grid; place-items: center;
   border: 1px solid var(--border); border-radius: 8px;
-  background: var(--surface-2); color: var(--text3); cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  background: var(--card); color: var(--text3); cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 .rlib-collapse:hover { color: var(--text); background: var(--hover); }
 .rlib-collapse:active { transform: scale(.95); }
@@ -63,16 +64,16 @@
   width: 36px; height: 34px; border: 1px solid transparent; border-radius: 8px;
   background: transparent; color: var(--text3); cursor: pointer;
   font-size: 12px; font-weight: 700;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .rlib-glyph:hover { background: var(--hover); color: var(--text); }
-.rlib-glyph.on { background: var(--primary-weak); color: var(--primary); border-color: transparent; }
+.rlib-glyph.on { background: var(--card); color: var(--primary); border-color: var(--border); box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
 .rlib-glyph-n {
   position: absolute; top: -3px; right: -4px;
   min-width: 15px; height: 15px; padding: 0 3px; border-radius: 99px;
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--surface-3); color: var(--text2);
-  font-style: normal; font-size: 9.5px; font-weight: 700; line-height: 1;
+  font-style: normal; font-size: 10px; font-weight: 700; line-height: 1;
   font-variant-numeric: tabular-nums;
   border: 1px solid var(--card);
 }
@@ -80,47 +81,53 @@
 .rlib-gear { margin-top: auto; }
 
 .rlib-kinds {
-  flex: none; display: flex; flex-direction: column; gap: 2px;
-  padding: 2px 8px 10px; border-bottom: 1px solid var(--border);
+  flex: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
+  padding: 2px 10px 12px; border-bottom: 1px solid var(--soft-border);
 }
 .rlib-kind {
-  display: flex; align-items: center; gap: 9px;
-  width: 100%; padding: 8px 10px; border: 0;
-  border-radius: 8px; background: transparent; color: var(--text2);
+  display: flex; align-items: center; gap: 6px;
+  width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid transparent;
+  border-radius: 10px; background: transparent; color: var(--text2);
   cursor: pointer; text-align: left;
-  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
-              box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease-out);
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
-.rlib-kind:hover { background: var(--hover); color: var(--text); }
-.rlib-kind:active { transform: scale(.985); }
+@media (hover: hover) and (pointer: fine) {
+  .rlib-kind:hover { background: var(--hover); color: var(--text); }
+}
+.rlib-kind:active { transform: scale(.97); }
 .rlib-kind.on {
-  background: var(--primary-weak);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 16%, transparent);
+  background: var(--card);
+  border-color: var(--border);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .05);
   color: var(--primary); font-weight: 650;
 }
 .rlib-kind-glyph {
-  width: 24px; height: 24px; flex: none; display: grid; place-items: center;
-  border-radius: 8px; background: var(--surface-3);
+  width: 22px; height: 22px; flex: none; display: grid; place-items: center;
+  border-radius: 6px; background: var(--surface-3);
   font-size: 11px; font-weight: 700; color: var(--text3);
 }
-.rlib-kind.on .rlib-kind-glyph { background: var(--card); color: var(--primary); }
-.rlib-kind-name { flex: 1; min-width: 0; font-size: 13px; }
+.rlib-kind.on .rlib-kind-glyph { background: var(--primary-weak); color: var(--primary); }
+.rlib-kind-name { flex: 1; min-width: 0; font-size: 12.5px; white-space: nowrap; }
 .rlib-kind-n {
-  flex: none; min-width: 22px; text-align: right; font-size: 11px;
+  flex: none; min-width: 18px; text-align: right; font-size: 11px;
   color: var(--text3); font-variant-numeric: tabular-nums;
 }
-.rlib-kind.on .rlib-kind-n { color: var(--primary); }
+.rlib-kind.on .rlib-kind-n { color: var(--primary); font-weight: 650; }
 
-.rlib-list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; }
+.rlib-list { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 8px 14px; }
 .rlib-list-head {
   display: flex; justify-content: space-between; align-items: center;
-  padding: 2px 6px 7px; font-size: 11px; color: var(--text3);
-  letter-spacing: .02em;
+  padding: 2px 6px 8px; font-size: 11px; color: var(--text3); font-variant-numeric: tabular-nums;
+  letter-spacing: .01em;
 }
-.rlib-filter { padding: 0 2px 8px; }
+.rlib-filter { padding: 0 2px 10px; }
 .rlib-filter .ant-input-affix-wrapper {
-  border-radius: 8px; background: var(--surface-2); border-color: var(--soft-border);
+  border-radius: 8px; background: var(--card); border-color: var(--border);
   font-size: 12px;
+}
+html[data-theme="dark"] .rlib-filter .ant-input-affix-wrapper {
+  background: #1c1f26 !important; border-color: rgba(255, 255, 255, .07) !important;
 }
 .rlib-filter .ant-input-affix-wrapper:hover,
 .rlib-filter .ant-input-affix-wrapper-focused {
@@ -128,12 +135,20 @@
 }
 .rlib-item {
   width: 100%; display: flex; align-items: center; gap: 8px;
-  padding: 8px 8px; border: 0; border-radius: 8px;
+  padding: 9px 10px; margin-bottom: 2px; border: 1px solid transparent; border-radius: 10px;
   background: transparent; color: var(--text2); cursor: pointer; text-align: left;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
-.rlib-item:hover { background: var(--hover); }
-.rlib-item.on { background: var(--primary-weak); color: var(--primary); }
+@media (hover: hover) and (pointer: fine) {
+  .rlib-item:hover { background: var(--hover); }
+}
+.rlib-item:active { transform: scale(.985); }
+.rlib-item.on {
+  background: var(--card); color: var(--primary);
+  border-color: var(--border);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .06);
+}
 .rlib-item.is-current { margin-bottom: 2px; }
 .rlib-dot {
   width: 6px; height: 6px; border-radius: 50%; flex: none;
@@ -200,10 +215,30 @@
   flex: 1; min-width: 0; min-height: 0;
   display: flex; flex-direction: column;
 }
-.report-head { margin-bottom: 12px; }
-.report-head .gen-head-main { align-items: flex-start; }
-.report-head .gen-head-title-row { row-gap: 6px; }
-.report-head .gen-head-meta { font-variant-numeric: tabular-nums; }
+/* 统一单张报告纸面：合并原先拆成两张卡片的顶部操作头与正文卡，消除双倍描边与重复标题 */
+.report-body {
+  flex: 1; min-height: 0; display: flex; align-items: stretch; gap: 14px;
+}
+.report-sheet-shell {
+  flex: 1; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: var(--radius-panel, 16px);
+  background: var(--card); border: 1px solid var(--border); box-shadow: var(--shadow-1);
+}
+.report-head {
+  flex: none; margin: 0; padding: 16px 24px 14px;
+  background: var(--card); border: 0; border-bottom: 1px solid var(--soft-border);
+  border-radius: 0; box-shadow: none;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 18px; flex-wrap: wrap;
+}
+.report-head .gen-head-main { align-items: flex-start; min-width: 0; flex: 1 1 420px; }
+.report-head .gen-head-title-row { row-gap: 6px; align-items: center; }
+.report-head .gen-head-title {
+  font-size: 20px; font-weight: 720; letter-spacing: -.025em; line-height: 1.25;
+  text-wrap: balance;
+}
+.report-head .gen-head-meta { font-variant-numeric: tabular-nums; margin-top: 8px; }
+.report-range-txt { color: var(--text3); font-size: 12px; }
 /* 切类型/周期的换稿动画：只做轻微上浮 + 透明度 0.6→1。
    不能从 0 淡入——那一瞬间整块正文是透明的，看起来就是「屏闪」。 */
 @keyframes reportSheetIn {
@@ -213,35 +248,81 @@
 .report-sheet { animation: reportSheetIn var(--dur) var(--ease-out) both; }
 @keyframes fadeSwap { from { opacity: .55; } to { opacity: 1; } }
 .fade-swap { animation: fadeSwap var(--dur-fast) var(--ease-out) both; }
-.report-nav-line { gap: 8px 10px; }
+.report-nav-line { gap: 8px 10px; align-items: center; }
 .report-nav-line .gen-week-step { flex: none; flex-wrap: nowrap; }
 .report-nav-line .gen-step-back { white-space: nowrap; flex: none; }
-.report-head .gen-head-actions { align-self: flex-start; }
+.report-head .gen-head-actions { align-self: flex-start; margin-left: auto; }
 
-/* 正文卡头的内容级操作：复制 / 纯文本 / 邮件 / 刷新 */
+/* 细线二级工具栏：替代原先重复的紫图标「报告正文」大标题头 */
+.report-subbar {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 7px 22px;
+  background: var(--soft); border-bottom: 1px solid var(--soft-border);
+}
+.report-subbar-l {
+  display: inline-flex; align-items: center; gap: 8px; min-width: 0;
+}
+.report-subbar-l .card-link {
+  border: 0; background: none; padding: 0; cursor: pointer;
+  color: var(--primary); font-size: 12px; font-weight: 500;
+}
+.report-subbar-meta {
+  font-size: 12px; color: var(--text3); font-variant-numeric: tabular-nums;
+}
+/* 正文工具栏内容级操作：编辑 / 复制 / 导出 / 刷新 */
 .report-doc-acts {
   margin-left: auto; display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
 }
-.report-doc .gen-doc-head .card-link { margin-left: 2px; }
-.report-doc-acts .gen-action-div { margin: 0 2px; }
+.report-doc-acts .gen-action-div { margin: 0 3px; }
 
-.report-body {
-  flex: 1; min-height: 0; display: flex; align-items: stretch; gap: 14px;
+.report-doc {
+  flex: 1; min-width: 0; min-height: 0; position: relative;
+  display: flex; flex-direction: column; overflow: hidden;
+  border: 0; box-shadow: none; background: transparent;
 }
-.report-doc { flex: 1; min-width: 0; position: relative; }
 .report-doc.is-loading::before {
   content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2.5px; z-index: 4;
   background: linear-gradient(90deg, transparent 0%, var(--primary) 45%, var(--purple) 70%, transparent 100%);
   background-size: 200% 100%;
   animation: reportLoadSweep 1.1s linear infinite;
 }
-.report-doc .gen-doc-body { padding: 16px 26px 26px; }
-.report-doc .md-view { max-width: 980px; margin: 0 auto; }
-.report-sheet.is-editing { max-width: 980px; margin: 0 auto; }
-.report-sheet.is-editing .ntt-toolbar {
-  background: var(--surface-2); border: 1px solid var(--soft-border); border-radius: 10px;
+.report-doc .gen-doc-body { padding: 28px 36px 56px; }
+.report-doc .md-view { max-width: 780px; margin: 0 auto; font-size: 14px; line-height: 1.72; }
+.report-doc .md-view h1 {
+  font-size: 22px; font-weight: 740; letter-spacing: -.025em; line-height: 1.3;
+  margin: 0 0 14px; text-wrap: balance;
 }
-.report-sheet.is-editing .ntt-root .ntt-prose { padding: 14px 4px 40px; }
+.report-doc .md-view h2 {
+  font-size: 16px; font-weight: 700; letter-spacing: -.015em; line-height: 1.35;
+  margin: 28px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--soft-border);
+}
+.report-doc .md-view h3 {
+  font-size: 14px; font-weight: 680; margin: 20px 0 8px;
+}
+.report-doc .md-view blockquote {
+  margin: 12px 0 18px; padding: 10px 14px;
+  border: 1px solid var(--soft-border); border-radius: 10px;
+  background: var(--surface-2); color: var(--text2);
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.report-doc .md-view blockquote p { margin: 0; }
+html[data-theme="dark"] .report-doc .md-view blockquote { border-color: var(--soft-border); }
+.report-doc .md-view ul, .report-doc .md-view ol { padding-left: 20px; margin: 8px 0 14px; }
+.report-doc .md-view li { line-height: 1.72; margin: 4px 0; }
+.report-doc .md-view li::marker { color: var(--text3); }
+.report-doc .md-view :not(pre) > code {
+  font-size: 11px; padding: 1px 6px; border-radius: 6px;
+  background: var(--surface-2); border: 1px solid var(--soft-border);
+  color: var(--text3); font-variant-numeric: tabular-nums;
+}
+html[data-theme="dark"] .report-doc .md-view :not(pre) > code { border-color: var(--soft-border); }
+.report-sheet.is-editing { max-width: 780px; margin: 0 auto; }
+.report-sheet.is-editing .ntt-toolbar {
+  background: transparent; border: 0; border-bottom: 1px solid var(--soft-border); border-radius: 0;
+  padding: 8px 0; margin: 0;
+}
+.report-sheet.is-editing .ntt-controls { padding-bottom: 0; margin-bottom: 0; }
+.report-sheet.is-editing .ntt-root .ntt-prose { padding: 18px 4px 56px; }
 
 /* 周期进度条与 KPI 芯片行 */
 .report-prog-pill {
@@ -287,7 +368,7 @@
 
 .report-doc-foot {
   flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 8px 18px; border-top: 1px solid var(--soft-border);
+  padding: 9px 52px 9px 22px; border-top: 1px solid var(--soft-border);
   background: var(--soft); font-size: 11.5px; color: var(--text3);
   font-variant-numeric: tabular-nums;
 }
@@ -302,11 +383,15 @@
   font-weight: 600; cursor: pointer; text-decoration: underline;
 }
 
-/* AI 精修侧栏增强 */
+/* AI 精修侧栏：与左侧报告库呼应的内凹低噪底 */
 .report-refine {
   width: 342px; flex: none;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--radius-panel, 16px); box-shadow: none;
+  padding-bottom: 48px;
   animation: refineSlideIn .22s var(--ease-out) both;
 }
+html[data-theme="dark"] .report-refine { background: #14161a; }
 .grp-head-r { display: inline-flex; align-items: center; gap: 2px; }
 .refine-turn-badge {
   font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px;
@@ -315,15 +400,16 @@
 }
 .refine-gate {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 9px 11px; border-radius: 10px;
-  background: var(--surface-2); border: 1px dashed var(--border);
+  padding: 10px 12px; border-radius: 10px;
+  background: var(--card); border: 1px solid var(--border);
   font-size: 12px; color: var(--text2); line-height: 1.45;
 }
 .refine-gate .ant-btn { flex: none; }
 .refine-tools-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .refine-chip {
-  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
+.refine-chip:active { transform: scale(.96); }
 .refine-chip.is-soft {
   background: transparent; border-style: dashed; color: var(--text3);
 }
@@ -374,7 +460,7 @@
 }
 .report-scope:hover { border-color: var(--primary); color: var(--primary); }
 .report-scope > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
-.report-scope-caret { font-size: 9px; opacity: .65; }
+.report-scope-caret { font-size: 10px; opacity: .65; }
 .report-scope.dirty { border-color: color-mix(in srgb, var(--orange) 45%, var(--border)); color: var(--orange); }
 .report-scope-dot {
   width: 6px; height: 6px; border-radius: 50%; background: var(--orange); flex: none;

@@ -23,7 +23,7 @@
   color: var(--text3); height: 26px;
 }
 .sf-crumbs::-webkit-scrollbar { display: none; }
-.sf-crumbs > .anticon { font-size: 9px; }
+.sf-crumbs > .anticon { font-size: 10px; }
 .sf-crumbs button {
   flex: none; max-width: 180px; border: 0; background: transparent; border-radius: 6px;
   font: inherit; font-size: 12px; color: var(--text2); cursor: pointer; padding: 3px 6px;
@@ -39,8 +39,8 @@
 .sf-loading i { height: 12px; width: 55%; background: var(--surface-3); border-radius: 6px; }
 .sf-loading i:nth-child(2) { width: 36%; }
 .sf-loading i:last-child { width: 45%; }
-.ssh-fm-row.act { box-shadow: inset 2px 0 var(--primary); }
-.ssh-fm-row.act .c-name .nm { font-weight: 500; }
+.ssh-fm-row.act { background: var(--primary-weak); }
+.ssh-fm-row.act .c-name .nm { font-weight: 600; }
 .ssh-fm-row .c-name .ico { flex: none; }
 .sf-review { display: grid; gap: 10px; padding-block: 6px; font-size: 13px; }
 .sf-file-path { overflow-wrap: anywhere; padding: 8px 10px; color: var(--text2); background: var(--surface-2); border-radius: 8px; }

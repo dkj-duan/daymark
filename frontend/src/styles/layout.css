@@ -214,8 +214,8 @@ html[data-theme="dark"] .tt-bar { background: var(--bg); }
   background: var(--primary-weak); color: var(--primary); font-weight: 600;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 13%, transparent);
 }
-.nav-item.active::before { height: 18px; opacity: 1; }
-.app-side.collapsed .nav-item.active::before { height: 15px; }
+.nav-item.active::before { height: 0; opacity: 0; }
+.app-side.collapsed .nav-item.active::before { height: 0; opacity: 0; }
 .nav-item.active .anticon { color: var(--primary); transform: scale(1.05); }
 
 /* 底部成组：设置/关于/用户卡用一条细线隔开，
@@ -248,8 +248,9 @@ html[data-theme="dark"] .tt-bar { background: var(--bg); }
 .side-user .avatar img {
   width: 100%; height: 100%; object-fit: cover; display: block; border-radius: inherit;
 }
-.side-user .u-name { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.3; }
-.side-user .u-sub { font-size: 11px; color: var(--text3); }
+.side-user .u-info { min-width: 0; flex: 1; }
+.side-user .u-name { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-user .u-sub { font-size: 11px; color: var(--text3); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-user .chev {
   margin-left: auto; color: var(--text3);
   transition: transform var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);

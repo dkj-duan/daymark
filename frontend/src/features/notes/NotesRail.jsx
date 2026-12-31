@@ -535,6 +535,7 @@ export default function NotesRail({
                 onClick={() => switchMode('list')}
               >
                 笔记
+                <span className="notes-rail-tab-num">{realTotal || total || 0}</span>
               </button>
               <button
                 type="button"
@@ -911,14 +912,6 @@ export default function NotesRail({
                     <span className="note-folder-name" title={sec.label}>{sec.label}</span>
                     <span className="note-folder-count" title={countTitle}>{sec.totalCount}</span>
                     <span className="note-folder-acts" onClick={(e) => e.stopPropagation()}>
-                      <Tooltip title={`在「${sec.label}」新建笔记`}>
-                        <Button
-                          type="text" size="small" className="note-folder-act is-add"
-                          icon={<PlusOutlined />}
-                          onClick={() => onCreateInGroup(sec.name)}
-                          aria-label={`在 ${sec.label} 新建笔记`}
-                        />
-                      </Tooltip>
                       <Dropdown
                         trigger={['click']}
                         menu={buildFolderMenu(sec.name, sec.deletable)}
@@ -929,6 +922,14 @@ export default function NotesRail({
                           aria-label={`${sec.label} 分组操作`}
                         />
                       </Dropdown>
+                      <Tooltip title={`在「${sec.label}」新建笔记`}>
+                        <Button
+                          type="text" size="small" className="note-folder-act is-add"
+                          icon={<PlusOutlined />}
+                          onClick={() => onCreateInGroup(sec.name)}
+                          aria-label={`在 ${sec.label} 新建笔记`}
+                        />
+                      </Tooltip>
                     </span>
                   </div>
                   {!isCollapsed && (
@@ -965,7 +966,7 @@ export default function NotesRail({
               );
             })}
 
-            {!loading && !empty && (
+            {!loading && !empty && (hasMore || items.length < total) && (
               <div className="notes-list-more">
                 <span>已显示 {items.length} / {total} 篇</span>
                 {hasMore && <Button size="small" loading={moreLoading} onClick={onLoadMore}>加载更多</Button>}

@@ -81,7 +81,16 @@ export default function GitHeatmapStrip({
           )}
         </div>
 
-        {typeTotal > 0 && (
+        {loading ? (
+          <div className="gt-type-dist" aria-hidden="true">
+            <span className="gt-skel-bar" style={{ flex: 1, minWidth: 84, maxWidth: 240, height: 7, borderRadius: 999 }} />
+            <div className="gt-type-legend">
+              {[52, 46, 44, 44, 48].map((w, i) => (
+                <span key={i} className="gt-skel-pill" style={{ width: w, height: 18 }} />
+              ))}
+            </div>
+          </div>
+        ) : typeTotal > 0 && (
           <div className="gt-type-dist" aria-label="提交类型分布">
             <div className="gt-type-bar">
               {TYPE_ITEMS.map((t) => {
@@ -154,7 +163,7 @@ export default function GitHeatmapStrip({
                 ))}
               </div>
               <div className="gt-heat-grid" role="grid" aria-label="近一年每日提交热力图">
-                {loading ? Array.from({ length: 48 }, (_, ci) => (
+                {loading ? Array.from({ length: 53 }, (_, ci) => (
                   <div key={`sk-${ci}`} className="gt-heat-col">
                     {Array.from({ length: 7 }, (__, ri) => (
                       <span key={ri} className="gt-heat-cell gt-skel-cell" />

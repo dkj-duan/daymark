@@ -38,16 +38,80 @@
 .vid-tools-screen.vid-v2 {
   gap: 10px;
 }
+/* 收敛视频处理页内所有 SegTabs 与 Segmented 为凹槽浮动白卡胶囊（结束多重实心蓝堆叠） */
+.vid-tools-screen.vid-v2 .seg-tabs {
+  background: var(--surface-2);
+  border-color: var(--soft-border);
+  border-radius: 10px;
+}
+.vid-tools-screen.vid-v2 .seg-ind {
+  background: var(--card);
+  box-shadow: var(--shadow-1);
+}
+.vid-tools-screen.vid-v2 .seg-tab.on {
+  color: var(--text);
+}
+.vid-tools-screen.vid-v2 .seg-tab:hover:not(.on):not(:disabled) {
+  color: var(--text);
+}
+.vid-tools-screen.vid-v2 .ant-segmented {
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
+  border-radius: 10px;
+  padding: 2px;
+}
+.vid-tools-screen.vid-v2 .ant-segmented-item {
+  color: var(--text2);
+  border-radius: 8px;
+}
+.vid-tools-screen.vid-v2 .ant-segmented-item-selected,
+.vid-tools-screen.vid-v2 .ant-segmented-thumb {
+  background: var(--card) !important;
+  box-shadow: var(--shadow-1) !important;
+  border-radius: 8px;
+}
+.vid-tools-screen.vid-v2 .ant-segmented-item-selected .ant-segmented-item-label {
+  color: var(--text) !important;
+  font-weight: 600;
+}
+.vid-tools-screen.vid-v2 .vid-tools-drop .ant-btn-primary {
+  background: var(--primary-weak);
+  color: var(--primary);
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, transparent);
+  box-shadow: none;
+}
+.vid-tools-screen.vid-v2 .vid-tools-drop .ant-btn-primary:hover {
+  background: color-mix(in srgb, var(--primary) 16%, var(--card)) !important;
+  border-color: color-mix(in srgb, var(--primary) 42%, transparent) !important;
+  color: var(--primary) !important;
+}
+.vid-tools-screen.vid-v2 .vid-tools-dock-foot .ant-btn-primary:disabled {
+  background: var(--surface-3);
+  color: var(--text3);
+  opacity: 1;
+}
 .vid-ff-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   font-size: 12px;
   color: var(--text2);
-  padding: 2px 6px 2px 10px;
+  padding: 2px 4px 2px 10px;
   border-radius: 999px;
   background: var(--surface-2, var(--card));
-  border: 1px solid var(--border);
+  border: 1px solid var(--soft-border);
+}
+.vid-ff-pill .ant-btn {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  padding: 0;
+  border-radius: 999px;
+  color: var(--text3);
+}
+.vid-ff-pill .ant-btn:hover {
+  color: var(--text);
+  background: var(--hover);
 }
 .vid-subbar {
   flex: none;
@@ -98,10 +162,10 @@
   cursor: not-allowed;
 }
 .vid-subtool.active {
-  background: var(--primary);
-  color: #fff;
+  background: var(--primary-weak);
+  color: var(--primary);
   font-weight: 600;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 22%, transparent);
 }
 .vid-subbar-r {
   display: inline-flex;
@@ -150,16 +214,17 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--card);
-  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
   border-radius: 14px;
-  box-shadow: var(--shadow-1);
   overflow: hidden;
 }
+html[data-theme="dark"] .vid-inspector { background: #14161a; }
 .vid-presets-row {
   flex: none;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--soft-border, var(--border));
+  border-bottom: 1px solid var(--soft-border);
+  background: transparent;
 }
 .vid-v2 .vid-tools-dock-body {
   flex: 1;
@@ -553,7 +618,7 @@
   gap: 10px;
   padding: 10px;
   border-radius: 10px;
-  background: var(--surface-2, var(--bg, #f7f8fa));
+  background: var(--card);
   border: 1px solid var(--soft-border, var(--border));
 }
 .vid-est-card {
@@ -832,20 +897,20 @@
   background: var(--primary-weak);
 }
 .vid-tools-chip.on {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: #fff;
+  background: var(--primary-weak);
+  border-color: color-mix(in srgb, var(--primary) 32%, transparent);
+  color: var(--primary);
   font-weight: 600;
 }
 
 .vid-tools-dock-foot {
   flex: none;
-  border-top: 1px solid var(--border);
-  padding: 12px 12px 10px;
+  border-top: 1px solid var(--soft-border);
+  padding: 12px 12px 48px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, var(--bg, #fafbfc) 18%);
+  gap: 8px;
+  background: transparent;
 }
 .vid-tools-folder {
   display: flex;
@@ -878,11 +943,14 @@
   box-shadow: 0 6px 16px rgba(16, 24, 40, .12);
 }
 .vid-tools-dock-foot .dock-actions .ant-btn-primary {
-  background: linear-gradient(135deg, var(--primary) 0%, #1d4ed8 100%);
+  background: var(--primary);
   border: none;
+  box-shadow: none;
 }
 .vid-tools-dock-foot .dock-actions .ant-btn-primary:disabled {
-  opacity: .55;
+  background: var(--surface-3);
+  color: var(--text3);
+  opacity: 1;
 }
 .vid-tools-dock-foot .dock-hint {
   font-size: 11px;

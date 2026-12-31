@@ -10,6 +10,32 @@
 }
 .pm-screen .page-head { margin-bottom: 0; }
 .pm-screen .page-head-acts .ant-select { width: 84px; }
+/* 端口页切页与 KPI 降噪：凹槽浮动白卡胶囊（antd Segmented） */
+.pm-screen .ant-segmented {
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
+  border-radius: 10px;
+  padding: 2px;
+}
+.pm-screen .ant-segmented-item {
+  color: var(--text2);
+  border-radius: 8px;
+}
+.pm-screen .ant-segmented-item-selected,
+.pm-screen .ant-segmented-thumb {
+  background: var(--card) !important;
+  box-shadow: var(--shadow-1) !important;
+  border-radius: 8px;
+}
+.pm-screen .ant-segmented-item-selected .ant-segmented-item-label {
+  color: var(--text) !important;
+  font-weight: 600;
+}
+.pm-screen .ep-metrics button[aria-pressed=true] {
+  border-color: color-mix(in srgb, var(--primary) 34%, var(--border)) !important;
+  background: color-mix(in srgb, var(--primary-weak) 55%, var(--card)) !important;
+  box-shadow: var(--shadow-1) !important;
+}
 .pm-screen .ep-metrics b { font-size: clamp(17px, 2cqw, 22px); white-space: nowrap; }
 .pm-body {
   flex: 1;
@@ -69,7 +95,7 @@
   border-bottom: 1px solid var(--soft-border);
 }
 .pm-row:hover, .pm-rank:hover { background: var(--hover); }
-.pm-row.active { background: var(--primary-weak); box-shadow: inset 3px 0 var(--primary); }
+.pm-row.active { background: var(--primary-weak); }
 .pm-name {
   min-width: 0;
   display: flex;
@@ -122,7 +148,16 @@ span.pm-icon {
 .pm-resource i { border-radius: 4px; background: var(--surface-3); width: 85%; }
 .pm-resource b { display: block; height: 3px; border-radius: 4px; background: var(--primary); }
 
-.pm-side { padding: 18px; overflow: auto; min-height: 0; font-size: 13px; color: var(--text); }
+.pm-side {
+  padding: 18px 18px 52px;
+  overflow: auto;
+  min-height: 0;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--surface-2);
+  border-color: var(--soft-border);
+}
+html[data-theme="dark"] .pm-side { background: #14161a; }
 .ant-drawer .pm-side { border: none; border-radius: 0; box-shadow: none; }
 .pm-side h3 { font-size: 14px; margin: 0 0 16px; }
 .pm-rank {

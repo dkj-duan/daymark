@@ -1,61 +1,69 @@
 /* 快捷剪贴板：无边框浮层，SWR 秒开 + 紧凑横向图文卡片，沿用主程序深浅主题。 */
 :root {
-  --cb-bg: #FDFDFC;
+  --cb-bg: #f6f7f9;
   --cb-card: #ffffff;
-  --cb-surface: #f5f7fb;
-  --cb-border: #e5eaf2;
-  --cb-soft-border: #edf1f7;
-  --cb-text: #1d2129;
-  --cb-text2: #4e5969;
-  --cb-text3: #657184;
-  --cb-hover: #f1f4f9;
+  --cb-surface: #f2f4f8;
+  --cb-surface-3: #e8ecf3;
+  --cb-border: rgba(15, 23, 42, .09);
+  --cb-soft-border: rgba(15, 23, 42, .055);
+  --cb-text: #181c23;
+  --cb-text2: #4a5568;
+  --cb-text3: #647084;
+  --cb-hover: #edf1f6;
   --cb-primary: #2563eb;
   --cb-primary-ink: #2563eb;
   --cb-primary-weak: #eef4ff;
-  --cb-purple: #7c3aed;
-  --cb-purple-bg: #f3e8ff;
+  --cb-purple: #7c5cfc;
+  --cb-purple-bg: #f1edff;
   --cb-orange: #d97706;
-  --cb-orange-bg: #fef3c7;
+  --cb-orange-bg: #fff6e6;
   --cb-pink: #db2777;
-  --cb-pink-bg: #fce7f3;
-  --cb-shadow: 0 20px 52px rgba(22, 34, 58, .13), 0 2px 8px rgba(22, 34, 58, .05);
+  --cb-pink-bg: #fdeef5;
+  --cb-shadow: 0 20px 52px rgba(15, 23, 42, .14), 0 2px 8px rgba(15, 23, 42, .05);
+  --cb-shadow-1: 0 1px 2px rgba(15, 23, 42, .05), 0 2px 6px rgba(15, 23, 42, .04);
   --cb-dur-fast: .14s;
-  --cb-ease: cubic-bezier(.22, .61, .36, 1);
+  --cb-ease: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 html[data-theme="dark"] {
-  --cb-bg: #181818;
-  --cb-card: #1d2026;
-  --cb-surface: #232730;
-  --cb-border: #30353e;
-  --cb-soft-border: #282d36;
-  --cb-text: #eff1f5;
-  --cb-text2: #bac1cd;
-  --cb-text3: #929aa8;
-  --cb-hover: #292e36;
+  --cb-bg: #151619;
+  --cb-card: #1c1e24;
+  --cb-surface: #22252d;
+  --cb-surface-3: #2a2e38;
+  --cb-border: rgba(255, 255, 255, .085);
+  --cb-soft-border: rgba(255, 255, 255, .055);
+  --cb-text: #eff2f6;
+  --cb-text2: #b8c0cd;
+  --cb-text3: #8e97a6;
+  --cb-hover: #252933;
   --cb-primary: #3b82f6;
   --cb-primary-ink: #93c5fd;
-  --cb-primary-weak: #1d2b42;
+  --cb-primary-weak: #1b2a44;
   --cb-purple: #a78bfa;
-  --cb-purple-bg: rgba(139, 92, 246, .18);
+  --cb-purple-bg: rgba(167, 139, 250, .18);
   --cb-orange: #fbbf24;
-  --cb-orange-bg: rgba(245, 158, 11, .16);
+  --cb-orange-bg: rgba(251, 191, 36, .16);
   --cb-pink: #f472b6;
-  --cb-pink-bg: rgba(236, 72, 153, .16);
-  --cb-shadow: 0 20px 52px rgba(0, 0, 0, .42);
+  --cb-pink-bg: rgba(244, 114, 182, .16);
+  --cb-shadow: 0 20px 52px rgba(0, 0, 0, .48);
+  --cb-shadow-1: 0 1px 2px rgba(0, 0, 0, .28);
+  color-scheme: dark;
 }
 
 html, body, #root { width: 100%; height: 100%; margin: 0; }
-body { overflow: hidden; background: transparent; }
+body {
+  overflow: hidden;
+  background: var(--cb-bg);
+  -webkit-font-smoothing: antialiased;
+}
 
 .cb-root {
   width: 100%;
   height: 100vh;
   overflow: hidden;
   border: 1px solid var(--cb-border);
-  border-radius: 16px;
+  border-radius: 12px;
   background: var(--cb-bg);
-  box-shadow: var(--cb-shadow);
   color: var(--cb-text);
   font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --text: var(--cb-text);
@@ -69,14 +77,14 @@ body { overflow: hidden; background: transparent; }
 
 .cb-shell { height: 100%; display: flex; flex-direction: column; overflow: hidden; }
 
-.cb-topline { display: flex; align-items: center; gap: 8px; padding: 0 12px 7px; }
+.cb-topline { display: flex; align-items: center; gap: 8px; padding: 10px 12px 8px; background: var(--cb-card); }
 .cb-search { flex: 1; min-width: 0; }
 .search-input.ant-input-affix-wrapper {
   height: 36px;
   border-radius: 10px;
   background: var(--cb-surface);
   border-color: transparent;
-  transition: background var(--cb-dur-fast) var(--cb-ease), border-color var(--cb-dur-fast) var(--cb-ease), box-shadow var(--cb-dur-fast) var(--cb-ease);
+  transition: background-color var(--cb-dur-fast) var(--cb-ease), border-color var(--cb-dur-fast) var(--cb-ease), box-shadow var(--cb-dur-fast) var(--cb-ease);
 }
 .search-input.ant-input-affix-wrapper:hover { background: var(--cb-card); border-color: var(--cb-border); }
 .search-input.ant-input-affix-wrapper-focused,
@@ -87,10 +95,21 @@ body { overflow: hidden; background: transparent; }
 }
 .search-input .anticon { color: var(--cb-text3); }
 
-.cb-filters { display: flex; gap: 5px; overflow-x: auto; padding: 0 12px 8px; scrollbar-width: none; }
+/* 筛选胶囊：凹槽轨道 + 浮动白卡激活态（对齐主剪贴板页） */
+.cb-filters {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  margin: 0 12px 8px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--cb-surface);
+  border: 1px solid var(--cb-soft-border);
+  scrollbar-width: none;
+}
 .cb-filter {
   flex: none;
-  border: 1px solid transparent;
+  border: none;
   border-radius: 8px;
   padding: 5px 11px;
   background: transparent;
@@ -99,13 +118,13 @@ body { overflow: hidden; background: transparent; }
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
-  transition: background var(--cb-dur-fast) var(--cb-ease), color var(--cb-dur-fast) var(--cb-ease), border-color var(--cb-dur-fast) var(--cb-ease);
+  transition: background-color var(--cb-dur-fast) var(--cb-ease), color var(--cb-dur-fast) var(--cb-ease), box-shadow var(--cb-dur-fast) var(--cb-ease);
 }
-.cb-filter:hover { color: var(--cb-text); background: var(--cb-hover); }
+.cb-filter:hover { color: var(--cb-text); }
 .cb-filter.active {
-  color: var(--cb-primary-ink);
-  background: var(--cb-primary-weak);
-  border-color: color-mix(in srgb, var(--cb-primary) 22%, transparent);
+  color: var(--cb-text);
+  background: var(--cb-card);
+  box-shadow: var(--cb-shadow-1);
   font-weight: 600;
 }
 
@@ -144,22 +163,25 @@ body { overflow: hidden; background: transparent; }
   text-align: left;
   font: inherit;
   cursor: pointer;
-  transition: border-color var(--cb-dur-fast) var(--cb-ease), background var(--cb-dur-fast) var(--cb-ease);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 66px;
+  transition: border-color var(--cb-dur-fast) var(--cb-ease), background-color var(--cb-dur-fast) var(--cb-ease);
 }
 .cb-item:hover {
   background: var(--cb-hover);
-  border-color: color-mix(in srgb, var(--cb-primary) 24%, var(--cb-border));
+  border-color: color-mix(in srgb, var(--cb-primary) 22%, var(--cb-border));
 }
 .cb-item.sel {
   background: var(--cb-primary-weak);
-  border-color: color-mix(in srgb, var(--cb-primary) 34%, transparent);
+  border-color: color-mix(in srgb, var(--cb-primary) 30%, transparent);
 }
 .cb-item.checked {
   border-color: var(--cb-primary);
   background: var(--cb-primary-weak);
 }
 .cb-item.pinned {
-  box-shadow: inset 3px 0 0 var(--cb-primary);
+  background: color-mix(in srgb, var(--cb-primary-weak) 48%, var(--cb-card));
+  border-color: color-mix(in srgb, var(--cb-primary) 22%, transparent);
 }
 .cb-item:focus-visible, .cb-filter:focus-visible,
 .cb-navbtn:focus-visible, .cb-action:focus-visible {
@@ -386,8 +408,9 @@ body { overflow: hidden; background: transparent; }
   background: var(--cb-card);
   color: var(--cb-text2);
   cursor: pointer;
-  transition: .14s ease;
+  transition: color var(--cb-dur-fast) var(--cb-ease), border-color var(--cb-dur-fast) var(--cb-ease), background-color var(--cb-dur-fast) var(--cb-ease), transform 110ms var(--cb-ease);
 }
+.cb-navbtn:active:not(:disabled) { transform: scale(.95); }
 .cb-navbtn:hover:not(:disabled) { color: var(--cb-primary-ink); border-color: var(--cb-primary); background: var(--cb-primary-weak); }
 .cb-navbtn:disabled { opacity: .45; cursor: default; }
 .cb-shortcuts { margin-left: auto; color: var(--cb-text3); font-size: 11px; white-space: nowrap; }
@@ -403,7 +426,9 @@ body { overflow: hidden; background: transparent; }
   font-size: 11.5px;
   white-space: nowrap;
   cursor: pointer;
+  transition: color var(--cb-dur-fast) var(--cb-ease), border-color var(--cb-dur-fast) var(--cb-ease), background-color var(--cb-dur-fast) var(--cb-ease), transform 110ms var(--cb-ease);
 }
+.cb-action:active:not(:disabled) { transform: scale(.96); }
 .cb-action:hover:not(:disabled) { border-color: var(--cb-primary); color: var(--cb-primary-ink); }
 .cb-action.primary, .cb-action[aria-pressed="true"] { border-color: var(--cb-primary); background: var(--cb-primary); color: #fff; }
 .cb-action.primary:hover:not(:disabled), .cb-action[aria-pressed="true"]:hover:not(:disabled) {

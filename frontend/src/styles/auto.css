@@ -218,15 +218,23 @@
   flex-direction: column;
 }
 
-/* 顶栏 44px：返回 · 状态点 · 任务名 · 上次运行 · 保存状态 · 调度 · 历史/运行/更多 */
+/* 顶栏 48px：返回 · 状态点 · 任务名 · 上次运行 · 撤销重做/保存态 | 调度 · 历史/检查/运行/更多 */
 .auto-work-top {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 10px 6px 4px;
+  gap: 8px;
+  min-height: 48px;
+  padding: 6px 12px 6px 6px;
   border-bottom: 1px solid var(--border);
   background: var(--card);
+}
+.auto-work-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--soft-border);
+  flex: none;
+  margin: 0 2px;
 }
 
 .auto-work-back {
@@ -953,22 +961,23 @@
   user-select: none;
 }
 
-/* 左侧浮动节点面板（Coze 风格）：一列类型卡，悬停露「+」 */
+/* 左侧浮动节点面板：安静半透明停靠条 + 柔和淡底图标 */
 .auto-palette {
   position: absolute;
   left: 12px;
   top: 12px;
   z-index: 6;
-  width: 168px;
+  width: 164px;
   max-height: calc(100% - 24px);
   padding: 8px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--card);
+  border-radius: 14px;
+  border: 1px solid var(--soft-border);
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  backdrop-filter: blur(10px);
   box-shadow: var(--shadow-2);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   animation: autoPaletteIn var(--dur-slow) var(--ease-out) both;
 }
 
@@ -985,7 +994,7 @@
 .auto-palette-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .auto-palette-ghead {
@@ -1002,33 +1011,35 @@
 }
 
 .auto-palette-head {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: .08em;
-  color: var(--text3);
-  padding: 2px 6px 5px;
+  letter-spacing: .06em;
+  color: var(--text2);
+  padding: 2px 6px 4px;
+  border-bottom: 1px solid var(--soft-border);
+  margin-bottom: 2px;
 }
 
 .auto-palette-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   border: none;
   background: transparent;
   border-radius: 8px;
-  padding: 6px 7px;
-  font-size: 12.5px;
+  padding: 4px 6px;
+  font-size: 12px;
   color: var(--text2);
   cursor: pointer;
   font-family: inherit;
   text-align: left;
-  transition: background-color var(--dur-fast) var(--ease),
-              color var(--dur-fast) var(--ease);
+  transition: background-color var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out);
 }
 
 .auto-palette-item:hover {
-  background: var(--primary-weak);
-  color: var(--primary);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .auto-palette-ico {
@@ -1038,8 +1049,8 @@
   display: grid;
   place-content: center;
   font-size: 11px;
-  color: #fff;
-  background: var(--tone, var(--primary));
+  color: var(--tone, var(--primary));
+  background: color-mix(in srgb, var(--tone, var(--primary)) 13%, transparent);
   flex: 0 0 auto;
 }
 
@@ -1053,21 +1064,24 @@
 
 .auto-palette-plus {
   font-size: 10px;
+  color: var(--text3);
   opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease);
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
 .auto-palette-item:hover .auto-palette-plus { opacity: 1; }
 
 .auto-palette-tip {
-  margin-top: 4px;
-  padding: 6px 6px 1px;
-  border-top: 1px dashed var(--soft-border);
-  font-size: 10.5px;
-  line-height: 1.55;
+  margin-top: 3px;
+  padding: 5px 6px 0;
+  border-top: 1px solid var(--soft-border);
+  font-size: 10px;
+  line-height: 1.45;
   color: var(--text3);
+  text-align: center;
 }
 
+/* 右上缩放与工具条：统一整合为一条精致浮岛 */
 .auto-zoom {
   position: absolute;
   right: 12px;
@@ -1075,66 +1089,72 @@
   z-index: 6;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-1);
+}
+
+.auto-zoom-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--soft-border);
+  margin: 0 3px;
+  flex: none;
 }
 
 .auto-zoom-btn {
-  width: 26px;
   height: 26px;
+  min-width: 26px;
   border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--card);
+  border: none;
+  background: transparent;
   color: var(--text2);
   cursor: pointer;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1;
-  padding: 0;
-  box-shadow: var(--shadow-1);
-  transition: border-color var(--dur-fast) var(--ease),
-              color var(--dur-fast) var(--ease);
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: background-color var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out);
 }
 
 .auto-zoom-btn:hover {
-  border-color: var(--primary);
-  color: var(--primary);
+  background: var(--hover);
+  color: var(--text);
 }
 
 .auto-zoom-val {
   font-size: 11px;
-  color: var(--text3);
+  color: var(--text2);
   min-width: 36px;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
-.auto-zoom-reset {
-  width: auto;
-  padding: 0 10px;
-  font-size: 12px;
-}
-
-.auto-zoom-fit {
-  width: auto;
-  padding: 0 9px;
-  font-size: 11.5px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
+.auto-zoom-reset,
+.auto-zoom-fit,
 .auto-zoom-follow {
   width: auto;
-  padding: 0 9px;
+  padding: 0 8px;
   font-size: 11.5px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  font-weight: 550;
 }
 
-/* 跟随开着时用主色淡底表示「正在跟着跑」，关了就退回普通灰（状态可见） */
+/* 跟随开着时用柔和主色淡底表示「正在跟着跑」 */
 .auto-zoom-follow.on {
-  border-color: var(--primary);
   background: var(--primary-weak);
+  color: var(--primary);
+  font-weight: 600;
+}
+.auto-zoom-follow.on:hover {
+  background: color-mix(in srgb, var(--primary) 16%, var(--card));
   color: var(--primary);
 }
 
@@ -1850,15 +1870,16 @@ textarea.auto-code-area {
   margin-bottom: 12px;
 }
 
-/* 执行摘要与步骤时间轴（折叠态单行扫描 / KV 结构化表格 / JSON 美化 / 耗时占比条） */
-.auto-rv { display: flex; flex-direction: column; gap: 10px; }
+/* 执行摘要与步骤时间轴（单表分组容器 + 折叠态单行扫描 / KV / JSON / Markdown） */
+.auto-rv { display: flex; flex-direction: column; gap: 12px; }
 .auto-run-head {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 9px 12px; border-radius: 10px;
-  border: 1px solid var(--soft-border); background: var(--soft);
+  padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--soft-border); background: var(--surface-2);
   flex-wrap: wrap;
 }
-.auto-run-head-main { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.auto-run-head-main { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.auto-run-head-acts { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 .auto-run-sub { font-size: 12px; color: var(--text2); font-variant-numeric: tabular-nums; }
 
 .auto-run-error {
@@ -1874,35 +1895,50 @@ textarea.auto-code-area {
 .auto-rv-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
 }
-.auto-rv-pills { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.auto-rv-pills {
+  display: inline-flex; align-items: center; gap: 2px; flex-wrap: wrap;
+  padding: 2px; border-radius: 10px;
+  background: var(--surface-2); border: 1px solid var(--soft-border);
+}
 .auto-rv-pill {
   appearance: none; font-family: inherit;
   display: inline-flex; align-items: center; gap: 4px;
-  padding: 3px 9px; border-radius: 999px;
-  border: 1px solid var(--border); background: var(--card);
+  height: 24px; padding: 0 9px; border-radius: 8px;
+  border: none; background: transparent;
   color: var(--text2); font-size: 11.5px; cursor: pointer;
-  transition: background .15s ease, border-color .15s ease, color .15s ease;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
 .auto-rv-pill em { font-style: normal; color: var(--text3); font-variant-numeric: tabular-nums; }
-.auto-rv-pill:hover { border-color: var(--primary); color: var(--primary); }
-.auto-rv-pill.on { background: var(--primary-weak); border-color: var(--primary); color: var(--primary); font-weight: 600; }
+.auto-rv-pill:hover { color: var(--text); background: var(--hover); }
+.auto-rv-pill.on {
+  background: var(--card); color: var(--text); font-weight: 600;
+  box-shadow: var(--shadow-1);
+}
 .auto-rv-pill.on em { color: var(--primary); }
-.auto-rv-pill.is-err { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, var(--border)); }
-.auto-rv-pill.is-err.on { background: var(--red-bg, rgba(239, 68, 68, .1)); border-color: var(--red); }
+.auto-rv-pill.is-err { color: var(--red); }
+.auto-rv-pill.is-err.on {
+  background: var(--red-bg); color: var(--red);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 28%, transparent);
+}
 .auto-rv-tools { display: inline-flex; align-items: center; gap: 6px; }
 
-.auto-steps { display: flex; flex-direction: column; gap: 6px; }
-
-.auto-step {
+/* 统一连续步骤列表（消除 45 张白盒堆叠感） */
+.auto-steps {
+  display: flex; flex-direction: column;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--card);
   overflow: hidden;
-  transition: border-color .16s ease, box-shadow .16s ease;
 }
-.auto-step:hover { border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
-.auto-step.is-open { border-color: color-mix(in srgb, var(--primary) 32%, var(--border)); }
-.auto-step.is-failed { border-color: color-mix(in srgb, var(--red) 45%, var(--border)); }
+
+.auto-step {
+  border-bottom: 1px solid var(--soft-border);
+  background: var(--card);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.auto-step:last-child { border-bottom: none; }
+.auto-step.is-skipped { opacity: .66; }
+.auto-step.is-failed { background: color-mix(in srgb, var(--red-bg) 55%, var(--card)); }
 
 .auto-step-head {
   appearance: none; font-family: inherit; text-align: left;
@@ -1911,10 +1947,12 @@ textarea.auto-code-area {
   padding: 8px 12px;
   font-size: 12.5px; color: var(--text);
   cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
+.auto-step-head:not(:disabled):hover { background: var(--hover); }
 .auto-step-head:disabled { cursor: default; }
 .auto-step.is-open .auto-step-head {
-  background: var(--soft);
+  background: var(--surface-2);
   border-bottom: 1px solid var(--soft-border);
 }
 .auto-step-idx {
@@ -1922,7 +1960,7 @@ textarea.auto-code-area {
   font-size: 11px; color: var(--text3); font-variant-numeric: tabular-nums;
 }
 .auto-st-ico { flex: none; font-size: 13px; }
-.auto-st-ico.is-ok { color: #22c55e; }
+.auto-st-ico.is-ok { color: var(--green); }
 .auto-st-ico.is-err { color: var(--red); }
 .auto-st-ico.is-run { color: var(--primary); }
 .auto-st-ico.is-skip { color: var(--text3); }
@@ -1939,9 +1977,19 @@ textarea.auto-code-area {
   margin-left: auto; flex: none;
   display: inline-flex; align-items: center; gap: 8px;
 }
+.auto-step-tok {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--purple) 10%, transparent);
+  color: var(--purple);
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .auto-step-bar {
-  width: 44px; height: 4px; border-radius: 999px;
-  background: var(--soft); overflow: hidden; display: inline-block;
+  width: 42px; height: 3px; border-radius: 999px;
+  background: var(--surface-3); overflow: hidden; display: inline-block;
 }
 .auto-step-bar i {
   display: block; height: 100%; border-radius: 999px;
@@ -2070,18 +2118,19 @@ textarea.auto-code-area {
   font-variant-numeric: tabular-nums;
 }
 
-/* 列表卡上的「历史」入口：常驻可见（执行历史是查结果的唯一去处） */
+/* 列表卡上的「历史」图标入口，与复制/导出/删除等宽对齐 */
 .auto-card-hist {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  font-size: 13px;
   color: var(--text3);
   cursor: pointer;
-  padding: 2px 6px;
   border-radius: 8px;
-  transition: color var(--dur-fast) var(--ease),
-              background-color var(--dur-fast) var(--ease);
+  transition: color var(--dur-fast) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out);
 }
 
 .auto-card-hist:hover {
@@ -2170,11 +2219,19 @@ textarea.auto-code-area {
 .auto-step-key-err { color: var(--red); }
 .auto-step-val-err { color: var(--red); }
 
-/* ---------- 执行历史弹窗（固定尺寸：左列表 + 右详情） ---------- */
+/* ---------- 执行历史弹窗（凹槽左轨 + 浮动选中胶囊 + 净白详情区） ---------- */
+.auto-hist-modal .ant-modal-content {
+  padding: 0;
+  overflow: hidden;
+}
+.auto-hist-modal .ant-modal-header {
+  margin: 0;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--soft-border);
+}
 
 .auto-hist {
   display: flex;
-  gap: 14px;
   height: 100%;
   min-height: 0;
 }
@@ -2185,6 +2242,12 @@ textarea.auto-code-area {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  background: var(--surface-2);
+  border-right: 1px solid var(--soft-border);
+  padding: 10px 8px 10px 10px;
+}
+html[data-theme="dark"] .auto-hist-list {
+  background: #14161a;
 }
 
 .auto-hist-list-head {
@@ -2192,10 +2255,10 @@ textarea.auto-code-area {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 2px 8px;
-  font-size: 12.5px;
+  padding: 0 4px 8px 6px;
+  font-size: 12px;
   font-weight: 650;
-  color: var(--text2);
+  color: var(--text3);
 }
 
 .auto-hist-items {
@@ -2204,15 +2267,15 @@ textarea.auto-code-area {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-right: 2px;
+  gap: 2px;
+  padding: 2px 4px 4px 2px;
 }
 
 .auto-hist-loading,
 .auto-hist-hint {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text3);
-  padding: 12px 4px;
+  padding: 18px 12px;
   line-height: 1.8;
 }
 
@@ -2221,21 +2284,23 @@ textarea.auto-code-area {
   flex-direction: column;
   gap: 4px;
   text-align: left;
-  border: 1px solid var(--border);
-  background: var(--card);
+  border: 1px solid transparent;
+  background: transparent;
   border-radius: 10px;
   padding: 8px 10px;
   cursor: pointer;
   font-family: inherit;
-  transition: border-color var(--dur-fast) var(--ease),
-              background-color var(--dur-fast) var(--ease);
+  transition: background-color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out),
+              box-shadow var(--dur-fast) var(--ease-out);
 }
 
 .auto-hist-item:hover { background: var(--hover); }
 
 .auto-hist-item.on {
-  border-color: var(--primary);
-  background: var(--primary-weak);
+  background: var(--card);
+  border-color: var(--border);
+  box-shadow: var(--shadow-1);
 }
 
 .auto-hist-item-top {
@@ -2244,11 +2309,38 @@ textarea.auto-code-area {
   gap: 6px;
 }
 
-.auto-hist-item-top .ant-tag { margin-inline-end: 0; }
+.auto-hist-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text2);
+}
+.auto-hist-state-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text3);
+}
+.auto-hist-state.is-ok { color: var(--green); }
+.auto-hist-state.is-ok .auto-hist-state-dot { background: var(--green); }
+.auto-hist-state.is-failed { color: var(--red); }
+.auto-hist-state.is-failed .auto-hist-state-dot { background: var(--red); }
+.auto-hist-state.is-running { color: var(--primary); }
+.auto-hist-state.is-running .auto-hist-state-dot { background: var(--primary); }
+.auto-hist-state.is-cancelled { color: var(--orange); }
+.auto-hist-state.is-cancelled .auto-hist-state-dot { background: var(--orange); }
 
 .auto-hist-trigger {
-  font-size: 11.5px;
-  color: var(--text2);
+  font-size: 11px;
+  color: var(--text3);
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--surface-3);
+}
+.auto-hist-item.on .auto-hist-trigger {
+  background: var(--surface-2);
 }
 
 .auto-hist-id {
@@ -2268,7 +2360,19 @@ textarea.auto-code-area {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding-right: 2px;
+  background: var(--card);
+  padding: 14px 18px 20px;
+}
+.auto-hist-detail-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.auto-diff-meta {
+  font-size: 12px;
+  color: var(--text3);
+  margin-bottom: 5px;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 1080px) {
@@ -2358,19 +2462,20 @@ textarea.auto-code-area {
   right: 12px;
   bottom: 72px;
   z-index: 6;
-  padding: 6px;
+  padding: 5px;
   border-radius: 10px;
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--card) 86%, transparent);
+  border: 1px solid var(--soft-border);
+  background: color-mix(in srgb, var(--card) 92%, transparent);
   backdrop-filter: blur(8px);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-1);
   cursor: pointer;
   line-height: 0;
-  transition: opacity var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  transition: opacity var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
 
 .auto-minimap:hover {
-  border-color: var(--primary);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-2);
 }
 
 .auto-minimap-vp {
@@ -2379,26 +2484,33 @@ textarea.auto-code-area {
   stroke-width: 1.2;
 }
 
-/* 任务列表卡片：迷你拓扑链 + 最近 10 次健康度柱条 */
+/* 任务列表卡片：单行迷你拓扑链 + 圆角健康度胶囊柱条 */
 .auto-card-flow {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-wrap: wrap;
-  min-height: 20px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  min-height: 22px;
 }
 
 .auto-card-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 6px;
+  min-width: 0;
+  flex: 0 0 auto;
+  padding: 2px 7px;
   border-radius: 6px;
-  background: var(--soft);
+  background: var(--surface-2);
   border: 1px solid var(--soft-border);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text2);
-  max-width: 104px;
+  max-width: 116px;
+  white-space: nowrap;
+}
+
+.auto-card-chip-txt {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2414,32 +2526,41 @@ textarea.auto-code-area {
 .auto-card-arrow {
   font-size: 10px;
   color: var(--text3);
+  flex: none;
+}
+
+.auto-card-more {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+  padding-left: 2px;
 }
 
 .auto-card-bars {
   display: inline-flex;
   align-items: flex-end;
   gap: 3px;
-  height: 16px;
+  height: 14px;
   flex: 0 0 auto;
 }
 
 .auto-card-bar {
   width: 4px;
-  height: 14px;
-  border-radius: 2px;
+  height: 12px;
+  border-radius: 999px;
   background: var(--border);
-  transition: transform var(--dur-fast) var(--ease);
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 
 .auto-card-bar:hover {
-  transform: scaleY(1.2);
+  transform: scaleY(1.22);
 }
 
 .auto-card-bar.st-ok { background: var(--green); }
 .auto-card-bar.st-failed { background: var(--red); }
-.auto-card-bar.st-skipped { background: var(--text3); height: 9px; opacity: .65; }
-.auto-card-bar.st-cancelled { background: var(--orange); height: 10px; }
+.auto-card-bar.st-skipped { background: var(--text3); height: 8px; opacity: .65; }
+.auto-card-bar.st-cancelled { background: var(--orange); height: 9px; }
 .auto-card-bar.st-running { background: var(--primary); animation: autoHudPulse 1s var(--ease) infinite; }
 
 .auto-card-actions {
@@ -2447,6 +2568,31 @@ textarea.auto-code-area {
   align-items: center;
   gap: 2px;
 }
+
+.auto-card-run {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--primary) 24%, transparent);
+  background: var(--primary-weak);
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: 4px;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform 120ms var(--ease-out);
+}
+.auto-card-run:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 16%, var(--card));
+  border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+}
+.auto-card-run:active:not(:disabled) { transform: scale(.96); }
+.auto-card-run:disabled { opacity: .5; cursor: not-allowed; }
 
 .auto-card-act {
   flex: 0 0 auto;

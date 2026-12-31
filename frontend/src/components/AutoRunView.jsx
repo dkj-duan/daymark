@@ -150,7 +150,7 @@ function fmtTokens(n) {
   return `${(v / 1000).toFixed(1)}k tok`;
 }
 
-export default function AutoRunView({ run, onCopy }) {
+export default function AutoRunView({ run, onCopy, extraActions = null }) {
   const steps = run?.steps || [];
   const [filter, setFilter] = useState('all'); // all | failed | skipped | output
   const [query, setQuery] = useState('');
@@ -228,15 +228,18 @@ export default function AutoRunView({ run, onCopy }) {
             {stats.tokens > 0 ? ` · ${fmtTokens(stats.tokens)}` : ''}
           </span>
         </div>
-        {run.output_md && (
-          <Button
-            size="small"
-            icon={<VerticalAlignBottomOutlined />}
-            onClick={() => outRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-          >
-            跳到结果
-          </Button>
-        )}
+        <div className="auto-run-head-acts">
+          {extraActions}
+          {run.output_md && (
+            <Button
+              size="small"
+              icon={<VerticalAlignBottomOutlined />}
+              onClick={() => outRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            >
+              跳到结果
+            </Button>
+          )}
+        </div>
       </div>
 
       {run.error ? <div className="auto-run-error">{run.error}</div> : null}
@@ -289,7 +292,7 @@ export default function AutoRunView({ run, onCopy }) {
             const pct = step.ms ? Math.max(4, Math.min(100, (Number(step.ms) / stats.maxMs) * 100)) : 0;
             return (
               <div
-                className={`auto-step${isOpen ? ' is-open' : ''}${step.status === 'failed' ? ' is-failed' : ''}`}
+                className={`auto-step${isOpen ? ' is-open' : ''}${step.status === 'failed' ? ' is-failed' : ''}${step.status === 'skipped' ? ' is-skipped' : ''}`}
                 key={`${step.node_id || 'x'}-${index}`}
               >
                 <button
@@ -306,7 +309,7 @@ export default function AutoRunView({ run, onCopy }) {
                   )}
                   <span className="auto-step-meta">
                     {step.tokens > 0 ? (
-                      <span className="auto-step-ms" style={{ color: 'var(--purple)' }}>
+                      <span className="auto-step-tok">
                         {fmtTokens(step.tokens)}
                       </span>
                     ) : null}

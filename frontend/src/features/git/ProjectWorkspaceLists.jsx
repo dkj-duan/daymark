@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Alert, Button, Checkbox, Popconfirm, Skeleton, Tag, Tooltip } from 'antd';
+import { Alert, Button, Checkbox, Popconfirm, Tag, Tooltip } from 'antd';
 import {
   BookOutlined, CheckSquareOutlined, CodeOutlined, DisconnectOutlined,
   FileTextOutlined, GithubOutlined, GlobalOutlined, IssuesCloseOutlined,
@@ -200,6 +200,66 @@ export function ProjectItems({ kind, items, expanded = false, busy, go, onToggle
   })}</ul>;
 }
 
+function GithubSkeleton({ compact = false }) {
+  const rowCount = compact ? 2 : 4;
+  return (
+    <div className="pw-gh-panel pw-skel-wrap" aria-label="正在加载 GitHub 数据">
+      {!compact && (
+        <div className="pw-flat-toolbar">
+          <span className="pw-skel-bar" style={{ width: 148, height: 15 }} />
+          <div className="pw-sec-actions">
+            <span className="pw-skel-bar" style={{ width: 58, height: 24, borderRadius: 6 }} />
+            <span className="pw-skel-bar" style={{ width: 118, height: 24, borderRadius: 6 }} />
+            <span className="pw-skel-bar" style={{ width: 80, height: 24, borderRadius: 6 }} />
+          </div>
+        </div>
+      )}
+      <div className={`pw-gh-cols${compact ? ' is-compact' : ''}`}>
+        {[0, 1].map((col) => (
+          <div className="pw-gh-col" key={col}>
+            <div className="pw-gh-col-head">
+              <span className="pw-skel-bar" style={{ width: 92, height: 13 }} />
+              <span className="pw-skel-bar" style={{ width: 32, height: 12 }} />
+            </div>
+            <div className="pw-skel-rows">
+              {Array.from({ length: rowCount }).map((_, i) => (
+                <div className="pw-skel-row" key={i}>
+                  <span className="pw-skel-dot" />
+                  <span className="pw-skel-bar" style={{ width: `${56 + ((i * 17 + col * 11) % 30)}%` }} />
+                  <span className="pw-skel-bar" style={{ width: 44, marginLeft: 'auto', height: 11 }} />
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ListTabSkeleton({ isCommit = false }) {
+  return (
+    <div className="pw-skel-rows is-list" aria-label="正在加载列表">
+      {Array.from({ length: 6 }).map((_, i) => (
+        <div className="pw-skel-list-row" key={i}>
+          <span className="pw-skel-dot" />
+          <div className="pw-skel-list-main">
+            <span className="pw-skel-bar" style={{ width: `${46 + ((i * 19) % 36)}%`, height: 13 }} />
+            {isCommit && (
+              <div className="pw-skel-sub">
+                <span className="pw-skel-bar" style={{ width: 42, height: 10 }} />
+                <span className="pw-skel-bar" style={{ width: 54, height: 14, borderRadius: 6 }} />
+                <span className="pw-skel-bar" style={{ width: 38, height: 10 }} />
+              </div>
+            )}
+          </div>
+          {!isCommit && <span className="pw-skel-bar" style={{ width: 64, height: 11 }} />}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** GitHub PR / Issue 实时面板（复用于概览紧凑态与 GitHub 独立页签）。 */
 export function ProjectGithubPanel({ projectId, githubSlug, revision, go, compact = false }) {
   const [localRev, setLocalRev] = useState(0);
@@ -211,7 +271,7 @@ export function ProjectGithubPanel({ projectId, githubSlug, revision, go, compac
     return <EmptyList text="该本地仓库未检测到 GitHub 远端地址" icon={<GithubOutlined />} />;
   }
   if (req.loading && !req.data) {
-    return <Skeleton active title={false} paragraph={{ rows: compact ? 3 : 5 }} />;
+    return <GithubSkeleton compact={compact} />;
   }
   if (req.error || (req.data && !req.data.available)) {
     const errText = req.error || req.data?.error || '未能获取 GitHub Issues / PR';
@@ -303,7 +363,7 @@ export function ProjectListTab({ projectId, section, revision, ...actions }) {
       )}
     </div>
     <div className="pw-list-body" ref={scrollRef} role="region" aria-label={`${meta.label}列表`} tabIndex={0}>
-      {loading && !loaded && <Skeleton active title={false} paragraph={{ rows: 5 }} />}
+      {loading && !loaded && <ListTabSkeleton isCommit={isCommit} />}
       {loaded && !error && !items.length && q.trim() ? <EmptyList text="没有匹配的条目" />
         : loaded && (isCommit ? <CommitTimeline items={items} onCommit={actions.onCommit} />
           : <ProjectItems expanded kind={kind} items={items} {...actions}

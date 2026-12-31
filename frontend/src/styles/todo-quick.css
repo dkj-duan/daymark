@@ -9,12 +9,12 @@
    小窗的原则：**进来就能用**，不加多余动效。 */
 
 :root {
-  --bg: #FDFDFC;
+  --bg: #f6f7f9;
   --card: #ffffff;
-  --border: #e5eaf2;
-  --text: #1d2129;
-  --text2: #4e5969;
-  --text3: #657184;
+  --border: rgba(15, 23, 42, .09);
+  --text: #181c23;
+  --text2: #4a5568;
+  --text3: #647084;
   --primary: #2563eb;
   --primary-hover: #1d4ed8;
   --primary-weak: #eef4ff;
@@ -24,14 +24,14 @@
   --purple: #7c5cfc;  --purple-bg: #f1edff;
   --cyan: #0aa5c2;    --cyan-bg: #e6f7fb;
   --surface: #ffffff;
-  --surface-2: #f7f9fc;
-  --surface-3: #eef2f7;
-  --hover: #f1f4f9;
-  --soft: #f8fafd;
-  --soft-border: #e9edf4;
-  --sidebar-bg: #FDFDFC;
+  --surface-2: #f2f4f8;
+  --surface-3: #e8ecf3;
+  --hover: #edf1f6;
+  --soft: #f7f9fc;
+  --soft-border: rgba(15, 23, 42, .055);
+  --sidebar-bg: #f6f7f9;
   --banner-bg: #ffffff;
-  --banner-border: #e5eaf2;
+  --banner-border: rgba(15, 23, 42, .09);
   --note-git: #eef2f7;
   --note-title: #243044;
   --note-body: #4a5a70;
@@ -95,7 +95,7 @@ body {
   font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   background: var(--bg);
   overflow: hidden;
-  transition: background-color var(--dur-slow) var(--ease), color var(--dur) var(--ease);
+  -webkit-font-smoothing: antialiased;
 }
 
 .brand-mark {
@@ -144,7 +144,7 @@ body {
 .tqw-progress span {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, var(--primary), var(--green));
+  background: var(--primary);
 }
 .tqw-progress.is-loading::after {
   content: "";
@@ -172,14 +172,14 @@ body {
   align-items: center;
   gap: 8px;
   padding: 4px 6px 4px 12px;
-  border: 1.5px solid var(--border);
-  border-radius: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
   background: var(--card);
-  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
 .tqw-add:focus-within {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-weak);
+  border-color: color-mix(in srgb, var(--primary) 72%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent);
 }
 .tqw-add-ico { color: var(--text3); flex: none; }
 .tqw-add input {
@@ -200,12 +200,14 @@ body {
   cursor: pointer;
   font: inherit;
   font-size: 12.5px;
+  font-weight: 500;
   color: #fff;
   background: var(--primary);
   border-radius: 8px;
-  padding: 7px 14px;
-  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  padding: 6px 13px;
+  transition: opacity var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-out);
 }
+.tqw-add-btn:active:not(:disabled) { transform: scale(.96); }
 .tqw-add-btn:disabled { opacity: 0.45; cursor: default; }
 .tqw-add-btn:not(:disabled):hover { background: var(--primary-hover); }
 
@@ -278,7 +280,7 @@ body {
 .tqw-chip:hover { border-color: var(--primary); color: var(--primary); }
 .tqw-chip.on {
   background: var(--primary-weak);
-  border-color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 34%, transparent);
   color: var(--primary);
   font-weight: 600;
 }
@@ -353,7 +355,7 @@ body {
 .tqw-pri.pri-1.on { background: var(--primary-weak); border-color: var(--primary); color: var(--primary); }
 .tqw-pri.pri-2.on { background: var(--red-bg); border-color: var(--red); color: var(--red); }
 
-.tqw-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 10px 12px; }
+.tqw-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 4px 10px 14px; }
 .tqw-sec {
   display: flex;
   align-items: center;
@@ -379,26 +381,30 @@ body {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 10px 11px;
+  padding: 9px 11px;
   margin-bottom: 5px;
   border: 1px solid var(--soft-border);
-  border-left: 3px solid transparent;
   border-radius: 10px;
   background: var(--card);
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
-.tqw-row.pri-2 { border-left-color: var(--red); }
-.tqw-row.pri-1 { border-left-color: color-mix(in srgb, var(--primary) 42%, transparent); }
-.tqw-row.pri-0 { border-left-color: var(--border); }
+.tqw-row.pri-2 {
+  background: color-mix(in srgb, var(--red-bg) 42%, var(--card));
+  border-color: color-mix(in srgb, var(--red) 22%, var(--soft-border));
+}
+.tqw-row.pri-1 { border-color: var(--soft-border); }
+.tqw-row.pri-0 { border-color: var(--soft-border); }
 .tqw-row:hover {
   background: var(--hover);
-  border-color: color-mix(in srgb, var(--primary) 26%, var(--border));
+  border-color: color-mix(in srgb, var(--primary) 24%, var(--border));
 }
 .tqw-row.is-done {
-  opacity: .72;
+  opacity: .68;
   background: var(--surface-2);
-  border-left-color: var(--green);
+  border-color: var(--soft-border);
 }
 .tqw-check {
   flex: none;

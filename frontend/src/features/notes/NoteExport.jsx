@@ -1,10 +1,10 @@
 /** 批量导出的任务进度、取消和下载。 */
-import React, { useEffect, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useState } from 'react';
 import { Alert, Button, Modal, Progress, Radio, Select } from 'antd';
 import { DownloadOutlined, FolderOpenOutlined } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
 
-export default function NoteExport({ beforeStart, noteUid }) {
+const NoteExport = forwardRef(function NoteExport({ beforeStart, noteUid, hideTrigger = false }, ref) {
   const [open, setOpen] = useState(false);
   const [job, setJob] = useState(null);
   const [jobId, setJobId] = useState('');
@@ -67,6 +67,8 @@ export default function NoteExport({ beforeStart, noteUid }) {
     try { await api('POST', `/api/notes/export/${jobId}/cancel`); setError(''); setRetry((n) => n + 1); }
     catch (e) { setError(`取消失败：${e.message}`); }
   };
+  useImperativeHandle(ref, () => ({ open: show }));
+
   const running = starting || (jobId && !error && (!job || job.status === 'running'));
   const hasPicker = Boolean(window.pywebview?.api?.pick_folder);
   const footer = [
@@ -84,7 +86,9 @@ export default function NoteExport({ beforeStart, noteUid }) {
   ].filter(Boolean);
   return (
     <>
-      <Button size={noteUid ? "small" : undefined} type={noteUid ? "text" : "default"} icon={<DownloadOutlined />} onClick={show} aria-label={noteUid ? "导出这篇笔记" : "批量导出"}>{!noteUid && "批量导出"}</Button>
+      {!hideTrigger && (
+        <Button size={noteUid ? "small" : undefined} type={noteUid ? "text" : "default"} icon={<DownloadOutlined />} onClick={show} aria-label={noteUid ? "导出这篇笔记" : "批量导出"}>{!noteUid && "批量导出"}</Button>
+      )}
       <Modal title={noteUid ? "导出笔记" : "批量导出笔记"} open={open} onCancel={() => setOpen(false)}
         footer={footer} closable={!running} maskClosable={!running} keyboard={!running}>
         <p>{noteUid ? '导出为 Markdown 文件；附件保留应用内链接，不会随文件导出。' : '导出 Markdown、附件及清单；回收站内容不包含在内。'}</p>
@@ -109,4 +113,6 @@ export default function NoteExport({ beforeStart, noteUid }) {
       </Modal>
     </>
   );
-}
+});
+
+export default NoteExport;

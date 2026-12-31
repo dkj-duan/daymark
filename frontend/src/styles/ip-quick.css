@@ -9,13 +9,17 @@ body { background: var(--bg); }
   height: 100vh;
   display: flex; flex-direction: column;
   background: var(--bg); color: var(--text);
-  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
 }
 .ipq-body {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
-  padding: 10px 12px; background: var(--surface-2);
+  scrollbar-gutter: stable;
+  padding: 10px 12px 14px; background: var(--surface-2);
 }
-.ipq-body .card { box-shadow: none; border-radius: 12px; }
+html[data-theme="dark"] .ipq-body { background: #14161a; }
+.ipq-body .card { box-shadow: none; border: 1px solid var(--soft-border); border-radius: 12px; }
 .ipq-body .ipq-address {
   border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer;
   overflow-wrap: anywhere; white-space: normal;

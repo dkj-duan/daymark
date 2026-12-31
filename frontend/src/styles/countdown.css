@@ -17,10 +17,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding-bottom: 8px;
-  /* 滚动条不许挤占卡片宽度：卡片左右贴齐页面（与页头/返回键同一列），
-     多出的滚动条整块移进页面右侧留白（先留 6px 呼吸 → 再 6px 滚动条槽），
-     两边留白完全一致，也不会因滚动条出现/消失而左右跳。 */
+  padding-bottom: 52px;
   scrollbar-gutter: stable;
   margin-right: -12px;
   padding-right: 6px;
@@ -75,8 +72,8 @@
               border-color var(--dur) var(--ease);
 }
 .cd-card:hover {
-  transform: translateY(-3px);
-  border-color: var(--primary);
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
   box-shadow: var(--shadow-2);
 }
 .cd-card.is-today {
@@ -111,12 +108,13 @@
   z-index: 2;
   top: 8px;
   left: 8px;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
-  border-radius: 50%;
-  background: rgba(15, 23, 42, .55);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, .48);
+  backdrop-filter: blur(8px);
   color: #fff;
   font-size: 11px;
   backdrop-filter: blur(2px);
@@ -335,7 +333,18 @@ html[data-theme="dark"] .cd-cover-prev {
 .cd-detail-date { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--text2); font-variant-numeric: tabular-nums; }
 .cd-detail-date > span { color: var(--text3); }
 .cd-detail-date em { color: var(--primary); font-size: 11px; font-style: normal; }
-.cd-detail-note { margin: 0; padding-left: 14px; border-left: 3px solid var(--primary-weak); font-size: 13px; line-height: 1.8; color: var(--text2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cd-detail-note {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--soft-border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--text2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .cd-progress { padding: 18px 22px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--border); }
 .cd-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .cd-progress-title { font-size: 13px; font-weight: 700; color: var(--text); }

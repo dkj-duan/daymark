@@ -1,8 +1,9 @@
-import React, { useEffect } from 'react';
-import { App as AntApp, Button, Progress, Tag } from 'antd';
+import React, { useEffect, useMemo, useState } from 'react';
+import { App as AntApp, Button, Progress } from 'antd';
 import {
-  CloudDownloadOutlined, InfoCircleOutlined, PauseCircleOutlined,
-  ReloadOutlined, RocketOutlined,
+  CloudDownloadOutlined, DownOutlined, InfoCircleOutlined, PauseCircleOutlined,
+  ReloadOutlined, RocketOutlined, SafetyCertificateOutlined,
+  DatabaseOutlined, CompassOutlined, ArrowRightOutlined,
 } from '@ant-design/icons';
 import PageHead from '../components/PageHead.jsx';
 import {
@@ -80,10 +81,32 @@ const FEATURE_GROUPS = [
 export default function AboutPage({ version }) {
   const { message } = AntApp.useApp();
   const st = useUpdater();
+  const [groupFilter, setGroupFilter] = useState('全部');
+  const [expandedAll, setExpandedAll] = useState(false);
+  const [openItems, setOpenItems] = useState(() => new Set());
 
   useEffect(() => {
     refreshUpdaterState();
   }, []);
+
+  const totalFeatures = useMemo(
+    () => FEATURE_GROUPS.reduce((sum, [, items]) => sum + items.length, 0),
+    [],
+  );
+  const visibleGroups = useMemo(
+    () => (groupFilter === '全部'
+      ? FEATURE_GROUPS
+      : FEATURE_GROUPS.filter(([g]) => g === groupFilter)),
+    [groupFilter],
+  );
+  const toggleItem = (key) => {
+    setOpenItems((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const info = st.last_check;
   const dl = st.download || {};
@@ -145,38 +168,38 @@ export default function AboutPage({ version }) {
         sub="留下每天的轨迹 · 本地优先的效率工具箱"
       />
 
-      <div className="card">
-        <div className="kv-row">
-          <span className="k">当前版本</span>
-          <div className="about-ver-row">
-            <div className="about-ver-tags">
-              <span className="about-ver-num">v{version || st.current || '…'}</span>
-              <Tag>{packLabel}</Tag>
-              <Tag color="blue">更新通道：{chLabel}</Tag>
-              {st.config?.include_prerelease ? (
-                <Tag color="purple">测试版通道</Tag>
-              ) : null}
-              {info && !hasUpdate && !st.checking ? (
-                <Tag color="green">已是最新</Tag>
-              ) : null}
-            </div>
-            <div className="about-ver-actions">
-              <Button
-                size="small"
-                icon={<ReloadOutlined />}
-                loading={st.checking}
-                onClick={onCheck}
-              >
-                检查更新
-              </Button>
-              <Button
-                size="small"
-                type="text"
-                onClick={() => openUpdateModal({ check: false })}
-              >
-                更新详情
-              </Button>
-            </div>
+      <div className="card about-hero-card">
+        <div className="about-hero-top">
+          <div className="about-ver-tags">
+            <span className="about-ver-num">v{version || st.current || '…'}</span>
+            <span className="about-meta-pill">{packLabel}</span>
+            <span className="about-meta-pill is-primary">通道：{chLabel}</span>
+            {st.config?.include_prerelease ? (
+              <span className="about-meta-pill is-purple">测试版通道</span>
+            ) : null}
+            {info && !hasUpdate && !st.checking ? (
+              <span className="about-meta-pill is-ok"><i aria-hidden="true" />已是最新</span>
+            ) : null}
+          </div>
+          <div className="about-ver-actions">
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={st.checking}
+              onClick={onCheck}
+            >
+              检查更新
+            </Button>
+            <Button
+              size="small"
+              type="text"
+              onClick={() => openUpdateModal({ check: false })}
+            >
+              更新详情
+            </Button>
+            <a className="about-log-link" href="#/changelog">
+              更新日志 <ArrowRightOutlined />
+            </a>
           </div>
         </div>
 
@@ -263,41 +286,100 @@ export default function AboutPage({ version }) {
           </div>
         ) : null}
 
-        <div className="kv-row">
-          <span className="k">更新记录</span>
-          <span><a className="about-link" href="#/changelog">查看完整更新日志 →</a></span>
-        </div>
-        <div className="kv-row">
-          <span className="k">定位</span>
-          <span>本地优先的日报周报 + 笔记待办 + AI 创作与运维工具箱</span>
-        </div>
-        <div className="kv-row">
-          <span className="k">数据存储</span>
-          <span>全部数据保存在本机（SQLite），不上传任何服务器</span>
-        </div>
-        <div className="kv-row stack">
-          <div className="about-sub">不采集任何使用数据；云同步仅经你自己的 OSS / WebDAV 存储，密钥只存本机。</div>
+        <div className="about-pillars">
+          <div className="about-pillar">
+            <CompassOutlined className="about-pillar-ico" aria-hidden="true" />
+            <div>
+              <div className="about-pillar-k">定位</div>
+              <div className="about-pillar-v">本地优先的日报周报 + 笔记待办 + AI 创作与运维工具箱</div>
+            </div>
+          </div>
+          <div className="about-pillar">
+            <DatabaseOutlined className="about-pillar-ico" aria-hidden="true" />
+            <div>
+              <div className="about-pillar-k">数据存储</div>
+              <div className="about-pillar-v">全部数据保存在本机（SQLite），不上传任何服务器</div>
+            </div>
+          </div>
+          <div className="about-pillar">
+            <SafetyCertificateOutlined className="about-pillar-ico" aria-hidden="true" />
+            <div>
+              <div className="about-pillar-k">隐私与同步</div>
+              <div className="about-pillar-v">不采集任何使用数据；云同步仅经你自己的 OSS / WebDAV 存储，密钥只存本机</div>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div className="card">
-        <div className="about-feat-title">功能全景</div>
-        <div className="about-feat-grid">
-          {FEATURE_GROUPS.map(([group, items]) => (
-            <div key={group} className="about-feat-group">
-              <div className="about-feat-group-name">{group}</div>
-              <div className="about-feat-list">
-                {items.map(([name, desc]) => (
-                  <div key={name} className="about-feat-item">
-                    <b>{name}</b>
-                    <span>{desc}</span>
-                  </div>
-                ))}
+      <section className="about-feat-wrap" aria-label="功能全景">
+        <div className="about-feat-bar">
+          <div className="about-feat-head">
+            <span className="about-feat-title">功能全景</span>
+            <span className="about-feat-count">{FEATURE_GROUPS.length} 大域 · {totalFeatures} 项能力</span>
+          </div>
+          <div className="about-feat-controls">
+            <div className="about-filter-track" role="tablist" aria-label="按域筛选">
+              {['全部', ...FEATURE_GROUPS.map(([g]) => g)].map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  role="tab"
+                  aria-selected={groupFilter === g}
+                  className={`about-filter-btn${groupFilter === g ? ' is-active' : ''}`}
+                  onClick={() => setGroupFilter(g)}
+                >
+                  {g}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="about-expand-btn"
+              onClick={() => {
+                setExpandedAll((v) => !v);
+                setOpenItems(new Set());
+              }}
+            >
+              {expandedAll ? '精简概览' : '展开全文'}
+            </button>
+          </div>
+        </div>
+
+        <div className="about-feat-groups">
+          {visibleGroups.map(([group, items]) => (
+            <div key={group} className="about-feat-section">
+              <div className="about-feat-group-head">
+                <span className="about-feat-group-name">{group}</span>
+                <span className="about-feat-group-count">{items.length}</span>
+              </div>
+              <div className="card about-feat-card">
+                <div className="about-feat-grid">
+                  {items.map(([name, desc]) => {
+                    const key = `${group}:${name}`;
+                    const isLong = desc.length > 92;
+                    const isOpen = expandedAll || openItems.has(key);
+                    return (
+                      <div
+                        key={name}
+                        className={`about-feat-item${isLong ? ' is-expandable' : ''}${isOpen ? ' is-open' : ''}`}
+                        onClick={isLong && !expandedAll ? () => toggleItem(key) : undefined}
+                      >
+                        <div className="about-feat-item-head">
+                          <b>{name}</b>
+                          {isLong && !expandedAll && (
+                            <DownOutlined className={`about-feat-chev${isOpen ? ' is-open' : ''}`} aria-hidden="true" />
+                          )}
+                        </div>
+                        <span className={isLong && !isOpen ? 'is-clamped' : ''}>{desc}</span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           ))}
         </div>
-      </div>
+      </section>
     </div>
   );
 }

@@ -176,7 +176,7 @@ html[data-theme="dark"] .ntt-codeblock .hljs-deletion { color: #fca5a5; }
 }
 .ntt-compact-tools .ntt-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 .ntt-compact-tools > .ntt-btn { gap: 5px; padding-inline: 8px; white-space: nowrap; }
-.ntt-format-chevron { font-size: 9px; transition: transform var(--dur-fast) var(--ease); }
+.ntt-format-chevron { font-size: 10px; transition: transform var(--dur-fast) var(--ease-out); }
 .ntt-compact-tools > .ntt-btn[aria-expanded="true"] .ntt-format-chevron { transform: rotate(180deg); }
 .ntt-compact-tools + :is(.ntt-toolbar, .ntt-find-bar) { margin-top: 4px; }
 .ntt-compact-tools + .ntt-toolbar { animation: fadeIn var(--dur-fast) var(--ease) both; }

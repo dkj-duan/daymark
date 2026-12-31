@@ -167,7 +167,7 @@ export default function HostLibrary({ hosts, sessions, connecting, onConnect, on
                   <span title={groupOf(h)}>{groupOf(h)}</span>
                   <span>{h.auth_type === 'key' ? <><KeyOutlined /> 私钥</> : <><LockOutlined /> 密码</>}</span>
                   <span title={fmtDay(h.last_connected_at)}>{h.last_connected_at ? fmtAgo(h.last_connected_at) : '从未连接'}</span>
-                  <div><Button size="small" loading={connecting.has(h.id)} onClick={() => onConnect(h)}>{count ? '切换' : '连接'}</Button>
+                  <div><Button size="small" className="sh-conn-btn" loading={connecting.has(h.id)} onClick={() => onConnect(h)}>{count ? '切换' : '连接'}</Button>
                     <Dropdown menu={{ items: actions }} trigger={['click']}><Button type="text" size="small" icon={<MoreOutlined />} aria-label="主机操作" /></Dropdown>
                   </div>
                 </div>;

@@ -401,7 +401,7 @@ export default function MonitorDetailPage({ monitorId, go }) {
         )}
         acts={(
           <>
-            <Button type="primary" ghost loading={monitor.checking} icon={<ThunderboltOutlined />} onClick={forceCheck}>立即检查</Button>
+            <Button className="md-check-btn" loading={monitor.checking} icon={<ThunderboltOutlined />} onClick={forceCheck}>立即检查</Button>
             {isHttpTarget && (
               <Button icon={<RadarChartOutlined />} onClick={openProxyDebug}>抓包调试</Button>
             )}
@@ -410,7 +410,7 @@ export default function MonitorDetailPage({ monitorId, go }) {
               {monitor.active ? '暂停' : '恢复'}
             </Button>
             <Button icon={<EditOutlined />} onClick={() => setFormOpen(true)}>编辑</Button>
-            <Button danger onClick={del}>删除</Button>
+            <Button type="text" className="md-del-btn" onClick={del}>删除</Button>
           </>
         )}
       />

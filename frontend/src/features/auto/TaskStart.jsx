@@ -41,18 +41,20 @@ export function TaskStart({ onDraft, onPlan }) {
         placeholder="描述任务，例如每周五整理本周工作记录，列出成果和风险" />
       <Button type="primary" disabled={!text.trim()} onClick={submit}>生成流程 <ArrowRightOutlined /></Button>
     </div>
-    <div className="au-tpl-head">
-      <span className="au-tpl-label">快速模板</span>
-      <Segmented size="small" value={cat} onChange={setCat} options={cats} />
-    </div>
-    <div className="au-templates">
-      {shown.map((t) => {
-        const Icon = ICON_MAP[t.icon] || FileTextOutlined;
-        return <button type="button" key={t.name} onClick={() => onDraft(templateTask(t))}
-          title={t.goal + ' · 创建后默认关闭调度'}>
-          <Icon /><span><b>{t.name}</b><small>{tplSub(t)}</small></span>
-        </button>;
-      })}
+    <div className="au-tpl-tray">
+      <div className="au-tpl-head">
+        <span className="au-tpl-label">快速模板</span>
+        <Segmented className="au-cat-seg" size="small" value={cat} onChange={setCat} options={cats} />
+      </div>
+      <div className="au-templates">
+        {shown.map((t) => {
+          const Icon = ICON_MAP[t.icon] || FileTextOutlined;
+          return <button type="button" key={t.name} onClick={() => onDraft(templateTask(t))}
+            title={t.goal + ' · 创建后默认关闭调度'}>
+            <Icon /><span><b>{t.name}</b><small>{tplSub(t)}</small></span>
+          </button>;
+        })}
+      </div>
     </div>
   </section>;
 }
@@ -60,7 +62,7 @@ export function TaskStart({ onDraft, onPlan }) {
 export function TaskFilters({ tasks, options, setOptions }) {
   const set = data => setOptions(prev => ({ ...prev, ...data }));
   return <div className="au-filter">
-    <Segmented value={options.filter} onChange={filter => set({ filter })} options={[
+    <Segmented className="au-filter-seg" value={options.filter} onChange={filter => set({ filter })} options={[
       { value: 'all', label: '全部 ' + tasks.length },
       { value: 'enabled', label: '已启用 ' + tasks.filter(t => t.enabled).length },
       { value: 'paused', label: '未启用 ' + tasks.filter(t => !t.enabled).length },

@@ -145,7 +145,7 @@ export default function ProjectRail({
 
         {projectsLoading ? (
           <div className="gt-skel-rail" aria-label="正在加载仓库列表">
-            {[74, 58, 82, 64, 70].map((w, idx) => (
+            {[74, 58, 82, 64, 70, 56, 76, 62].map((w, idx) => (
               <div className="gt-skel-proj" key={idx}>
                 <div className="gt-skel-proj-top">
                   <span className="gt-skel-dot" />
@@ -341,7 +341,7 @@ export default function ProjectRail({
           </>
         ) : (
           <div className="gt-rail-panel-hint">
-            {projectsLoading ? '正在加载本地仓库列表…' : `选中左侧仓库查看状态、快捷打开或管理 · 共 ${list.length} 个`}
+            {projectsLoading ? '正在加载本地仓库列表…' : `选中仓库查看状态或管理（共 ${list.length} 个）`}
           </div>
         )}
       </div>

@@ -4,7 +4,7 @@
  *   · 失败记录就地触发「AI 根因诊断」与「从失败处继续」；
  *   · 成功记录一键「对比上次产出」行级 Diff，一眼看出两次产出差异。 */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { App as AntApp, Button, Empty, Modal, Tag } from 'antd';
+import { App as AntApp, Button, Empty, Modal } from 'antd';
 import {
   DiffOutlined, RedoOutlined, ReloadOutlined, RobotOutlined,
 } from '@ant-design/icons';
@@ -12,7 +12,6 @@ import { api } from '../lib/api.js';
 import { fmtAgo, fmtDuration } from '../lib/util.js';
 import AutoRunView, { triggerText } from './AutoRunView.jsx';
 
-const RUN_TAG = { ok: 'success', failed: 'error', running: 'processing', skipped: 'default', cancelled: 'warning' };
 const RUN_TEXT = { ok: '成功', failed: '失败', running: '执行中', skipped: '已跳过', cancelled: '已停止' };
 
 /** 轻量 LCS 行级 Diff（限制 240 行内保持零卡顿）。 */
@@ -152,14 +151,55 @@ export default function AutoHistoryModal({ task, open, onClose, onResumeRun }) {
       .catch(() => message.warning('复制失败，请手动选中'));
   }, [message]);
 
+  const extraActions = detail ? (
+    <>
+      {detail.status === 'failed' && (
+        <>
+          <Button
+            size="small"
+            icon={<RobotOutlined />}
+            loading={diag.busy && diag.runId === detail.id}
+            onClick={runDiagnose}
+          >
+            AI 根因诊断
+          </Button>
+          {onResumeRun && (
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              icon={<RedoOutlined />}
+              onClick={() => { onResumeRun(task, detail.id); onClose?.(); }}
+            >
+              从失败处继续
+            </Button>
+          )}
+        </>
+      )}
+      {detail.status === 'ok' && prevOkRun && (
+        <Button
+          size="small"
+          type={diffMode ? 'primary' : 'default'}
+          ghost={diffMode}
+          icon={<DiffOutlined />}
+          loading={diffLoading}
+          onClick={toggleDiff}
+        >
+          {diffMode ? '关闭产出对比' : `对比上次 (#${prevOkRun.id})`}
+        </Button>
+      )}
+    </>
+  ) : null;
+
   return (
     <Modal
       open={open}
-      width={Math.min(1060, typeof window !== 'undefined' ? window.innerWidth - 48 : 1060)}
+      className="auto-hist-modal"
+      width={Math.min(1080, typeof window !== 'undefined' ? window.innerWidth - 48 : 1080)}
       centered
       onCancel={onClose}
       footer={null}
-      styles={{ body: { height: 'min(640px, 78vh)', padding: '12px 16px 16px', overflow: 'hidden' } }}
+      styles={{ body: { height: 'min(660px, 80vh)', padding: 0, overflow: 'hidden' } }}
       title={(
         <div className="auto-result-head">
           <span>执行历史</span>
@@ -189,9 +229,10 @@ export default function AutoHistoryModal({ task, open, onClose, onResumeRun }) {
                 onClick={() => openRun(run.id)}
               >
                 <span className="auto-hist-item-top">
-                  <Tag color={RUN_TAG[run.status] || 'default'}>
+                  <span className={`auto-hist-state is-${run.status || 'default'}`}>
+                    <i className="auto-hist-state-dot" />
                     {RUN_TEXT[run.status] || run.status}
-                  </Tag>
+                  </span>
                   <span className="auto-hist-trigger">{triggerText(run.trigger)}</span>
                   <span className="auto-hist-id">#{run.id}</span>
                 </span>
@@ -208,45 +249,7 @@ export default function AutoHistoryModal({ task, open, onClose, onResumeRun }) {
         </div>
         <div className="auto-hist-detail">
           {detail ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                {detail.status === 'failed' && (
-                  <>
-                    <Button
-                      size="small"
-                      icon={<RobotOutlined />}
-                      loading={diag.busy && diag.runId === detail.id}
-                      onClick={runDiagnose}
-                    >
-                      AI 根因诊断
-                    </Button>
-                    {onResumeRun && (
-                      <Button
-                        size="small"
-                        type="primary"
-                        ghost
-                        icon={<RedoOutlined />}
-                        onClick={() => { onResumeRun(task, detail.id); onClose?.(); }}
-                      >
-                        从失败处继续
-                      </Button>
-                    )}
-                  </>
-                )}
-                {detail.status === 'ok' && prevOkRun && (
-                  <Button
-                    size="small"
-                    type={diffMode ? 'primary' : 'default'}
-                    ghost={diffMode}
-                    icon={<DiffOutlined />}
-                    loading={diffLoading}
-                    onClick={toggleDiff}
-                  >
-                    {diffMode ? '关闭产出对比' : `对比上次成功 (#${prevOkRun.id})`}
-                  </Button>
-                )}
-              </div>
-
+            <div className="auto-hist-detail-inner">
               {diag.runId === detail.id && (diag.busy || diag.text) && (
                 <div className="auto-hist-diag">
                   <div style={{ fontWeight: 700, marginBottom: 4 }}>AI 根因诊断</div>
@@ -256,7 +259,7 @@ export default function AutoHistoryModal({ task, open, onClose, onResumeRun }) {
 
               {diffMode && prevOutput && (
                 <div>
-                  <div style={{ fontSize: 12, color: 'var(--text3)', marginBottom: 4 }}>
+                  <div className="auto-diff-meta">
                     产出变更对比：#{prevOutput.id} → #{detail.id}（绿增 / 红删）
                   </div>
                   <div className="auto-diff-box">
@@ -274,7 +277,7 @@ export default function AutoHistoryModal({ task, open, onClose, onResumeRun }) {
                 </div>
               )}
 
-              <AutoRunView run={detail} onCopy={copyOutput} />
+              <AutoRunView run={detail} onCopy={copyOutput} extraActions={extraActions} />
             </div>
           ) : (
             <div className="auto-hist-hint">选一条执行记录，看当时跑到哪、产出了什么</div>

@@ -416,6 +416,7 @@ export default function FlowInspector({
   if (!flow && !loading) {
     return (
       <div className="px-empty">
+        <span className="px-empty-ico"><FileTextOutlined /></span>
         <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text)' }}>选择一条请求查看报文详情</div>
         <div style={{ fontSize: 12, maxWidth: 280, lineHeight: 1.65 }}>
           支持 Headers / Query / Cookies / JSON 格式化、图片预览、Hex、WebSocket 帧、耗时瀑布与 AI 诊断

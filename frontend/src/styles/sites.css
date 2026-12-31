@@ -1,5 +1,5 @@
 /* 站点工作区使用项目主题变量。列表滚动独立于页头。 */
-.sites-screen .sites-scroll { display: block; overflow-y: auto; container-type: inline-size; }
+.sites-screen .sites-scroll { display: block; overflow-y: auto; container-type: inline-size; padding-bottom: 52px; }
 .sm-summary, .sm-panel, .renew-guide { color: var(--text); font-variant-numeric: tabular-nums; }
 .sm-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
 .sm-summary button, .sm-panel {
@@ -24,9 +24,9 @@
 }
 .sm-summary button:active { transform: translateY(0) scale(.98); }
 .sm-summary button[aria-pressed=true] {
-  border-color: color-mix(in srgb, var(--primary) 48%, var(--border));
-  background: color-mix(in srgb, var(--primary) 5%, var(--card));
-  box-shadow: inset 0 2px 0 var(--primary), 0 1px 2px rgba(37, 99, 235, .08);
+  border-color: color-mix(in srgb, var(--primary) 24%, var(--border));
+  background: color-mix(in srgb, var(--primary-weak) 55%, var(--card));
+  box-shadow: var(--shadow-1);
 }
 .sm-summary button > span { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13.5px; color: var(--text2); }
 .sm-summary .anticon, .sm-icon {
@@ -52,7 +52,31 @@
 }
 .sm-panel { overflow: hidden; }
 .sm-toolbar, .sm-tools, .sm-actions, .sm-foot { display: flex; align-items: center; }
-.sm-toolbar { padding: 16px 18px; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.sm-toolbar { padding: 12px 16px; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+/* 收敛「站点概览 / 证书与域名 / 故障记录」为凹槽浮动白卡胶囊（仅「添加监控」保留实心蓝） */
+.sites-screen .sm-toolbar .seg-tabs {
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
+  border-radius: 10px;
+  padding: 2px;
+}
+.sites-screen .sm-toolbar .seg-ind {
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-1);
+  border-radius: 8px;
+}
+.sites-screen .sm-toolbar .seg-tab {
+  color: var(--text2);
+  font-weight: 550;
+}
+.sites-screen .sm-toolbar .seg-tab.on {
+  color: var(--text);
+  font-weight: 600;
+}
+.sites-screen .sm-toolbar .seg-tab.on .anticon {
+  color: var(--primary);
+}
 .sm-tools { gap: 8px; flex-wrap: wrap; }
 .sm-tools .ant-select { min-width: 110px; }
 .sm-tools .search-input { width: 196px; }
@@ -73,8 +97,16 @@
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
-.sm-row:not(.sm-captions):hover { background: var(--hover); }
-.sm-captions { min-height: 38px; padding-block: 7px; background: var(--surface-2); color: var(--text2); font-size: 12px; font-weight: 600; }
+.sm-row:not(.sm-captions):hover { background: var(--soft); }
+.sm-captions {
+  min-height: 36px;
+  padding-block: 7px;
+  background: transparent;
+  border-top: 1px solid var(--soft-border);
+  color: var(--text3);
+  font-size: 12px;
+  font-weight: 500;
+}
 .sm-row > *:not(.sm-strip-wrap), .sm-name > span, .sm-row small, .sm-name b, .sm-expiry .sm-row > div > span:not(.sm-status) {
   min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -126,9 +158,9 @@
   padding: 2px 0;
 }
 .sm-strip i {
-  flex: 1; height: 20px; border-radius: 3px; background: var(--surface-3);
+  flex: 1; height: 18px; border-radius: 999px; background: var(--surface-3);
   transform-origin: center bottom;
-  transition: transform .16s var(--ease), opacity .16s var(--ease), filter .16s var(--ease);
+  transition: transform .16s var(--ease-out), opacity .16s var(--ease-out), filter .16s var(--ease-out);
 }
 .sm-strip i:not(.is-empty) {
   animation: smBarRise .38s var(--ease-out) both;
@@ -185,7 +217,13 @@
 .sm-actions { justify-content: flex-end; }
 .sm-actions .ant-btn-text { color: var(--text2); }
 .sm-captions span:last-child { text-align: right; padding-right: 12px; }
-.sm-foot { justify-content: space-between; gap: 10px; padding: 14px 18px; border-top: 1px solid var(--soft-border); }
+.sm-foot {
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 18px;
+  border-top: 1px solid var(--soft-border);
+  background: transparent;
+}
 @container (max-width: 900px) {
   .sm-summary button { padding: 12px; }
   .sm-summary button > span { font-size: 13px; gap: 6px; }

@@ -127,7 +127,7 @@ export default function SideNav({ route, profile, badges = {}, go, collapsed, on
           </span>
           <div className="u-info">
             <div className="u-name">{name}</div>
-            <div className="u-sub">本地存储 · 数据保存在本机</div>
+            <div className="u-sub">数据存放在本机</div>
           </div>
           <RightOutlined className="chev" style={{ fontSize: 11 }} />
         </button>

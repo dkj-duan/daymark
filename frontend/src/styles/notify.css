@@ -24,17 +24,15 @@ html, body, #root {
   flex-direction: column;
   gap: 7px;
   padding: 11px 14px 14px;
-  /* 事件色只在顶部轻微晕开，下方仍是卡片底色：既区分类型又不花 */
-  background: linear-gradient(180deg,
-    color-mix(in srgb, var(--nc-color) 7%, var(--card)) 0%,
-    var(--card) 62%);
+  /* 极轻事件色晕染 + 清晰单线边框（克制无渐变花哨感） */
+  background: color-mix(in srgb, var(--nc-color) 4%, var(--card));
   border: 1px solid var(--border);
   border-radius: 12px;
   cursor: pointer;
   overflow: hidden;
   user-select: none;
-  animation: ncIn var(--dur-slow) var(--ease-out) both;
-  transition: border-color var(--dur-fast) var(--ease);
+  animation: ncIn 200ms var(--ease-out) both;
+  transition: border-color var(--dur-fast) var(--ease-out);
 }
 .notify-card:hover {
   border-color: color-mix(in srgb, var(--nc-color) 38%, var(--border));
@@ -199,7 +197,7 @@ html, body, #root {
 
 /* ---------- 进场与倒计时 ---------- */
 @keyframes ncIn {
-  from { opacity: 0; transform: translateX(16px); }
+  from { opacity: 0; transform: translateX(12px); }
   to   { opacity: 1; transform: none; }
 }
 

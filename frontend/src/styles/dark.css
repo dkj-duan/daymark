@@ -102,12 +102,12 @@ html[data-theme="dark"] .ant-modal-header {
   border-bottom-color: var(--soft-border);
 }
 html[data-theme="dark"] mark { color: inherit; }
-html[data-theme="dark"] .ant-btn-default:not(.port-kill-btn) {
+html[data-theme="dark"] .ant-btn-default:not(.port-kill-btn):not(.px-guide-cta):not(.md-check-btn):not(.sh-conn-btn):not(.ssh-ai-entry-btn):not(.ssh-disconn-btn) {
   background: var(--surface);
   border-color: var(--border);
   color: var(--text2);
 }
-html[data-theme="dark"] .ant-btn-default:not(.port-kill-btn):hover:not(:disabled) {
+html[data-theme="dark"] .ant-btn-default:not(.port-kill-btn):not(.px-guide-cta):not(.md-check-btn):not(.sh-conn-btn):not(.ssh-ai-entry-btn):not(.ssh-disconn-btn):hover:not(:disabled) {
   border-color: var(--border);
   color: var(--text);
   background: var(--hover);
@@ -181,16 +181,16 @@ html[data-theme="dark"] .note-card .e-content {
 }
 html[data-theme="dark"] .note-card .e-foot { color: var(--note-meta); }
 html[data-theme="dark"] .note-card.is-git {
-  --note-title: #e8e8e8;
-  --note-body: #c7c7c7;
-  --note-meta: #999999;
-  --note-tag-bg: rgba(255, 255, 255, .08);
-  --note-tag-fg: #b8b8b8;
-  background: #292929;
-  border-color: #363636;
+  --note-title: var(--text);
+  --note-body: var(--text2);
+  --note-meta: var(--text3);
+  --note-tag-bg: var(--surface-2);
+  --note-tag-fg: var(--text2);
+  background: var(--card);
+  border-color: var(--border);
 }
 html[data-theme="dark"] .note-card.is-git .e-tag {
-  border-color: rgba(255, 255, 255, .06);
+  border-color: var(--soft-border);
 }
 html[data-theme="dark"] .note-card:hover {
   box-shadow: 0 16px 32px rgba(0, 0, 0, .5);

@@ -72,7 +72,10 @@ function mergeHotkeyFields(target, fresh) {
 }
 
 export default function SettingsPage({
-  profile, onSaved, themeMode = 'light', onToggleTheme, initialSection = null,
+  profile, onSaved, themeMode = 'light', onToggleTheme,
+  lightPalette = 'pure', onChangePalette,
+  darkPalette = 'charcoal', onChangeDarkPalette,
+  initialSection = null,
 }) {
   const { message, modal } = AntApp.useApp();
   const [s, setS] = useState(null);
@@ -670,6 +673,10 @@ export default function SettingsPage({
       <AppearancePanel
         themeMode={themeMode}
         onToggleTheme={onToggleTheme}
+        lightPalette={lightPalette}
+        onChangePalette={onChangePalette}
+        darkPalette={darkPalette}
+        onChangeDarkPalette={onChangeDarkPalette}
         autostart={s.autostart}
         updater={s.updater}
         set={set}

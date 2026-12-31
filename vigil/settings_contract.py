@@ -33,6 +33,8 @@ DEFAULTS: dict[str, Any] = {
         # 界面主题：前端 localStorage 只是快取，**这里才是能跨启动/跨设备留存的那份**
         # （WebView 的 localStorage 在 InPrivate 下不保留，2026-10 真踩过）
         "theme": "light",
+        "light_palette": "pure",
+        "dark_palette": "charcoal",
     },
     # 应用自更新策略（多通道感知、测试版通道开关、启动静默检查、安装模式、已跳过版本）
     "updater": {
@@ -673,6 +675,16 @@ def app_view(stored: dict | None) -> dict:
         "snip_hotkey_enabled": bool(raw.get("snip_hotkey_enabled", True)),
         "snip_hotkey": str(raw.get("snip_hotkey") or "ctrl+shift+s"),
         "theme": "dark" if str(raw.get("theme") or "").lower() == "dark" else "light",
+        "light_palette": (
+            str(raw.get("light_palette") or "").strip().lower()
+            if str(raw.get("light_palette") or "").strip().lower() in ("pure", "paper", "neutral", "slate")
+            else "pure"
+        ),
+        "dark_palette": (
+            str(raw.get("dark_palette") or "").strip().lower()
+            if str(raw.get("dark_palette") or "").strip().lower() in ("charcoal", "midnight", "oled", "warm")
+            else "charcoal"
+        ),
     }
 
 

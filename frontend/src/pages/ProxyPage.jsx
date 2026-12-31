@@ -1145,7 +1145,7 @@ export default function ProxyPage({ go }) {
                               <div style={{ fontSize: 11.5, color: 'var(--text3)' }}>自动兼容 Clash / V2Ray，停止或退出时无损还原</div>
                             </div>
                           </div>
-                          <Button size="small" type="primary" loading={toggling} onClick={toggleProxy}>
+                          <Button size="small" className="px-guide-cta" loading={toggling} onClick={toggleProxy}>
                             开始抓包
                           </Button>
                         </div>

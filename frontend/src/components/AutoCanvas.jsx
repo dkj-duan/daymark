@@ -951,14 +951,13 @@ export default function AutoCanvas({
             </div>
           ))}
         </div>
-        <div className="auto-palette-tip">点击或拖入画布 · 按住 Alt 关闭网格吸附</div>
+        <div className="auto-palette-tip">拖拽或点击添加 · Alt 自由定位</div>
       </aside>
 
-      <div className="auto-zoom">
+      <div className="auto-zoom" onMouseDown={(e) => e.stopPropagation()}>
         <button
           type="button"
           className="auto-zoom-btn"
-          onMouseDown={(e) => e.stopPropagation()}
           onClick={() => setView((v) => ({ ...v, k: Math.max(MIN_ZOOM, v.k * 0.89) }))}
           title="缩小"
         >
@@ -968,16 +967,15 @@ export default function AutoCanvas({
         <button
           type="button"
           className="auto-zoom-btn"
-          onMouseDown={(e) => e.stopPropagation()}
           onClick={() => setView((v) => ({ ...v, k: Math.min(MAX_ZOOM, v.k * 1.12) }))}
           title="放大"
         >
           <PlusOutlined />
         </button>
+        <span className="auto-zoom-sep" aria-hidden="true" />
         <button
           type="button"
           className="auto-zoom-btn auto-zoom-fit"
-          onMouseDown={(e) => e.stopPropagation()}
           onClick={autoLayout}
           title="按拓扑层级一键整齐排布节点"
         >
@@ -987,7 +985,6 @@ export default function AutoCanvas({
         <button
           type="button"
           className={`auto-zoom-btn auto-zoom-follow${follow ? ' on' : ''}`}
-          onMouseDown={(e) => e.stopPropagation()}
           onClick={() => setFollow((f) => {
             const next = !f;
             localStorage.setItem('vigil_auto_follow', next ? '1' : '0');
@@ -1000,10 +997,10 @@ export default function AutoCanvas({
           <AimOutlined />
           跟随
         </button>
+        <span className="auto-zoom-sep" aria-hidden="true" />
         <button
           type="button"
           className="auto-zoom-btn auto-zoom-fit"
-          onMouseDown={(e) => e.stopPropagation()}
           onClick={() => fitView(null, true)}
           title="把所有节点收进视野"
         >
@@ -1013,7 +1010,6 @@ export default function AutoCanvas({
         <button
           type="button"
           className="auto-zoom-btn auto-zoom-reset"
-          onMouseDown={(e) => e.stopPropagation()}
           onClick={resetView}
           title="恢复 100% 缩放并定位到流程起点"
         >

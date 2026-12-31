@@ -1159,7 +1159,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
                 placeholder="搜收藏仓库 / 备注 / 标签"
                 value={favSearch}
                 onChange={(e) => setFavSearch(e.target.value)}
-                style={{ width: 210 }}
+                style={{ width: 230 }}
               />
               <Space size={8} style={{ marginLeft: 'auto' }}>
                 <Button size="small" icon={<TagOutlined />} loading={checkingReleases} onClick={checkReleases}>

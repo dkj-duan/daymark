@@ -216,15 +216,61 @@ export default function ToolboxPage({ go }) {
     ));
   }, [allTools, q]);
 
-  const renderCard = (t, { featured = false, idx = 0 } = {}) => {
+  const renderCard = (t, { featured = false, idx = 0, showGroup = false } = {}) => {
     const isPinned = pins.includes(t.key);
     const isCompact = viewMode === 'compact' && !featured;
+
+    // 顶部「核心工作台精选 / 我的置顶常用」改为轻巧单行速启条，避免与下方分组重复堆砌描述和标签
+    if (featured) {
+      return (
+        <div
+          key={`ft-${t.key}`}
+          role="button"
+          tabIndex={0}
+          className={`tb-card tone-${t.tone} is-featured`}
+          style={{ '--d': `${Math.min(idx, 10) * 18}ms` }}
+          onClick={() => openTool(t)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              openTool(t);
+            }
+          }}
+        >
+          <span className={`tb-icon tone-${t.tone}`}>{t.page.icon}</span>
+          <div className="tb-head-main">
+            <div className="tb-title-row">
+              <span className="tb-title">{t.title}</span>
+              {toolDeps[t.key] && (
+                <Tooltip title={`${toolDeps[t.key].label} · ${toolDeps[t.key].detail}`}>
+                  <span
+                    className={`tb-dep-dot is-${toolDeps[t.key].level}`}
+                    aria-label={toolDeps[t.key].label}
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                </Tooltip>
+              )}
+            </div>
+            <div className="tb-feat-sub">
+              {t.hotkey ? (
+                <kbd className="tb-kbd is-mini">{t.hotkey}</kbd>
+              ) : (
+                <span>{t.meta.tags?.slice(0, 2).join(' · ') || t.group}</span>
+              )}
+            </div>
+          </div>
+          <ArrowRightOutlined className="tb-feat-arrow" />
+        </div>
+      );
+    }
+
+    const showFoot = !isCompact && (Boolean(t.hotkey) || (t.meta.tags?.length > 0) || showGroup);
     return (
       <div
-        key={`${featured ? 'ft-' : ''}${t.key}`}
+        key={t.key}
         role="button"
         tabIndex={0}
-        className={`tb-card tone-${t.tone}${featured ? ' is-featured' : ''}${isCompact ? ' is-compact' : ''}`}
+        className={`tb-card tone-${t.tone}${isCompact ? ' is-compact' : ''}`}
         style={{ '--d': `${Math.min(idx, 10) * 18}ms` }}
         onClick={() => openTool(t)}
         onKeyDown={(e) => {
@@ -239,7 +285,7 @@ export default function ToolboxPage({ go }) {
           <div className="tb-head-main">
             <div className="tb-title-row">
               <span className="tb-title">{t.title}</span>
-              {t.meta.badge && <span className={`tb-badge tone-${t.tone}`}>{t.meta.badge}</span>}
+              {t.meta.badge && <span className="tb-badge">{t.meta.badge}</span>}
               {toolDeps[t.key] && (
                 <Tooltip title={`${toolDeps[t.key].label} · ${toolDeps[t.key].detail}`}>
                   <span
@@ -271,30 +317,25 @@ export default function ToolboxPage({ go }) {
           </Tooltip>
         </div>
 
-        {!isCompact && (
+        {showFoot && (
           <div className="tb-card-foot">
             <div className="tb-foot-l">
-              {featured && t.meta.tags?.length > 0 ? (
-                <div className="tb-tags">
-                  {t.meta.tags.map((tag) => <span key={tag} className="tb-tag">{tag}</span>)}
-                </div>
-              ) : t.hotkey ? (
+              {t.hotkey ? (
                 <Tooltip title={`当前全局热键：${t.hotkey}（可在设置中修改）`}>
                   <span className="tb-hk-wrap">
                     <KeyOutlined />
                     <kbd className="tb-kbd">{t.hotkey}</kbd>
                   </span>
                 </Tooltip>
+              ) : t.meta.tags?.length > 0 ? (
+                <div className="tb-tags">
+                  {t.meta.tags.slice(0, 3).map((tag) => <span key={tag} className="tb-tag">{tag}</span>)}
+                </div>
               ) : (
                 <span className="tb-group-mini">{t.group}</span>
               )}
             </div>
             <div className="tb-foot-r">
-              {featured && t.hotkey && (
-                <Tooltip title={`当前全局热键：${t.hotkey}（可在设置中修改）`}>
-                  <kbd className="tb-kbd">{t.hotkey}</kbd>
-                </Tooltip>
-              )}
               <span className="tb-go">
                 打开 <ArrowRightOutlined />
               </span>
@@ -432,7 +473,7 @@ export default function ToolboxPage({ go }) {
                   </div>
                 ) : (
                   <div className={`tb-grid${viewMode === 'compact' ? ' is-compact' : ''}`}>
-                    {filteredTools.map((t, i) => renderCard(t, { idx: i }))}
+                    {filteredTools.map((t, i) => renderCard(t, { idx: i, showGroup: true }))}
                   </div>
                 )}
               </section>
@@ -451,7 +492,7 @@ export default function ToolboxPage({ go }) {
                   </div>
                 ) : (
                   <div className={`tb-grid${viewMode === 'compact' ? ' is-compact' : ''}`}>
-                    {pinnedTools.map((t, i) => renderCard(t, { idx: i }))}
+                    {pinnedTools.map((t, i) => renderCard(t, { idx: i, showGroup: true }))}
                   </div>
                 )}
               </section>
@@ -470,7 +511,7 @@ export default function ToolboxPage({ go }) {
                   </div>
                 ) : (
                   <div className={`tb-grid${viewMode === 'compact' ? ' is-compact' : ''}`}>
-                    {recentTools.map((t, i) => renderCard(t, { idx: i }))}
+                    {recentTools.map((t, i) => renderCard(t, { idx: i, showGroup: true }))}
                   </div>
                 )}
               </section>

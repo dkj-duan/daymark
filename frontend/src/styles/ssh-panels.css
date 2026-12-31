@@ -1,10 +1,10 @@
-/* ---------- 底部命令输入栏 ---------- */
+/* 底部命令输入栏 */
 .ssh-cmdbar {
-  position: relative;                    /* 联想面板的定位锚（绝对定位浮在命令栏之上） */
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 7px 12px;
   border-top: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
   background: var(--card);
 }
@@ -54,11 +54,10 @@
   border-radius: 6px;
   transition: background var(--dur-fast) var(--ease);
 }
-/* 悬停 / 键盘高亮同一套语言：--hover 底 + 左侧主色条 */
+/* 悬停 / 键盘高亮：柔和主色底（去除单边左竖条） */
 .ssh-cmdsug .row:hover,
 .ssh-cmdsug .row.on {
-  background: var(--hover);
-  box-shadow: inset 3px 0 0 var(--primary);
+  background: var(--primary-weak);
 }
 /* 历史序号列：固定宽度 + 等宽数字，长短命令不会左右跳 */
 .ssh-cmdsug .idx {
@@ -368,24 +367,92 @@
   min-width: 0; font-size: 12px; color: var(--text2);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.snip-list { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
-.snip-row { display: flex; align-items: center; gap: 4px; }
+.ssh-disconn-btn.ant-btn {
+  margin-top: 4px;
+  height: 30px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 550;
+  background: var(--red-bg);
+  border-color: color-mix(in srgb, var(--red) 24%, transparent);
+  color: var(--red);
+  box-shadow: none;
+}
+.ssh-disconn-btn.ant-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 16%, var(--card)) !important;
+  border-color: color-mix(in srgb, var(--red) 42%, transparent) !important;
+  color: var(--red) !important;
+}
+.snip-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  align-content: start;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.snip-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid var(--soft-border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  transition: background-color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out),
+              box-shadow var(--dur-fast) var(--ease-out);
+}
+.snip-row:hover {
+  background: var(--card);
+  border-color: color-mix(in srgb, var(--primary) 34%, var(--border));
+  box-shadow: var(--shadow-1);
+}
 .snip-row .pick {
-  flex: 1; min-width: 0; text-align: left;
-  border: 1px solid var(--soft-border, rgba(128, 128, 128, 0.12));
-  background: none; cursor: pointer;
-  border-radius: 8px; padding: 6px 9px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 8px 10px;
 }
-.snip-row .pick:hover:not(:disabled) { background: var(--hover); }
 .snip-row .pick:disabled { opacity: 0.5; cursor: default; }
-.snip-row .pick b { display: block; font-size: 12px; color: var(--text); }
-.snip-row .pick span {
-  display: block; font-size: 11px; color: var(--text3);
-  font-family: ui-monospace, Consolas, monospace;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+.snip-row .pick b {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.snip-row .acts { display: none; }
-.snip-row:hover .acts { display: inline-flex; }
+.snip-row .pick span {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text3);
+  font-family: ui-monospace, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.snip-row .acts {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding-right: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.snip-row:hover .acts,
+.snip-row:focus-within .acts {
+  opacity: 1;
+  pointer-events: auto;
+}
 .stats-spark { display: block; margin: 2px 0; }
 .stats-spark.empty {
   height: 48px; display: grid; place-items: center;

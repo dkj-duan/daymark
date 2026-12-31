@@ -389,269 +389,272 @@ export default function ReportWorkbench({
         />
       </div>
 
-      <div className="gen-head report-head">
-        <div className="gen-head-main">
-          <span className="ico ico-purple gen-head-ico"><FileTextOutlined /></span>
-          <div className="gen-head-text">
-            <div className="gen-head-title-row">
-              <h2 className="gen-head-title">{periodText}</h2>
-              {statusTag}
-              {sheetView?.meta?.source === 'llm' && <span className="tag-soft purple">AI 润色</span>}
-            </div>
-            <div className="gen-head-meta report-nav-line">
-              <div className="gen-week-step" role="group" aria-label="切换报告周期">
-                <button type="button" className="gen-step-btn" onClick={() => nav(-1)}
-                        title="上一期" aria-label="上一期">
-                  <LeftOutlined />
-                </button>
-                <DatePicker
-                  size="small"
-                  variant="borderless"
-                  allowClear={false}
-                  value={periodAnchor(kind, period)}
-                  picker={KIND_META[kind].picker}
-                  format={KIND_META[kind].format}
-                  onChange={(v) => v && goPeriod(periodOf(kind, v))}
-                />
-                <button type="button" className="gen-step-btn" onClick={() => nav(1)}
-                        disabled={!canNext} title="下一期" aria-label="下一期">
-                  <RightOutlined />
-                </button>
-                {!atCurrent && (
-                  <button type="button" className="gen-step-back" onClick={() => goPeriod(currentPeriod(kind))}>
-                    本期
-                  </button>
-                )}
-              </div>
-              <span>{rangeText}</span>
-              <span className="gen-head-sep">·</span>
-              <span className="report-prog-pill">
-                <span>{progress.text}</span>
-                {progress.current && (
-                  <>
-                    <span className="report-prog-track"><i style={{ width: `${progress.pct}%` }} /></span>
-                    <b>{progress.pct}%</b>
-                  </>
-                )}
-              </span>
-              <span className="gen-head-sep">·</span>
-              <ProjectScopePicker
-                projects={projects}
-                value={scope}
-                onChange={onScopeChange}
-                dirty={scopeDirty}
-              />
-              {coverage.length > 0 && (
-                <Tooltip title={coverTitle}>
-                  <span className={`report-cover${coverMissing ? ' warn' : ''}`}>
-                    引用{lowerLabel} {coverUsed}/{coverage.length}
-                    {coverMissing > 0 ? ` · ${coverMissing} 份回退摘要` : ''}
-                  </span>
-                </Tooltip>
-              )}
-              {sheetView?.exists && !sheetView?.meta?.scope && (
-                <span className="report-legacy-scope" title="这份报告生成时还没有项目范围元数据">
-                  范围未记录
-                </span>
-              )}
-              {scopeDirty && (
-                <span className="report-scope-dirty">范围已改动，重新生成后生效</span>
-              )}
-            </div>
-            {overviewChips && (
-              <div className="gen-head-meta report-kpi-row">
-                {overviewChips.map((c) => (
-                  <span key={c.key} className="gen-kpi-chip" title={c.label}>
-                    <b>{c.value}</b>{c.label}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="gen-head-actions">
-          <div className="gen-action-bar primary" role="toolbar" aria-label="报告主操作">
-            <AiModelControl scene="report" kind={kind} />
-            <Tooltip title={llmCfg ? `生成${kindLabel(kind)}时用大模型润色（当前类型独立开关）` : '未配置模型或密钥，请到设置 → AI 设置填写'}>
-              <button
-                type="button"
-                className={`gen-pill${useLlm && llmCfg ? ' on' : ''}`}
-                disabled={!llmCfg || busy || llmSaving}
-                onClick={toggleLlm}
-                aria-pressed={!!(useLlm && llmCfg)}
-              >
-                <RobotOutlined />
-                <span>AI</span>
-                <span className="gen-pill-dot" aria-hidden="true" />
-              </button>
-            </Tooltip>
-            <Tooltip title="打开 AI 精修面板">
-              <button
-                type="button"
-                className={`gen-pill${refineOpen ? ' on purple' : ''}`}
-                onClick={onRefineToggle}
-                aria-pressed={refineOpen}
-              >
-                <RobotOutlined />
-                <span>精修</span>
-              </button>
-            </Tooltip>
-            <button type="button" className="gen-pill solid" disabled={busy} onClick={generate}>
-              <SendOutlined />
-              <span>{busy ? '生成中…' : (view?.exists ? '重新生成' : '生成')}</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
       <div className={`report-body${refineOpen ? ' has-refine' : ''}`}>
-        <section className={`card gen-doc report-doc${isSwitching ? ' is-loading' : ''}`}>
-          <div className="gen-doc-head">
-            <span className="card-title">
-              <span className="ico ico-purple"><FileTextOutlined /></span>
-              报告正文
-              {manualEdit && <Tag color="orange" style={{ marginLeft: 8 }}>正在编辑</Tag>}
-              {!manualEdit && draft && <Tag color="purple" style={{ marginLeft: 8 }}>精修预览</Tag>}
-              {!manualEdit && !draft && sheetView && !sheetView.exists && (
-                <Tag color="processing" style={{ marginLeft: 8 }}>预览草稿</Tag>
-              )}
-            </span>
-            {draft && !manualEdit && (
-              <button type="button" className="card-link" onClick={() => setShowDiff((v) => !v)}>
-                {showDiff ? '只看草稿' : '对比原文'}
-              </button>
-            )}
+        <div className="card report-sheet-shell">
+          <div className="gen-head report-head">
+            <div className="gen-head-main">
+              <div className="gen-head-text">
+                <div className="gen-head-title-row">
+                  <h2 className="gen-head-title">{periodText}</h2>
+                  {statusTag}
+                  {sheetView?.meta?.source === 'llm' && <span className="tag-soft purple">AI 润色</span>}
+                </div>
+                <div className="gen-head-meta report-nav-line">
+                  <div className="gen-week-step" role="group" aria-label="切换报告周期">
+                    <button type="button" className="gen-step-btn" onClick={() => nav(-1)}
+                            title="上一期" aria-label="上一期">
+                      <LeftOutlined />
+                    </button>
+                    <DatePicker
+                      size="small"
+                      variant="borderless"
+                      allowClear={false}
+                      value={periodAnchor(kind, period)}
+                      picker={KIND_META[kind].picker}
+                      format={KIND_META[kind].format}
+                      onChange={(v) => v && goPeriod(periodOf(kind, v))}
+                    />
+                    <button type="button" className="gen-step-btn" onClick={() => nav(1)}
+                            disabled={!canNext} title="下一期" aria-label="下一期">
+                      <RightOutlined />
+                    </button>
+                    {!atCurrent && (
+                      <button type="button" className="gen-step-back" onClick={() => goPeriod(currentPeriod(kind))}>
+                        本期
+                      </button>
+                    )}
+                  </div>
+                  <span className="report-range-txt">{rangeText}</span>
+                  <span className="report-prog-pill">
+                    <span>{progress.text}</span>
+                    {progress.current && (
+                      <>
+                        <span className="report-prog-track"><i style={{ width: `${progress.pct}%` }} /></span>
+                        <b>{progress.pct}%</b>
+                      </>
+                    )}
+                  </span>
+                  <ProjectScopePicker
+                    projects={projects}
+                    value={scope}
+                    onChange={onScopeChange}
+                    dirty={scopeDirty}
+                  />
+                  {coverage.length > 0 && (
+                    <Tooltip title={coverTitle}>
+                      <span className={`report-cover${coverMissing ? ' warn' : ''}`}>
+                        引用{lowerLabel} {coverUsed}/{coverage.length}
+                        {coverMissing > 0 ? ` · ${coverMissing} 份回退摘要` : ''}
+                      </span>
+                    </Tooltip>
+                  )}
+                  {sheetView?.exists && !sheetView?.meta?.scope && (
+                    <span className="report-legacy-scope" title="这份报告生成时还没有项目范围元数据">
+                      范围未记录
+                    </span>
+                  )}
+                  {scopeDirty && (
+                    <span className="report-scope-dirty">范围已改动，重新生成后生效</span>
+                  )}
+                </div>
+                {overviewChips && (
+                  <div className="gen-head-meta report-kpi-row">
+                    {overviewChips.map((c) => (
+                      <span key={c.key} className="gen-kpi-chip" title={c.label}>
+                        <b>{c.value}</b>{c.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
 
-            <div className="report-doc-acts" role="toolbar" aria-label="报告内容操作">
-              {manualEdit ? (
-                <>
+            <div className="gen-head-actions">
+              <div className="gen-action-bar primary" role="toolbar" aria-label="报告主操作">
+                <AiModelControl scene="report" kind={kind} />
+                <Tooltip title={llmCfg ? `生成${kindLabel(kind)}时用大模型润色（当前类型独立开关）` : '未配置模型或密钥，请到设置 → AI 设置填写'}>
                   <button
                     type="button"
-                    className="gen-pill solid sm"
-                    disabled={busy}
-                    onClick={saveManualEdit}
+                    className={`gen-pill${useLlm && llmCfg ? ' on' : ''}`}
+                    disabled={!llmCfg || busy || llmSaving}
+                    onClick={toggleLlm}
+                    aria-pressed={!!(useLlm && llmCfg)}
                   >
-                    <CheckOutlined /><span>保存修改</span>
+                    <RobotOutlined />
+                    <span>AI</span>
+                    <span className="gen-pill-dot" aria-hidden="true" />
                   </button>
-                  <button type="button" className="gen-icon-btn" disabled={busy} onClick={cancelManualEdit}>
-                    <CloseOutlined /><span>取消</span>
+                </Tooltip>
+                <Tooltip title="打开 AI 精修面板">
+                  <button
+                    type="button"
+                    className={`gen-pill${refineOpen ? ' on purple' : ''}`}
+                    onClick={onRefineToggle}
+                    aria-pressed={refineOpen}
+                  >
+                    <RobotOutlined />
+                    <span>精修</span>
                   </button>
-                </>
-              ) : (
-                <>
-                  {!draft && (
-                    <Tooltip title="直接编辑当前报告正文">
+                </Tooltip>
+                <button type="button" className="gen-pill solid" disabled={busy} onClick={generate}>
+                  <SendOutlined />
+                  <span>{busy ? '生成中…' : (view?.exists ? '重新生成' : '生成')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <section className={`gen-doc report-doc${isSwitching ? ' is-loading' : ''}`} aria-label="报告正文">
+            <div className="report-subbar">
+              <div className="report-subbar-l">
+                {manualEdit ? (
+                  <Tag color="orange">正在编辑</Tag>
+                ) : draft ? (
+                  <>
+                    <Tag color="purple">精修预览</Tag>
+                    <button type="button" className="card-link" onClick={() => setShowDiff((v) => !v)}>
+                      {showDiff ? '只看草稿' : '对比原文'}
+                    </button>
+                  </>
+                ) : sheetView && !sheetView.exists ? (
+                  <Tag color="processing">预览草稿</Tag>
+                ) : (
+                  <span className="report-subbar-meta">
+                    {wordCount > 0 ? `${wordCount} 字 · 约 ${Math.max(1, Math.ceil(wordCount / 380))} 分钟阅读` : '报告正文'}
+                  </span>
+                )}
+              </div>
+
+              <div className="report-doc-acts" role="toolbar" aria-label="报告内容操作">
+                {manualEdit ? (
+                  <>
+                    <button
+                      type="button"
+                      className="gen-pill solid sm"
+                      disabled={busy}
+                      onClick={saveManualEdit}
+                    >
+                      <CheckOutlined /><span>保存修改</span>
+                    </button>
+                    <button type="button" className="gen-icon-btn" disabled={busy} onClick={cancelManualEdit}>
+                      <CloseOutlined /><span>取消</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {!draft && (
+                      <Tooltip title="直接编辑当前报告正文">
+                        <button
+                          type="button"
+                          className="gen-icon-btn"
+                          disabled={!sheetView || busy}
+                          onClick={startManualEdit}
+                        >
+                          <EditOutlined /><span>编辑</span>
+                        </button>
+                      </Tooltip>
+                    )}
+                    <Tooltip title="复制 Markdown">
                       <button
                         type="button"
                         className="gen-icon-btn"
-                        disabled={!sheetView || busy}
-                        onClick={startManualEdit}
+                        disabled={!displayMd.trim() || busy}
+                        onClick={() => copy('md')}
+                        aria-label="复制 Markdown"
                       >
-                        <EditOutlined /><span>编辑</span>
+                        <CopyOutlined /><span>复制</span>
                       </button>
                     </Tooltip>
-                  )}
-                  <Tooltip title="复制 Markdown">
-                    <button
-                      type="button"
-                      className="gen-icon-btn"
-                      disabled={!displayMd.trim() || busy}
-                      onClick={() => copy('md')}
-                      aria-label="复制 Markdown"
-                    >
-                      <CopyOutlined /><span>复制</span>
-                    </button>
-                  </Tooltip>
-                  <Dropdown trigger={['click']} menu={exportMenu} disabled={!displayMd.trim() || busy}>
-                    <button type="button" className="gen-icon-btn" aria-label="更多导出与操作">
-                      <MoreOutlined /><span>导出</span>
-                    </button>
-                  </Dropdown>
-                  <span className="gen-action-div" aria-hidden="true" />
-                  <Tooltip title="刷新当前报告">
-                    <button
-                      type="button"
-                      className="gen-icon-btn"
-                      onClick={onRefresh}
-                      disabled={busy}
-                      aria-label="刷新"
-                    >
-                      <ReloadOutlined spin={loading} />
-                    </button>
-                  </Tooltip>
-                </>
-              )}
-            </div>
-          </div>
-
-          {!sheetView && !draft && !manualEdit ? (
-            <ReportDocSkeleton />
-          ) : manualEdit ? (
-            <div className="gen-doc-body" ref={docBodyRef}>
-              <div className="md-body report-sheet is-editing">
-                <TiptapEditor
-                  value={editMd}
-                  placeholder="直接编辑报告内容，Ctrl+S 快速保存…"
-                  onSaveShortcut={saveManualEdit}
-                  onChange={setEditMd}
-                />
-              </div>
-            </div>
-          ) : draft && showDiff ? (
-            <div className="gen-diff-split">
-              <div className="gen-diff-pane">
-                <div className="gen-diff-pane-label">原文（存档/模板）</div>
-                <div className="md-body gen-diff-pane-body">
-                  <Markdown text={view?.md || ''} q={hl} />
-                </div>
-              </div>
-              <div className="gen-diff-pane gen-diff-pane-draft">
-                <div className="gen-diff-pane-label">精修草稿（未保存，可直接编辑）</div>
-                <div className="md-body gen-diff-pane-body">
-                  <TiptapEditor value={draft} placeholder="精修草稿…"
-                                onSaveShortcut={applyDraft} onChange={setDraft} />
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="gen-doc-body" ref={docBodyRef}>
-              <div className="md-body report-sheet" key={sheetKey}>
-                {draft ? (
-                  <TiptapEditor value={draft}
-                                placeholder="精修草稿可直接编辑，改完点「确认保存」或 Ctrl+S"
-                                onSaveShortcut={applyDraft} onChange={setDraft} />
-                ) : (
-                  <Markdown text={displayMd} q={hl} />
+                    <Dropdown trigger={['click']} menu={exportMenu} disabled={!displayMd.trim() || busy}>
+                      <button type="button" className="gen-icon-btn" aria-label="更多导出与操作">
+                        <MoreOutlined /><span>导出</span>
+                      </button>
+                    </Dropdown>
+                    <span className="gen-action-div" aria-hidden="true" />
+                    <Tooltip title="刷新当前报告">
+                      <button
+                        type="button"
+                        className="gen-icon-btn"
+                        onClick={onRefresh}
+                        disabled={busy}
+                        aria-label="刷新"
+                      >
+                        <ReloadOutlined spin={loading} />
+                      </button>
+                    </Tooltip>
+                  </>
                 )}
               </div>
             </div>
-          )}
 
-          {(sheetView || draft || manualEdit) && (
-            <div className="report-doc-foot">
-              <span>{wordCount} 字</span>
-              {wordCount > 0 && (
-                <>
-                  <span className="rdf-sep">·</span>
-                  <span>约 {Math.max(1, Math.ceil(wordCount / 380))} 分钟阅读</span>
-                </>
-              )}
-              {sheetView?.meta?.source && (
-                <>
-                  <span className="rdf-sep">·</span>
-                  <span>{sheetView.meta.source === 'llm' ? 'AI 润色生成' : '模板汇总生成'}</span>
-                </>
-              )}
-              <span className="rdf-tip">
-                {manualEdit ? 'Ctrl+S 保存修改' : '可点击右上角「编辑」微调内容，或使用「精修」AI 改写'}
-              </span>
-            </div>
-          )}
+            {!sheetView && !draft && !manualEdit ? (
+              <ReportDocSkeleton />
+            ) : manualEdit ? (
+              <div className="gen-doc-body" ref={docBodyRef}>
+                <div className="md-body report-sheet is-editing">
+                  <TiptapEditor
+                    value={editMd}
+                    placeholder="直接编辑报告内容，Ctrl+S 快速保存…"
+                    onSaveShortcut={saveManualEdit}
+                    onChange={setEditMd}
+                  />
+                </div>
+              </div>
+            ) : draft && showDiff ? (
+              <div className="gen-diff-split">
+                <div className="gen-diff-pane">
+                  <div className="gen-diff-pane-label">原文（存档/模板）</div>
+                  <div className="md-body gen-diff-pane-body">
+                    <Markdown text={view?.md || ''} q={hl} />
+                  </div>
+                </div>
+                <div className="gen-diff-pane gen-diff-pane-draft">
+                  <div className="gen-diff-pane-label">精修草稿（未保存，可直接编辑）</div>
+                  <div className="md-body gen-diff-pane-body">
+                    <TiptapEditor value={draft} placeholder="精修草稿…"
+                                  onSaveShortcut={applyDraft} onChange={setDraft} />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="gen-doc-body" ref={docBodyRef}>
+                <div className="md-body report-sheet" key={sheetKey}>
+                  {draft ? (
+                    <TiptapEditor value={draft}
+                                  placeholder="精修草稿可直接编辑，改完点「确认保存」或 Ctrl+S"
+                                  onSaveShortcut={applyDraft} onChange={setDraft} />
+                  ) : (
+                    <Markdown text={displayMd} q={hl} />
+                  )}
+                </div>
+              </div>
+            )}
 
-          <BackToTop containerRef={docBodyRef} threshold={240} />
-          {generating && <AiProgress title={`正在生成${kindLabel(kind)}`} />}
-        </section>
+            {(sheetView || draft || manualEdit) && (
+              <div className="report-doc-foot">
+                <span>{wordCount} 字</span>
+                {wordCount > 0 && (
+                  <>
+                    <span className="rdf-sep">·</span>
+                    <span>约 {Math.max(1, Math.ceil(wordCount / 380))} 分钟阅读</span>
+                  </>
+                )}
+                {sheetView?.meta?.source && (
+                  <>
+                    <span className="rdf-sep">·</span>
+                    <span>{sheetView.meta.source === 'llm' ? 'AI 润色生成' : '模板汇总生成'}</span>
+                  </>
+                )}
+                <span className="rdf-tip">
+                  {manualEdit ? 'Ctrl+S 保存修改' : '可点「编辑」微调内容，或使用「精修」AI 改写'}
+                </span>
+              </div>
+            )}
+
+            <BackToTop containerRef={docBodyRef} threshold={240} />
+            {generating && <AiProgress title={`正在生成${kindLabel(kind)}`} />}
+          </section>
+        </div>
 
         {refineOpen && (
           <RefinePanel

@@ -1118,13 +1118,12 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
 .settings-about-dialog-about .about-page > .card {
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--surface-1);
-  box-shadow: 0 8px 24px rgba(16, 24, 40, .04);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--shadow-1);
 }
 
-.settings-about-dialog-about .about-feat-title { padding-top: 18px; font-size: 15px; }
-.settings-about-dialog-about .about-feat-grid { gap: 18px 28px; padding-bottom: 22px; }
+.settings-about-dialog-about .about-feat-title { font-size: 15px; }
 .settings-about-dialog-about .about-feat-group-name { letter-spacing: .01em; }
 
 html[data-theme="dark"] .settings-about-modal .ant-modal-content {
@@ -1289,7 +1288,7 @@ html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav {
   overflow: hidden;
 }
 html[data-theme="dark"] .settings-about-dialog-settings .settings-v2 .settings-nav {
-  background: #14161a;
+  background: var(--bg);
 }
 .settings-nav-brand {
   flex: none;
@@ -1317,8 +1316,8 @@ html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-sear
   box-shadow: 0 1px 1px rgba(15, 23, 42, .03);
 }
 html[data-theme="dark"] .settings-about-dialog-settings .settings-v2 .settings-nav-search .ant-input-affix-wrapper {
-  background: #1c1f26 !important;
-  border-color: rgba(255, 255, 255, .07) !important;
+  background: var(--card) !important;
+  border-color: var(--soft-border) !important;
   box-shadow: none;
 }
 html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-search .ant-input-affix-wrapper:hover,
@@ -1362,8 +1361,8 @@ html[data-theme="dark"] .settings-identity-card {
 }
 html[data-theme="dark"] .settings-identity-card:hover,
 html[data-theme="dark"] .settings-identity-card.active {
-  background: #1e2129;
-  border-color: rgba(255, 255, 255, .09);
+  background: var(--surface-2);
+  border-color: var(--border);
   box-shadow: none;
 }
 .sic-avatar {
@@ -1478,9 +1477,9 @@ html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-item
   box-shadow: 0 1px 2px rgba(15, 23, 42, .06), 0 0 0 1px rgba(15, 23, 42, .06);
 }
 html[data-theme="dark"] .settings-about-dialog-settings .settings-v2 .settings-nav-item.active {
-  background: #232730;
+  background: var(--bg-elevated);
   color: var(--text);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, .085), 0 2px 6px rgba(0, 0, 0, .2);
+  box-shadow: 0 0 0 1px var(--border), 0 2px 6px rgba(0, 0, 0, .2);
 }
 html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-item.active .sni-ico {
   background: transparent;
@@ -1502,7 +1501,7 @@ html[data-theme] .settings-about-dialog-settings .settings-v2 .settings-nav-item
   overflow: hidden;
 }
 html[data-theme="dark"] .settings-stage {
-  background: #181a20;
+  background: var(--soft);
 }
 .settings-stage-head {
   flex: none;
@@ -1511,7 +1510,7 @@ html[data-theme="dark"] .settings-stage {
   background: color-mix(in srgb, var(--bg) 92%, var(--card));
 }
 html[data-theme="dark"] .settings-stage-head {
-  background: #181a20;
+  background: var(--soft);
 }
 .ssh-crumbs {
   display: flex;
@@ -1612,8 +1611,8 @@ html[data-theme="dark"] .settings-stage-head {
   overflow: hidden;
 }
 html[data-theme="dark"] .settings-about-dialog-settings .settings-v2 .settings-main .settings-section-grid {
-  background: #1f222a;
-  border-color: rgba(255, 255, 255, .075);
+  background: var(--card);
+  border-color: var(--border);
   box-shadow: 0 1px 2px rgba(0, 0, 0, .2);
 }
 .settings-about-dialog-settings .settings-v2 .settings-main .settings-tile {
@@ -1643,8 +1642,8 @@ html[data-theme="dark"] .settings-about-dialog-settings .settings-v2 .settings-m
   margin-bottom: 18px;
 }
 html[data-theme="dark"] .settings-about-dialog-settings .settings-v2 .settings-main .set-rows {
-  background: #1f222a;
-  border-color: rgba(255, 255, 255, .075);
+  background: var(--card);
+  border-color: var(--border);
   box-shadow: 0 1px 2px rgba(0, 0, 0, .2);
 }
 .settings-about-dialog-settings .settings-v2 .settings-main .set-row {
@@ -1693,7 +1692,7 @@ html[data-theme="dark"] .settings-about-dialog-settings .settings-v2 .settings-m
   transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 html[data-theme="dark"] .settings-about-dialog-settings .settings-v2 .settings-foot {
-  background: rgba(24, 26, 32, .92);
+  background: color-mix(in srgb, var(--soft) 92%, transparent);
 }
 .settings-about-dialog-settings .settings-v2 .settings-foot.is-dirty {
   background: color-mix(in srgb, var(--orange, #d97706) 9%, var(--card));

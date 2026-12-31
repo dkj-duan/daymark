@@ -262,9 +262,16 @@ export function lineChart(container, points, opts = {}) {
     tip.innerHTML = `${fmtFull(p.t)}<br>${p.s === 0
       ? '<b class="tip-fail">失败</b>'
       : '<b>' + fmtLat(p.l) + '</b>'}${p.msg ? '<br>' + esc(p.msg).slice(0, 70) : ''}`;
-    const tx = Math.min(Math.max(X(p.t) / w * rect.width + 14, 0), Math.max(rect.width - 180, 0));
+    const tipW = tip.offsetWidth || 200;
+    const tipH = tip.offsetHeight || 54;
+    const anchorX = (X(p.t) / w) * rect.width;
+    const anchorY = (Y(p.l) / h) * rect.height;
+    const tx = anchorX + 14 + tipW > rect.width
+      ? Math.max(anchorX - tipW - 14, 0)
+      : Math.max(anchorX + 14, 0);
+    const ty = Math.min(Math.max(anchorY - 18, 0), Math.max(rect.height - tipH - 4, 0));
     tip.style.left = tx + 'px';
-    tip.style.top = Math.max(Y(p.l) / h * rect.height - 18, 0) + 'px';
+    tip.style.top = ty + 'px';
   });
   svg.addEventListener('mouseleave', () => {
     guide.setAttribute('visibility', 'hidden');

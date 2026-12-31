@@ -11,6 +11,242 @@ export async function allowUserPath(path) {
   }); } catch { /* 静默 */ }
 }
 
+export const LIGHT_PALETTES = [
+  {
+    id: 'pure',
+    name: '纯白清朗',
+    desc: '以白色为主，零蓝雾，清爽通透（默认）',
+    bg: '#fbfbfb',
+    side: '#ffffff',
+    card: '#ffffff',
+    s2: '#f4f4f5',
+    hover: '#f3f3f5',
+    border: 'rgba(0, 0, 0, .08)',
+    borderSoft: 'rgba(0, 0, 0, .05)',
+    text: '#18181b',
+    text2: '#52525b',
+    text3: '#71717a',
+    primary: '#2563eb',
+    primaryWeak: '#f1f5fe',
+    shadow: '0 1px 2px rgba(37, 99, 235, .16), 0 3px 8px -2px rgba(37, 99, 235, .14)',
+  },
+  {
+    id: 'paper',
+    name: '暖纸静墨',
+    desc: '微暖纸面搭配纯白卡片，护眼耐看',
+    bg: '#f6f5f1',
+    side: '#f1efe9',
+    card: '#ffffff',
+    s2: '#f0eee8',
+    hover: '#eceae3',
+    border: 'rgba(28, 25, 23, .10)',
+    borderSoft: 'rgba(28, 25, 23, .06)',
+    text: '#1c1917',
+    text2: '#57534e',
+    text3: '#78716c',
+    primary: '#2355c9',
+    primaryWeak: '#ebeef3',
+    shadow: '0 1px 2px rgba(35, 85, 201, .16), 0 3px 8px -2px rgba(35, 85, 201, .14)',
+  },
+  {
+    id: 'neutral',
+    name: '零偏铅灰',
+    desc: 'Linear 风格纯中性灰白，现代利落',
+    bg: '#f4f4f5',
+    side: '#fafafa',
+    card: '#ffffff',
+    s2: '#efeff1',
+    hover: '#ececef',
+    border: 'rgba(0, 0, 0, .085)',
+    borderSoft: 'rgba(0, 0, 0, .05)',
+    text: '#18181b',
+    text2: '#52525b',
+    text3: '#71717a',
+    primary: '#3b5bdb',
+    primaryWeak: '#eff2ff',
+    shadow: '0 1px 2px rgba(59, 91, 219, .16), 0 3px 8px -2px rgba(59, 91, 219, .14)',
+  },
+  {
+    id: 'slate',
+    name: '青石松烟',
+    desc: '白底配深青蓝主色，冷静克制有辨识度',
+    bg: '#f8f9f9',
+    side: '#ffffff',
+    card: '#ffffff',
+    s2: '#f0f2f2',
+    hover: '#eef1f1',
+    border: 'rgba(17, 24, 28, .09)',
+    borderSoft: 'rgba(17, 24, 28, .055)',
+    text: '#11181c',
+    text2: '#4b555c',
+    text3: '#687076',
+    primary: '#0f766e',
+    primaryWeak: '#e8f5f3',
+    shadow: '0 1px 2px rgba(15, 118, 110, .18), 0 3px 8px -2px rgba(15, 118, 110, .14)',
+  },
+];
+
+const PALETTE_IDS = new Set(LIGHT_PALETTES.map((p) => p.id));
+export const normalizePalette = (p) => {
+  const k = String(p || '').trim().toLowerCase();
+  return PALETTE_IDS.has(k) ? k : 'pure';
+};
+
+export function getStoredPalette() {
+  try {
+    return normalizePalette(localStorage.getItem('vigil_palette'));
+  } catch {
+    return 'pure';
+  }
+}
+
+export function applyPalette(palette, { persist = true } = {}) {
+  const p = normalizePalette(palette);
+  document.documentElement.dataset.palette = p;
+  if (!persist) return p;
+  try { localStorage.setItem('vigil_palette', p); } catch { /* ignore */ }
+  return p;
+}
+
+export function watchPalette(onChange) {
+  let cur = getStoredPalette();
+  const check = () => {
+    const next = getStoredPalette();
+    if (next === cur) return;
+    cur = next;
+    onChange(next);
+  };
+  const onStorage = (e) => { if (!e.key || e.key === 'vigil_palette') check(); };
+  window.addEventListener('storage', onStorage);
+  window.addEventListener('focus', check);
+  document.addEventListener('visibilitychange', check);
+  const timer = setInterval(check, 2500);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener('focus', check);
+    document.removeEventListener('visibilitychange', check);
+    clearInterval(timer);
+  };
+}
+
+export const DARK_PALETTES = [
+  {
+    id: 'charcoal',
+    name: '炭黑静谧',
+    desc: '经典炭黑阶梯，层次柔和不刺眼（默认）',
+    bg: '#151619',
+    side: '#151619',
+    card: '#1c1e24',
+    s2: '#22252d',
+    elevated: '#232730',
+    hover: '#252933',
+    border: 'rgba(255, 255, 255, .085)',
+    borderSoft: 'rgba(255, 255, 255, .055)',
+    text: '#eff2f6',
+    text2: '#b8c0cd',
+    text3: '#8e97a6',
+    primary: '#3b82f6',
+    primaryWeak: '#1b2a44',
+  },
+  {
+    id: 'midnight',
+    name: '深海曜石',
+    desc: 'Linear 风格冷邃夜蓝 + 靛蓝点缀',
+    bg: '#0f1117',
+    side: '#0c0e14',
+    card: '#161922',
+    s2: '#1d212d',
+    elevated: '#1e2330',
+    hover: '#202533',
+    border: 'rgba(255, 255, 255, .08)',
+    borderSoft: 'rgba(255, 255, 255, .05)',
+    text: '#f1f3f8',
+    text2: '#b4bcd0',
+    text3: '#838da4',
+    primary: '#6366f1',
+    primaryWeak: '#1f2242',
+  },
+  {
+    id: 'oled',
+    name: '曜黑纯墨',
+    desc: '高对比真黑底色，OLED 屏省电护眼',
+    bg: '#000000',
+    side: '#070708',
+    card: '#111113',
+    s2: '#19191c',
+    elevated: '#18181b',
+    hover: '#1d1d21',
+    border: 'rgba(255, 255, 255, .10)',
+    borderSoft: 'rgba(255, 255, 255, .06)',
+    text: '#f4f4f5',
+    text2: '#a1a1aa',
+    text3: '#7c7c86',
+    primary: '#3b82f6',
+    primaryWeak: '#13223b',
+  },
+  {
+    id: 'warm',
+    name: '暖夜胡桃',
+    desc: '暖灰棕夜色，搭配「暖纸静墨」无缝日夜切换',
+    bg: '#171513',
+    side: '#131110',
+    card: '#1f1c19',
+    s2: '#272320',
+    elevated: '#282420',
+    hover: '#2c2824',
+    border: 'rgba(255, 245, 235, .09)',
+    borderSoft: 'rgba(255, 245, 235, .055)',
+    text: '#f2eee9',
+    text2: '#bfb7ae',
+    text3: '#938a80',
+    primary: '#60a5fa',
+    primaryWeak: '#1e2a3a',
+  },
+];
+
+const DARK_PALETTE_IDS = new Set(DARK_PALETTES.map((p) => p.id));
+export const normalizeDarkPalette = (p) => {
+  const k = String(p || '').trim().toLowerCase();
+  return DARK_PALETTE_IDS.has(k) ? k : 'charcoal';
+};
+
+export function getStoredDarkPalette() {
+  try {
+    return normalizeDarkPalette(localStorage.getItem('vigil_dark_palette'));
+  } catch {
+    return 'charcoal';
+  }
+}
+
+export function applyDarkPalette(palette, { persist = true } = {}) {
+  const p = normalizeDarkPalette(palette);
+  document.documentElement.dataset.darkPalette = p;
+  if (!persist) return p;
+  try { localStorage.setItem('vigil_dark_palette', p); } catch { /* ignore */ }
+  return p;
+}
+
+export function watchDarkPalette(onChange) {
+  let cur = getStoredDarkPalette();
+  const check = () => {
+    const next = getStoredDarkPalette();
+    if (next === cur) return;
+    cur = next;
+    onChange(next);
+  };
+  const onStorage = (e) => { if (!e.key || e.key === 'vigil_dark_palette') check(); };
+  window.addEventListener('storage', onStorage);
+  window.addEventListener('focus', check);
+  document.addEventListener('visibilitychange', check);
+  const timer = setInterval(check, 2500);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener('focus', check);
+    document.removeEventListener('visibilitychange', check);
+    clearInterval(timer);
+  };
+}
+
 export function getStoredTheme() {
   try {
     return localStorage.getItem('vigil_theme') === 'dark' ? 'dark' : 'light';
@@ -39,8 +275,10 @@ export function applyTheme(theme, { persist = true } = {}) {
  *  的实际值一起报上去，由 DWM 的 caption/text/border color 对齐（Win11 支持，Win10 退化成系统深色）。
  *  只在「跟随用户设置」的窗口里调；OCR 面板是无边框小窗、没有原生标题栏，
  *  也不需要调（但它仍要用 `watchTheme` 跟随深浅色）。 */
-export function reportTheme(theme) {
+export function reportTheme(theme, palette, darkPalette) {
   const t = theme === 'dark' ? 'dark' : 'light';
+  const p = normalizePalette(palette || getStoredPalette());
+  const dp = normalizeDarkPalette(darkPalette || getStoredDarkPalette());
   let colors = {};
   try {
     const cs = getComputedStyle(document.documentElement);
@@ -57,7 +295,7 @@ export function reportTheme(theme) {
     fetch('/api/app/theme', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ theme: t, ...colors }),
+      body: JSON.stringify({ theme: t, palette: p, dark_palette: dp, ...colors }),
     }).catch(() => { /* 浏览器模式/未登录：忽略 */ });
   } catch { /* ignore */ }
   return t;
@@ -172,21 +410,23 @@ export const STATE_COLOR = {
    colorPrimary 跟随主题在 #2563eb / #3b82f6 之间切换，与 CSS 令牌 --primary 同步。 */
 export const BRAND_FONT = '"Segoe UI Variable Text", system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
 
-export function antdTheme(mode, { algorithm } = {}) {
+export function antdTheme(mode, { algorithm, palette, darkPalette } = {}) {
   const isDark = mode === 'dark';
+  const lp = LIGHT_PALETTES.find((x) => x.id === normalizePalette(palette)) || LIGHT_PALETTES[0];
+  const dp = DARK_PALETTES.find((x) => x.id === normalizeDarkPalette(darkPalette)) || DARK_PALETTES[0];
   return {
     ...(algorithm ? { algorithm } : {}),
     token: {
-      colorPrimary: isDark ? '#3b82f6' : '#2563eb',
+      colorPrimary: isDark ? dp.primary : lp.primary,
       borderRadius: 12,
-      colorBgLayout: isDark ? '#151619' : '#f6f7f9',
-      colorBgContainer: isDark ? '#1c1e24' : '#ffffff',
-      colorBgElevated: isDark ? '#232730' : '#ffffff',
-      colorBorder: isDark ? 'rgba(255, 255, 255, .085)' : 'rgba(15, 23, 42, .09)',
-      colorBorderSecondary: isDark ? 'rgba(255, 255, 255, .055)' : 'rgba(15, 23, 42, .055)',
-      colorText: isDark ? '#eff2f6' : '#181c23',
-      colorTextSecondary: isDark ? '#b8c0cd' : '#4a5568',
-      colorTextTertiary: isDark ? '#8e97a6' : '#647084',
+      colorBgLayout: isDark ? dp.bg : lp.bg,
+      colorBgContainer: isDark ? dp.card : lp.card,
+      colorBgElevated: isDark ? dp.elevated : lp.card,
+      colorBorder: isDark ? dp.border : lp.border,
+      colorBorderSecondary: isDark ? dp.borderSoft : lp.borderSoft,
+      colorText: isDark ? dp.text : lp.text,
+      colorTextSecondary: isDark ? dp.text2 : lp.text2,
+      colorTextTertiary: isDark ? dp.text3 : lp.text3,
       fontFamily: BRAND_FONT,
     },
     components: {
@@ -198,21 +438,21 @@ export function antdTheme(mode, { algorithm } = {}) {
         fontWeight: 500,
         primaryShadow: isDark
           ? '0 2px 6px rgba(0, 0, 0, .28)'
-          : '0 1px 2px rgba(37, 99, 235, .18), 0 3px 8px -2px rgba(37, 99, 235, .16)',
+          : lp.shadow,
         defaultShadow: 'none',
         dangerShadow: 'none',
       },
       Table: {
-        headerBg: isDark ? '#22252d' : '#f2f4f8',
-        headerColor: isDark ? '#b8c0cd' : '#4a5568',
-        rowHoverBg: isDark ? '#252933' : '#edf1f6',
+        headerBg: isDark ? dp.card : lp.card,
+        headerColor: isDark ? dp.text3 : lp.text3,
+        rowHoverBg: isDark ? dp.hover : lp.hover,
       },
       Modal: {
-        contentBg: isDark ? '#232730' : '#ffffff',
-        headerBg: isDark ? '#232730' : '#ffffff',
+        contentBg: isDark ? dp.elevated : lp.card,
+        headerBg: isDark ? dp.elevated : lp.card,
       },
       Card: {
-        colorBgContainer: isDark ? '#1c1e24' : '#ffffff',
+        colorBgContainer: isDark ? dp.card : lp.card,
       },
     },
   };

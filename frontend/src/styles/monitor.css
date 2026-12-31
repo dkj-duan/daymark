@@ -189,27 +189,46 @@ svg .chart-fail-band {
 }
 .md-hero-metrics {
   display: grid; grid-template-columns: repeat(4, minmax(88px, 1fr));
-  gap: 8px; width: 100%;
+  gap: 10px; width: 100%;
 }
 .md-metric {
-  background: var(--soft); border: 1px solid var(--border);
-  border-radius: 10px; padding: 9px 12px; text-align: center;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 12px; padding: 10px 14px; text-align: left;
+  box-shadow: var(--shadow-1);
   min-width: 0;
   animation: countIn .36s var(--ease-out) both;
   animation-delay: calc(var(--m-i, 0) * 45ms);
 }
 .md-metric-v {
-  font-size: 18px; font-weight: 750;
-  font-variant-numeric: tabular-nums; line-height: 1.2;
+  font-size: 19px; font-weight: 740; letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums; line-height: 1.25;
 }
-.md-metric-k { font-size: 11px; color: var(--text3); margin-top: 3px; }
+.md-metric-k { font-size: 11.5px; color: var(--text3); margin-top: 2px; }
+.md-check-btn.ant-btn {
+  border-color: color-mix(in srgb, var(--primary) 28%, transparent);
+  background: var(--primary-weak);
+  color: var(--primary);
+  font-weight: 600;
+}
+.md-check-btn.ant-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 16%, var(--card)) !important;
+  border-color: color-mix(in srgb, var(--primary) 46%, transparent) !important;
+  color: var(--primary) !important;
+}
+.md-del-btn.ant-btn {
+  color: var(--text3);
+}
+.md-del-btn.ant-btn:hover:not(:disabled) {
+  color: var(--red) !important;
+  background: var(--red-bg) !important;
+}
 
 /* 内容区独立滚动 */
 .md-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding-bottom: 2px;
+  padding-bottom: 52px;
 }
 .md-grid {
   display: grid;
@@ -229,6 +248,27 @@ svg .chart-fail-band {
   animation: fadeUp var(--dur-slow) var(--ease) both;
 }
 .md-panel-head { padding: 12px 18px 10px; flex: none; }
+/* 延迟趋势时间分段：凹槽浮动白卡胶囊（覆写 base.css 全局白字） */
+.md-panel-head .ant-segmented {
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
+  border-radius: 8px;
+  padding: 2px;
+}
+.md-panel-head .ant-segmented-item {
+  color: var(--text2);
+  border-radius: 6px;
+}
+.md-panel-head .ant-segmented-item-selected,
+.md-panel-head .ant-segmented-thumb {
+  background: var(--card) !important;
+  box-shadow: var(--shadow-1) !important;
+  border-radius: 6px;
+}
+.md-panel-head .ant-segmented-item-selected .ant-segmented-item-label {
+  color: var(--text) !important;
+  font-weight: 600;
+}
 .md-panel-body { padding: 0 18px 14px; flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .md-lat-pills {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
@@ -247,7 +287,14 @@ svg .chart-fail-band {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 8px;
   margin-bottom: 10px;
 }
-.md-cert-hero .md-metric { padding-inline: 6px; }
+.md-cert-hero .md-metric {
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border-color: var(--soft-border);
+  box-shadow: none;
+  text-align: center;
+}
+html[data-theme="dark"] .md-cert-hero .md-metric { background: #14161a; }
 .md-cert-hero .md-metric-v { font-size: 16px; white-space: nowrap; }
 .md-cert-bar {
   height: 6px; border-radius: 99px; background: var(--surface-3);

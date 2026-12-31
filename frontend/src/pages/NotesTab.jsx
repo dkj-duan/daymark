@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Dropdown } from 'antd';
 import {
-  ApartmentOutlined, DeleteOutlined, FileTextOutlined, FolderAddOutlined,
+  ApartmentOutlined, DeleteOutlined, DownloadOutlined, FileTextOutlined, FolderAddOutlined,
   MenuFoldOutlined, MoreOutlined, PlusOutlined, SnippetsOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -114,6 +114,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const savedBasesRef = useRef(new Map());
   const curUidRef = useRef(null);
   const imgInputRef = useRef(null);
+  const exportRef = useRef(null);
   const aiOpenRef = useRef(false);
   const noteAiRef = useRef(null);
   const splitRef = useRef(null);
@@ -1301,19 +1302,21 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
             <AiModelControl scene="notes" buttonLabel="AI 设置" />
             <NoteQuickOpen onOpen={openNote} />
             <Button icon={<ApartmentOutlined />} onClick={() => setGraphOpen(true)}>图谱</Button>
-            <Button icon={<SnippetsOutlined />} onClick={() => setTemplatesOpen(true)}>模板</Button>
             <Dropdown
               trigger={['click']}
               menu={{
                 items: [
+                  { key: 'templates', label: '笔记模板', icon: <SnippetsOutlined />, onClick: () => setTemplatesOpen(true) },
                   { key: 'group', label: '新建分组', icon: <FolderAddOutlined />, onClick: () => openGroupModal() },
+                  { key: 'export', label: '批量导出', icon: <DownloadOutlined />, onClick: () => exportRef.current?.open() },
+                  { type: 'divider' },
                   { key: 'trash', label: '回收站', icon: <DeleteOutlined />, onClick: openTrash },
                 ],
               }}
             >
-              <Button icon={<MoreOutlined />}>管理</Button>
+              <Button icon={<MoreOutlined />}>更多</Button>
             </Dropdown>
-            <NoteExport beforeStart={beforeExport} />
+            <NoteExport ref={exportRef} beforeStart={beforeExport} hideTrigger />
             <Button type="primary" icon={<PlusOutlined />} onClick={() => createNote()}>
               新建
             </Button>

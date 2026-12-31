@@ -25,14 +25,16 @@ html body { background: var(--card); }
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
-  font-family: 'Microsoft YaHei UI', system-ui, sans-serif;
+  font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
 }
 
 .ocrp-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 46px;
+  height: 44px;
   padding: 0 12px 0 14px;
   flex: none;
 }
@@ -67,7 +69,7 @@ html body { background: var(--card); }
 
 .ocrp-sep {
   height: 1px;
-  background: var(--border);
+  background: var(--soft-border);
   flex: none;
 }
 
@@ -83,13 +85,14 @@ html body { background: var(--card); }
   height: 100%;
   padding: 10px 12px;
   font-size: 13px;
-  line-height: 1.75;
+  line-height: 1.7;
   color: var(--text);
   background: var(--surface-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--soft-border);
   border-radius: 10px;
   resize: none;
 }
+html[data-theme="dark"] .ocrp-body .ocrp-ta.ant-input { background: #14161a; }
 .ocrp-body .ocrp-ta.dim { color: var(--text3); }
 
 /* 译文块：翻译后原文/译文上下分栏（原文可继续编辑，译文只读） */
@@ -102,13 +105,14 @@ html body { background: var(--card); }
 .ocrp-trans {
   flex: 1 1 45%;
   min-height: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
+  padding: 8px 10px;
+  border: 1px solid var(--soft-border);
   border-radius: 10px;
   background: var(--surface-2);
   display: flex;
   flex-direction: column;
 }
+html[data-theme="dark"] .ocrp-trans { background: #14161a; }
 .ocrp-trans-head {
   display: flex;
   align-items: center;
@@ -123,21 +127,23 @@ html body { background: var(--card); }
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: 4px 2px 4px;
   font-size: 13px;
-  line-height: 1.75;
+  line-height: 1.7;
   color: var(--text);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .ocrp-foot {
-  height: 36px;
+  height: 38px;
   display: flex;
   align-items: center;
-  padding: 0 14px;
+  padding: 0 12px 0 14px;
   font-size: 11px;
   color: var(--text3);
+  border-top: 1px solid var(--soft-border);
   flex: none;
 }
 .ocrp-foot-spacer { flex: 1; }

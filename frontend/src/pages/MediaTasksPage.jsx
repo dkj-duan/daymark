@@ -1,6 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { App, Button, Space } from 'antd';
-import { DeleteOutlined, FilterOutlined, ProfileOutlined, ReloadOutlined } from '@ant-design/icons';
+import {
+  AudioOutlined, DeleteOutlined, FilePdfOutlined, InboxOutlined,
+  ProfileOutlined, ReloadOutlined, VideoCameraOutlined,
+} from '@ant-design/icons';
 import PageHead from '../components/PageHead.jsx';
 import RecordWorkspace, {
   useWorkspaceTransition, WorkspaceDetailPane, WorkspaceError, WorkspaceFilters, WorkspaceList,
@@ -42,7 +45,13 @@ function TaskRows({ snapshot, selected, onSelect, onReload }) {
         </WorkspaceRow>;
       })}
     </div>}
-    {!error && !result?.items.length && <WorkspaceState icon={<FilterOutlined />} title="暂无处理任务" />}
+    {!error && !result?.items.length && (
+      <WorkspaceState
+        icon={<InboxOutlined />}
+        title="暂无处理任务"
+        desc="在音频、视频或 PDF 工具提交处理后会自动出现在这里"
+      />
+    )}
   </>;
 }
 
@@ -120,11 +129,16 @@ export default function MediaTasksPage({ taskId, go }) {
   const [filter, setFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
+  const [spinning, setSpinning] = useState(false);
   const list = useWorkspaceQuery(`${MEDIA_TASKS_ENDPOINT}?status=${filter}&page=${page}`, revision, listBusy);
   const shownList = useWorkspaceTransition(list, !list);
   const selected = taskId || list?.result?.items[0]?.id;
   const detail = useWorkspaceQuery(selected ? `${MEDIA_TASKS_ENDPOINT}/${selected}` : null, revision, detailBusy);
-  const reload = () => setRevision((count) => count + 1);
+  const reload = () => {
+    setRevision((count) => count + 1);
+    setSpinning(true);
+    window.setTimeout(() => setSpinning(false), 420);
+  };
   const select = (id) => go(`${BASE_ROUTE}/${id}`);
   const actions = useTaskActions({
     go, onRefresh: reload,
@@ -143,7 +157,7 @@ export default function MediaTasksPage({ taskId, go }) {
   return <div className="page record-workspace media-tasks-page">
     <PageHead icon={<ProfileOutlined />} title="后台任务中心" sub="音频、视频和 PDF 处理"
       acts={<Space wrap>
-        <Button icon={<ReloadOutlined />} onClick={reload}>刷新</Button>
+        <Button icon={<ReloadOutlined spin={spinning} />} onClick={reload}>刷新</Button>
         <Button icon={<DeleteOutlined />} disabled={actions.busy} onClick={() => actions.setHistoryOpen(true)}>清理历史</Button>
       </Space>} />
     <RecordWorkspace listLabel="任务列表" detailLabel="任务详情" hasRouteSelection={!!taskId}
@@ -154,7 +168,27 @@ export default function MediaTasksPage({ taskId, go }) {
         <TaskRows key={shownList?.url} snapshot={shownList} selected={selected} onSelect={select} onReload={reload} />
       </WorkspaceList>}
       detail={<WorkspaceDetailPane selected={selected} snapshot={detail} pending={selected ? !detail : !list} onRetry={reload}
-        empty={<WorkspaceState icon={<ProfileOutlined />} title="任务详情会显示在这里" desc="选择左侧任务即可查看处理进度、日志与输出文件" />}>
+        empty={(
+          <div className="mt-empty-stage">
+            <span className="mt-empty-ico"><ProfileOutlined /></span>
+            <h3>任务详情会显示在这里</h3>
+            <p>选择左侧任务即可查看处理进度、日志与输出文件</p>
+            <div className="mt-empty-links">
+              <button type="button" className="mt-empty-link" onClick={() => go('#/audio')}>
+                <span className="mt-empty-link-ico is-purple"><AudioOutlined /></span>
+                <span>音频处理</span>
+              </button>
+              <button type="button" className="mt-empty-link" onClick={() => go('#/videos')}>
+                <span className="mt-empty-link-ico is-blue"><VideoCameraOutlined /></span>
+                <span>视频处理</span>
+              </button>
+              <button type="button" className="mt-empty-link" onClick={() => go('#/pdftools')}>
+                <span className="mt-empty-link-ico is-red"><FilePdfOutlined /></span>
+                <span>PDF 工具集</span>
+              </button>
+            </div>
+          </div>
+        )}>
         {(shown) => <TaskDetail detail={shown} busy={actions.busy}
           onAction={actions.taskAction} onOpen={actions.openFile}
           onSave={() => actions.saveFiles(shown.task.id)} go={go} />}

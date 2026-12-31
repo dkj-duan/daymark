@@ -14,7 +14,7 @@ const RUNTIME_VARS = new Set([
   '--seg-i', '--seg-n', '--trd-tab-i', '--hue', '--tone', '--depth', '--cols',
   '--yaw', '--pitch', '--shade', '--shine', '--clearance', '--dice-half',
   '--cmd-r', '--json-split', '--notes-rail-w', '--chart-len', '--beat-delay',
-  '--eyt-size', '--sh-first', '--sh-second',
+  '--eyt-size', '--sh-first', '--sh-second', '--note',
 ]);
 
 /* DESIGN.md 规定的标准圆角阶梯（含 0/50% 以外的 px 值） */

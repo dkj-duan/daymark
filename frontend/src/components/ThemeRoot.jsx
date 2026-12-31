@@ -2,7 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { ConfigProvider, App as AntApp, Button } from 'antd';
 import { theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import { antdTheme as brandTheme, getStoredTheme, applyTheme, reportTheme, watchTheme } from '../lib/util.js';
+import {
+  antdTheme as brandTheme,
+  getStoredTheme, applyTheme, reportTheme, watchTheme,
+  getStoredPalette, applyPalette, watchPalette,
+  getStoredDarkPalette, applyDarkPalette, watchDarkPalette,
+} from '../lib/util.js';
 
 class PopupErrorBoundary extends React.Component {
   constructor(props) {
@@ -51,14 +56,25 @@ class PopupErrorBoundary extends React.Component {
  */
 export default function ThemeRoot({ children }) {
   const [mode, setMode] = useState(getStoredTheme);
+  const [palette, setPalette] = useState(getStoredPalette);
+  const [darkPalette, setDarkPalette] = useState(getStoredDarkPalette);
 
-  useEffect(() => { applyTheme(mode); reportTheme(mode); }, [mode]);
+  useEffect(() => {
+    applyTheme(mode);
+    applyPalette(palette);
+    applyDarkPalette(darkPalette);
+    reportTheme(mode, palette, darkPalette);
+  }, [mode, palette, darkPalette]);
   useEffect(() => watchTheme(setMode), []);
+  useEffect(() => watchPalette(setPalette), []);
+  useEffect(() => watchDarkPalette(setDarkPalette), []);
 
   return (
     <ConfigProvider
       locale={zhCN}
       theme={brandTheme(mode, {
+        palette,
+        darkPalette,
         algorithm: mode === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
       })}
     >

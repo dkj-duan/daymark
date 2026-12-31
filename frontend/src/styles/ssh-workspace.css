@@ -5,67 +5,96 @@
 .sh-notice { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--text2); }
 .sh-browser, .sh-start {
   flex: 1; min-height: 0; display: flex; overflow: hidden;
-  background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-panel, 16px);
+  box-shadow: var(--shadow-1);
 }
 .sh-start { flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
 .sh-start-icon, .sh-glyph {
   display: grid; place-items: center; color: var(--primary); background: var(--primary-weak);
-  border-radius: 10px; width: 36px; height: 36px; flex: none; font-size: 18px;
+  border-radius: 8px; width: 32px; height: 32px; flex: none; font-size: 15px;
 }
 .sh-start-icon { width: 58px; height: 58px; font-size: 26px; border-radius: 16px; }
 .sh-start h2 { margin: 18px 0 0; font-size: 18px; }
 .sh-start p { margin: 8px 0 20px; max-width: 340px; color: var(--text2); line-height: 1.8; }
 .sh-nav {
-  flex: 0 0 clamp(154px, 18%, 212px); padding: 16px 10px; background: var(--surface-2);
+  flex: 0 0 clamp(160px, 18%, 212px); padding: 12px 10px; background: var(--surface-2);
   border-right: 1px solid var(--soft-border);
 }
+html[data-theme="dark"] .sh-nav { background: #14161a; }
 .sh-nav button, .sh-recents button, .sh-host-name, .sh-pane-title > button:first-child {
   font: inherit; border: 0; background: none; cursor: pointer; color: inherit; text-align: left;
 }
 .sh-nav button {
   width: 100%; display: flex; align-items: center; gap: 9px; padding: 0 11px;
-  height: 38px; margin-bottom: 3px; border-radius: 8px; font-size: 13px; color: var(--text2);
+  height: 36px; margin-bottom: 2px; border-radius: 10px; border: 1px solid transparent;
+  font-size: 13px; color: var(--text2);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
 .sh-nav button > span:nth-child(2), .sh-host-name, .sh-host-name > *, .sh-recents button span:nth-child(2),
 .sh-recents b, .sh-host-row > span, .sh-pane-title b {
   min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 .sh-nav button:hover, .sh-host-row:not(.sh-labels):hover { background: var(--hover); }
-.sh-nav button[aria-pressed=true] { color: var(--primary); font-weight: 600; background: var(--primary-weak); }
-.sh-nav button small { margin-left: auto; font-variant-numeric: tabular-nums; font-size: 12px; }
-.sh-nav-title { margin: 16px 8px 6px; padding: 16px 4px 5px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text3); }
+.sh-nav button[aria-pressed=true] {
+  color: var(--text); font-weight: 600; background: var(--card);
+  border-color: var(--border); box-shadow: var(--shadow-1);
+}
+.sh-nav button[aria-pressed=true] .anticon { color: var(--primary); }
+.sh-nav button small { margin-left: auto; font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--text3); }
+.sh-nav button[aria-pressed=true] small { color: var(--primary); font-weight: 600; }
+.sh-nav-title { margin: 14px 8px 6px; padding: 12px 4px 4px; border-top: 1px solid var(--soft-border); font-size: 11.5px; font-weight: 600; color: var(--text3); }
 .sh-nav .sh-folder-select { display: none; }
-.sh-listing { min-width: 0; flex: 1; display: flex; flex-direction: column; }
-.sh-list-tools { display: flex; align-items: center; gap: 14px; padding: 18px 22px 16px; border-bottom: 1px solid var(--soft-border); }
+.sh-listing { min-width: 0; flex: 1; display: flex; flex-direction: column; background: var(--card); }
+.sh-list-tools { display: flex; align-items: center; gap: 10px; padding: 14px 20px; border-bottom: 1px solid var(--soft-border); }
 .sh-list-tools .search-input { max-width: 370px; flex: 1; }
 .sh-list-tools .ant-select { margin-left: auto; min-width: 136px; }
-.sh-host-scroll { flex: 1; padding: 0 22px 18px; }
-.sh-host-scroll h3 { display: flex; align-items: center; font-size: 14px; gap: 8px; margin: 20px 0 12px; font-weight: 650; }
+.sh-host-scroll { flex: 1; padding: 0 20px 52px; }
+.sh-host-scroll h3 { display: flex; align-items: center; font-size: 13px; gap: 7px; margin: 18px 0 10px; font-weight: 650; color: var(--text2); }
 .sh-host-scroll h3 .anticon { color: var(--primary); }
-.sh-host-scroll h3 small { font-weight: 400; color: var(--text3); }
-.sh-recents { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
+.sh-host-scroll h3 small { font-weight: 500; color: var(--text3); font-variant-numeric: tabular-nums; }
+.sh-recents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .sh-recents button {
-  display: flex; gap: 12px; align-items: center; padding: 16px 14px;
-  border: 1px solid var(--border); border-radius: 12px; transition: background .16s, border-color .16s;
+  display: flex; gap: 10px; align-items: center; padding: 10px 12px;
+  border: 1px solid var(--soft-border); border-radius: 10px; background: var(--surface-2);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
-.sh-recents button:hover { background: var(--primary-weak); border-color: var(--primary); }
-.sh-recents button > .anticon { margin-left: auto; color: var(--text3); }
-.sh-recents button:hover > .anticon, .sh-host-name:hover b, .sh-host-row .ant-btn[aria-pressed=true] { color: var(--primary); }
+.sh-recents button:hover {
+  background: var(--card); border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+  box-shadow: var(--shadow-1); transform: translateY(-1px);
+}
+.sh-recents button:active { transform: scale(.98); }
+.sh-recents button > .anticon { margin-left: auto; color: var(--text3); font-size: 12px; opacity: .55; transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.sh-recents button:hover > .anticon { opacity: 1; transform: translateX(2px); color: var(--primary); }
+.sh-host-name:hover b, .sh-host-row .ant-btn[aria-pressed=true] { color: var(--primary); }
 .sh-host-row .ant-btn[aria-pressed=false] { color: var(--text3); }
-.sh-recents b, .sh-host-name b { font-size: 13.5px; color: var(--text); display: block; font-weight: 600; }
-.sh-recents small, .sh-host-name small { display: block; font-size: 12px; color: var(--text3); margin-top: 4px; }
-.sh-table { border-radius: 10px; border: 1px solid var(--border); overflow: hidden; }
+.sh-recents b, .sh-host-name b { font-size: 13px; color: var(--text); display: block; font-weight: 600; }
+.sh-recents small, .sh-host-name small { display: block; font-size: 11.5px; color: var(--text3); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.sh-table { border-radius: 12px; border: 1px solid var(--border); overflow: hidden; background: var(--card); }
 .sh-host-row {
-  display: grid; grid-template-columns: 24px minmax(160px,2fr) minmax(68px,.85fr) 86px 107px 88px;
+  display: grid; grid-template-columns: 24px minmax(160px, 2fr) minmax(68px, .85fr) 86px 107px 92px;
   align-items: center; gap: 10px; color: var(--text2); font-size: 12.5px;
-  padding: 10px 12px; min-height: 68px; border-bottom: 1px solid var(--soft-border);
+  padding: 9px 14px; min-height: 58px; border-bottom: 1px solid var(--soft-border);
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
 .sh-host-row:last-child { border-bottom: none; }
-.sh-host-row > div { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.sh-host-row > div { display: flex; align-items: center; gap: 4px; justify-content: flex-end; }
 .sh-host-name { padding: 0; }
 .sh-host-name em { font-style: normal; margin-left: 8px; color: var(--green); font-weight: 500; font-size: 11px; }
-.sh-labels { color: var(--text3); background: var(--surface-2); font-size: 12px; min-height: 38px; }
+.sh-labels { color: var(--text3); background: var(--surface-2); font-size: 11.5px; font-weight: 600; min-height: 34px; }
 .sh-labels span:last-child { padding-left: 12px; }
+.sh-conn-btn.ant-btn {
+  border-color: color-mix(in srgb, var(--primary) 24%, transparent);
+  background: var(--primary-weak);
+  color: var(--primary);
+  font-weight: 600;
+  border-radius: 8px;
+}
+.sh-conn-btn.ant-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 16%, var(--card)) !important;
+  border-color: color-mix(in srgb, var(--primary) 42%, transparent) !important;
+  color: var(--primary) !important;
+}
 .ssh-term-area.sh-panes {
   display: grid; padding: 0; overflow: hidden;
   grid-template-areas: "first"; grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr);
@@ -83,7 +112,7 @@
   display: flex; align-items: center; background: var(--surface-2); padding: 3px 8px;
   color: var(--text2); font-size: 12px; border-bottom: 1px solid var(--border);
 }
-.current .sh-pane-title { color: var(--primary); background: var(--primary-weak); box-shadow: inset 3px 0 var(--primary); }
+.current .sh-pane-title { color: var(--primary); background: var(--primary-weak); }
 .sh-pane-title > button:first-child { min-width: 0; flex: 1; display: flex; align-items: center; gap: 8px; }
 .sh-pane-title .ant-btn { color: inherit; }
 .sh-pane-title b { font-weight: 600; }
@@ -137,20 +166,21 @@
 .ssh-ai-entry-btn.ant-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--primary-weak);
+  border: 1px solid color-mix(in srgb, var(--primary) 24%, transparent);
+  transition: background-color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out),
+              box-shadow var(--dur-fast) var(--ease-out);
+}
+.ssh-workspace-tools .ssh-ai-entry-btn.ant-btn {
   height: 24px;
   padding: 0 9px;
   border-radius: 8px;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--primary);
-  background: var(--primary-weak);
-  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
-  transition: background var(--dur-fast) var(--ease),
-              border-color var(--dur-fast) var(--ease),
-              color var(--dur-fast) var(--ease),
-              box-shadow var(--dur-fast) var(--ease),
-              transform var(--dur-fast) var(--ease);
 }
 .ssh-ai-entry-btn.ant-btn:hover,
 .ssh-ai-entry-btn.ant-btn:focus-visible {

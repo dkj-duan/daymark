@@ -105,7 +105,8 @@
   display: flex;
   align-items: center;
   padding: 2px;
-  background: var(--surface-3);
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
   border-radius: 8px;
 }
 .ssh-dock-tabs button {
@@ -121,10 +122,10 @@
   padding: 2px 11px;
   border-radius: 6px;
   white-space: nowrap;
-  transition: color var(--dur) var(--ease-out);
+  transition: color var(--dur-fast) var(--ease-out);
 }
-.ssh-dock-tabs button:hover { color: var(--text2); }
-.ssh-dock-tabs button.on { color: #fff; font-weight: 600; }
+.ssh-dock-tabs button:hover { color: var(--text); }
+.ssh-dock-tabs button.on { color: var(--text); font-weight: 600; }
 .ssh-dock-ind {
   position: absolute;
   top: 2px;
@@ -132,9 +133,9 @@
   left: 0;
   width: 0;
   border-radius: 6px;
-  background: var(--primary);
-  transition: transform var(--dur-slow) var(--ease-slide),
-              width var(--dur-slow) var(--ease-slide);
+  background: var(--card);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .09), 0 0 0 1px var(--border);
+  transition: transform var(--dur-slow) var(--ease-slide);
 }
 /* 收起键推到最右，页签区不占满整行 */
 .ssh-dock-head > .ant-btn { margin-left: auto; }
@@ -192,6 +193,7 @@
   border-radius: 12px 12px 0 0;
   background: var(--surface-2);
 }
+html[data-theme="dark"] .ssh-topbar { background: #14161a; }
 .ssh-tab-list {
   flex: 1;
   min-width: 0;
@@ -265,7 +267,7 @@
   background: var(--card);
   color: var(--text);
   font-weight: 600;
-  box-shadow: var(--shadow-1), inset 0 -2px 0 var(--primary, #2563eb);
+  box-shadow: var(--shadow-1);
 }
 .ssh-tab.closed { opacity: 0.5; }
 .ssh-tab.closed .t { text-decoration: line-through; }

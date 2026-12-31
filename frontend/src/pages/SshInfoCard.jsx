@@ -36,7 +36,7 @@ export default function SshInfoCard({
         )}
       </div>
       {live && (
-        <Button block danger icon={<DisconnectOutlined />} onClick={onDisconnect}>
+        <Button block danger className="ssh-disconn-btn" icon={<DisconnectOutlined />} onClick={onDisconnect}>
           断开连接
         </Button>
       )}

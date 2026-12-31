@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { App, Button, Checkbox, Space } from 'antd';
 import {
-  CheckSquareOutlined, DeleteOutlined, FileTextOutlined, InboxOutlined,
-  PaperClipOutlined, PlusOutlined, SearchOutlined,
+  CheckOutlined, CheckSquareOutlined, DeleteOutlined, FileTextOutlined, InboxOutlined,
+  PaperClipOutlined, PictureOutlined, PlusOutlined, SearchOutlined, SnippetsOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import PageHead from '../components/PageHead.jsx';
@@ -45,6 +46,53 @@ function cleanPreview(item) {
     return preview.slice(title.length).replace(/^[\s\-—·:：]+/, '').trim();
   }
   return preview;
+}
+
+function InboxEmptyStage({ view, onNewDraft, onGoPending, go }) {
+  if (view !== 'pending') {
+    const isDone = view === 'processed';
+    return (
+      <div className="ib-zero-stage">
+        <div className="ib-zero-hero">
+          <span className="ib-zero-ico is-neutral"><InboxOutlined /></span>
+          <h3>{isDone ? '还没有已转存的记录' : '归档箱还是空的'}</h3>
+          <p>{isDone ? '在「待整理」中一键转为笔记、待办或日报的条目会留档在此。' : '不需要转存、仅作留痕处理的收件可以移入归档。'}</p>
+          <Button onClick={onGoPending}>回到待整理</Button>
+        </div>
+      </div>
+    );
+  }
+
+  const sources = [
+    { key: 'quick', icon: <PlusOutlined />, tone: 'blue', title: '随手速记', desc: '写下想法、链接或片段', onClick: onNewDraft },
+    { key: 'ocr', icon: <PictureOutlined />, tone: 'purple', title: '截图识字', desc: '框选屏幕文字或报错', onClick: () => go('#/screenshot') },
+    { key: 'clip', icon: <SnippetsOutlined />, tone: 'cyan', title: '剪贴板历史', desc: '回溯复制过的文本', onClick: () => go('#/clipboard') },
+    { key: 'auto', icon: <ThunderboltOutlined />, tone: 'orange', title: '自动化流转', desc: '定时抓取结果自动入箱', onClick: () => go('#/auto') },
+  ];
+
+  return (
+    <div className="ib-zero-stage">
+      <div className="ib-zero-hero">
+        <span className="ib-zero-ico is-clear"><CheckOutlined /></span>
+        <h3>收件箱已清零</h3>
+        <p>所有待整理内容都已处理完毕。你可以直接记一笔，或从以下入口收集素材：</p>
+        <div className="ib-zero-cta">
+          <Button type="primary" icon={<PlusOutlined />} onClick={onNewDraft}>新建速记</Button>
+        </div>
+      </div>
+      <div className="ib-zero-grid">
+        {sources.map((s) => (
+          <button key={s.key} type="button" className="ib-zero-card" onClick={s.onClick}>
+            <span className={`ib-zero-cico is-${s.tone}`}>{s.icon}</span>
+            <span className="ib-zero-cmeta">
+              <b>{s.title}</b>
+              <span>{s.desc}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function InboxRows({
@@ -280,7 +328,10 @@ export default function InboxPage({ itemId, go }) {
         acts={(
           <Space size={8}>
             <AiModelControl scene="inbox" />
-            <Button onClick={() => { setBatchMode((v) => !v); setPickedIds([]); }}>
+            <Button
+              disabled={!batchMode && !visibleItems.length}
+              onClick={() => { setBatchMode((v) => !v); setPickedIds([]); }}
+            >
               {batchMode ? '退出批量' : '批量整理'}
             </Button>
             <Button type="primary" icon={<PlusOutlined />} onClick={() => actions.setDraftOpen(true)}>
@@ -396,10 +447,11 @@ export default function InboxPage({ itemId, go }) {
             pending={detailPending}
             onRetry={reload}
             empty={(
-              <WorkspaceState
-                icon={<InboxOutlined />}
-                title="收件详情会显示在这里"
-                desc="截图识字、剪贴板、速记与手机发来的内容会汇总至此，点击左侧条目即可预览并一键分流"
+              <InboxEmptyStage
+                view={view}
+                onNewDraft={() => actions.setDraftOpen(true)}
+                onGoPending={() => changeView('pending')}
+                go={go}
               />
             )}
           >
