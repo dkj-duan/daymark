@@ -1887,3 +1887,40 @@
     transform: none !important;
   }
 }
+
+/* ---------- 首页骨架：复用真实卡片壳与网格类，卡内静态浅灰条，无扫光 ---------- */
+.hm-skl-bar {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  background: color-mix(in srgb, var(--surface-3) 88%, var(--card));
+}
+.hm-skl-inline { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.hm-skl-acts { display: flex; align-items: center; gap: 8px; }
+.hm-skl-col-bars { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+.hm-skl-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+}
+.hm-skl-head .hm-skl-col-bars { justify-self: start; }
+.hm-skel .hm-skl-card { pointer-events: none; height: 100%; }
+.hm-skel .hm-skl-card:hover { border-color: var(--border); box-shadow: var(--shadow-1); }
+.hm-skl-lines { display: flex; flex-direction: column; gap: 10px; padding-top: 2px; min-height: 0; }
+.hm-skl-row-line { display: flex; align-items: flex-start; gap: 9px; padding: 4px 0; }
+.hm-skl-row-line .hm-skl-col-bars { flex: 1; gap: 7px; }
+.hm-skl-chart {
+  display: flex; align-items: flex-end; justify-content: space-around; gap: 6px;
+  max-width: none; margin-inline: 0;
+}
+.hm-skl-chart-foot { margin-top: 4px; min-height: 16px; display: flex; align-items: center; }
+.hm-skl-kv { display: flex; flex-direction: column; gap: 12px; padding: 4px 0 8px; }
+.hm-skl-kv-row { display: flex; align-items: center; justify-content: space-between; }
+
+.hm-skl-chart { align-items: flex-end; }
+.hm-skel .hm-pulse .hm6-pulse-row { padding-top: 4px; padding-bottom: 4px; }
+.hm-skel .hm-pulse .hm-skl-col-bars { gap: 4px; }
+.hm-skel .hm-pulse .hm-tool { padding-top: 4px; padding-bottom: 4px; }
+.hm-skel .hm-track.hm-skl-card { height: 137px; }
+.hm-skel .hm-pulse.hm-skl-card { height: 247px; }

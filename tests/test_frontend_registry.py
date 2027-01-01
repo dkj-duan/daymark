@@ -79,6 +79,33 @@ class RouteSkeletonContractTest(unittest.TestCase):
         self.assertIn("animation: tbFadeUp var(--dur) var(--ease-out) both;", css)
         self.assertNotIn("page-underlay", app)
 
+    def test_home_skeleton_uses_real_card_shell_classes(self):
+        skel = read("frontend", "src", "features", "home", "HomeSkeleton.jsx")
+        css = read("frontend", "src", "styles", "home.css")
+        for cls in ("hm-panel hm-todo hm-skl-card", "hm-panel hm-inbox hm-skl-card", "hm-panel hm-feed hm-skl-card",
+                    "hm-panel hm-pulse hm-skl-card", "hm-panel hm-track hm-skl-card", "hm-panel hm-timescale hm-skl-card"):
+            self.assertIn(cls, skel)
+        self.assertNotIn("hm-skel-blk", skel)
+        self.assertIn(".hm-skl .hm-track.hm-skl-card { height: 137px; }".replace(".hm-skl ", ".hm-skel "), css)
+        self.assertIn(".hm-skel .hm-pulse.hm-skl-card { height: 247px; }", css)
+        self.assertIn(".hm-skl-bar", css)
+
+    def test_home_revisit_uses_memory_snapshot_without_internal_skeleton(self):
+        home = read("frontend", "src", "pages", "HomePage.jsx")
+        self.assertIn("let homeMemoryCache = null;", home)
+        self.assertIn("function readHomeCache()", home)
+        self.assertIn("const [home, setHome] = useState(() => initCache?.home ?? null);", home)
+        self.assertIn("loadFeed(selectedDay, { silent });", home)
+        self.assertIn("homeMemoryCache = {", home)
+
+    def test_project_view_switches_project_without_outer_remount(self):
+        app = read("frontend", "src", "App.jsx")
+        req_js = read("frontend", "src", "features", "git", "projectWorkspace.js")
+        self.assertIn("if (route.page === 'git' && route.projectView) return 'git-project';", app)
+        self.assertNotIn("git-project-${route.projectId}", app)
+        self.assertIn("requestCache", req_js)
+        self.assertIn("readCachedRequest(url, revision)", req_js)
+
     def test_route_loading_shell_matches_page_tool_class(self):
         app = read("frontend", "src", "App.jsx")
         self.assertIn("TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}", app)

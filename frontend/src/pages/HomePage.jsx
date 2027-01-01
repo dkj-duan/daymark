@@ -22,6 +22,13 @@ import CloseoutDialog from '../features/home/CloseoutDialog.jsx';
 
 dayjs.extend(isoWeek);
 
+let homeMemoryCache = null;
+
+function readHomeCache() {
+  const today = dayjs().format('YYYY-MM-DD');
+  return homeMemoryCache && homeMemoryCache.day === today ? homeMemoryCache.data : null;
+}
+
 function atHour(day, h) {
   return dayjs().startOf('day').add(day, 'day').hour(h).minute(0).second(0).millisecond(0);
 }
@@ -34,20 +41,24 @@ function defaultDue() {
 
 export default function HomePage({ profile, go, closeout }) {
   const { message } = AntApp.useApp();
-  const [home, setHome] = useState(null);
-  const [stats, setStats] = useState(null);
-  const [todos, setTodos] = useState([]);
-  const [todoCounts, setTodoCounts] = useState(null);
-  const [todoTotal, setTodoTotal] = useState(0);
-  const [cDays, setCDays] = useState([]);
-  const [lifeData, setLifeData] = useState(null);
-  const [autoTasks, setAutoTasks] = useState([]);
-  const [sshHosts, setSshHosts] = useState([]);
-  const [inboxItems, setInboxItems] = useState([]);
-  const [inboxTotal, setInboxTotal] = useState(0);
-  const [feedEntries, setFeedEntries] = useState([]);
-  const [feedLoading, setFeedLoading] = useState(true);
-  const [listsReady, setListsReady] = useState(false);
+  const cachedRef = useRef(undefined);
+  if (cachedRef.current === undefined) cachedRef.current = readHomeCache();
+  const initCache = cachedRef.current;
+  const [home, setHome] = useState(() => initCache?.home ?? null);
+  const [stats, setStats] = useState(() => initCache?.stats ?? null);
+  const [todos, setTodos] = useState(() => initCache?.todos ?? []);
+  const [todoCounts, setTodoCounts] = useState(() => initCache?.todoCounts ?? null);
+  const [todoTotal, setTodoTotal] = useState(() => initCache?.todoTotal ?? 0);
+  const [cDays, setCDays] = useState(() => initCache?.cDays ?? []);
+  const [lifeData, setLifeData] = useState(() => initCache?.lifeData ?? null);
+  const [autoTasks, setAutoTasks] = useState(() => initCache?.autoTasks ?? []);
+  const [sshHosts, setSshHosts] = useState(() => initCache?.sshHosts ?? []);
+  const [inboxItems, setInboxItems] = useState(() => initCache?.inboxItems ?? []);
+  const [inboxTotal, setInboxTotal] = useState(() => initCache?.inboxTotal ?? 0);
+  const [feedEntries, setFeedEntries] = useState(() => initCache?.feedEntries ?? []);
+  const [feedLoading, setFeedLoading] = useState(() => !initCache);
+  const [listsReady, setListsReady] = useState(() => !!initCache);
+  const firstFeedEffectRef = useRef(true);
 
   /* selectedDay 为 null 时展示「近期动态」（跨天最近 40 条），点击周柱切到单日轨迹，再点复位 */
   const [selectedDay, setSelectedDay] = useState(null);
@@ -202,8 +213,21 @@ export default function HomePage({ profile, go, closeout }) {
   }, [loadHome, loadLists, refreshQuietly]);
 
   useEffect(() => {
-    loadFeed(selectedDay);
+    const silent = !!homeMemoryCache && firstFeedEffectRef.current;
+    firstFeedEffectRef.current = false;
+    loadFeed(selectedDay, { silent });
   }, [selectedDay, loadFeed]);
+
+  useEffect(() => {
+    if (!home || !listsReady || feedLoading || loadError) return;
+    homeMemoryCache = {
+      day: todayStr,
+      data: {
+        home, stats, todos, todoCounts, todoTotal, cDays, lifeData, autoTasks, sshHosts,
+        inboxItems, inboxTotal, feedEntries,
+      },
+    };
+  }, [home, stats, todos, todoCounts, todoTotal, cDays, lifeData, autoTasks, sshHosts, inboxItems, inboxTotal, feedEntries, listsReady, feedLoading, loadError, todayStr]);
 
   /* 全局同步、命令面板速记、拖拽导入或任意角标变动时，首页立即静默同步最新数据 */
   useEffect(() => {

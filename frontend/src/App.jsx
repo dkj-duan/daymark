@@ -25,7 +25,7 @@ import TopBar from './components/TopBar.jsx';
 const OVERLAY_PAGES = new Set(['settings', 'about']);
 
 function pageKey(route) {
-  if (route.page === 'git' && route.projectView) return `git-project-${route.projectId}`;
+  if (route.page === 'git' && route.projectView) return 'git-project';
   if (route.page === 'monitor') return `monitor-${route.monitorId}`;
   return route.page;
 }

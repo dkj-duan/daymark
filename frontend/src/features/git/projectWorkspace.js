@@ -30,15 +30,25 @@ export function workspaceApi(id) {
   return `/api/git/projects/${id}/workspace`;
 }
 
+const requestCache = new Map();
+
+function readCachedRequest(url, revision) {
+  if (!url || !requestCache.has(url)) return null;
+  return { url, revision, data: requestCache.get(url), error: '' };
+}
+
 export function useProjectRequest(url, revision = 0, delay = 0) {
-  const [snapshot, setSnapshot] = useState(null);
+  const [snapshot, setSnapshot] = useState(() => readCachedRequest(url, revision));
   useEffect(() => {
     if (!url) return undefined;
     const controller = new AbortController();
     const read = async () => {
       try {
         const data = await api('GET', url, undefined, { signal: controller.signal });
-        if (!controller.signal.aborted) setSnapshot({ url, revision, data, error: '' });
+        if (!controller.signal.aborted) {
+          requestCache.set(url, data);
+          setSnapshot({ url, revision, data, error: '' });
+        }
       } catch (e) {
         if (!controller.signal.aborted) setSnapshot({ url, revision, data: null, error: e.message });
       }
@@ -52,11 +62,12 @@ export function useProjectRequest(url, revision = 0, delay = 0) {
   }, [url, revision, delay]);
 
   const current = snapshot?.url === url ? snapshot : null;
-  usePagePending(!!url && !current);
+  const effective = current || readCachedRequest(url, revision);
+  usePagePending(!!url && !effective);
   return {
-    data: current?.data ?? null,
+    data: effective?.data ?? null,
     error: current?.revision === revision ? current.error : '',
-    loading: Boolean(url) && (!current || current.revision !== revision),
+    loading: Boolean(url) && (!effective || effective.revision !== revision),
   };
 }
 
