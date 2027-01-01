@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp, Button, Empty, Image, Input, Modal, Popconfirm, Space, Tag, Tooltip } from 'antd';
 import SearchInput from '../components/SearchInput.jsx';
 import {
@@ -134,17 +135,21 @@ function ClipCard({ it, revealed, onToggleReveal, onCopy, onPin, onDelete, onRea
         </Popconfirm>
       </div>
 
-      {thumb ? (
-        <div className="clip-media" onClick={(e) => e.stopPropagation()}>
-          <Image
-            src={`/api/clipboard/image/${it.id}.png`}
-            alt={it.kind === 'image' ? '剪贴板图片' : '图片预览'}
-            preview={{ mask: <span className="clip-preview-mask">查看大图</span> }}
-          />
-        </div>
-      ) : !isText ? (
-        <div className="clip-media clip-ph">{kindIcon(it.kind)}</div>
-      ) : null}
+      <div className="clip-lead">
+        {thumb ? (
+          <div className="clip-media" onClick={(e) => e.stopPropagation()}>
+            <Image
+              src={`/api/clipboard/image/${it.id}.png`}
+              alt={it.kind === 'image' ? '剪贴板图片' : '图片预览'}
+              preview={{ mask: <span className="clip-preview-mask">查看大图</span> }}
+            />
+          </div>
+        ) : !isText ? (
+          <div className="clip-media clip-ph">{kindIcon(it.kind)}</div>
+        ) : (
+          <div className="clip-type-tile" aria-hidden="true">{kindIcon(it.kind)}</div>
+        )}
+      </div>
 
       <div className="clip-card-main" onClick={() => onCopy(it)} title="点击复制">
         {isText ? (
@@ -170,8 +175,7 @@ function ClipCard({ it, revealed, onToggleReveal, onCopy, onPin, onDelete, onRea
       </div>
 
       <div className="clip-meta">
-        <span className={`clip-dot clip-dot-${it.kind}`} aria-hidden="true" />
-        <span className="clip-meta-kind">{KIND_LABEL[it.kind] || it.kind}</span>
+        <span className={`clip-kind-tag clip-kind-${it.kind}`}>{KIND_LABEL[it.kind] || it.kind}</span>
         <span className="clip-meta-time">{timeText(it.created_at)}</span>
         {sizeText(it.size) && <span className="clip-meta-size">{sizeText(it.size)}</span>}
         {it.pinned && <span className="clip-pin">置顶</span>}
@@ -509,6 +513,7 @@ export default function ClipboardPage({ initialQ = '' }) {
     }
   };
 
+  usePagePending(items === null && !loadError);
   if (items === null && loadError) return <PageError onRetry={load} />;
   /* 占位延迟 220ms 才出现：本地 SQLite 几十毫秒就返回，立刻转圈会「闪一下再换内容」，
      那一下正是头部看起来「突然冒出来」的来源（AGENTS 的加载占位约定） */
