@@ -1,10 +1,10 @@
 {
-  "version": "2.7.1-beta.1",
+  "version": "2.7.1",
   "channel": "slim",
-  "notes": "深浅色切换动画 · 倒数日封面上传 · SSH、热榜与本机索引修复",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.1-beta.1/DaymarkSetup-slim-2.7.1-beta.1.exe",
+  "notes": "全站整页骨架屏与缓存回访动效 · 深浅色切换动画 · 倒数日封面 · SSH 与稳定性修复",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.1/DaymarkSetup-slim-2.7.1.exe",
   "fallback_urls": [],
-  "size": 183094340,
+  "size": 183088627,
   "published_at": "2027-01-01",
-  "sha256": "4f6f8388e43d57aac91e98172e1670dfade8f8c310c88552785afcaafef7cc4e"
+  "sha256": "6174671b58b60f320b02e051ca65c5f85072ece0a4ba6b46401c8b4ded369ad7"
 }
