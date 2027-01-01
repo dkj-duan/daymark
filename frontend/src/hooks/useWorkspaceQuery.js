@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import { api } from '../lib/api.js';
 
 export default function useWorkspaceQuery(url, revision, isActive) {
@@ -41,5 +42,6 @@ export default function useWorkspaceQuery(url, revision, isActive) {
     };
   }, [url, revision, isActive]);
 
+  usePagePending(!!url && snapshot?.url !== url);
   return snapshot?.url === url ? snapshot : null;
 }

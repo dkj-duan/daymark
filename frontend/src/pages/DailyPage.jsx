@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DailySkeleton } from '../features/records/DailySkeleton.jsx';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import {
   App as AntApp, Button, DatePicker, Input, Modal, Popconfirm, Segmented, Space, Tag, Tooltip,
 } from 'antd';
@@ -13,7 +15,7 @@ import EntryModal from '../components/EntryModal.jsx';
 import PageHead from '../components/PageHead.jsx';
 import { useFocusScroll } from '../components/TabSearch.jsx';
 import { Hi } from '../lib/search.jsx';
-import { PageEmpty, BackToTop } from '../lib/ui.jsx';
+import { PageEmpty, PageError, BackToTop } from '../lib/ui.jsx';
 
 const NOTE_COLORS = ['#fff9c4', '#e8f4fd', '#fde8ef', '#e6f7e9', '#f1ecfd', '#fff2e3'];
 const NOTE_ROTS = [-0.9, 0.7, -0.6, 1.0, -1.0, 0.5];
@@ -35,32 +37,6 @@ function parseQuickEntry(raw) {
   return { content: cleaned || text, tags };
 }
 
-function DailySkeleton({ layout }) {
-  if (layout === 'list') {
-    return (
-      <div className="daily-skel-list" aria-label="正在加载日报记录">
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} className="daily-skel-row">
-            <span className="daily-skel-bar w-32" />
-            <span className="daily-skel-bar thin w-72" />
-          </div>
-        ))}
-      </div>
-    );
-  }
-  return (
-    <div className="daily-skel-grid" aria-label="正在加载日报记录">
-      {[0, 1, 2, 3].map((i) => (
-        <div key={i} className="daily-skel-card">
-          <span className="daily-skel-bar w-50" />
-          <span className="daily-skel-bar thin w-85" />
-          <span className="daily-skel-bar thin w-64" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export default function DailyPage({
   initialDay, embedded = false, day: dayProp, focus = null, hl = '', onGoDevlog, onOpenCloseout,
 }) {
@@ -71,6 +47,7 @@ export default function DailyPage({
 
   const [entries, setEntries] = useState(null);
   const [loadedDay, setLoadedDay] = useState('');
+  const [failedDay, setFailedDay] = useState('');
   const [doneTodos, setDoneTodos] = useState([]);
   const [modal, setModal] = useState(null);
   const [detail, setDetail] = useState(null);
@@ -87,6 +64,7 @@ export default function DailyPage({
   const load = useCallback(async () => {
     const seq = ++seqRef.current;
     const targetDay = day.format('YYYY-MM-DD');
+    setFailedDay('');
     try {
       const [d, st] = await Promise.all([
         api('GET', `/api/report/entries?day=${targetDay}&order=asc&page_size=200`),
@@ -97,7 +75,10 @@ export default function DailyPage({
       setDoneTodos(st?.completed_todos || []);
       setLoadedDay(targetDay);
     } catch (e) {
-      if (seq === seqRef.current) message.error(e.message);
+      if (seq === seqRef.current) {
+        setFailedDay(targetDay);
+        message.error(e.message);
+      }
     }
   }, [day, message]);
 
@@ -192,6 +173,7 @@ export default function DailyPage({
     + (showTodo ? todoCards.length : 0);
 
   const loadingDay = entries === null || loadedDay !== dayStr;
+  usePagePending(loadingDay && failedDay !== dayStr);
 
   const renderCard = (e, i) => {
     const isGit = e.source === 'git';
@@ -384,7 +366,7 @@ export default function DailyPage({
         </div>
       </div>
 
-      {loadingDay ? (
+      {failedDay === dayStr ? <PageError description="无法加载当天记录" onRetry={load} /> : loadingDay ? (
         <DailySkeleton layout={layout} />
       ) : visibleCount === 0 ? (
         <div className="daily-empty-box">

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { usePagePending } from '../../components/PagePreparation.jsx';
 import {
   Alert, App as AntApp, Button, Checkbox, Empty, Form, Input, Modal, Radio, Segmented, Select, Spin, Tooltip,
 } from 'antd';
@@ -210,6 +211,7 @@ export default function MyReposPanel({ onAuth, authRevision, initialRepo = null,
   const requestKey = `${revision}:${authRevision}:${affiliation}`;
   const current = result?.key === requestKey ? result : null;
   const data = current?.data;
+  usePagePending(!data && !current?.error);
   const linkedRepo = String(initialRepo || '').trim().toLowerCase();
   const linkedSection = ['issues', 'pulls'].includes(initialRepoSection) ? initialRepoSection : null;
   const linkedKey = linkedRepo ? `${linkedRepo}:${linkedSection || ''}` : '';

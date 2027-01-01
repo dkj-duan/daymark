@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePageInitialLoads } from '../components/PagePreparation.jsx';
 import { Tooltip } from 'antd';
 import {
   AppstoreOutlined, ArrowRightOutlined, BarsOutlined, ClockCircleOutlined,
@@ -106,9 +107,8 @@ export default function ToolboxPage({ go }) {
     } catch { /* ignore */ }
   }, []);
 
+  usePageInitialLoads(loadHotkeys, loadDeps);
   useEffect(() => {
-    loadHotkeys();
-    loadDeps();
     const onFocus = () => { loadHotkeys(); loadDeps(); };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);

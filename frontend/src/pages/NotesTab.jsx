@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Dropdown } from 'antd';
 import {
   ApartmentOutlined, DeleteOutlined, DownloadOutlined, FileTextOutlined, FolderAddOutlined,
@@ -10,7 +10,8 @@ import { TextSelection } from '@tiptap/pm/state';
 import { api } from '../lib/api.js';
 import { useFocusScroll } from '../components/TabSearch.jsx';
 import { debounce } from '../hooks/index.js';
-import { BackToTop } from '../lib/ui.jsx';
+import { BackToTop, useSkeleton } from '../lib/ui.jsx';
+import { usePagePending, usePagePreparing } from '../components/PagePreparation.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
 import NoteAiBar from '../components/NoteAiBar.jsx';
 import PageHead from '../components/PageHead.jsx';
@@ -96,7 +97,6 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const [remoteChanged, setRemoteChanged] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [q, setQ] = useState('');
-  const [edReady, setEdReady] = useState(false);
   const [editorUid, setEditorUid] = useState(null);
   const [findRequest, setFindRequest] = useState(null);
   const [aiOpen, setAiOpen] = useState(false);
@@ -340,6 +340,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
       });
       autoOpenTriedRef.current = '';
     })().catch((e) => {
+      if (cancelled || seq !== openSeqRef.current) return;
       const wasAuto = autoOpenTriedRef.current === openUid;
       if (wasAuto) {
         failedAutoUidsRef.current.add(openUid);
@@ -731,17 +732,32 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
   const bodyRef = useRef('');
   useEffect(() => { bodyRef.current = body; }, [body]);
 
-  const onEditorReady = useCallback((ed) => {
+  const onEditorReady = useCallback((ed, uid) => {
     editorRef.current = ed;
-    setEdReady(true);
-    setEditorUid(openUid);
-  }, [openUid]);
+    setEditorUid(uid);
+  }, []);
+
+  const rememberedUid = readLastNoteUid();
+  const hasRemembered = !!rememberedUid && !failedAutoUidsRef.current.has(rememberedUid);
+  const autoPending = !openUid && !isNew && !q.trim() && !tag
+    && (hasRemembered
+      || (items == null && !listError)
+      || items?.some((n) => n?.uid && !failedAutoUidsRef.current.has(n.uid)));
+  const loadingNote = !!openUid && (current?.uid !== openUid || editorUid !== openUid);
+  // 工作台已显示时，保留当前正文直到目标笔记准备好。只有慢请求才替换为骨架。
+  const preparing = usePagePreparing();
+  const showEditorSkeleton = useSkeleton(!preparing && (loadingNote || autoPending), {
+    delay: 220,
+    minShow: 300,
+  });
+  const editorBusy = loadingNote || autoPending || showEditorSkeleton;
+  const editorNoteUid = openUid || autoPending ? current?.uid : null;
 
   useEffect(() => {
     if (openUid && hl) setFindRequest({ uid: openUid, query: hl });
   }, [openUid, hl]);
   useEffect(() => {
-    if (!findRequest || findRequest.uid !== openUid || editorUid !== openUid
+    if (preparing || showEditorSkeleton || !findRequest || findRequest.uid !== openUid || editorUid !== openUid
         || current?.uid !== openUid) return undefined;
     const timer = setTimeout(() => {
       const ed = editorRef.current;
@@ -752,7 +768,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
       setFindRequest(null);
     }, 120);
     return () => clearTimeout(timer);
-  }, [findRequest, openUid, editorUid, current?.uid, message]);
+  }, [findRequest, openUid, editorUid, current?.uid, message, preparing, showEditorSkeleton]);
 
   const onEditorChange = useCallback((md) => {
     setBody(md);
@@ -1209,7 +1225,6 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
 
   /* ---------- 派生视图与左栏拖拽 ---------- */
   const listHl = hl || q.trim();
-  const loadingNote = !!openUid && (!current || current.uid !== openUid || !edReady);
   const liveCount = body.replace(/\s/g, '').length;
   const imgCount = (current?.attachments || []).filter((a) => a.kind === 'image').length;
   const status = saving ? '保存中…'
@@ -1218,7 +1233,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         : current ? '已保存到本机' : '';
 
   const headings = useMemo(() => markdownHeadings(body), [body]);
-  const outlineVisible = !!openUid && !loadingNote && headings.length > 0
+  const outlineVisible = !!editorNoteUid && headings.length > 0
     && (wideOutline ? outlineOpen : compactOutline);
   const toggleOutline = () => (wideOutline ? setOutlineOpen((v) => !v) : setCompactOutline((v) => !v));
 
@@ -1271,12 +1286,8 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
     ];
   }, [groups, group]);
 
-  const rememberedUid = readLastNoteUid();
-  const hasRemembered = !!rememberedUid && !failedAutoUidsRef.current.has(rememberedUid);
-  const autoPending = !openUid && !isNew && !q.trim() && !tag
-    && (hasRemembered
-      || items == null
-      || items.some((n) => n?.uid && !failedAutoUidsRef.current.has(n.uid) && n.uid !== autoOpenTriedRef.current));
+  const loadingList = (listLoading && !moreLoading) || (!items && !listError);
+  usePagePending(loadingList || loadingNote || autoPending);
 
   const allNotesCount = useMemo(
     () => Number(ungrouped || 0) + (groups || []).reduce((acc, g) => acc + Number(g.count || 0), 0),
@@ -1369,7 +1380,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
             selectedUid={openUid}
             selectedFolder={current?.uid === openUid ? (current.folder || '') : undefined}
             focusNow={focusNow}
-            loading={(listLoading && !moreLoading) || (!items && !listError)}
+            loading={loadingList}
             moreLoading={moreLoading && listLoading}
             hasMore={listHasMore}
             error={listError}
@@ -1412,10 +1423,11 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         >
           <MenuFoldOutlined className="notes-rail-handle-ico" />
         </button>
-        <main className="notes-main">
+        <main className="notes-main" aria-busy={editorBusy}>
           <NoteEditorPane
-            openUid={openUid}
-            autoPending={autoPending}
+            openUid={editorNoteUid}
+            editorBusy={editorBusy}
+            showSkeleton={showEditorSkeleton}
             items={items}
             focusNow={focusNow}
             title={title}
@@ -1426,7 +1438,6 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
             openTemplates={() => setTemplatesOpen(true)}
             openLinks={() => setLinksOpen(true)}
             openHistory={openHistory}
-            loadingNote={loadingNote}
             headingsCount={headings.length}
             outlineVisible={outlineVisible}
             outlineControlId="notes-outline"
@@ -1460,13 +1471,14 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
             createNote={createNote}
             openGroupModal={openGroupModal}
           />
-          <BackToTop containerRef={editorScrollRef} threshold={160} />
+          {!editorBusy && <BackToTop containerRef={editorScrollRef} threshold={160} />}
         </main>
         {outlineVisible && (
           <NoteOutline
-            key={openUid}
+            key={editorNoteUid}
             headings={headings}
             compact={!wideOutline}
+            inactive={editorBusy}
             editorRef={editorRef}
             scrollRef={editorScrollRef}
             onClose={() => { if (wideOutline) setOutlineOpen(false); else setCompactOutline(false); }}
@@ -1598,7 +1610,7 @@ export default function NotesTab({ openUid = null, focus = null, hl = '', isNew 
         onOpenProject={(pid) => onProceedRef.current?.(`#/git?view=project&project=${encodeURIComponent(pid)}`)}
       />
 
-      {recovery && (
+      {!preparing && !editorBusy && recovery && (
         <DraftRecovery
           {...recovery}
           onDiscard={(note) => {

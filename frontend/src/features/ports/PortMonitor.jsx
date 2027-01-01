@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../../components/PagePreparation.jsx';
 import { Alert, Button, Drawer, Empty, Select, Spin, Tooltip } from 'antd';
 import {
   ApiOutlined, ArrowDownOutlined, ArrowUpOutlined, CloudServerOutlined, DownloadOutlined,
@@ -96,6 +97,7 @@ function PortTable({ monitor, rows, selected, onSelect, sort, onSort, reset, res
 
 export default function PortMonitor({ active, initialQ, selectedPid, switcher, openProcess, jump }) {
   const monitor = usePortMonitor(active);
+  usePagePending(active && !monitor.snapshot && !monitor.error);
   const { snapshot, watched, paused, error, busy } = monitor;
   const rows = snapshot?.ports || EMPTY;
   const [panel, setPanel] = useState(null);

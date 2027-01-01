@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import {
   Alert, App as AntApp, Button, Empty, Modal, Segmented, Space, Tag, Timeline,
 } from 'antd';
@@ -223,6 +224,7 @@ export default function MonitorDetailPage({ monitorId, go }) {
     });
   };
 
+  usePagePending(!!monitorId && !monitor && !loadError);
   if (!monitorId) return null;
 
   if (!monitor) {

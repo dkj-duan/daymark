@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePageInitialLoads } from '../components/PagePreparation.jsx';
 import {
   App as AntApp, Button, Input, Modal, Space,
 } from 'antd';
 import { SaveOutlined } from '@ant-design/icons';
 import SearchInput from '../components/SearchInput.jsx';
 import { api } from '../lib/api.js';
-import { PageLoadingDeferred } from '../lib/ui.jsx';
+import { PageError, PageLoadingDeferred } from '../lib/ui.jsx';
 import { SECTION_GROUPS, SECTIONS, SECTION_ALIASES } from './settings/settingsMeta.js';
 import { useSettingsAvatar } from './settings/useSettingsAvatar.js';
 import { useSettingsHotkeys } from './settings/useSettingsHotkeys.js';
@@ -79,6 +80,7 @@ export default function SettingsPage({
 }) {
   const { message, modal } = AntApp.useApp();
   const [s, setS] = useState(null);
+  const [loadError, setLoadError] = useState('');
   const [baseline, setBaseline] = useState(null);
   const [section, setSection] = useState(() => resolveSection(initialSection));
   const [sectionQuery, setSectionQuery] = useState('');
@@ -145,8 +147,9 @@ export default function SettingsPage({
     if (initialSection) setSection(resolveSection(initialSection));
   }, [initialSection]);
 
-  useEffect(() => {
-    api('GET', '/api/settings').then((d) => {
+  const loadSettings = useCallback(() => {
+    setLoadError('');
+    return Promise.allSettled([api('GET', '/api/settings').then((d) => {
       setS(d);
       setName(d.profile?.name || '');
       setAvatarUrl(d.profile?.avatar_url || '');
@@ -162,10 +165,12 @@ export default function SettingsPage({
         data: JSON.stringify(d),
         name: d.profile?.name || '',
       });
-    }).catch((e) => message.error(e.message));
-    api('GET', '/api/data-dir').then(setDataDir).catch(() => {});
-    api('GET', '/api/report/llm/providers').then((d) => setProviders(d.providers)).catch(() => {});
-  }, [message]);
+    }).catch((e) => setLoadError(e.message || '无法加载设置')),
+    api('GET', '/api/data-dir').then(setDataDir),
+    api('GET', '/api/report/llm/providers').then((d) => setProviders(d.providers)),
+    ]);
+  }, []);
+  usePageInitialLoads(loadSettings);
 
   const dirty = useMemo(() => {
     if (!s || !baseline) return false;
@@ -267,6 +272,7 @@ export default function SettingsPage({
     return () => window.removeEventListener('keydown', onKey);
   }, [dirty, saving]);
 
+  if (!s && loadError) return <PageError description={loadError} onRetry={loadSettings} />;
   if (!s) return <PageLoadingDeferred minHeight={200} />;
 
   const set = (patch) => setS((old) => ({ ...old, ...patch }));

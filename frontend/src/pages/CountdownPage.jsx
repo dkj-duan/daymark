@@ -6,6 +6,7 @@
  *  没有封面时用标题哈希出的色相做底 + 首两字，整面墙才不会「一半是图片一半是空白」。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import {
   App as AntApp, Button, DatePicker, Empty, Input, Modal, Popconfirm, Segmented,
   Select, Switch, TimePicker, Tooltip,
@@ -201,6 +202,7 @@ export default function CountdownPage() {
     }
   }, [message]);
 
+  usePagePending(loading);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const onSyncDone = () => load();

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { usePagePending } from './PagePreparation.jsx';
 import { App as AntApp, Button, Tooltip } from 'antd';
 import { CopyOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from '../lib/api.js';
@@ -29,6 +30,7 @@ export default function IpPanel({ popup = false }) {
   const [dnsError, setDnsError] = useState('');
   const [latBusy, setLatBusy] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
+  usePagePending(domesticBusy || foreignBusy || localBusy || dnsBusy || latBusy);
 
   useEffect(() => {
     if (!popup) return;

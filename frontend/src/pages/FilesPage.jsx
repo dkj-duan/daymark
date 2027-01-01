@@ -1,6 +1,7 @@
 /* 文件管理工作台（多标签 / 前进后退 / 可编辑地址栏 / 三态视图 / 右侧检视栏 /
    拖拽投放 / 单一共享右键菜单 / 撤销重做 / 新建文件 / 压缩包解压 / 索引秒搜）。 */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp, Button, Tooltip } from 'antd';
 import {
   DatabaseOutlined, FileAddOutlined, FolderAddOutlined, FolderOutlined,
@@ -180,6 +181,7 @@ export default function FilesPage({ go }) {
     fetchDir(target);
   }, [activeTab, fetchDir]);
 
+  usePagePending(loading);
   useEffect(() => { fetchDir(''); }, [fetchDir]);
 
   const goBack = useCallback(() => {

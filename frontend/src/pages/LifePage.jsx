@@ -12,6 +12,7 @@
  *  「还剩」提到「已过」前面；数据与计算一个都不动。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import {
   App as AntApp, Avatar, Button, DatePicker, Input, InputNumber, Modal, Segmented, Select, Switch,
 } from 'antd';
@@ -502,7 +503,8 @@ export default function LifePage({ profile, onProfileSaved, go }) {
   const [pmOpen, setPmOpen] = useState(false);
   const [quote, setQuote] = useState(null);       // 手动换的那句（跨轮询保留，跨天失效）
   const [quoteBusy, setQuoteBusy] = useState(false);
-  const showSkel = useSkeleton(!data, { delay: 200, minShow: 260 });
+  usePagePending(!data && !failed);
+  const showSkel = useSkeleton(!data && !failed, { delay: 200, minShow: 260 });
 
   const load = useCallback(async () => {
     try {

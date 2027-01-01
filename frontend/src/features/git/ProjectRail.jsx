@@ -57,9 +57,12 @@ export default function ProjectRail({
     try {
       const d = await api('GET', '/api/report/projects');
       setCounts(d.today_commits || {});
-      onChanged?.(d.projects);
-    } catch { /* ignore */ }
-  }, [onChanged]);
+      onChanged?.(d.projects || []);
+    } catch (error) {
+      message.error(error.message || '项目列表读取失败');
+      onChanged?.((current) => current ?? []);
+    }
+  }, [onChanged, message]);
 
   useEffect(() => { loadCounts(); }, [loadCounts]);
 

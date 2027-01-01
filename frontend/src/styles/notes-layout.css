@@ -301,7 +301,7 @@ html[data-theme="dark"] .notes-rail-search.search-input {
 }
 .notes-match-row:hover { background: var(--card); }
 
-/* 左栏加载骨架屏 */
+/* 代码和数据加载时共用笔记工作台骨架。 */
 .notes-rail-skel { padding: 6px 8px; display: flex; flex-direction: column; gap: 10px; }
 .notes-skel-group { display: flex; flex-direction: column; gap: 6px; }
 .notes-skel-head {
@@ -314,9 +314,7 @@ html[data-theme="dark"] .notes-rail-search.search-input {
 .notes-skel-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .notes-skel-bar, .notes-skel-pill {
   display: inline-block; height: 11px; border-radius: 6px;
-  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 50%, var(--surface-2) 75%);
-  background-size: 200% 100%;
-  animation: notesSkelShimmer 1.4s ease-in-out infinite;
+  background: var(--surface-3);
 }
 .notes-skel-bar.thin { height: 9px; opacity: 0.78; }
 .notes-skel-pill { width: 22px; height: 14px; border-radius: 999px; }
@@ -326,10 +324,23 @@ html[data-theme="dark"] .notes-rail-search.search-input {
 .notes-skel-bar.w-55 { width: 58%; }
 .notes-skel-bar.w-72 { width: 70%; }
 .notes-skel-bar.w-84 { width: 84%; }
-@keyframes notesSkelShimmer {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
+.notes-skel-count { width: 60px; }
+.notes-skel-bar.notes-skel-action, .notes-skel-bar.notes-skel-search { height: 32px; }
+.notes-skel-bar.notes-skel-tabs { width: 70%; height: 24px; }
+.notes-editor-skel { overflow: hidden; }
+.notes-editor-skel .nf-metadata { align-items: center; }
+.notes-skel-bar.ne-skel-title { width: min(48%, 280px); height: 22px; }
+.ne-skel-actions { width: 24%; margin-left: auto; }
+.ne-skel-tools {
+  display: flex; align-items: center; min-height: 34px; gap: 8px;
+  border-bottom: 1px solid var(--soft-border);
 }
+.ne-skel-body {
+  flex: 1; min-height: 0; overflow: hidden; padding: 20px 4px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.ne-skel-body .notes-skel-bar { flex: none; }
+.notes-editor-skel .notes-statusbar { min-height: 40px; }
 .note-switch-results {
   display: flex; flex-direction: column; min-height: 68px; max-height: min(42vh, 350px);
   overflow: auto; gap: 3px; margin: 10px 0; overscroll-behavior: contain;
@@ -572,11 +583,9 @@ html[data-theme="dark"] .note-folder-head { background: #14161a; }
   .notes-rail-resizer { display: none; }
 }
 
-/* 位移动画会给 fixed 编辑器建立定位容器，笔记页只淡入，确保全屏基于视口。 */
-.page-enter:has(.notes-page) { animation-name: fadeIn; animation-fill-mode: backwards; }
-/* 淡入期间页面会形成独立层，全屏时也要盖住全局搜索栏。 */
-.page-enter:has(.ntt-notes.ntt-full) { position: relative; z-index: 80; }
-.notes-full { animation: fadeIn var(--dur-fast) var(--ease); }
+/* 保持笔记工作台位置稳定，并让全屏编辑器盖住全局搜索栏。 */
+.page-notes:has(.ntt-notes.ntt-full) { position: relative; z-index: 80; }
+.notes-full.is-loading { position: absolute; inset: 0; visibility: hidden; }
 .notes-full.focus-hit { animation: noteRing 1.2s var(--ease) 2; }
 .nf-top { display: flex; align-items: center; gap: 16px; min-height: 34px; }
 .nf-title {
@@ -729,13 +738,6 @@ html[data-theme="dark"] .note-folder-head { background: #14161a; }
   display: flex; flex-direction: column;
   overflow-y: auto; overflow-x: hidden;
   overscroll-behavior: contain;
-}
-.ne-loading {
-  position: sticky; top: 0; height: 0; z-index: 4;
-  pointer-events: none;
-}
-.ne-loading .ant-spin {
-  position: absolute; left: 50%; top: 120px; transform: translateX(-50%);
 }
 .ne-vditor {
   /* vditor 会给这个根元素写内联 width:auto/height:auto；内联样式压过普通

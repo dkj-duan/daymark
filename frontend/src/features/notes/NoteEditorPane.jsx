@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, Empty, Space, Spin, Tooltip } from 'antd';
+import { Button, Empty, Space, Tooltip } from 'antd';
 import {
   CheckSquareOutlined, DeleteOutlined, FolderAddOutlined, HistoryOutlined,
   LinkOutlined, PictureOutlined, PlusOutlined, ProfileOutlined, SnippetsOutlined,
@@ -7,13 +7,15 @@ import {
 import TiptapEditor from '../../components/TiptapEditor.jsx';
 import NoteExport from './NoteExport.jsx';
 import NoteMetadata from './NoteMetadata.jsx';
+import { NoteEditorSkeleton } from './NotesSkeleton.jsx';
 
 /**
  * 笔记页右侧主编辑区：空态 / 自动打开加载态 / 标题操作栏 + 元数据 + TipTap 编辑器 + 状态栏。
  */
 export default function NoteEditorPane({
   openUid,
-  autoPending,
+  editorBusy,
+  showSkeleton,
   items,
   focusNow,
   title,
@@ -24,7 +26,6 @@ export default function NoteEditorPane({
   openTemplates,
   openLinks,
   openHistory,
-  loadingNote,
   headingsCount,
   outlineVisible,
   outlineControlId,
@@ -59,13 +60,8 @@ export default function NoteEditorPane({
   openGroupModal,
 }) {
   if (!openUid) {
-    if (autoPending) {
-      return (
-        <div className="notes-main-empty" aria-label="正在打开笔记">
-          <Spin size="large" />
-        </div>
-      );
-    }
+    if (editorBusy) return showSkeleton ? <NoteEditorSkeleton /> : null;
+
     return (
       <div className="notes-main-empty">
         <Empty
@@ -82,7 +78,12 @@ export default function NoteEditorPane({
   }
 
   return (
-    <div className={`notes-full${focusNow === `note-${openUid}` ? ' focus-hit' : ''}`}>
+    <>
+    {showSkeleton && <NoteEditorSkeleton />}
+    <div
+      className={`notes-full${showSkeleton ? ' is-loading' : !editorBusy && focusNow === `note-${openUid}` ? ' focus-hit' : ''}`}
+      inert={editorBusy ? '' : undefined}
+    >
       <div className="fit-none nf-top">
         <input
           className="nf-title"
@@ -132,7 +133,7 @@ export default function NoteEditorPane({
               aria-label="查看版本历史"
             />
           </Tooltip>
-          {!loadingNote && headingsCount > 0 && (
+          {headingsCount > 0 && (
             <Tooltip title={outlineVisible ? '隐藏大纲' : '显示大纲'}>
               <Button
                 size="small"
@@ -160,8 +161,7 @@ export default function NoteEditorPane({
         </div>
       </div>
 
-      {current?.uid === openUid ? (
-        <NoteMetadata
+      <NoteMetadata
           key={openUid}
           noteUid={openUid}
           go={go}
@@ -171,22 +171,16 @@ export default function NoteEditorPane({
           onGroupChange={onGroupChange}
           onTagsChange={onTagsChange}
           onCreateGroup={() => onCreateGroup(openUid)}
-        />
-      ) : <div className="nf-metadata" aria-hidden="true" />}
+      />
 
       <div className="ne-editor" ref={editorScrollRef} onScroll={onEditorScroll}>
-        {loadingNote && (
-          <div className="ne-loading" aria-label="正在加载笔记">
-            <Spin size="large" />
-          </div>
-        )}
         <TiptapEditor
           key={`ntt-${openUid}`}
           value={body}
           noteTools
           currentNoteUid={openUid}
           placeholder="开始写笔记，输入 / 插入块，输入 [[ 联想双链笔记"
-          onReady={onEditorReady}
+          onReady={(editor) => onEditorReady(editor, openUid)}
           onOpenNote={openNote}
           onChange={onEditorChange}
           onSaveShortcut={saveNow}
@@ -208,5 +202,6 @@ export default function NoteEditorPane({
         )}
       </div>
     </div>
+    </>
   );
 }

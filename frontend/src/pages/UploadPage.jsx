@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import {
   App as AntApp, Button, Dropdown, Empty, Progress, Result, Segmented, Select,
 } from 'antd';
@@ -50,6 +51,8 @@ function readSort() {
 export default function UploadPage({ go, focus }) {
   const { message, modal } = AntApp.useApp();
   const [cfg, setCfg] = useState(null);
+  const [initialListReady, setInitialListReady] = useState(false);
+  usePagePending(!initialListReady);
   const [files, setFiles] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState('');
@@ -113,7 +116,8 @@ export default function UploadPage({ go, focus }) {
         const rows = await loadList();
         if (rows.some((r) => r.state === 'uploading')) startOrphanWatch();
       })
-      .catch((e) => setCfg({ configured: false, reason: e.message, bucket: '' }));
+      .catch((e) => setCfg({ configured: false, reason: e.message, bucket: '' }))
+      .finally(() => setInitialListReady(true));
     return stopOrphanWatch;
   }, [loadList]);
 

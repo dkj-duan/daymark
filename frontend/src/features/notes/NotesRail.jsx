@@ -1,6 +1,6 @@
 /* 笔记左栏：双视图（笔记列表 / 分组目录）+ 智能折叠持久化 + 分组直达新建 + 快捷整理。
    打开/保存/分组增删改等状态仍由 NotesTab 统一管理。 */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Dropdown, Empty, Select, Tooltip } from 'antd';
 import {
   ArrowLeftOutlined, CheckOutlined, DeleteOutlined, DownOutlined, EditOutlined,
@@ -11,6 +11,7 @@ import {
 import { fmtTime } from '../../lib/util.js';
 import { Hi } from '../../lib/search.jsx';
 import SearchInput from '../../components/SearchInput.jsx';
+import { NotesRailSkeleton } from './NotesSkeleton.jsx';
 
 const COLLAPSED_KEY = 'daymark_notes_collapsed_v1';
 
@@ -42,30 +43,6 @@ function cleanExcerpt(raw) {
 function shortTime(ts) {
   const full = fmtTime(ts);
   return full ? full.replace(/:\d{2}$/, '') : '';
-}
-
-function NotesRailSkeleton() {
-  return (
-    <div className="notes-rail-skel" aria-label="正在加载笔记列表">
-      {[0, 1].map((g) => (
-        <div key={g} className="notes-skel-group">
-          <div className="notes-skel-head">
-            <span className="notes-skel-bar w-28" />
-            <span className="notes-skel-pill" />
-          </div>
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="notes-skel-row">
-              <div className="notes-skel-line">
-                <span className={`notes-skel-bar ${i === 1 ? 'w-55' : 'w-72'}`} />
-                <span className="notes-skel-bar w-16" />
-              </div>
-              <span className={`notes-skel-bar thin ${i === 2 ? 'w-48' : 'w-84'}`} />
-            </div>
-          ))}
-        </div>
-      ))}
-    </div>
-  );
 }
 
 const NoteRow = React.memo(function NoteRow({
@@ -235,7 +212,7 @@ export default function NotesRail({
   }, [groups, ungrouped]);
 
   // 首次访问（无本地折叠记忆）且分组数 >= 3 时，默认只展开当前活动分组或首个有笔记的分组，避免满屏手风琴
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (smartInitDoneRef.current || hasSavedCollapseRef.current) return;
     if (!items || !(groups || []).length) return;
     if ((groups || []).length < 3) {
@@ -252,7 +229,7 @@ export default function NotesRail({
   }, [items, groups, selectedUid, activeNote, activeFolder]);
 
   // 打开某篇笔记时，自动展开其所在分组（仅触发一次，不阻挠用户后续手动收起）
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!selectedUid) {
       autoExpandedRef.current = '';
       return;
@@ -269,17 +246,15 @@ export default function NotesRail({
   }, [selectedUid, activeFolder, activeNote, selectedFolder]);
 
   // 仅在切换选中笔记或切回列表视图时定位当前笔记，避免手动展开其他分组时把滚动条拉回旧笔记
-  useEffect(() => {
-    if (!selectedUid || !activeNote || railMode !== 'list') return undefined;
+  useLayoutEffect(() => {
+    if (loading || !selectedUid || !activeNote || railMode !== 'list') return;
     const scrollKey = `${selectedUid}|${railMode}`;
-    if (lastScrolledKeyRef.current === scrollKey) return undefined;
+    if (lastScrolledKeyRef.current === scrollKey) return;
+    const row = document.getElementById(`focus-note-${selectedUid}`);
+    if (!row) return;
     lastScrolledKeyRef.current = scrollKey;
-    const t = setTimeout(() => {
-      document.getElementById(`focus-note-${selectedUid}`)
-        ?.scrollIntoView({ block: 'nearest' });
-    }, 80);
-    return () => clearTimeout(t);
-  }, [selectedUid, railMode, activeNote]);
+    row.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  }, [selectedUid, railMode, activeNote, loading, collapsed]);
 
   // 手动展开分组后，平滑滚动视口并将焦点移到新展开的分组内容
   useEffect(() => {
@@ -615,7 +590,12 @@ export default function NotesRail({
           </div>
         )}
 
-        {railMode === 'folders' ? (
+        {railMode === 'folders' && loading ? <NotesRailSkeleton /> : railMode === 'folders' && error ? (
+          <div className="notes-empty" role="alert">
+            <p>加载笔记失败：{error}</p>
+            <Button size="small" onClick={onRetry}>重试</Button>
+          </div>
+        ) : railMode === 'folders' ? (
           <div className="notes-rail-body notes-dir-body">
             {!dirFilter.trim() && (
               <div className="notes-dir-section">

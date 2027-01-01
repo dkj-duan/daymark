@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DevlogSkeleton } from '../features/records/DevlogSkeleton.jsx';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp, Button, Tooltip } from 'antd';
 import {
   BranchesOutlined, CheckSquareOutlined, ClockCircleOutlined, CopyOutlined,
@@ -25,21 +27,6 @@ function loadMatOpen() {
   } catch { return true; }
 }
 
-function DevlogSkeleton() {
-  return (
-    <div className="dl-skel" aria-label="正在加载开发日志">
-      <span className="daily-skel-bar w-32" />
-      <span className="daily-skel-bar thin w-85" />
-      <span className="daily-skel-bar thin w-72" />
-      <span className="daily-skel-bar thin w-64" />
-      <div style={{ height: 10 }} />
-      <span className="daily-skel-bar w-24" />
-      <span className="daily-skel-bar thin w-80" />
-      <span className="daily-skel-bar thin w-50" />
-    </div>
-  );
-}
-
 /**
  * 开发日志写作台（「记录」页标签）：
  * 左侧卡片化所见即所得编辑器 + 右侧可折叠「当日素材」面板（一键引用记录/Git/待办/屏幕活动）。
@@ -63,6 +50,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
   // 右侧「当日素材」辅助栏
   const [matOpen, setMatOpen] = useState(loadMatOpen);
   const [matLoading, setMatLoading] = useState(false);
+  usePagePending(!ready || matLoading);
   const [materials, setMaterials] = useState({ manual: [], git: [], todos: [], apps: [], totalSec: 0 });
 
   const timerRef = useRef(null);

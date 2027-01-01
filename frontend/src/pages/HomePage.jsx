@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp } from 'antd';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
@@ -45,7 +46,8 @@ export default function HomePage({ profile, go, closeout }) {
   const [inboxItems, setInboxItems] = useState([]);
   const [inboxTotal, setInboxTotal] = useState(0);
   const [feedEntries, setFeedEntries] = useState([]);
-  const [feedLoading, setFeedLoading] = useState(false);
+  const [feedLoading, setFeedLoading] = useState(true);
+  const [listsReady, setListsReady] = useState(false);
 
   /* selectedDay 为 null 时展示「近期动态」（跨天最近 40 条），点击周柱切到单日轨迹，再点复位 */
   const [selectedDay, setSelectedDay] = useState(null);
@@ -124,7 +126,7 @@ export default function HomePage({ profile, go, closeout }) {
     } catch (error) {
       if (!controller.signal.aborted) console.warn('首页轨迹刷新失败', error.message);
     } finally {
-      if (!silent && !controller.signal.aborted) setFeedLoading(false);
+      if (!controller.signal.aborted) setFeedLoading(false);
     }
   }, []);
 
@@ -140,22 +142,25 @@ export default function HomePage({ profile, go, closeout }) {
         if (!controller.signal.aborted) console.warn('首页卡片刷新失败', path, error.message);
       }
     };
-    read('/api/todos?view=today&page_size=8', (td) => {
+    const todos = read('/api/todos?view=today&page_size=8', (td) => {
       setTodos(td.items || []);
       setTodoCounts(td.counts || null);
       setTodoTotal(td.total ?? 0);
     });
-    read('/api/inbox?state=pending&page=1', (ib) => {
+    const inbox = read('/api/inbox?state=pending&page=1', (ib) => {
       setInboxItems(ib.items || []);
       setInboxTotal(ib.total ?? 0);
     });
-    if (includeSlow) {
-      read('/api/stats?range=week', setStats);
-      read('/api/countdowns', (countdowns) => setCDays(countdowns.items || []));
-      read('/api/life', setLifeData);
-      read('/api/auto/tasks', (d) => setAutoTasks(d.tasks || []));
-      read('/api/ssh/hosts', (d) => setSshHosts(d.hosts || []));
-    }
+    const summary = includeSlow ? [
+      read('/api/stats?range=week', setStats),
+      read('/api/countdowns', (d) => setCDays(d.items || [])),
+      read('/api/life', setLifeData),
+      read('/api/auto/tasks', (d) => setAutoTasks(d.tasks || [])),
+      read('/api/ssh/hosts', (d) => setSshHosts(d.hosts || [])),
+    ] : [];
+    Promise.all([todos, inbox, ...summary]).then(() => {
+      if (!controller.signal.aborted) setListsReady(true);
+    });
   }, []);
 
   const loadAll = useCallback((opts) => {
@@ -302,6 +307,7 @@ export default function HomePage({ profile, go, closeout }) {
     setSelectedDay((prev) => (prev === day ? null : day));
   };
 
+  usePagePending(!loadError && (!home || feedLoading || !listsReady));
   if (!home && loadError) return <PageError onRetry={loadAll} />;
   if (!home) return <HomeSkeleton />;
 

@@ -14,7 +14,7 @@
  * 关键帧 + .enter，别在元素上再叠第二层。
  */
 
-.app-content:has(.life-screen) { overflow: hidden; }
+.app-content:has(> .page:not(.page-pending) .life-screen) { overflow: hidden; }
 
 .page.life-screen {
   height: 100%;

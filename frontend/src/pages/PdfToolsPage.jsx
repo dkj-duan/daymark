@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import {
   App as AntApp, Button, Input, Progress, Space, Tag, Tooltip,
 } from 'antd';
@@ -154,7 +155,9 @@ function uploadPdfAsset(file, onProgress) {
 /** 工具箱 · PDF 工具集（5 组 20 工具）：整理 / 转换 / 压缩提取 / 标识 / 安全属性。 */
 export default function PdfToolsPage({ initialIn, initialIns }) {
   const { message } = AntApp.useApp();
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const [status, setStatus] = useState(null);
+  usePagePending(!status || !preferencesReady);
   const [installingTool, setInstallingTool] = useState('');
   const [tool, setTool] = useState('merge');
   const [paths, setPaths] = useState([]);
@@ -271,7 +274,8 @@ export default function PdfToolsPage({ initialIn, initialIns }) {
           setTargetDir((prev) => prev || `${base}/pdfs`);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setPreferencesReady(true));
   }, []);
 
   useEffect(() => {

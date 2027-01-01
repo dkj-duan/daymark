@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp, Button, Input, Modal, Spin, Switch, Tooltip } from 'antd';
 import {
   CloudUploadOutlined, HistoryOutlined,
@@ -50,6 +51,7 @@ export default function LanPage() {
     }
   }, [message]);
 
+  usePagePending(loading);
   useEffect(() => { load(); }, [load]);
 
   // 服务状态轮询：窗口隐藏时暂停；服务运行中 1.5s，关闭态降频 5s，且轮询失败静默不刷屏

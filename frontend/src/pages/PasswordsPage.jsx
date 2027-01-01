@@ -6,6 +6,7 @@
  * - 后端仅允许本机回环访问（app.py /api/passwords 守卫）。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp, Alert, Button, Dropdown, Input, Modal, Spin, Tooltip } from 'antd';
 import {
   CheckCircleOutlined, DownloadOutlined, KeyOutlined, LockOutlined, MoreOutlined,
@@ -53,6 +54,7 @@ export default function PasswordsPage() {
   const [items, setItems] = useState(null);
   const [loadingItems, setLoadingItems] = useState(false);
   const [listError, setListError] = useState('');
+  usePagePending(!status || (status.has_vault && !status.locked && items === null && !listError));
   const [q, setQ] = useState('');
   const [tag, setTag] = useState(null);
   const [tagsExpanded, setTagsExpanded] = useState(false);

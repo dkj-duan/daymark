@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { usePageInitialLoads, usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp } from 'antd';
 import { FundProjectionScreenOutlined } from '@ant-design/icons';
 import '../styles/reports.css';
@@ -35,6 +36,8 @@ export default function ReportsPage({ kind, period, current, refine, q: qProp, h
   const [projects, setProjects] = useState([]);
   const [view, setView] = useState(null);
   const [viewLoading, setViewLoading] = useState(false);
+  const [viewSettled, setViewSettled] = useState('');
+  usePagePending(archives === null || !activePeriod || viewSettled !== `${activeKind}:${activePeriod}`);
   const [scope, setScope] = useState({ mode: 'work', project_ids: [] });
   const [scopeDirty, setScopeDirty] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(() => localStorage.getItem(LIB_KEY) !== '0');
@@ -71,7 +74,7 @@ export default function ReportsPage({ kind, period, current, refine, q: qProp, h
     } catch { /* 项目列表失败不挡报告查看；范围选择器会显示空态 */ }
   }, []);
 
-  useEffect(() => { loadArchives(); loadProjects(); }, [loadArchives, loadProjects]);
+  usePageInitialLoads(loadArchives, loadProjects);
 
   // 外部深链：kind/period 变化时同步内部状态
   useEffect(() => {
@@ -121,7 +124,10 @@ export default function ReportsPage({ kind, period, current, refine, q: qProp, h
     } catch (e) {
       if (seq === viewSeq.current) message.error(e.message);
     } finally {
-      if (seq === viewSeq.current) setViewLoading(false);
+      if (seq === viewSeq.current) {
+        setViewSettled(`${activeKind}:${activePeriod}`);
+        setViewLoading(false);
+      }
     }
   }, [activeKind, activePeriod, message]);
 

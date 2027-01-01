@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePageInitialLoads } from '../components/PagePreparation.jsx';
 import {
   Button, Dropdown, Input, Modal, Popconfirm, Select, Space, Switch,
   Tag, Tooltip, message,
@@ -218,11 +219,8 @@ export default function ProxyPage({ go }) {
     }
   }, [fetchDetail]);
 
-  useEffect(() => {
-    loadStatus();
-    loadMeta();
-    pullFlows(true);
-  }, [loadStatus, loadMeta, pullFlows]);
+  const loadInitialFlows = useCallback(() => pullFlows(true), [pullFlows]);
+  usePageInitialLoads(loadStatus, loadMeta, loadInitialFlows);
 
   // 增量轮询定时器（运行中 600ms，空闲 2500ms；窗口隐藏时暂停，恢复可见立即补拉）
   useEffect(() => {

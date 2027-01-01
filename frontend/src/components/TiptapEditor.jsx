@@ -238,7 +238,7 @@ export default function TiptapEditor({
   useEffect(() => {
     if (!noteTools || !editor) return undefined;
     const onKey = (event) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey
+      if (event.defaultPrevented || event.isComposing || event.altKey || editor.view.dom.closest('[inert]')
         || event.target?.closest?.('[aria-modal="true"]')) return;
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'f') {
         event.preventDefault();

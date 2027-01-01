@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp, Button } from 'antd';
 import {
   PictureOutlined, PlusOutlined, RedoOutlined, UndoOutlined,
@@ -83,7 +84,9 @@ export default function ImagesPage({ initialIn, initialIns }) {
   const [nowmRadius, setNowmRadius] = useState(4);
   const [nowmDrag, setNowmDrag] = useState(null);
   const nowmDragRef = useRef(null);
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const [cvReady, setCvReady] = useState(null);
+  usePagePending(!preferencesReady || (AI_TOOLS.includes(tool) && cvReady === null));
   const [cvShiftmap, setCvShiftmap] = useState(false);
   const [cvLama, setCvLama] = useState(false);
   const [cvCutout, setCvCutout] = useState(false);
@@ -282,7 +285,8 @@ export default function ImagesPage({ initialIn, initialIns }) {
           setTargetDir((prev) => prev || `${base}/images`);
         }
       })
-      .catch(() => { /* 稍后手动填 */ });
+      .catch(() => { /* 稍后手动填 */ })
+      .finally(() => setPreferencesReady(true));
   }, []);
 
   useEffect(() => {

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePageInitialLoads, usePagePending } from '../components/PagePreparation.jsx';
 import { App, AutoComplete, Button, Select, Tooltip } from 'antd';
 import {
   AlertOutlined, CheckCircleOutlined, CloudDownloadOutlined, DownOutlined, GlobalOutlined,
@@ -100,6 +101,7 @@ export default function SitesPage({ go }) {
   const [guideId, setGuideId] = useState(null);
   const [importOpen, setImportOpen] = useState(false);
   const [loadError, setLoadError] = useState(false);
+  usePagePending(!data && !loadError);
   const [view, setView] = useState('health');
   const [filter, setFilter] = useState('all');
   const [groupFilter, setGroupFilter] = useState('all');
@@ -130,17 +132,17 @@ export default function SitesPage({ go }) {
   }, []);
 
   const loadProjectLinks = useCallback(() => {
-    api('GET', '/api/projects/links-map?kind=monitor')
+    return api('GET', '/api/projects/links-map?kind=monitor')
       .then((d) => setProjectMeta({ projects: d.projects || [], map: d.map || {} }))
       .catch(() => {});
   }, []);
+  usePageInitialLoads(loadProjectLinks);
 
   useEffect(() => {
     load();
-    loadProjectLinks();
     const timer = setInterval(() => { if (!document.hidden && !loading.current) load(); }, 5000);
     return () => { clearInterval(timer); clearTimeout(recheck.current); sequence.current++; };
-  }, [load, loadProjectLinks]);
+  }, [load]);
 
   const choose = (tab, value = 'all') => {
     setView(tab);

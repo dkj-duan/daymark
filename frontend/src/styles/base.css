@@ -254,7 +254,40 @@ html[data-theme="dark"] .ant-btn-ghost { background: rgba(31, 31, 31, .55) !impo
 .app-side.collapsed .side-toggle { margin: 0 auto; }
 .app-main { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; }
 .topbar { flex: none; }
-.app-content { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 22px 28px 14px; }
+.app-content {
+  --app-content-padding: 22px 28px 14px;
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--app-content-padding);
+  scrollbar-gutter: stable;
+}
+.app-content.staging-page, .settings-about-dialog:has(.dialog-pending) { position: relative; }
+.app-content .page.page-pending, .settings-about-dialog .dialog-pending {
+  visibility: hidden; position: absolute; opacity: 0; pointer-events: none;
+  overflow: hidden; height: auto;
+}
+.app-content .page.page-pending { inset: var(--app-content-padding); margin: 0 auto; }
+.settings-about-dialog .dialog-pending { inset: 0; }
+.dialog-presented { display: contents; }
+.route-loading.page-fit { display: flex; flex-direction: column; }
+.route-placeholder {
+  flex: 1 1 auto; width: 100%; min-height: 0; color: var(--text);
+  display: flex; flex-direction: column;
+}
+.route-loading:has(.tb-backbar) > .route-placeholder { height: auto; }
+.route-placeholder-content {
+  flex: 1 1 auto; display: flex; flex-direction: column;
+  width: 100%; min-height: 0;
+}
+.route-todo-side { padding: 16px; gap: 12px; }
+.route-placeholder-line, .route-loading .notes-skel-bar, .route-loading .notes-skel-pill,
+.route-home-placeholder .hm-skel-blk {
+  background: var(--surface-3);
+}
+.route-placeholder-line { display: block; max-width: 100%; border-radius: 6px; }
+.route-home-placeholder { height: 100%; }
+.route-home-placeholder .hm-skel-blk { animation: none; }
+@media (max-width: 1079px) {
+  .route-placeholder .route-todo-side { display: none; }
+}
 .app-footer {
   flex: none;
   display: flex; align-items: center; justify-content: space-between;
@@ -293,7 +326,7 @@ html[data-theme="dark"] .ant-btn-ghost { background: rgba(31, 31, 31, .55) !impo
   .side-actions, .app-side.collapsed .side-actions { flex: none; flex-direction: row; margin: 0; }
   .side-toggle { display: none; }
   .app-main { height: auto; min-height: 0; }
-  .app-content { padding: 16px; }
+  .app-content { --app-content-padding: 16px; }
 }
 
 /* ---------- 页面通用 ---------- */
@@ -785,4 +818,12 @@ html[data-theme="dark"] .ant-btn-ghost { background: rgba(31, 31, 31, .55) !impo
 }
 [data-theme="dark"] .ai-err-raw {
   background: rgba(255, 255, 255, 0.07);
+}
+
+/* 骨架交接完成后内容入场：与工具箱工具卡同款 tbFadeUp（单层出现，不叠旧页） */
+.app-content .page.page-tb-reveal {
+  animation: tbFadeUp var(--dur) var(--ease-out) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-content .page.page-tb-reveal { animation: none; }
 }

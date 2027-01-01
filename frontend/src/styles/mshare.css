@@ -1,7 +1,7 @@
 /* 手机传文件页（ms- 前缀）：macOS 风格配对工作台。
    布局铁律：页面固定视口高度，无全局滚动条——
    左配对卡 / 右收发列表各自内滚，底部说明坞固定。 */
-.app-content:has(.ms-screen) { overflow: hidden; }
+.app-content:has(> .page:not(.page-pending) .ms-screen) { overflow: hidden; }
 
 .page.ms-screen {
   height: 100%;

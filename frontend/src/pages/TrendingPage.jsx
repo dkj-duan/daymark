@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { TrendSkeleton } from '../features/trending/TrendSkeleton.jsx';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import {
   App as AntApp, Button, DatePicker, Dropdown, Input, Modal, Segmented, Select,
   Space, Tag, Tooltip,
@@ -37,60 +39,6 @@ let metaCache = null;
 const AI_RECENT_KEY = 'vigil_trend_ai_q';
 const AI_RECENT_MAX = 6;
 
-function TrendSkeleton({ compact = false }) {
-  if (compact) {
-    return (
-      <div className="trend-body" aria-hidden="true">
-        <div className="trend-list is-compact card trend-skel is-compact">
-          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
-            <div key={i} className="trend-crow trend-skel-crow">
-              <span className="trend-crow-rank"><span className="skl trend-skel-rank-sm" /></span>
-              <div className="trend-crow-main">
-                <span className="skl trend-skel-name" />
-                <span className="skl trend-skel-desc-sm" />
-              </div>
-              <span className="skl trend-skel-lang" />
-              <span className="trend-crow-spark"><span className="skl trend-skel-spark" /></span>
-              <span className="skl trend-skel-stars" />
-              <span className="skl trend-skel-gain" />
-              <span className="trend-crow-acts"><span className="skl trend-skel-btn" /></span>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className="trend-body" aria-hidden="true">
-      <div className="trend-skel">
-        {[0, 1, 2, 3, 4, 5].map((i) => (
-          <div key={i} className="trend-skel-card card">
-            <div className="trend-skel-rank-col">
-              <span className="trend-skel-rank skl" />
-              <span className="trend-skel-delta-tag skl" />
-            </div>
-            <span className="trend-skel-main">
-              <span className="trend-skel-name skl" />
-              <span className="trend-skel-desc skl" />
-              <span className="trend-skel-desc is-short skl" />
-              <span className="trend-skel-chips">
-                <span className="skl" /><span className="skl" /><span className="skl" />
-              </span>
-            </span>
-            <span className="trend-skel-side">
-              <span className="trend-skel-stats">
-                <span className="trend-skel-spark skl" />
-                <span className="trend-skel-stars skl" />
-              </span>
-              <span className="trend-skel-btn skl" />
-            </span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function fmtRelativePush(dateStr) {
   if (!dateStr) return '';
   const d = dayjs(dateStr);
@@ -117,6 +65,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
   const [lang, setLang] = useState('');
   const [date, setDate] = useState(today);
   const [data, setData] = useState(null);
+  usePagePending(mainTab !== '__repos__' && !data);
   const [boardKey, setBoardKey] = useState('');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePagePending } from '../../components/PagePreparation.jsx';
 import { api } from '../../lib/api.js';
 
 export const workspaceTabs = [
@@ -51,6 +52,7 @@ export function useProjectRequest(url, revision = 0, delay = 0) {
   }, [url, revision, delay]);
 
   const current = snapshot?.url === url ? snapshot : null;
+  usePagePending(!!url && !current);
   return {
     data: current?.data ?? null,
     error: current?.revision === revision ? current.error : '',
@@ -125,6 +127,7 @@ export function useProjectPages(url, revision = 0, delay = 0) {
   }, [key]);
 
   const current = snapshot?.key === key ? snapshot : null;
+  usePagePending(!!url && !current?.loaded && !current?.error);
   return {
     items: current?.items ?? [],
     hasMore: current?.hasMore ?? false,

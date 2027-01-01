@@ -16,6 +16,7 @@ export default class ErrorBoundary extends React.Component {
   componentDidCatch(error, info) {
     // 保留完整堆栈便于排查；不向用户暴露
     console.error('[ErrorBoundary]', error, info?.componentStack);
+    this.props.onError?.(error);
   }
 
   reset = () => {

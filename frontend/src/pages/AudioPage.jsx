@@ -1,6 +1,8 @@
 import { mediaTaskError, useMediaTaskPoll } from '../hooks/useMediaTaskPoll.js';
 import { MEDIA_TOOL_LABELS } from '../features/media/toolLabels.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
+import { SPEED_OPTIONS } from '../features/audio/audioUtils.js';
 import { App as AntApp, Button, Checkbox, Input, InputNumber, Progress, Radio, Select, Slider, Space, Tag, Tooltip } from 'antd';
 import {
   AudioOutlined, BlockOutlined, CheckCircleFilled, ClearOutlined, CloudDownloadOutlined,
@@ -88,6 +90,7 @@ export default function AudioPage({ initialIns }) {
   // 分离方式：model = 本地 AI 源分离（真的拆人声/伴奏）；phase = 快速相位抵消兜底
   const [sepMethod, setSepMethod] = useState('model');
   const [sepModel, setSepModel] = useState({ installed: false, engine: true, size: 0, download: {} });
+  const [modelChecked, setModelChecked] = useState(false);
   const [sepDlBusy, setSepDlBusy] = useState(false);
 
   // 分离模型状态：装没装、引擎在不在、下载到哪
@@ -95,7 +98,8 @@ export default function AudioPage({ initialIns }) {
     let alive = true;
     api('GET', '/api/audio/separate/status')
       .then((d) => { if (alive) setSepModel(d || {}); })
-      .catch(() => { /* 状态拿不到不挡页面 */ });
+      .catch(() => { /* 状态拿不到不挡页面 */ })
+      .finally(() => { if (alive) setModelChecked(true); });
     return () => { alive = false; };
   }, []);
 
@@ -147,7 +151,9 @@ export default function AudioPage({ initialIns }) {
 
   // 输出目录（与视频/图片处理统一）：localStorage 记忆 + 设置域持久化 + 默认数据目录
   const [targetDir, setTargetDir] = useState('');
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const [dataDir, setDataDir] = useState('');
+  usePagePending(!preferencesReady || (tab === 'separate' && !modelChecked));
 
   const ffmpegReady = !!ffmpeg?.available;
   const active = srcs[activeIdx] || '';
@@ -172,7 +178,8 @@ export default function AudioPage({ initialIns }) {
           setTargetDir((prev) => prev || `${base}/audio`);
         }
       })
-      .catch(() => { /* 稍后手动填 */ });
+      .catch(() => { /* 稍后手动填 */ })
+      .finally(() => setPreferencesReady(true));
   }, []);
 
   useEffect(() => {

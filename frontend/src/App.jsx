@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef, Suspense, lazy } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useCallback, useRef, Suspense, lazy } from 'react';
 import { App as AntApp, Button, Modal, Tooltip } from 'antd';
 import { ArrowLeftOutlined, CloseOutlined, StarFilled } from '@ant-design/icons';
 import { api, setUnauthorizedHandler } from './lib/api.js';
@@ -12,12 +12,23 @@ import { initUpdaterAutoCheck } from './lib/updaterStore.js';
 import './styles/global-enhancements.css';
 import Login from './components/Login.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
-import { PageLoadingDeferred } from './lib/ui.jsx';
-import { parseHash, TOOLBOX_TOOLS } from './lib/routes.js';
+import { PageError } from './lib/ui.jsx';
+import NotesSkeleton from './features/notes/NotesSkeleton.jsx';
+import HomeSkeleton from './features/home/HomeSkeleton.jsx';
+import PagePreparation from './components/PagePreparation.jsx';
+import RoutePlaceholder from './components/RoutePlaceholder.jsx';
+import usePageHandoff from './hooks/usePageHandoff.js';
+import { parseHash, PAGES, TOOLBOX_TOOLS } from './lib/routes.js';
 import SideNav from './components/SideNav.jsx';
 import TopBar from './components/TopBar.jsx';
 
 const OVERLAY_PAGES = new Set(['settings', 'about']);
+
+function pageKey(route) {
+  if (route.page === 'git' && route.projectView) return `git-project-${route.projectId}`;
+  if (route.page === 'monitor') return `monitor-${route.monitorId}`;
+  return route.page;
+}
 
 /* ---------- 路由页面按需加载 ----------
    每个页面单独一个 chunk，切到才拉；主包只留壳 + 常驻组件
@@ -84,8 +95,26 @@ export default function App({
   const [needLogin, setNeedLogin] = useState(false);
   const [route, setRoute] = useState(() => OVERLAY_PAGES.has(initialRoute.page)
     ? { page: 'home' } : initialRoute);
+  const routeRef = useRef(route);
+  const appContent = useRef(null);
+  const activePageKey = pageKey(route);
+  const pendingPageRoot = useRef(null);
+  const pendingDialogRoot = useRef(null);
+  const { entry: pageEntry, start: startPage, ready: showPage } = usePageHandoff(true);
+  const seenPagesRef = useRef(new Set());
+  useEffect(() => {
+    if (!pageEntry) seenPagesRef.current.add(pageKey(route));
+  }, [pageEntry, route]);
+  const {
+    entry: dialogEntry, start: startDialog, ready: showDialog, cancel: cancelDialog,
+  } = usePageHandoff(OVERLAY_PAGES.has(initialRoute.page));
+
+  useLayoutEffect(() => {
+    if (appContent.current) appContent.current.scrollTop = 0;
+  }, [activePageKey]);
   const [dialogRoute, setDialogRoute] = useState(() =>
     OVERLAY_PAGES.has(initialRoute.page) ? initialRoute : null);
+  const dialogRouteRef = useRef(dialogRoute);
   const dialogReturnHash = useRef(null);
   if (dialogReturnHash.current === null) {
     dialogReturnHash.current = OVERLAY_PAGES.has(initialRoute.page)
@@ -263,22 +292,31 @@ export default function App({
     const onHash = () => {
       const next = parseHash();
       if (OVERLAY_PAGES.has(next.page)) {
+        if (dialogRouteRef.current?.page !== next.page) startDialog();
+        dialogRouteRef.current = next;
         setDialogRoute(next);
         return;
       }
       dialogReturnHash.current = location.hash || '#/';
+      const previous = routeRef.current;
+      if (pageKey(next) !== pageKey(previous) && !seenPagesRef.current.has(pageKey(next))) startPage();
+      routeRef.current = next;
       setRoute(next);
+      dialogRouteRef.current = null;
       setDialogRoute(null);
+      cancelDialog();
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
-  }, []);
+  }, [startPage, startDialog, cancelDialog]);
 
   const closeSettingsAbout = useCallback(() => {
     const returnHash = dialogReturnHash.current || '#/';
+    dialogRouteRef.current = null;
     setDialogRoute(null);
+    cancelDialog();
     if (location.hash !== returnHash) location.hash = returnHash;
-  }, []);
+  }, [cancelDialog]);
 
   const refreshProfile = useCallback(async () => {
     try {
@@ -395,11 +433,17 @@ export default function App({
   }, [escBack, go, paletteOpen, shortcutsOpen, dialogRoute]);
 
   if (needLogin) {
-    return <Login onOk={() => { setNeedLogin(false); setAuthed(true); }} />;
+    return <Login onOk={() => {
+      startPage();
+      if (dialogRoute) startDialog();
+      setNeedLogin(false);
+      setAuthed(true);
+    }} />;
   }
 
   const page = route.page;
-  const fit = page === 'home' || page === 'git' || page === 'records' || page === 'reports'
+  const pageTitle = PAGES[page]?.tip || PAGES[page]?.label || '站点详情';
+  const fitsContent = (page) => page === 'home' || page === 'git' || page === 'records' || page === 'reports'
     || page === 'notes' || page === 'mediaTasks' || page === 'inbox'
     || page === 'sites' || page === 'monitor' || page === 'ports' || page === 'proxy'
     || page === 'clipboard' || page === 'images' || page === 'videos' || page === 'todo'
@@ -411,6 +455,8 @@ export default function App({
     || page === 'mshare' || page === 'ssh' || page === 'trending' || page === 'ip'
     || page === 'lan'
     || page === 'auto';
+
+  const pending = !!pageEntry;
 
   return (
     <div className="app-shell">
@@ -442,7 +488,7 @@ export default function App({
             onSetDnd={setDnd}
             paletteHint={paletteHotkeyOn ? paletteHotkey.replace(/\+/g, ' + ').toUpperCase() : ''}
           />
-          <div className="app-content">
+          <div className={`app-content${pageEntry ? ' staging-page' : ''}`} ref={appContent}>
             {backendUpdated && (
               <div className="runtime-banner" role="status">
                 <span>后端服务已重启或更新，建议刷新页面以保持一致</span>
@@ -452,8 +498,32 @@ export default function App({
                 </div>
               </div>
             )}
-            <div className={`page page-enter${fit ? ' page-fit' : ''}${TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}`} key={page}>
-              <ErrorBoundary key={page}>
+            {pageEntry?.timedOut ? (
+              <PageError description="首屏加载超时，请重试" onRetry={() => startPage()} />
+            ) : pending && (
+              <div className={`page route-loading${fitsContent(page) ? ' page-fit' : ''}${TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}`}
+                key="page-loading" data-loading-page={page}>
+                {TOOLBOX_TOOLS.includes(page) && (
+                  <div className="tb-backbar">
+                    <Button size="small" icon={<ArrowLeftOutlined />} onClick={() => go('#/toolbox')}>返回工具箱</Button>
+                  </div>
+                )}
+                {page === 'notes' ? <NotesSkeleton /> : page === 'home' ? (
+                  <div role="status" aria-label="正在加载首页" className="route-home-placeholder"><HomeSkeleton /></div>
+                ) : (
+                  <RoutePlaceholder page={page} route={route} title={pageTitle} icon={PAGES[page]?.icon} />
+                )}
+              </div>
+            )}
+            {!pageEntry?.timedOut && (
+            <div
+              className={`page${page === 'notes' ? ' page-notes' : ''}${fitsContent(page) ? ' page-fit' : ''}${TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}${pending ? ' page-pending' : ' page-tb-reveal'}`}
+              inert={pending ? '' : undefined}
+              ref={pending ? pendingPageRoot : undefined}
+              data-page={page}
+              key={activePageKey}
+            >
+              <ErrorBoundary onError={pending ? showPage : undefined}>
               {TOOLBOX_TOOLS.includes(page) && (
                 <div className="tb-backbar">
                   <Button size="small" icon={<ArrowLeftOutlined />}
@@ -462,8 +532,9 @@ export default function App({
                   </Button>
                 </div>
               )}
-              <Suspense fallback={<PageLoadingDeferred minHeight={160} />}>
-              {page === 'home' && <HomePage profile={profile} go={go} closeout={route.closeout} onEditProfile={refreshProfile} />}
+              <Suspense fallback={null}>
+              <PagePreparation rootRef={pendingPageRoot} onReady={pending ? showPage : undefined}>
+{page === 'home' && <HomePage profile={profile} go={go} closeout={route.closeout} onEditProfile={refreshProfile} />}
               {page === 'records' && (
                 <RecordsPage tab={route.tab} day={route.day}
                              focus={route.focus} hl={route.hl} go={go} />
@@ -528,9 +599,11 @@ export default function App({
             {page === 'auto' && <AutoPage route={route} />}
             {page === 'monitor' && <MonitorDetailPage monitorId={route.monitorId} go={go} />}
             {page === 'changelog' && <ChangelogPage version={appVersion} />}
-            </Suspense>
+              </PagePreparation>
+              </Suspense>
             </ErrorBoundary>
           </div>
+            )}
         </div>
         <footer className="app-footer">
           <span className="slogan">坚持记录，未来的你会感谢现在的自己 <b><StarFilled /></b></span>
@@ -547,6 +620,7 @@ export default function App({
         className="settings-about-modal"
         wrapClassName="settings-about-modal-wrap"
         open={!!dialogRoute}
+        forceRender
         width={1080}
         centered
         title={null}
@@ -563,8 +637,17 @@ export default function App({
               onClick={closeSettingsAbout} aria-label="关闭">
               <CloseOutlined />
             </button>
-            <ErrorBoundary resetKey={dialogRoute.page}>
-              <Suspense fallback={<PageLoadingDeferred minHeight={240} />}>
+            {dialogEntry?.timedOut ? (
+              <PageError description="首屏加载超时，请重试" onRetry={() => startDialog()} />
+            ) : dialogEntry && (
+              <RoutePlaceholder page={dialogRoute.page} route={dialogRoute} title={dialogRoute.page === 'settings' ? '设置' : '关于'} />
+            )}
+            {!dialogEntry?.timedOut && (
+              <div className={dialogEntry ? 'dialog-pending' : 'dialog-presented'} ref={pendingDialogRoot}
+                inert={dialogEntry ? '' : undefined}>
+              <ErrorBoundary key={dialogRoute.page} onError={dialogEntry ? showDialog : undefined}>
+              <Suspense fallback={null}>
+                <PagePreparation rootRef={pendingDialogRoot} onReady={dialogEntry ? showDialog : undefined}>
                 {dialogRoute.page === 'settings' && (
                   <SettingsPage
                     profile={profile}
@@ -584,8 +667,11 @@ export default function App({
                   />
                 )}
                 {dialogRoute.page === 'about' && <AboutPage version={appVersion} />}
+                </PagePreparation>
               </Suspense>
             </ErrorBoundary>
+              </div>
+            )}
           </div>
         )}
       </Modal>

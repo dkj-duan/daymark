@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { MemListSkeleton, MemActivitySkeleton } from '../features/memory/MemorySkeleton.jsx';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import {
   App as AntApp, Button, DatePicker, Dropdown, Input, Modal, Segmented,
   Select, Spin, Tag,
@@ -50,50 +52,6 @@ function OcrTag({ state }) {
   if (state === 'game') return <span className="mem-ocr mem-ocr-off">全屏跳过</span>;
   if (state === 'off') return <span className="mem-ocr mem-ocr-off">未识别</span>;
   return null;
-}
-
-/* ---------------- 加载骨架（出入由 useSkeleton 把关：淡入 + 最短停留，不闪） ---------------- */
-
-function MemListSkeleton({ rows = 4 }) {
-  return (
-    <div className="mem-skel" aria-hidden="true">
-      {Array.from({ length: rows }, (_, i) => (
-        <div className="mem-skel-item" key={i}>
-          <span className="mem-skel-thumb" />
-          <span className="mem-skel-lines">
-            <span className="mem-skel-bar" style={{ width: '34%' }} />
-            <span className="mem-skel-bar" style={{ width: '68%' }} />
-            <span className="mem-skel-bar" style={{ width: '52%' }} />
-          </span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function MemActivitySkeleton() {
-  return (
-    <div className="mem-skel" aria-hidden="true">
-      <div className="mem-skel-cards">
-        {[0, 1, 2].map((i) => (
-          <div className="mem-skel-card" key={i}>
-            <span className="mem-skel-bar" style={{ width: '56%' }} />
-            <span className="mem-skel-bar sm" style={{ width: '34%' }} />
-          </div>
-        ))}
-      </div>
-      <div className="mem-skel-panel">
-        <span className="mem-skel-bar" style={{ width: '22%' }} />
-        <div className="mem-skel-hours">
-          {Array.from({ length: 24 }, (_, i) => <span key={i} />)}
-        </div>
-      </div>
-      <div className="mem-skel-panel">
-        <span className="mem-skel-bar" style={{ width: '18%' }} />
-        {[0, 1, 2, 3].map((i) => <span key={i} className="mem-skel-bar wide" />)}
-      </div>
-    </div>
-  );
 }
 
 export default function MemoryPage() {
@@ -354,6 +312,7 @@ function SearchView({ status, reloadKey, active, hidden }) {
   /* 骨架的进出由 useSkeleton 把关：立刻铺结构 + 最短停留 + 淡入（不闪）。
      「还没拿到首份数据」（!ready）也算加载中——否则进场会先露
      「还没有画面帧」再换内容；空态只在真的查完且为 0 时出现 */
+  usePagePending(active && !ready);
   const showSkel = useSkeleton(!items.length && (loading || !ready), { delay: 0, minShow: 460 });
 
   return (
@@ -535,6 +494,7 @@ function ActivityView({ reloadKey, active, hidden }) {
   const maxTrend = Math.max(1, ...(trend || []).map((d) => d.seconds));
   const trendSum = (trend || []).reduce((s, d) => s + (d.seconds || 0), 0);
   /* 骨架只管「还没拿到第一份数据」这段；切日期走变淡，不回空白 */
+  usePagePending(active && !data);
   const showSkel = useSkeleton(loading && !data, { delay: 0, minShow: 460 });
 
   return (

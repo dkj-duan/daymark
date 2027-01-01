@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { TodoListSkeleton } from '../features/todo/TodoSkeleton.jsx';
+import { usePageInitialLoads, usePagePending } from '../components/PagePreparation.jsx';
 import {
   App as AntApp, Button, Checkbox, Drawer, Dropdown, Empty, Input,
   Segmented, Select, Tooltip,
@@ -39,29 +41,6 @@ function useIsWide(query = '(min-width: 1080px)') {
     return () => m.removeEventListener?.('change', onChange);
   }, [query]);
   return matches;
-}
-
-function TodoListSkeleton() {
-  return (
-    <div className="td-skel-list" aria-label="正在加载待办列表">
-      <div className="td-skel-head">
-        <span className="td-skel-bar w-20" />
-        <span className="td-skel-pill" />
-      </div>
-      {[0, 1, 2, 3, 4].map((i) => (
-        <div key={i} className="td-skel-row">
-          <span className="td-skel-check" />
-          <div className="td-skel-body">
-            <span className={`td-skel-bar ${i % 2 === 0 ? 'w-64' : 'w-48'}`} />
-            <div className="td-skel-meta">
-              <span className="td-skel-bar thin w-24" />
-              <span className="td-skel-bar thin w-16" />
-            </div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
 }
 
 export default function TodoPage({ initialQ = '', openNew = false, focusId = '', go }) {
@@ -161,7 +140,7 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
   }, [fetchPage]);
 
   const loadProjectLinks = useCallback(() => {
-    api('GET', '/api/projects/links-map?kind=todo')
+    return api('GET', '/api/projects/links-map?kind=todo')
       .then((d) => setProjectMeta({ projects: d.projects || [], map: d.map || {} }))
       .catch(() => {});
   }, []);
@@ -184,7 +163,7 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
     }
   }, [projectMeta.map, loadProjectLinks, message]);
 
-  useEffect(() => { load(); loadProjectLinks(); }, [load, loadProjectLinks]);
+  usePageInitialLoads(load, loadProjectLinks);
   useEffect(() => {
     // 切换视图时退出批量多选避免误操作跨视图条目
     setBatchIds(new Set());
@@ -228,7 +207,8 @@ export default function TodoPage({ initialQ = '', openNew = false, focusId = '',
     } catch { /* 非关键 */ }
   }, []);
 
-  useEffect(() => { loadRecentDone(); loadWeek(); }, [loadRecentDone, loadWeek]);
+  usePageInitialLoads(loadRecentDone, loadWeek);
+  usePagePending(items === null && !loadError);
 
   // 跨窗口同步（待办小窗 / 速记小窗 / 云同步完成时自动静默刷新主窗待办）
   useEffect(() => {

@@ -16,6 +16,7 @@
  * AI 编译轮询连挂 3 次就收尾报错，绝不静默卡在「生成中」。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import {
   App as AntApp, Button, Dropdown, Input, InputNumber, Modal, Popconfirm,
   Popover, Segmented, Select, Switch, Tag, TimePicker, Tooltip,
@@ -1022,6 +1023,7 @@ export default function AutoPage({ route }) {
   };
 
   const shownTasks = useMemo(() => filteredTasks(tasks, options.search, options.filter, options.sort), [tasks, options]);
+  usePagePending(loading);
   if (loading) return <PageLoadingDeferred minHeight={280} />;
   if (loadError) return <PageError description={loadError} onRetry={() => loadAll(undefined, false)} />;
 

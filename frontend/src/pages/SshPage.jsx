@@ -1,4 +1,5 @@
 import { belongsToHost, sendInput } from '../features/ssh/session.js';
+import { usePageInitialLoads } from '../components/PagePreparation.jsx';
 import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { App as AntApp, Button, Dropdown, Input, Modal } from 'antd';
 import {
@@ -363,19 +364,15 @@ export default function SshPage({ go }) {
     } catch { /* ignore */ }
   }, []);
 
-  useEffect(() => {
-    loadHosts();
-    loadSnips();
-    loadSshProjectLinks();
+  const loadSshStatus = useCallback(() =>
     api('GET', '/api/ssh/status').then((d) => {
       setSshReady(!!d?.available);
       setLlmHasKey(!!d?.llm_has_key);
-    }).catch(() => setSshReady(false));
-  }, [loadHosts, loadSnips, loadSshProjectLinks]);
+    }).catch(() => setSshReady(false)), []);
+  usePageInitialLoads(loadHosts, loadSnips, loadSshProjectLinks, loadSshStatus);
 
   /* ---------- 跨菜单存活：重挂载时从后端恢复活着的会话（回放缓冲区还原历史） ---------- */
-  useEffect(() => {
-    (async () => {
+  const restoreSessions = useCallback(async () => {
       try {
         const d = await api('GET', '/api/ssh/sessions');
         const live = (d.sessions || []).filter((s) => !s.closed);
@@ -399,9 +396,11 @@ export default function SshPage({ go }) {
         dispatch({ type: 'restore', ids: live.map(s => s.id), saved: readPref('layout', null, 'sessionStorage') });
         for (const s of restored) sinceRef.current[s.id] = 0;   // 从头回放缓冲区 → 历史还原
         pollKickRef.current?.abort();
-      } catch { /* ignore */ }
-    })();
-  }, []);  // 仅重挂载时执行一次
+      } catch (error) {
+        console.warn('终端会话恢复失败', error.message);
+      }
+  }, []);
+  usePageInitialLoads(restoreSessions);
 
   /* ---------- 服务器信息（连接后自动采集，60s 缓存；可强制刷新） ---------- */
   const [info, setInfo] = useState(null);

@@ -23,7 +23,7 @@ function headingInView(nodes, scroller) {
   return Math.max(0, low - 1);
 }
 
-export default function NoteOutline({ headings, compact, editorRef, scrollRef, onClose }) {
+export default function NoteOutline({ headings, compact, inactive, editorRef, scrollRef, onClose }) {
   const [active, setActive] = useState(0);
 
   useEffect(() => {
@@ -64,7 +64,8 @@ export default function NoteOutline({ headings, compact, editorRef, scrollRef, o
     if (compact) onClose();
   };
 
-  return <aside id="notes-outline" className={`notes-outline${compact ? ' compact' : ''}`} aria-label="笔记大纲">
+  return <aside id="notes-outline" className={`notes-outline${compact ? ' compact' : ''}`} aria-label="笔记大纲"
+    inert={inactive ? '' : undefined}>
     <div className="notes-outline-head">
       <span>大纲</span>
       <Button size="small" type="text" icon={<CloseOutlined />} onClick={onClose} aria-label="隐藏大纲" />

@@ -15,6 +15,75 @@ def read(*parts):
         return f.read()
 
 
+class RouteSkeletonContractTest(unittest.TestCase):
+    def test_git_menu_and_page_share_repository_skeleton(self):
+        route = read("frontend", "src", "components", "RoutePlaceholder.jsx")
+        git = read("frontend", "src", "pages", "GitPage.jsx")
+        shared = read("frontend", "src", "features", "git", "GitSkeleton.jsx")
+        self.assertIn("features/git/GitSkeleton.jsx", route)
+        self.assertIn("features/git/GitSkeleton.jsx", git)
+        self.assertIn("<GitPageSkeleton />", route)
+        self.assertIn("<GitPageSkeleton />", git)
+        for block in ('className="gt-rail"', 'className="gt-heat-grid"', 'className="gt-toolbar-stack"', '<CommitListSkeleton />'):
+            self.assertIn(block, shared)
+
+    def test_every_route_has_full_page_skeleton_branch(self):
+        routes = read("frontend", "src", "lib", "routes.js")
+        pages_block = routes.split("export const PAGES = {", 1)[1].split("};", 1)[0]
+        keys = re.findall(r"^  (\w+): \{ hash:", pages_block, flags=re.M)
+        self.assertGreaterEqual(len(keys), 38)
+        # home / notes 在 App.jsx 直接用 HomeSkeleton / NotesSkeleton 占位，其余全部由 RoutePlaceholder 分支覆盖。
+        route = read("frontend", "src", "components", "RoutePlaceholder.jsx")
+        app = read("frontend", "src", "App.jsx")
+        for key in keys:
+            if key in ("home", "notes"):
+                continue
+            self.assertIn(f"case '{key}':", route, f"缺少页面骨架分支: {key}")
+        self.assertIn("page === 'notes' ? <NotesSkeleton />", app)
+        self.assertIn("<HomeSkeleton />", app)
+        for key in ("monitor", "settings", "about"):
+            self.assertIn(f"case '{key}':", route)
+
+        for mod in ("dailySkeletons", "mediaToolSkeletons", "netDataSkeletons", "miscSkeletons"):
+            self.assertIn(f"route-skeletons/{mod}.jsx", route)
+        self.assertIn("../styles/route-skeletons.css", route)
+        for css in (
+            "record-workspace.css", "inbox.css", "media-tasks.css", "sites.css",
+            "proxy.css", "files.css", "pdfs.css", "passwords.css", "countdown.css",
+            "toolbox.css", "ssh-workspace.css", "route-skeletons.css",
+        ):
+            self.assertIn(f"import '../styles/{css}'", route)
+        self.assertIn("import '../features/ports/monitor.css'", route)
+
+        css = read("frontend", "src", "styles", "route-skeletons.css")
+        self.assertIn("animation: none !important", css)
+
+        skel_all = "\n".join(
+            read("frontend", "src", "components", "route-skeletons", name)
+            for name in ("dailySkeletons.jsx", "mediaToolSkeletons.jsx", "netDataSkeletons.jsx", "miscSkeletons.jsx")
+        )
+        for pref in ("vigil_proxy_layout", "daymark_tb_view_v1", "vigil_decision_tab", "vigil_ssh_layout"):
+            self.assertIn(pref, skel_all)
+        self.assertIn('className="rw-row inbox-row"', skel_all)
+        self.assertIn('className="fm-home-grid"', skel_all)
+
+    def test_first_load_skeleton_and_cached_revisit_tb_fadeup(self):
+        hook = read("frontend", "src", "hooks", "usePageHandoff.js")
+        app = read("frontend", "src", "App.jsx")
+        css = read("frontend", "src", "styles", "base.css")
+        self.assertIn("MIN_SKELETON_VISIBLE = 220", hook)
+        self.assertNotIn("GRACE_MS", hook)
+        self.assertIn("!seenPagesRef.current.has(pageKey(next))", app)
+        self.assertIn("seenPagesRef.current.add(pageKey(route))", app)
+        self.assertIn("${pending ? ' page-pending' : ' page-tb-reveal'}", app)
+        self.assertIn("animation: tbFadeUp var(--dur) var(--ease-out) both;", css)
+        self.assertNotIn("page-underlay", app)
+
+    def test_route_loading_shell_matches_page_tool_class(self):
+        app = read("frontend", "src", "App.jsx")
+        self.assertIn("TOOLBOX_TOOLS.includes(page) ? ' page-tool' : ''}", app)
+
+
 class ToolboxRegistryTest(unittest.TestCase):
     def setUp(self):
         self.routes = read("frontend", "src", "lib", "routes.js")

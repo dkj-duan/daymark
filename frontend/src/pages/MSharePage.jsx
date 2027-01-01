@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { usePageInitialLoads } from '../components/PagePreparation.jsx';
 import { App as AntApp, Button, Popconfirm, Space, Tooltip } from 'antd';
 import {
   ClearOutlined, CloseOutlined, CopyOutlined, DeleteOutlined, EyeOutlined,
@@ -62,7 +63,7 @@ export default function MSharePage() {
     } catch { /* 服务未就绪 */ }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  usePageInitialLoads(load);
 
   const stopTimer = () => { if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; } };
   // 运行中每 3s 轮询收件列表（近实时）

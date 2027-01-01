@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp, Button, Dropdown, Space, Spin, Tag, Tooltip } from 'antd';
 import {
   AimOutlined, CameraOutlined, ClockCircleOutlined, CloseCircleOutlined,
@@ -407,6 +408,7 @@ export default function ScreenshotPage({ go }) {
   }, []);
 
   const probed = engines !== null;
+  usePagePending(!probed);
   const engineLabel = engines?.includes('rapidocr') ? '本地模型引擎' : engines?.[0] || '不可用';
 
   const delayMenu = {

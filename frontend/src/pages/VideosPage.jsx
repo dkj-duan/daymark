@@ -1,5 +1,6 @@
 import { mediaTaskError, useMediaTaskPoll } from '../hooks/useMediaTaskPoll.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import {
   App as AntApp, Button, Input,
 } from 'antd';
@@ -42,7 +43,9 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
   const [progress, setProgress] = useState(0);
   const [jobId, setJobId] = useState('');
   const [targetDir, setTargetDir] = useState('');
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const [dataDir, setDataDir] = useState('');
+  usePagePending(!preferencesReady);
   const [results, setResults] = useState([]);
   const [opHistory, setOpHistory] = useState([]);
   const [busyLabel, setBusyLabel] = useState('处理中');
@@ -89,7 +92,8 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
           setTargetDir((prev) => prev || `${base}/videos`);
         }
       })
-      .catch(() => { /* 稍后手动填 */ });
+      .catch(() => { /* 稍后手动填 */ })
+      .finally(() => setPreferencesReady(true));
   }, []);
 
   useEffect(() => {

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp, Button, Checkbox, Input, InputNumber, Radio, Select, Space, Tag, Tooltip } from 'antd';
 import {
   CopyOutlined, FileImageOutlined, ClearOutlined,
@@ -17,7 +18,9 @@ import '../styles/qr.css';
 export default function QrPage({ initialIn, initialText }) {
   const { message } = AntApp.useApp();
   const [tab, setTab] = useState('gen');
+  const [preferencesReady, setPreferencesReady] = useState(false);
   const [status, setStatus] = useState(null);       // {generate, decode, hints}
+  usePagePending(!status || !preferencesReady);
   const [installing, setInstalling] = useState(false);
 
   // 生成
@@ -69,7 +72,8 @@ export default function QrPage({ initialIn, initialText }) {
           setTargetDir((prev) => prev || `${base}/qr`);
         }
       })
-      .catch(() => { /* 稍后手动填 */ });
+      .catch(() => { /* 稍后手动填 */ })
+      .finally(() => setPreferencesReady(true));
   }, []);
 
   useEffect(() => {

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp, Button, Checkbox, Segmented, Select, Spin, Tag } from 'antd';
 import {
   DownloadOutlined, FilePdfOutlined, FolderOpenOutlined, ReloadOutlined,
@@ -57,6 +58,8 @@ export default function Pdf2CadPage() {
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState(null);
   const [dxfReady, setDxfReady] = useState(null);     // null=未知 / true / false
+  const [engineChecked, setEngineChecked] = useState(false);
+  usePagePending(!engineChecked);
   const [dwgConv, setDwgConv] = useState('');         // ''=未知 / 'none' / 'odafc' / 'libredwg'
   const fileRef = useRef(null);
   const dropRef = useRef(null);
@@ -68,7 +71,7 @@ export default function Pdf2CadPage() {
     api('GET', '/api/pdf2cad/status').then((d) => {
       setDxfReady(!!d.ezdxf);
       setDwgConv(d.dwg || 'none');
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => setEngineChecked(true));
   }, []);
 
   const loadPreview = useCallback(async (path) => {
