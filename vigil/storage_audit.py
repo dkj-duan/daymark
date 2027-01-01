@@ -143,14 +143,17 @@ def _list_aged_files(base: str, subdirs: tuple[str, ...], max_age_sec: float) ->
 
 
 def _scan_tmp_files(base: str) -> list[tuple[str, int]]:
-    """列出可安全清理的临时文件（tmp/ 全量 + media_tasks/ 超过 10 分钟）。"""
+    """列出通用临时文件，保留由媒体工作台管理的草稿和导入。"""
     cutoff = time.time() - 600
     out: list[tuple[str, int]] = []
     for sub, min_age in (("tmp", False), ("media_tasks", True)):
         root = os.path.join(base, sub)
         if not os.path.isdir(root) or not _is_under(root, base):
             continue
-        for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            if sub == "tmp" and dirpath == root:
+                dirnames[:] = [name for name in dirnames
+                               if name not in {"image-work", "vigil-import", "video-frames", "audio-results", "audio-waves"}]
             for fn in filenames:
                 fp = os.path.join(dirpath, fn)
                 if not _is_under(fp, root):

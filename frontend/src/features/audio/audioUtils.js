@@ -1,3 +1,6 @@
+import { api } from '../../lib/api.js';
+import { allowUserPath } from '../../lib/util.js';
+
 export const baseName = (p) => String(p || '').split(/[\\/]/).pop();
 export const fileUrl = (p) => `/api/videos/file?path=${encodeURIComponent(p)}`;
 export const isNcm = (p) => String(p || '').toLowerCase().endsWith('.ncm');
@@ -46,42 +49,14 @@ export const LOUDNORM_OPTIONS = [
 ];
 export const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
 
-/* 音频解码 / 波峰提取（转换行信息与合并多轨预览共用，按路径缓存） */
-let sharedCtx = null;
-const decodeCache = new Map();
+const pendingWaveforms = new Map();
 
-export function decodeAudio(path) {
-  if (decodeCache.has(path)) return decodeCache.get(path);
-  const task = (async () => {
-    const res = await fetch(fileUrl(path));
-    if (!res.ok) throw new Error(`读取音频失败（HTTP ${res.status}）`);
-    const buf = await res.arrayBuffer();
-    sharedCtx = sharedCtx || new (window.AudioContext || window.webkitAudioContext)();
-    const audio = await sharedCtx.decodeAudioData(buf);
-    const ch0 = audio.getChannelData(0);
-    const ch1 = audio.numberOfChannels > 1 ? audio.getChannelData(1) : null;
-    const COLS = 900;
-    const peaks = new Float32Array(COLS * 2);
-    const step = Math.max(1, Math.floor(ch0.length / COLS));
-    for (let c = 0; c < COLS; c += 1) {
-      const head = c * step;
-      const tail = Math.min(ch0.length, head + step);
-      let lo = 0;
-      let hi = 0;
-      for (let i = head; i < tail; i += 1) {
-        const v = ch1 ? (ch0[i] + ch1[i]) / 2 : ch0[i];
-        if (v < lo) lo = v;
-        if (v > hi) hi = v;
-      }
-      peaks[c * 2] = lo;
-      peaks[c * 2 + 1] = hi;
-    }
-    return {
-      peaks, duration: audio.duration, sampleRate: audio.sampleRate,
-      channels: audio.numberOfChannels,
-    };
-  })();
-  decodeCache.set(path, task);
-  task.catch(() => decodeCache.delete(path));
+export function loadWaveform(path) {
+  const cached = pendingWaveforms.get(path);
+  if (cached) return cached;
+  const task = allowUserPath(path).then(() => api('POST', '/api/audio/waveform', { path }));
+  pendingWaveforms.set(path, task);
+  const cleanup = () => pendingWaveforms.delete(path);
+  task.then(cleanup, cleanup);
   return task;
 }

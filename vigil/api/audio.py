@@ -12,19 +12,15 @@ import os
 import re
 import shutil
 import threading
-import time
 import uuid
 
 from .common import ApiError
-from ..media_tasks import MediaWork
+from ..media_tasks import MediaWork, run_media_files
 from ..tools import audio_tools
 from ..tools import ncm_tools
 from ..tools import video_tools
 
 log = logging.getLogger("vigil.audio")
-
-_RESULT_TTL_SEC = 24 * 3600     # 临时结果保留一天，超期在下次处理前清理
-
 
 class AudioApiMixin:
 
@@ -37,23 +33,17 @@ class AudioApiMixin:
         """网易云 .ncm 解密后的中间音频目录（按源文件缓存，不重复解密）。"""
         return os.path.join(self._audio_tmp_root(), "ncm")
 
-    def _audio_cleanup_tmp(self) -> None:
+    def _audio_cleanup_tmp(self, inputs=()) -> None:
         """清理超期临时结果目录（mtime 早于 TTL）。失败不打扰主流程。"""
+        from pathlib import Path
+        from ..tools import media_scratch
+
         try:
-            root = self._audio_tmp_root()
-            if not os.path.isdir(root):
-                return
-            now = time.time()
-            active = self.storage.active_media_paths('audio')
-            for name in os.listdir(root):
-                full = os.path.join(root, name)
-                try:
-                    if full not in active and now - os.path.getmtime(full) > _RESULT_TTL_SEC:
-                        shutil.rmtree(full, ignore_errors=True)
-                except OSError:
-                    continue
-        except Exception as e:
-            log.debug("清理音频临时结果目录失败（忽略）：%s", e)
+            media_scratch.cleanup(Path(self._audio_tmp_root()).parent,
+                                  self.storage.active_media_inputs().union(inputs),
+                                  self.storage.active_media_paths("audio"))
+        except OSError:
+            log.debug("清理音频临时结果目录失败", exc_info=True)
 
     def audio_probe(self, match, query, body):
         """音频元信息（时长/编码/体积），供前端裁剪/渐变的默认值。
@@ -82,6 +72,23 @@ class AudioApiMixin:
             raise ApiError(422, f"无法读取音频信息：{e}") from e
         return 200, {"src": paths[0], "play_path": play_path, **meta}
 
+    def audio_waveform(self, match, query, body):
+        from ..web_streams import FileStreamsMixin
+        from ..tools import audio_waveform
+        from pathlib import Path
+
+        path = str(Path(str((body or {}).get("path") or "")).expanduser().resolve())
+        if not FileStreamsMixin.files_read_allowed(path, self.images_data_base_dir()):
+            raise ApiError(403, "请先授权读取所选音频")
+        try:
+            paths = audio_tools.validate_srcs([path])
+            cache_root = Path(self._audio_tmp_root()).parent / "audio-waves"
+            return 200, audio_waveform.waveform(paths[0], cache_root)
+        except video_tools.VideoToolsError as exc:
+            raise ApiError(exc.status, exc.message) from exc
+        except FileNotFoundError as exc:
+            raise ApiError(404, "音频文件已移动或过期") from exc
+
     def audio_process(self, match, query, body, *, retry_of=None):
         """启动异步任务；立即返回 job_id。校验错误仍同步 4xx。"""
         body = body or {}
@@ -89,6 +96,10 @@ class AudioApiMixin:
         options = body.get("options") or {}
         if not isinstance(options, dict):
             raise ApiError(400, "处理参数无效")
+        file_options = body.get("file_options") or {}
+        if not isinstance(file_options, dict) or (file_options and tool != "convert") or any(
+                not isinstance(value, dict) for value in file_options.values()):
+            raise ApiError(400, "逐文件转换参数无效")
         try:
             paths = audio_tools.validate_srcs(
                 body.get("srcs") or [],
@@ -98,20 +109,27 @@ class AudioApiMixin:
                 raise video_tools.VideoToolsError(400, f"暂不支持的工具：{tool}")
         except video_tools.VideoToolsError as e:
             raise ApiError(e.status, e.message) from e
-        self._audio_cleanup_tmp()
+        self._audio_cleanup_tmp(paths)
         job_id = uuid.uuid4().hex
         out_dir = os.path.join(self._audio_tmp_root(), job_id)
-        request = {"tool": tool, "srcs": paths, "options": options}
+        request = {"tool": tool, "srcs": paths, "options": options,
+                   "file_options": {path: file_options[path] for path in paths if path in file_options}}
 
         def process(progress):
             os.makedirs(out_dir, exist_ok=True)
-            return audio_tools.run(
-                tool, options, paths, out_dir,
-                progress_cb=lambda frac: progress(int(15 + 80 * frac)),
-                ctx={"work_dir": self._audio_ncm_dir(),
-                     "data_dir": self.images_data_base_dir()})
+            ctx = {"work_dir": self._audio_ncm_dir(), "data_dir": self.images_data_base_dir()}
+            if tool == "merge":
+                return audio_tools.run(tool, options, paths, out_dir, ctx=ctx,
+                                       progress_cb=lambda frac: progress(int(15 + 80 * frac)))
 
-        return self._submit_media_work(MediaWork(job_id, "audio", tool, request, out_dir), process, retry_of=retry_of)
+            def convert(path, report):
+                opts = {**options, **request["file_options"].get(path, {})}
+                return audio_tools.run(tool, opts, [path], out_dir, progress_cb=report, ctx=ctx)
+
+            return run_media_files(paths, out_dir, convert, progress, file_error=video_tools.VideoToolsError)
+
+        work = MediaWork(job_id, "audio", tool, request, out_dir, cooperative_cancel=tool != "merge")
+        return self._submit_media_work(work, process, retry_of=retry_of)
 
     def audio_save(self, match, query, body):
         """把临时处理结果真正写入数据目录：items[].path 必须位于

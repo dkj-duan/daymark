@@ -8,27 +8,36 @@ import {
   buildProcessOptions,
   computeMergeLayout,
   computeSingleFit,
+  describeImageResult,
   mapResultsToItems,
-  mimeOfName,
 } from './processUtils.js';
 
-test('mimeOfName maps extensions and falls back to png', () => {
-  assert.equal(mimeOfName('a.JPG'), 'image/jpeg');
-  assert.equal(mimeOfName('a.webp'), 'image/webp');
-  assert.equal(mimeOfName('a.gif'), 'image/gif');
-  assert.equal(mimeOfName('a.bin'), 'image/png');
+test('image status distinguishes a clean save, partial success, failure, and cancellation', () => {
+  assert.deepEqual(describeImageResult({ operation: 'save', count: 7, failed: [] }),
+    { tone: 'success', text: '已保存 7 张' });
+  assert.deepEqual(describeImageResult({ operation: 'apply', count: 1, failed: [] }),
+    { tone: 'success', text: '已应用 1 张' });
+  assert.deepEqual(describeImageResult({ operation: 'save', count: 6, failed: [{ error: '目录不可写' }] }),
+    { tone: 'partial', text: '部分保存成功 · 1 张失败', detail: '成功 6 张，失败 1 张。首个错误：目录不可写' });
+  assert.deepEqual(describeImageResult({ operation: 'zip', error: '草稿空间已满' }),
+    { tone: 'failure', text: '打包失败', detail: '草稿空间已满' });
+  assert.deepEqual(describeImageResult({ operation: 'save', cancelled: true }),
+    { tone: 'muted', text: '已取消' });
 });
 
-test('mapResultsToItems keeps the original chain and builds data urls', () => {
-  const prev = [{ name: 'src.png', data: 'AAA', url: 'blob:x', size: 5 }];
-  const out = mapResultsToItems([{ name: 'o.jpg', data: 'BBB', size: 9 }], prev, 'step');
-  assert.equal(out.length, 1);
-  assert.match(out[0].key, /^step-\d+-0$/);
-  assert.equal(out[0].url, 'data:image/jpeg;base64,BBB');
-  assert.equal(out[0].origUrl, 'blob:x');
-  assert.equal(out[0].origData, 'AAA');
-  const forced = mapResultsToItems([{ name: 'o.jpg', data: 'B' }], prev, 'p', true);
-  assert.equal(forced[0].url, 'data:image/png;base64,B');
+test('mapResultsToItems replaces only matching versions and preserves original references', () => {
+  const untouched = { key: 'b', ref: 'source-b', url: '/untouched' };
+  const prev = [
+    { key: 'a', ref: 'source-a', origRef: 'source-a', origUrl: '/original', url: '/original' },
+    untouched,
+  ];
+  const first = { ref: 'edited', inputRef: 'source-a', url: '/edited' };
+  const extra = { ref: 'chart', inputRef: 'source-a', url: '/chart' };
+  const out = mapResultsToItems([first, extra], prev, 'perler');
+  assert.deepEqual(out.map((item) => item.key), ['a', 'chart', 'b']);
+  assert.equal(out[0].origRef, 'source-a');
+  assert.equal(out[0].url, '/edited');
+  assert.strictEqual(out[2], untouched);
 });
 
 test('buildCompareMap falls back to previous item url', () => {

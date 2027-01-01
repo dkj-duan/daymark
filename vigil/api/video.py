@@ -7,7 +7,7 @@ import time
 import uuid
 
 from .common import ApiError
-from ..media_tasks import MediaWork
+from ..media_tasks import MediaWork, run_media_files
 from ..tools import video_tools
 
 # 安装状态（同步轮询 GET /api/videos/ffmpeg）
@@ -179,8 +179,23 @@ class VideoApiMixin:
             count = int(q("count") or 12)
         except ValueError:
             count = 12
-        frames = video_tools.extract_frames(
-            paths[0], count=max(1, min(16, count)))
+        count = max(1, min(16, count))
+        if q("delivery") == "file":
+            from pathlib import Path
+            from ..web_streams import FileStreamsMixin
+            from ..tools import media_scratch
+            source = str(Path(paths[0]).resolve())
+            if not FileStreamsMixin.files_read_allowed(source, self.images_data_base_dir()):
+                raise ApiError(403, "请先授权读取所选视频")
+            root = Path(self.images_data_base_dir()) / "tmp" / "video-frames"
+            try:
+                frames = media_scratch.frames(root, source, count)
+            except video_tools.VideoToolsError as exc:
+                raise ApiError(exc.status, exc.message) from exc
+            except FileNotFoundError as exc:
+                raise ApiError(404, "视频文件已移动或过期") from exc
+        else:
+            frames = video_tools.extract_frames(paths[0], count=count)
         return 200, {"src": paths[0], "frames": frames}
 
     def _resolve_out_dir(self, body, kind: str = "videos") -> str:
@@ -227,6 +242,14 @@ class VideoApiMixin:
                    "delivery": delivery, "target_dir": out_dir}
 
         def process(progress):
+            if tool != "merge":
+                def convert(path, report):
+                    return video_tools.run(tool, options, [path], out_dir,
+                                           progress_cb=lambda _index, _count, frac: report(frac))
+
+                result = run_media_files(paths, out_dir, convert, progress, file_error=video_tools.VideoToolsError)
+                return {**result, "ok": not result.get("error"), "tool": tool}
+
             last = 0
 
             def on_progress(index, count, frac):
@@ -238,7 +261,8 @@ class VideoApiMixin:
 
             return video_tools.run(tool, options, paths, out_dir, progress_cb=on_progress)
 
-        return self._submit_media_work(MediaWork(job_id, "video", tool, request, out_dir), process, retry_of=retry_of)
+        work = MediaWork(job_id, "video", tool, request, out_dir, cooperative_cancel=tool != "merge")
+        return self._submit_media_work(work, process, retry_of=retry_of)
 
     def videos_progress(self, match, query, body):
         return self._media_progress(query, "video")

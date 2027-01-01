@@ -985,6 +985,9 @@ def _parse_ffmpeg_info(text: str, out: dict) -> None:
         elif " Audio: " in line and out.get("audio") is None:
             out["audio"] = re.split(r"[ (,]", line.split("Audio:", 1)[1].strip(),
                                     maxsplit=1)[0] or None
+            rate = re.search(r"(\d+) Hz", line)
+            if rate:
+                out["sample_rate"] = int(rate.group(1))
 
 
 def _ffmpeg_info_meta(src: str, out: dict) -> None:
@@ -1027,7 +1030,7 @@ def ffprobe_meta(src: str) -> dict:
         r = subprocess.run(
             [fp, "-v", "error",
              "-show_entries",
-             "format=duration,size:stream=codec_name,codec_type,width,height,avg_frame_rate,r_frame_rate",
+             "format=duration,size:stream=codec_name,codec_type,width,height,avg_frame_rate,r_frame_rate,sample_rate",
              "-of", "json", src],
             capture_output=True,
             text=True,
@@ -1063,6 +1066,8 @@ def ffprobe_meta(src: str) -> dict:
                 )
         elif ctype == "audio" and out["audio"] is None:
             out["audio"] = st.get("codec_name")
+            if str(st.get("sample_rate", "")).isdigit():
+                out["sample_rate"] = int(st["sample_rate"])
     return out
 
 
@@ -1094,7 +1099,7 @@ def build_frame_args(ffmpeg: str, src: str, ts: float, width: int = 96) -> list[
 
 
 def extract_frames(src: str, count: int = 12, width: int = 96,
-                   duration: float | None = None) -> list[dict]:
+                   duration: float | None = None, *, store=None) -> list[dict]:
     """按时间轴均匀抽 N 帧缩略图（JPEG data URL），给剪辑页的胶片条用。
 
     以前这一步在浏览器里做：再开一个 <video> 对它 seek 十几次——大视频
@@ -1123,7 +1128,7 @@ def extract_frames(src: str, count: int = 12, width: int = 96,
             continue
         out.append({
             "t": ts,
-            "url": "data:image/jpeg;base64," + base64.b64encode(r.stdout).decode("ascii"),
+            "url": store(ts, r.stdout) if store else "data:image/jpeg;base64," + base64.b64encode(r.stdout).decode("ascii"),
         })
     return out
 

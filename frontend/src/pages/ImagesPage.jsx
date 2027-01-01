@@ -4,8 +4,9 @@ import { App as AntApp, Button } from 'antd';
 import {
   PictureOutlined, PlusOutlined, RedoOutlined, UndoOutlined,
 } from '@ant-design/icons';
+import { createMediaDraft } from '../features/media/createMediaDraft.js';
+import { controlMediaTask, submitMediaTask, waitForMediaTask } from '../hooks/useMediaTaskPoll.js';
 import { api } from '../lib/api.js';
-import { revealSavedPath } from '../lib/downloads.js';
 import { stripInParam } from '../features/files/fmShared.jsx';
 import PageHead from '../components/PageHead.jsx';
 import SegTabs from '../components/SegTabs.jsx';
@@ -14,9 +15,6 @@ import '../styles/images.css';
 import {
   AI_LABELS, AI_TOOLS, ACCEPT, MAX_FILES, PRESETS, TOOLS, TOOL_GROUPS,
 } from './images/constants.jsx';
-import {
-  base64ToBlob, downloadBlob, fileToBase64, tintAlphaPng,
-} from './images/utils/fileUtils.js';
 import {
   applyCorner, applyMove, applyPresetToCrop, constrainByRatio, getRatioValue,
 } from './images/utils/cropUtils.js';
@@ -32,9 +30,25 @@ import {
   mapResultsToItems,
 } from './images/utils/processUtils.js';
 import useImageHistory from './images/hooks/useImageHistory.js';
+import useImageExport from './images/hooks/useImageExport.js';
 import BusyOverlay from './images/components/BusyOverlay.jsx';
+import ImageExportStatus from './images/components/ImageExportStatus.jsx';
 import ImageStage from './images/components/ImageStage.jsx';
 import ImageInspector from './images/components/ImageInspector.jsx';
+
+const useDraft = createMediaDraft();
+const draftUrl = '/api/images/draft';
+const imageRef = (item) => ({ name: item.name, ref: item.ref });
+
+function createSession() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function originalItem(item) {
+  return { ...item, origName: item.name, origRef: item.ref, origUrl: item.url,
+    origThumbUrl: item.thumbUrl, origSize: item.size, origWidth: item.width, origHeight: item.height,
+    key: item.ref, status: 'pending', error: '' };
+}
 
 /**
  * 图片处理：顶栏分类 + 子工具与历史条 + 左侧画布舞台 + 右侧专注参数坞。
@@ -42,6 +56,7 @@ import ImageInspector from './images/components/ImageInspector.jsx';
 export default function ImagesPage({ initialIn, initialIns }) {
   const { message } = AntApp.useApp();
   const inputRef = useRef(null);
+  const consumedInput = useRef(null);
   const imgRef = useRef(null);
   const layerRef = useRef(null);
   const stageRef = useRef(null);
@@ -49,39 +64,50 @@ export default function ImagesPage({ initialIn, initialIns }) {
   const [mergeNats, setMergeNats] = useState({});
   const [roundScale, setRoundScale] = useState(1);
 
-  const [tool, setTool] = useState('compress');
-  const [items, setItems] = useState([]);
-  const [activeKey, setActiveKey] = useState(null);
+  const [tool, setTool] = useDraft('tool', 'compress');
+  const [session, setSession] = useDraft('session', createSession);
+  const [selectedKeys, setSelectedKeys] = useDraft('selectedKeys', []);
+  const [applyScope, setApplyScope] = useDraft('applyScope', 'current');
+  const [exportedRefs, setExportedRefs] = useDraft('exportedRefs', []);
+  const imageExport = useImageExport(message, (refs) => {
+    setExportedRefs((prev) => [...new Set([...prev, ...refs])]);
+  });
+  const [activeJob, setActiveJob] = useDraft('activeJob', '');
+  const [cancelState, setCancelState] = useDraft('cancelState', '');
+  const [items, setItems] = useDraft('items', []);
+  const [activeKey, setActiveKey] = useDraft('activeKey', null);
   const stateRef = useRef({});
-  const [busy, setBusy] = useState(false);
-  const [busyLabel, setBusyLabel] = useState('处理中');
+  const [busy, setBusy] = useDraft('busy', false);
+  const [busyLabel, setBusyLabel] = useDraft('busyLabel', '处理中');
+  const [importStatus, setImportStatus] = useDraft('importStatus', '');
   const [dragOver, setDragOver] = useState(false);
   const [targetDir, setTargetDir] = useState('');
   const [dataDir, setDataDir] = useState('');
-  const [lastResult, setLastResult] = useState(null);
+  const [lastResult, setLastResult] = useDraft('lastResult', null);
+  const [sample, setSample] = useState(null);
 
   // 拼豆效果
-  const [perlerBeads, setPerlerBeads] = useState(58);
-  const [perlerPalette, setPerlerPalette] = useState('48');
-  const [perlerBoard, setPerlerBoard] = useState('cream');
-  const [perlerBeadPx, setPerlerBeadPx] = useState(24);
-  const [perlerChart, setPerlerChart] = useState(false);
-  const [perlerDither, setPerlerDither] = useState(false);
-  const [perlerSat, setPerlerSat] = useState(1.2);
-  const [perlerMaxColors, setPerlerMaxColors] = useState(0);
+  const [perlerBeads, setPerlerBeads] = useDraft('perlerBeads', 58);
+  const [perlerPalette, setPerlerPalette] = useDraft('perlerPalette', '48');
+  const [perlerBoard, setPerlerBoard] = useDraft('perlerBoard', 'cream');
+  const [perlerBeadPx, setPerlerBeadPx] = useDraft('perlerBeadPx', 24);
+  const [perlerChart, setPerlerChart] = useDraft('perlerChart', false);
+  const [perlerDither, setPerlerDither] = useDraft('perlerDither', false);
+  const [perlerSat, setPerlerSat] = useDraft('perlerSat', 1.2);
+  const [perlerMaxColors, setPerlerMaxColors] = useDraft('perlerMaxColors', 0);
 
   // 像素图
-  const [pixelBlocks, setPixelBlocks] = useState(128);
-  const [pixelColors, setPixelColors] = useState('32');
-  const [pixelDither, setPixelDither] = useState(false);
-  const [pixelGrid, setPixelGrid] = useState(false);
-  const [pixelCell, setPixelCell] = useState(8);
-  const [pixelSat, setPixelSat] = useState(1.15);
+  const [pixelBlocks, setPixelBlocks] = useDraft('pixelBlocks', 128);
+  const [pixelColors, setPixelColors] = useDraft('pixelColors', '32');
+  const [pixelDither, setPixelDither] = useDraft('pixelDither', false);
+  const [pixelGrid, setPixelGrid] = useDraft('pixelGrid', false);
+  const [pixelCell, setPixelCell] = useDraft('pixelCell', 8);
+  const [pixelSat, setPixelSat] = useDraft('pixelSat', 1.15);
 
   // 去水印与 AI 引擎可用性
-  const [nowmAreas, setNowmAreas] = useState([]);
-  const [nowmAlgo, setNowmAlgo] = useState('lama');
-  const [nowmRadius, setNowmRadius] = useState(4);
+  const [nowmAreas, setNowmAreas] = useDraft('nowmAreas', []);
+  const [nowmAlgo, setNowmAlgo] = useDraft('nowmAlgo', 'lama');
+  const [nowmRadius, setNowmRadius] = useDraft('nowmRadius', 4);
   const [nowmDrag, setNowmDrag] = useState(null);
   const nowmDragRef = useRef(null);
   const [preferencesReady, setPreferencesReady] = useState(false);
@@ -98,20 +124,19 @@ export default function ImagesPage({ initialIn, initialIns }) {
   const [cutoutAlpha, setCutoutAlpha] = useState('');
   const [cutoutAlphaState, setCutoutAlphaState] = useState('idle');
   const cutoutAlphaImgRef = useRef(null);
-  const [savingResults, setSavingResults] = useState(false);
 
   // 旧照修复与滑动对比
-  const [restoreSens, setRestoreSens] = useState(28);
-  const [restoreMode, setRestoreMode] = useState('standard');
-  const [restoreFace, setRestoreFace] = useState(true);
-  const [aiCompareMap, setAiCompareMap] = useState([]);
-  const [compareOn, setCompareOn] = useState(true);
-  const [aiComparePos, setAiComparePos] = useState(50);
+  const [restoreSens, setRestoreSens] = useDraft('restoreSens', 28);
+  const [restoreMode, setRestoreMode] = useDraft('restoreMode', 'standard');
+  const [restoreFace, setRestoreFace] = useDraft('restoreFace', true);
+  const [aiCompareMap, setAiCompareMap] = useDraft('aiCompareMap', []);
+  const [compareOn, setCompareOn] = useDraft('compareOn', true);
+  const [aiComparePos, setAiComparePos] = useDraft('aiComparePos', 50);
 
   // AI 消除 / 抠图画笔
-  const [eraseStrokes, setEraseStrokes] = useState([]);
-  const [eraseSize, setEraseSize] = useState(40);
-  const [eraseErase, setEraseErase] = useState(false);
+  const [eraseStrokes, setEraseStrokes] = useDraft('eraseStrokes', []);
+  const [eraseSize, setEraseSize] = useDraft('eraseSize', 40);
+  const [eraseErase, setEraseErase] = useDraft('eraseErase', false);
   const eraseDrawRef = useRef(null);
   const eraseCanvasRef = useRef(null);
   const brushCircleRef = useRef(null);
@@ -119,41 +144,96 @@ export default function ImagesPage({ initialIn, initialIns }) {
   const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
 
   // 基础参数
-  const [quality, setQuality] = useState(80);
-  const [format, setFormat] = useState('keep');
-  const [stripExif, setStripExif] = useState(true);
-  const [adjust, setAdjust] = useState(() => ({ ...DEFAULT_ADJUST }));
-  const [previewZoom, setPreviewZoom] = useState(1);
-  const [resizeMode, setResizeMode] = useState('longest');
-  const [resizeValue, setResizeValue] = useState(1920);
-  const [noUpscale, setNoUpscale] = useState(true);
-  const [wmText, setWmText] = useState('');
-  const [wmPos] = useState('bottom-right');
-  const [wmX, setWmX] = useState(62);
-  const [wmY, setWmY] = useState(72);
-  const [wmOpacity, setWmOpacity] = useState(45);
-  const [wmFontSize, setWmFontSize] = useState(32);
-  const [wmImage, setWmImage] = useState(null);
-  const [wmImgNat, setWmImgNat] = useState({ w: 0, h: 0 });
-  const [wmScale, setWmScale] = useState(100);
-  const [crop, setCrop] = useState({ x: 0, y: 0, w: 0, h: 0 });
-  const [cropRatio, setCropRatio] = useState('free');
-  const [imgNat, setImgNat] = useState({ w: 0, h: 0 });
-  const [rotate, setRotate] = useState(0);
-  const [flip, setFlip] = useState(null);
-  const [radius, setRadius] = useState(16);
-  const [padT, setPadT] = useState(40);
-  const [padB, setPadB] = useState(40);
-  const [padL, setPadL] = useState(40);
-  const [padR, setPadR] = useState(40);
-  const [padBg, setPadBg] = useState('#ffffff');
-  const [mergeDir, setMergeDir] = useState('vertical');
-  const [mergeGap, setMergeGap] = useState(8);
-  const [mergeBg, setMergeBg] = useState('#ffffff');
-  const [mergeDelay, setMergeDelay] = useState(120);
+  const [quality, setQuality] = useDraft('quality', 80);
+  const [format, setFormat] = useDraft('format', 'keep');
+  const [stripExif, setStripExif] = useDraft('stripExif', true);
+  const [adjust, setAdjust] = useDraft('adjust', () => ({ ...DEFAULT_ADJUST }));
+  const [previewZoom, setPreviewZoom] = useDraft('previewZoom', 1);
+  const [resizeMode, setResizeMode] = useDraft('resizeMode', 'longest');
+  const [resizeValue, setResizeValue] = useDraft('resizeValue', 1920);
+  const [noUpscale, setNoUpscale] = useDraft('noUpscale', true);
+  const [wmText, setWmText] = useDraft('wmText', '');
+  const [wmPos] = useDraft('wmPos', 'bottom-right');
+  const [wmX, setWmX] = useDraft('wmX', 62);
+  const [wmY, setWmY] = useDraft('wmY', 72);
+  const [wmOpacity, setWmOpacity] = useDraft('wmOpacity', 45);
+  const [wmFontSize, setWmFontSize] = useDraft('wmFontSize', 32);
+  const [wmImage, setWmImage] = useDraft('wmImage', null);
+  const [wmImgNat, setWmImgNat] = useDraft('wmImgNat', { w: 0, h: 0 });
+  const [wmScale, setWmScale] = useDraft('wmScale', 100);
+  const [cropIdentity, setCropIdentity] = useDraft('cropIdentity', '');
+  const [crop, setCrop] = useDraft('crop', { x: 0, y: 0, w: 0, h: 0 });
+  const [cropRatio, setCropRatio] = useDraft('cropRatio', 'free');
+  const [rotate, setRotate] = useDraft('rotate', 0);
+  const [flip, setFlip] = useDraft('flip', null);
+  const [radius, setRadius] = useDraft('radius', 16);
+  const [padT, setPadT] = useDraft('padT', 40);
+  const [padB, setPadB] = useDraft('padB', 40);
+  const [padL, setPadL] = useDraft('padL', 40);
+  const [padR, setPadR] = useDraft('padR', 40);
+  const [padBg, setPadBg] = useDraft('padBg', '#ffffff');
+  const [mergeDir, setMergeDir] = useDraft('mergeDir', 'vertical');
+  const [mergeGap, setMergeGap] = useDraft('mergeGap', 8);
+  const [mergeBg, setMergeBg] = useDraft('mergeBg', '#ffffff');
+  const [mergeDelay, setMergeDelay] = useDraft('mergeDelay', 120);
 
   const active = useMemo(() => items.find((x) => x.key === activeKey) || items[0] || null, [items, activeKey]);
+  const imgNat = useMemo(() => ({ w: active?.width || 0, h: active?.height || 0 }),
+    [active?.width, active?.height]);
   const isMerge = tool.startsWith('merge_');
+  const selected = items.filter((item) => selectedKeys.includes(item.key));
+  const appliesFocused = ['nowm', 'object'].includes(tool) || (tool === 'cutout' && !!eraseStrokes.length);
+  const scope = appliesFocused || items.length < 2 ? 'current' : applyScope;
+  const current = active ? [active] : [];
+  const targets = scope === 'all' ? items : scope === 'selected' ? selected : current;
+  const saveScope = items.length < 2 ? 'current' : applyScope;
+  const saveTargets = saveScope === 'all' ? items : saveScope === 'selected' ? selected : current;
+  useEffect(() => {
+    if (!active || isMerge) return undefined;
+    const index = items.indexOf(active);
+    const neighbours = [items[index - 1], items[index + 1]].filter(Boolean);
+    if (!neighbours.length) return undefined;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      for (const item of neighbours) {
+        const url = item.url.replace('&kind=animation', '');
+        void fetch(url, { signal: controller.signal }).catch(() => {});
+      }
+    }, 350);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [active, items, isMerge]);
+  const sampleKey = JSON.stringify([active?.ref, tool, format, quality, stripExif]);
+  const displayedActive = sample?.key === sampleKey ? { ...active, url: sample.url } : active;
+  const toggleSelected = (key) => {
+    setSelectedKeys((prev) => prev.includes(key) ? prev.filter((id) => id !== key) : [...prev, key]);
+    setApplyScope('selected');
+  };
+  const sendDraft = (action, data = {}) => api('POST', `${draftUrl}/${action}`, { session, ...data });
+  const waitDraft = async (start, label) => {
+    setCancelState('');
+    setActiveJob(start.job_id);
+    try {
+      const task = await waitForMediaTask(`${draftUrl}/progress`, start.job_id, (state) => {
+        setBusyLabel(state.status === 'queued' ? `${label} · 排队中` : `${label} ${state.percent}%`);
+      });
+      return task.result;
+    } finally {
+      setActiveJob('');
+      setCancelState('');
+    }
+  };
+
+  const cancelJob = async () => {
+    if (!activeJob || cancelState) return;
+    setCancelState('requesting');
+    try {
+      await controlMediaTask(activeJob, 'cancel');
+      setCancelState((state) => state === 'requesting' ? 'requested' : state);
+    } catch (error) {
+      setCancelState('');
+      message.error(error.message);
+    }
+  };
   const isBrushTool = tool === 'object' || tool === 'cutout';
 
   stateRef.current = {
@@ -175,23 +255,23 @@ export default function ImagesPage({ initialIn, initialIns }) {
     commitHistory, jumpHistory, undoHistory, redoHistory, resetHistory,
   } = useImageHistory(stateRef, applySnap);
 
-  const commitProcessedResults = useCallback((results, preItems, stepLabel, failedCount = 0) => {
+  const commitProcessedResults = useCallback((results, preItems, stepLabel, outcome) => {
     const nextCompare = buildCompareMap(results, preItems);
     const nextRes = {
-      count: results.length,
-      path: null,
-      failed: failedCount,
-      saved: false,
-      stepLabel,
+      operation: 'apply',
+      count: outcome.count,
+      failed: outcome.failed,
     };
+    const nextKey = results.some((item) => item.key === stateRef.current.activeKey)
+      ? stateRef.current.activeKey : results[0]?.key || null;
     setItems(results);
-    setActiveKey(results[0]?.key || null);
+    setActiveKey(nextKey);
     setAiCompareMap(nextCompare);
     setCompareOn(false);
     setLastResult(nextRes);
     commitHistory({
       items: results,
-      activeKey: results[0]?.key || null,
+      activeKey: nextKey,
       eraseStrokes: [],
       nowmAreas: [],
       aiCompareMap: nextCompare,
@@ -201,69 +281,10 @@ export default function ImagesPage({ initialIn, initialIns }) {
     });
   }, [commitHistory]);
 
-  /* ---------- 像素图 / 拼豆 ---------- */
-  const runPixelate = async () => {
-    if (!items.length) { message.warning('请先添加图片'); return; }
-    setBusy(true);
-    setBusyLabel('像素图生成中…');
-    try {
-      const d = await api('POST', '/api/images/pixelate', {
-        files: items.map((it) => ({ name: it.name, data: it.data })),
-        options: {
-          blocks: pixelBlocks, colors: pixelColors, dither: pixelDither,
-          grid: pixelGrid, cell: pixelCell, saturation: pixelSat,
-        },
-      });
-      const results = mapResultsToItems(d.results, items, 'pixelate', true);
-      commitProcessedResults(results, items, '像素图', 0);
-      const m = d.results?.[0]?.meta;
-      if (m?.bw) {
-        message.success(`已应用像素图（${m.bw}×${m.bh}），可继续叠加处理或点「保存」`);
-      }
-    } catch (e) {
-      message.error(e.message);
-    } finally {
-      setBusy(false);
-      setBusyLabel('');
-    }
-  };
-
-  const runPerler = async () => {
-    if (!items.length) { message.warning('请先添加图片'); return; }
-    setBusy(true);
-    setBusyLabel('拼豆生成中…');
-    try {
-      const d = await api('POST', '/api/images/perler', {
-        files: items.map((it) => ({ name: it.name, data: it.data })),
-        options: {
-          beads: perlerBeads, palette: perlerPalette, board: perlerBoard,
-          bead_px: perlerBeadPx, chart: perlerChart, dither: perlerDither,
-          saturation: perlerSat, max_colors: perlerMaxColors,
-        },
-      });
-      const results = mapResultsToItems(d.results, items, 'perler', true);
-      commitProcessedResults(results, items, '拼豆效果', 0);
-      const m = d.results?.[0]?.meta;
-      if (m?.gw) {
-        message.success(`已应用拼豆（${m.gw}×${m.gh} 珠 · ${m.colors} 色`
-          + `${perlerChart ? ' · 含图纸' : ''}），可继续处理或点「保存」`);
-      } else {
-        message.success(`已应用 ${results.length} 张，可继续处理或点「保存」`);
-      }
-    } catch (e) {
-      message.error(e.message);
-    } finally {
-      setBusy(false);
-      setBusyLabel('');
-    }
-  };
-
   const runCurrent = () => {
-    if (tool === 'pixelate') return runPixelate();
-    if (tool === 'perler') return runPerler();
-    if (AI_TOOLS.includes(tool)) return runAi(tool);
-    if (isMerge) return runProcess('folder');
-    return runProcess('preview');
+    if (!isMerge && !targets.length) { message.info('请勾选要处理的图片'); return; }
+    if (tool === 'pixelate' || tool === 'perler' || AI_TOOLS.includes(tool)) return runEffect(tool);
+    return isMerge ? exportImages() : applyImages();
   };
 
   /* ---------- 输出目录记忆 ---------- */
@@ -305,12 +326,16 @@ export default function ImagesPage({ initialIn, initialIns }) {
       ...it,
       key: `orig-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name: it.origName || it.name,
-      data: it.origData || it.data,
+      ref: it.origRef || it.ref,
+      thumbUrl: it.origThumbUrl || it.thumbUrl,
+      width: it.origWidth || it.width,
+      height: it.origHeight || it.height,
       url: it.origUrl || it.url,
       size: it.origSize || it.size,
       status: 'pending',
       error: '',
     }));
+    setSelectedKeys([]);
     setItems(restored);
     setActiveKey(restored[0]?.key || null);
     setAiCompareMap([]);
@@ -332,8 +357,6 @@ export default function ImagesPage({ initialIn, initialIns }) {
   };
 
   const toolMeta = TOOLS.find((t) => t.key === tool);
-  const okCount = items.filter((x) => x.status === 'ok').length;
-  const failCount = items.filter((x) => x.status === 'fail').length;
   const activePreset = PRESETS[tool] || [];
 
   const applyPreset = (p) => {
@@ -416,46 +439,27 @@ export default function ImagesPage({ initialIn, initialIns }) {
   }, [activeKey, tool]);
 
   useEffect(() => {
-    if (tool !== 'cutout' || !active?.data || !cvCutout || busy
-        || String(activeKey || '').startsWith('cutout-')) {
+    if (tool !== 'cutout' || !active?.ref || !cvCutout || busy || active.effect === 'cutout') {
       return undefined;
     }
     let alive = true;
     setCutoutAlphaState('loading');
     const t = setTimeout(() => {
-      api('POST', '/api/images/cutout-preview', {
-        files: [{ name: active.name, data: active.data }],
-      }).then(async (d) => {
+      sendDraft('alpha', { ref: active.ref }).then(({ url }) => {
         if (!alive) return;
-        const url = d?.alpha_png ? await tintAlphaPng(d.alpha_png).catch(() => '') : '';
-        if (!alive || !url) {
-          if (alive) {
-            cutoutAlphaImgRef.current = null;
-            setCutoutAlpha('');
-            setCutoutAlphaState('fail');
-          }
-          return;
-        }
-        const im = new Image();
-        im.onload = () => {
+        const img = new Image();
+        img.onload = () => {
           if (!alive) return;
-          cutoutAlphaImgRef.current = im;
+          cutoutAlphaImgRef.current = img;
           setCutoutAlpha(url);
           setCutoutAlphaState('ok');
         };
-        im.onerror = () => {
-          if (!alive) return;
-          cutoutAlphaImgRef.current = null;
-          setCutoutAlpha('');
-          setCutoutAlphaState('fail');
-        };
-        im.src = url;
-      }).catch(() => {
-        if (alive) setCutoutAlphaState('fail');
-      });
+        img.onerror = () => { if (alive) setCutoutAlphaState('fail'); };
+        img.src = url;
+      }).catch(() => { if (alive) setCutoutAlphaState('fail'); });
     }, 150);
     return () => { alive = false; clearTimeout(t); };
-  }, [tool, activeKey, active?.data, active?.name, cvCutout]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [session, tool, active?.ref, active?.effect, cvCutout, busy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const installCv = async () => {
     setInstallingCv(true);
@@ -477,100 +481,55 @@ export default function ImagesPage({ initialIn, initialIns }) {
   };
 
   /* ---------- AI 任务执行与结果保存 ---------- */
-  const runAi = async (kind) => {
-    if (!items.length) { message.warning('请先添加图片'); return; }
-    if (!cvReady) { message.warning('AI 引擎未就绪，请先安装'); return; }
-    const isNowm = kind === 'nowm';
-    const isAuto = kind === 'restore';
-    const isCutout = kind === 'cutout';
-    if (isNowm && !nowmAreas.length) {
-      message.warning('请先在预览图上拖拽框选水印区域');
-      return;
+  const runEffect = async (kind) => {
+    if (busy || !targets.length) return;
+    const needsCv = AI_TOOLS.includes(kind);
+    if (needsCv && !cvReady) { message.warning('AI 引擎未就绪，请先安装'); return; }
+    if (kind === 'nowm' && !nowmAreas.length) {
+      message.warning('请先在预览图上拖拽框选水印区域'); return;
     }
-    if (!isNowm && !isAuto && !isCutout && !eraseStrokes.length) {
-      message.warning('请先在预览图上涂抹要处理的区域');
-      return;
+    if (kind === 'object' && !eraseStrokes.length) {
+      message.warning('请先在预览图上涂抹要处理的区域'); return;
     }
-    if (isCutout && !cvCutout) {
-      message.warning('人像分割模型未就绪，请在右侧面板点击「下载模型」安装（约 168 MB）');
-      return;
+    if (kind === 'cutout' && !cvCutout) {
+      message.warning('人像分割模型未就绪，请在右侧面板下载模型'); return;
     }
-    const preItems = items;
-    const options = isAuto
-      ? {
-        algo: nowmAlgo, auto: true, sensitivity: restoreSens,
-        mode: restoreMode || 'standard', face: restoreFace !== false,
-      }
-      : {
-        algo: nowmAlgo, radius: nowmRadius, tighten: isNowm,
-        areas: isNowm ? nowmAreas : [{ type: 'stroke', png: exportEraseMaskPng() }],
-      };
-    const cutoutOptions = {
-      strokes: eraseStrokes
-        .filter((s) => s.points?.length)
-        .map((s) => ({ points: s.points, size: s.size, erase: !!s.erase })),
+    const brush = eraseStrokes.filter((stroke) => stroke.points?.length);
+    const params = {
+      restore: { algo: nowmAlgo, auto: true, sensitivity: restoreSens, mode: restoreMode, face: restoreFace },
+      nowm: { algo: nowmAlgo, radius: nowmRadius, tighten: true, areas: nowmAreas },
+      object: { algo: nowmAlgo, radius: nowmRadius, areas: [], brush },
+      cutout: { strokes: brush },
+      pixelate: { blocks: pixelBlocks, colors: pixelColors, dither: pixelDither,
+        grid: pixelGrid, cell: pixelCell, saturation: pixelSat },
+      perler: { beads: perlerBeads, palette: perlerPalette, board: perlerBoard,
+        bead_px: perlerBeadPx, chart: perlerChart, dither: perlerDither,
+        saturation: perlerSat, max_colors: perlerMaxColors },
     };
+    const label = TOOLS.find((entry) => entry.key === kind)?.label || '图片处理';
+    const processing = AI_LABELS[kind] || `${label}生成中`;
+    if (kind === 'perler' && perlerChart && items.length + targets.length > MAX_FILES) {
+      message.warning(`拼豆图纸会额外添加 ${targets.length} 张，请先腾出队列空间`);
+      return;
+    }
     setBusy(true);
-    setBusyLabel(AI_LABELS[kind] || 'AI 处理中…');
+    setBusyLabel(processing);
     try {
-      const endpoint = isCutout ? '/api/images/cutout' : '/api/images/remove-watermark';
-      const start = await api('POST', endpoint, {
-        files: items.map((it) => ({ name: it.name, data: it.data })),
-        options: isCutout ? cutoutOptions : options,
+      const start = await submitMediaTask(`${draftUrl}/effect`, {
+        session, files: targets.map(imageRef), tool: kind, options: params[kind],
       });
-      if (!start.job_id) throw new Error('任务启动失败');
-      const baseLabel = AI_LABELS[kind] || 'AI 处理中…';
-      let d = null;
-      let jobErr = '';
-      for (let i = 0; i < 1500; i += 1) {
-        // eslint-disable-next-line no-await-in-loop
-        await new Promise((r) => { setTimeout(r, 600); });
-        try {
-          // eslint-disable-next-line no-await-in-loop
-          const p = await api('GET', `/api/images/result?job_id=${encodeURIComponent(start.job_id)}`);
-          if (p.status === 'error') { jobErr = p.error || '处理失败'; break; }
-          if (p.status === 'done' && p.result) { d = p.result; break; }
-          if (p.percent) setBusyLabel(`${baseLabel} ${Math.min(99, p.percent)}%`);
-        } catch { /* 轮询抖动继续 */ }
-      }
-      if (!d) throw new Error(jobErr || '任务超时或结果丢失（后端可能重启过）');
-      const results = mapResultsToItems(d.results, preItems, kind, true);
-      const stepLabel = TOOLS.find((t) => t.key === kind)?.label || 'AI 处理';
+      const result = await waitDraft(start, processing);
+      const results = mapResultsToItems(result.results, items, kind);
       setNowmAreas([]);
       setEraseStrokes([]);
-      setCutoutAlpha('');
-      setCutoutAlphaState('idle');
-      cutoutAlphaImgRef.current = null;
-      commitProcessedResults(results, preItems, stepLabel, d.failed?.length || 0);
-      if (d.failed?.length) {
-        message.warning(`${d.count} 张已处理，${d.failed.length} 张失败：${d.failed[0].error}`);
-      } else {
-        message.success(`已应用「${stepLabel}」，可继续叠加或点「保存」`);
-      }
-    } catch (e) {
-      message.error(e.message);
+      commitProcessedResults(results, items, label, result);
+      if (result.failed?.length) message.warning(`已应用 ${result.count} 张，失败 ${result.failed.length} 张：${result.failed[0].error}`);
+      else message.success(`已应用「${label}」`);
+    } catch (error) {
+      reportOperationFailure('apply', error);
     } finally {
       setBusy(false);
       setBusyLabel('');
-    }
-  };
-
-  const saveAiResults = async () => {
-    if (!items.length) { message.warning('没有可保存的结果'); return; }
-    setSavingResults(true);
-    try {
-      const d = await api('POST', '/api/images/save-results', {
-        files: items.map((it) => ({ name: it.name, data: it.data })),
-        target_dir: (targetDir || '').trim(),
-      });
-      setLastResult((prev) => (prev ? { ...prev, path: d.path, saved: true }
-        : { count: d.count, path: d.path, failed: 0 }));
-      message.success(`已保存 ${d.count} 张 → ${d.path}`);
-      await revealSavedPath(d.path, message);
-    } catch (e) {
-      message.error(e.message);
-    } finally {
-      setSavingResults(false);
     }
   };
 
@@ -580,18 +539,13 @@ export default function ImagesPage({ initialIn, initialIns }) {
     if (!cv) return;
     const ctx = cv.getContext('2d');
     const base = tool === 'cutout' ? cutoutAlphaImgRef.current : null;
-    replayStrokes(ctx, strokes, 'display', tool, base);
-  };
-
-  const exportEraseMaskPng = () => {
-    const cv = eraseCanvasRef.current;
-    if (!cv) return '';
-    const off = document.createElement('canvas');
-    off.width = cv.width;
-    off.height = cv.height;
-    const ctx = off.getContext('2d');
-    replayStrokes(ctx, [...eraseStrokes, ...(eraseDrawRef.current ? [eraseDrawRef.current] : [])], 'mask', tool);
-    return off.toDataURL('image/png').split(',')[1] || '';
+    const sx = cv.width / imgNat.w;
+    const sy = cv.height / imgNat.h;
+    replayStrokes(ctx, strokes.map((stroke) => ({
+      ...stroke,
+      size: stroke.size * sx,
+      points: stroke.points.map(([x, y]) => [x * sx, y * sy]),
+    })), 'display', tool, base);
   };
 
   const erasePos = (e) => {
@@ -599,8 +553,8 @@ export default function ImagesPage({ initialIn, initialIns }) {
     if (!cv) return null;
     const r = cv.getBoundingClientRect();
     if (!r.width || !r.height) return null;
-    const k = cv.width / r.width;
-    return [Math.round((e.clientX - r.left) * k), Math.round((e.clientY - r.top) * k)];
+    return [Math.round((e.clientX - r.left) * imgNat.w / r.width),
+      Math.round((e.clientY - r.top) * imgNat.h / r.height)];
   };
 
   const beginErasePaint = (e) => {
@@ -646,29 +600,9 @@ export default function ImagesPage({ initialIn, initialIns }) {
   useEffect(() => {
     if (!isMerge) return undefined;
     let cancelled = false;
-    const next = {};
-    let pending = items.length;
-    if (!pending) {
-      setMergeNats({});
-      return undefined;
-    }
-    items.forEach((it) => {
-      const im = new Image();
-      im.onload = () => {
-        if (cancelled) return;
-        next[it.key] = { w: im.naturalWidth, h: im.naturalHeight };
-        pending -= 1;
-        if (pending <= 0) setMergeNats({ ...next });
-      };
-      im.onerror = () => {
-        if (cancelled) return;
-        pending -= 1;
-        if (pending <= 0) setMergeNats({ ...next });
-      };
-      im.src = it.url;
-    });
-    return () => { cancelled = true; };
-  }, [isMerge, items]);
+    setMergeNats(Object.fromEntries(items.map((item) => [item.key, { w: item.width, h: item.height }])));
+    return undefined;
+  }, [items, isMerge]);
 
   const mergeLayout = useMemo(
     () => computeMergeLayout({ isMerge, tool, items, mergeNats, mergeDir, mergeGap, mergeBg, stageBox }),
@@ -715,7 +649,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
     const el = imgRef.current;
     if (!el || tool !== 'rounded') return undefined;
     const sync = () => {
-      if (el.naturalWidth) setRoundScale(el.clientWidth / el.naturalWidth);
+      if (imgNat.w) setRoundScale(el.clientWidth / imgNat.w);
     };
     sync();
     const ro = new ResizeObserver(sync);
@@ -728,74 +662,121 @@ export default function ImagesPage({ initialIn, initialIns }) {
   }, [tool, active?.key, radius, imgNat.w]);
 
   /* ---------- 文件入列 / 交棒 / 移除 ---------- */
-  const addFiles = useCallback(async (fileList) => {
-    const next = [];
-    for (const file of Array.from(fileList || [])) {
-      if (items.length + next.length >= MAX_FILES) {
-        message.warning(`单次最多 ${MAX_FILES} 张`);
-        break;
-      }
-      if (!file.type && !/\.(png|jpe?g|webp|gif)$/i.test(file.name)) continue;
-      try {
-        const data = await fileToBase64(file);
-        const key = `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`;
-        const url = URL.createObjectURL(file);
-        next.push({
-          key, name: file.name, size: file.size, data, url,
-          origName: file.name, origData: data, origUrl: url, origSize: file.size,
-          status: 'pending', error: '',
-        });
-      } catch { /* skip */ }
+  const resetDraft = useCallback(() => {
+    setItems([]);
+    setActiveKey(null);
+    setLastResult(null);
+    setAiCompareMap([]);
+    setCompareOn(false);
+    setEraseStrokes([]);
+    setNowmAreas([]);
+    setSelectedKeys([]);
+    setApplyScope('current');
+    setExportedRefs([]);
+    setWmImage(null);
+    setSession(createSession());
+    resetHistory();
+  }, [resetHistory, setItems, setActiveKey, setLastResult, setAiCompareMap, setCompareOn, setEraseStrokes,
+    setNowmAreas, setSelectedKeys, setApplyScope, setExportedRefs, setWmImage, setSession]);
+
+  const handleDraftError = (error) => {
+    if (error.status === 410) resetDraft();
+    message.error(error.message);
+  };
+
+  const reportOperationFailure = (operation, error) => {
+    if (error.name === 'AbortError') {
+      setLastResult({ operation, cancelled: true });
+      message.info(error.message);
+    } else {
+      if (error.status !== 410) setLastResult({ operation, error: error.message });
+      handleDraftError(error);
     }
-    if (next.length) {
-      const merged = [...stateRef.current.items, ...next].slice(0, MAX_FILES);
-      const nextKey = activeKey || merged[0]?.key || null;
-      setItems(merged);
-      if (!activeKey && nextKey) setActiveKey(nextKey);
-      setLastResult(null);
-      setEraseStrokes([]);
-      setNowmAreas([]);
-      commitHistory({
-        items: merged,
-        activeKey: nextKey,
-        eraseStrokes: [],
-        nowmAreas: [],
-        aiCompareMap: [],
-        compareOn: false,
-        lastResult: null,
-        label: merged.length === next.length ? '导入原图' : `添加 ${next.length} 张`,
-      });
-    }
-  }, [items.length, message, activeKey, commitHistory]);
+  };
 
   useEffect(() => {
-    const ins = (initialIns && initialIns.length) ? initialIns : (initialIn ? [initialIn] : []);
-    if (!ins.length) return undefined;
+    if (!items.length) return undefined;
     let alive = true;
-    (async () => {
-      const files = [];
-      try {
-        for (const p of ins) {
-          const res = await fetch(`/api/files/raw?path=${encodeURIComponent(p)}`);
-          if (!res.ok) {
-            const d = await res.json().catch(() => ({}));
-            throw new Error(d.error || '读取文件失败');
-          }
-          const blob = await res.blob();
-          const name = String(p).split(/[\\/]/).pop() || 'image';
-          files.push(new File([blob], name, { type: blob.type || 'image/png' }));
-        }
-        if (alive && files.length) await addFiles(files);
-      } catch (e) {
-        message.error(e.message);
-      } finally {
-        if (alive) stripInParam();
+    const touch = () => api('POST', `${draftUrl}/touch`, { session }).catch((error) => {
+      if (!alive || error.status !== 410) return;
+      resetDraft();
+      message.warning(error.message);
+    });
+    touch();
+    const timer = setInterval(touch, 5 * 60_000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [session, items.length > 0, message, resetDraft]);
+
+  const importOne = async (file) => {
+    const path = typeof file === 'string' ? file : file.path;
+    if (path) {
+      if (typeof file !== 'string') await api('POST', '/api/paths/allow', { path });
+      return sendDraft('import', { path });
+    }
+    const query = new URLSearchParams({ session, name: file.name });
+    const response = await fetch(`/api/images/draft-upload?${query}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '图片导入失败');
+    return data;
+  };
+
+  const addFiles = async (files) => {
+    if (busy) return;
+    const all = Array.from(files || []);
+    if (!all.length) return;
+    setBusy(true);
+    try {
+      const batch = all.slice(0, Math.max(0, MAX_FILES - items.length));
+      if (batch.length < all.length) message.warning(`最多保留 ${MAX_FILES} 张`);
+      const next = [];
+      for (const [index, file] of batch.entries()) {
+        setImportStatus(`正在导入 ${index + 1}/${batch.length}`);
+        try {
+          const item = originalItem(await importOne(file));
+          next.push(item);
+          setItems((prev) => [...prev, item]);
+          setActiveKey((prev) => prev || item.key);
+        } catch (error) { message.error(error.message); }
       }
-    })();
-    return () => { alive = false; };
-  }, [initialIn, initialIns]); // eslint-disable-line react-hooks/exhaustive-deps
+      if (next.length) {
+        const merged = [...items, ...next];
+        const key = stateRef.current.activeKey || merged[0].key;
+        commitHistory({ ...stateRef.current, items: merged, activeKey: key, label: `导入 ${next.length} 张` });
+      }
+    } finally {
+      setBusy(false);
+      setImportStatus('');
+    }
+  };
+
+  const pickFiles = async () => {
+    const picker = window.pywebview?.api?.pick_note_files;
+    if (!picker) { inputRef.current?.click(); return; }
+    try {
+      const paths = await picker();
+      const files = Array.isArray(paths) ? paths : paths ? [paths] : [];
+      for (const path of files) await api('POST', '/api/paths/allow', { path });
+      await addFiles(files);
+    } catch (error) {
+      message.error(error.message);
+    }
+  };
+
+  useEffect(() => {
+    const paths = initialIns?.length ? initialIns : initialIn ? [initialIn] : [];
+    if (!paths.length || busy) return;
+    const signature = JSON.stringify(paths);
+    if (signature === consumedInput.current) return;
+    consumedInput.current = signature;
+    stripInParam();
+    void addFiles(paths);
+  }, [initialIn, initialIns, busy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const removeItem = (key) => {
+    if (busy) return;
+    setSelectedKeys((prev) => prev.filter((id) => id !== key));
     const rest = stateRef.current.items.filter((x) => x.key !== key);
     const nextKey = activeKey === key ? (rest[0]?.key || null) : activeKey;
     setItems(rest);
@@ -808,119 +789,81 @@ export default function ImagesPage({ initialIn, initialIns }) {
     });
   };
 
-  const clearAll = () => {
-    setItems([]);
-    setActiveKey(null);
-    setLastResult(null);
-    setAiCompareMap([]);
-    setCompareOn(false);
-    setEraseStrokes([]);
-    setNowmAreas([]);
-    resetHistory();
+  const clearAll = async () => {
+    if (busy) return;
+    if (imageExport.task) { message.info('请等待后台导出结束后再清空草稿'); return; }
+    try {
+      await sendDraft('clear');
+      resetDraft();
+      imageExport.reset();
+    } catch (error) {
+      handleDraftError(error);
+    }
   };
 
   useEffect(() => {
-    if (!active) {
-      setImgNat({ w: 0, h: 0 });
-      setCrop({ x: 0, y: 0, w: 0, h: 0 });
-      return;
-    }
-    const im = new Image();
-    im.onload = () => {
-      const nat = { w: im.naturalWidth, h: im.naturalHeight };
-      setImgNat(nat);
-      const ratio = getRatioValue(cropRatio);
-      setCrop(ratio
-        ? applyPresetToCrop(ratio, nat, null)
-        : { x: 0, y: 0, w: nat.w, h: nat.h });
-    };
-    im.src = active.url;
-  }, [active?.key, active?.url, tool]); // eslint-disable-line react-hooks/exhaustive-deps
+    const identity = `${active?.ref || ''}:${tool}`;
+    if (identity === cropIdentity) return;
+    setCropIdentity(identity);
+    const ratio = getRatioValue(cropRatio);
+    setCrop(ratio && active
+      ? applyPresetToCrop(ratio, imgNat, null)
+      : { x: 0, y: 0, w: imgNat.w, h: imgNat.h });
+  }, [active?.key, active?.ref, tool]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* ---------- 通用处理提交 ---------- */
-  const markResults = useCallback((failedList) => {
-    const failByName = new Map();
-    (failedList || []).forEach((f) => {
-      if (!failByName.has(f.name)) failByName.set(f.name, f.error || '处理失败');
-    });
-    setItems((prev) => {
-      if (failByName.size === 0) return prev.map((it) => ({ ...it, status: 'ok', error: '' }));
-      return prev.map((it) => (failByName.has(it.name)
-        ? { ...it, status: 'fail', error: failByName.get(it.name) }
-        : { ...it, status: 'ok', error: '' }));
-    });
-  }, []);
+  const toolOptions = () => buildProcessOptions({
+    tool, isMerge, stripExif, format, quality,
+    resizeMode, resizeValue, noUpscale,
+    wmText, wmImage, wmPos, wmX, wmY, wmOpacity, wmFontSize, wmScale, imgNat,
+    isPartialCrop: isPartialCrop(), crop, rotate, flip, adjust, radius,
+    padT, padB, padL, padR, padBg,
+    mergeDir, mergeGap, mergeBg, mergeDelay,
+  });
 
-  const runProcess = async (delivery = 'preview') => {
-    if (!items.length) { message.warning('请先添加图片'); return; }
-    const mode = delivery === 'zip' ? 'zip' : (delivery === 'folder' ? 'folder' : 'preview');
-    const stepLabel = toolMeta?.label || '处理';
-    const preItems = items;
+  const exportImages = (delivery = 'folder', direct = false) => {
+    if (busy || imageExport.task) return;
+    const scope = isMerge ? items : saveTargets;
+    if (!scope.length) { message.info('请先勾选要导出的图片'); return; }
+    const operation = isMerge ? 'merge' : delivery === 'zip' ? 'zip' : 'save';
+    return imageExport.start({
+      session, files: scope.map(imageRef), options: isMerge || direct ? toolOptions() : {},
+      apply_options: direct, tool, delivery, target_dir: (targetDir || '').trim(),
+    }, operation, direct);
+  };
+
+  const applyImages = async (sampleOnly = false) => {
+    const images = sampleOnly ? current : targets;
+    if (busy || !images.length) return;
+    const label = toolMeta?.label || '处理';
     setBusy(true);
-    setBusyLabel(mode === 'preview' ? `应用「${stepLabel}」中…` : (mode === 'folder' ? '保存中…' : '处理中…'));
-    if (mode !== 'preview') setLastResult(null);
-    setItems((prev) => prev.map((it) => ({ ...it, status: 'pending', error: '' })));
+    setBusyLabel(sampleOnly ? '正在生成压缩样图' : `正在应用「${label}」`);
     try {
-      const body = {
-        files: preItems.map((it) => ({ name: it.name, data: it.data })),
-        options: buildProcessOptions({
-          tool, isMerge, stripExif, format, quality,
-          resizeMode, resizeValue, noUpscale,
-          wmText, wmImage, wmPos, wmX, wmY, wmOpacity, wmFontSize, wmScale, imgNat,
-          isPartialCrop: isPartialCrop(), crop, rotate, flip, adjust, radius,
-          padT, padB, padL, padR, padBg,
-          mergeDir, mergeGap, mergeBg, mergeDelay,
-        }),
-        delivery: mode,
-      };
-      if (mode === 'folder') {
-        const dir = (targetDir || '').trim();
-        if (dir) body.target_dir = dir;
-      }
-      const d = await api('POST', '/api/images/process', body);
-      if (mode === 'preview' && Array.isArray(d.results)) {
-        const results = mapResultsToItems(d.results, preItems, tool, false);
-        if (tool === 'adjust') setAdjust({ ...DEFAULT_ADJUST });
-        else if (tool === 'transform') { setRotate(0); setFlip(null); }
-        commitProcessedResults(results, preItems, stepLabel, d.failed?.length || 0);
-        if (d.failed?.length) {
-          message.warning(`已应用 ${d.count} 张，${d.failed.length} 张失败：${d.failed[0].error}`);
-        } else {
-          message.success(`已应用「${stepLabel}」，可继续处理或点「保存」`);
-        }
-        setBusyLabel('已应用');
+      const payload = { files: images.map(imageRef), options: toolOptions(), delivery: 'preview',
+        preview_refs: active ? [active.ref] : [] };
+      if (imgNat.w && imgNat.h) payload.basis = [imgNat.w, imgNat.h];
+      const result = await sendDraft('edit', payload);
+      if (sampleOnly) {
+        setSample({ key: sampleKey, url: result.results[0].url });
         return;
       }
-      markResults(d.failed);
-      setLastResult({
-        count: d.count,
-        path: d.path || null,
-        failed: d.failed?.length || 0,
-        filename: d.filename || null,
-        saved: mode === 'folder' ? true : undefined,
-      });
-      if (d.failed?.length) {
-        message.warning(
-          mode === 'folder'
-            ? `${d.count} 个结果 → ${d.path}，${d.failed.length} 张失败`
-            : `${d.count} 个结果，${d.failed.length} 张失败：${d.failed[0].error}`,
-        );
-      } else {
-        message.success(mode === 'folder' ? `已保存到 ${d.path}` : `已处理 ${d.count} 个结果`);
-      }
-      if (mode === 'zip' && d.zip && d.filename) {
-        downloadBlob(base64ToBlob(d.zip, 'application/zip'), d.filename);
-      }
-      if (mode === 'folder') await revealSavedPath(d.path, message);
-      setBusyLabel(mode === 'folder' ? '已保存' : '处理完成');
-    } catch (e) {
-      message.error(e.message);
-      setBusyLabel('失败');
-      setItems((prev) => prev.map((it) => ({ ...it, status: 'fail', error: e.message })));
+      const versions = mapResultsToItems(result.results, items, tool);
+      if (tool === 'adjust') setAdjust({ ...DEFAULT_ADJUST });
+      if (tool === 'transform') { setRotate(0); setFlip(null); }
+      commitProcessedResults(versions, items, label, result);
+      if (result.failed?.length) message.warning(`已应用 ${result.count} 张，失败 ${result.failed.length} 张：${result.failed[0].error}`);
+      else message.success(`已应用「${label}」`);
+    } catch (error) {
+      if (sampleOnly) handleDraftError(error);
+      else reportOperationFailure('apply', error);
     } finally {
-      setTimeout(() => setBusy(false), 320);
+      setBusy(false);
+      setBusyLabel('');
     }
   };
+
+  const saveAiResults = (mode = 'folder') => exportImages(mode);
+  const shortcutActions = useRef(null);
+  shortcutActions.current = { apply: runCurrent, save: saveAiResults };
 
   const pickFolder = async () => {
     if (hasPicker) {
@@ -932,20 +875,21 @@ export default function ImagesPage({ initialIn, initialIns }) {
   };
 
   const onWmFile = async (file) => {
+    if (!file || busy) return;
+    setBusy(true);
+    setBusyLabel('正在导入水印');
     try {
-      const data = await fileToBase64(file);
-      const url = URL.createObjectURL(file);
-      setWmImage({ name: file.name, data, url });
-      setWmScale(100);
-      const probe = new Image();
-      probe.onload = () => setWmImgNat({ w: probe.naturalWidth, h: probe.naturalHeight });
-      probe.src = url;
-    } catch (e) {
-      message.error(e.message);
+      const item = await importOne(file);
+      setWmImage(item);
+      setWmImgNat({ w: item.width, h: item.height });
+    } catch (error) {
+      handleDraftError(error);
+    } finally {
+      setBusy(false);
+      setBusyLabel('');
     }
   };
 
-  /* ---------- 水印 / 去水印 / 裁剪拖拽 ---------- */
   const wmDrag = useRef(null);
   const beginWmDrag = (mode) => (e) => {
     e.preventDefault();
@@ -1124,6 +1068,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
     const onKey = (e) => {
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
+      if (busy) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && (e.key === 'z' || e.key === 'Z')) {
         e.preventDefault();
@@ -1138,16 +1083,16 @@ export default function ImagesPage({ initialIn, initialIns }) {
       }
       if (mod && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
-        if (items.length && !savingResults) saveAiResults();
+        if (items.length) shortcutActions.current.save();
         return;
       }
       if (e.key === 'Escape' && tool === 'transform') {
         resetCrop();
         return;
       }
-      if (e.key === 'Enter' && !busy && items.length) {
+      if (e.key === 'Enter' && items.length && !e.target?.closest?.('button, [role=button]')) {
         e.preventDefault();
-        runCurrent();
+        shortcutActions.current.apply();
         return;
       }
       if (tool !== 'transform' || !imgNat.w) return;
@@ -1235,7 +1180,10 @@ export default function ImagesPage({ initialIn, initialIns }) {
     () => TOOL_GROUPS.find((g) => g.items.some((t) => t.key === tool)) || TOOL_GROUPS[0],
     [tool],
   );
-  const hasUnsaved = lastResult?.saved === false;
+  const unsavedCount = items.filter((item) => item.ref !== item.origRef && !exportedRefs.includes(item.ref)).length;
+  const hasUnsaved = unsavedCount > 0;
+  const activeModified = !!active && active.ref !== active.origRef;
+  const activeExported = activeModified && exportedRefs.includes(active.ref);
   const hasModified = useMemo(
     () => items.some((it) => it.origUrl && it.origUrl !== it.url),
     [items],
@@ -1333,13 +1281,13 @@ export default function ImagesPage({ initialIn, initialIns }) {
             <Button
               size="small"
               icon={<RedoOutlined />}
-              disabled={!canRedoHist}
+              disabled={busy || !canRedoHist}
               onClick={redoHistory}
               title="重做 (Ctrl+Shift+Z)"
             >
               重做
             </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => inputRef.current?.click()}>
+            <Button type="primary" icon={<PlusOutlined />} onClick={pickFiles} disabled={busy}>
               添加图片
             </Button>
           </>
@@ -1370,13 +1318,22 @@ export default function ImagesPage({ initialIn, initialIns }) {
           canUndo={canUndoHist}
           canRedo={canRedoHist}
           hasModified={hasModified}
-          onJump={jumpHistory}
-          onUndo={undoHistory}
-          onRedo={redoHistory}
-          onRestore={restoreOriginals}
+          onJump={(index) => { if (!busy) jumpHistory(index); }}
+          onUndo={() => { if (!busy) undoHistory(); }}
+          onRedo={() => { if (!busy) redoHistory(); }}
+          onRestore={() => { if (!busy) restoreOriginals(); }}
         />
       </div>
-      <BusyOverlay busy={busy} busyLabel={busyLabel} />
+      <ImageExportStatus {...imageExport} />
+      {importStatus && <div className="img-sample-status" role="status">{importStatus}</div>}
+      {displayedActive !== active && (
+        <div className="img-sample-status">
+          <span>当前图片的压缩样图</span>
+          <Button size="small" type="link" onClick={() => setSample(null)}>返回工作图</Button>
+        </div>
+      )}
+      <BusyOverlay busy={busy && !importStatus} busyLabel={busyLabel} cancelState={cancelState}
+        onCancel={activeJob ? cancelJob : null} />
       <input
         ref={inputRef}
         type="file"
@@ -1398,10 +1355,13 @@ export default function ImagesPage({ initialIn, initialIns }) {
           dragOver={dragOver}
           setDragOver={setDragOver}
           addFiles={addFiles}
-          onPickClick={() => inputRef.current?.click()}
-          active={active}
+          onPickClick={pickFiles}
+          active={displayedActive}
           items={items}
           setActiveKey={setActiveKey}
+          selectedKeys={selectedKeys}
+          toggleSelected={toggleSelected}
+          allowSelection={!isMerge && !busy}
           removeItem={removeItem}
           clearAll={clearAll}
           tool={tool}
@@ -1412,8 +1372,6 @@ export default function ImagesPage({ initialIn, initialIns }) {
           runCurrent={runCurrent}
           stageBox={stageBox}
           imgNat={imgNat}
-          setImgNat={setImgNat}
-          setRoundScale={setRoundScale}
           padT={padT}
           padR={padR}
           padB={padB}
@@ -1455,14 +1413,12 @@ export default function ImagesPage({ initialIn, initialIns }) {
           crop={crop}
           cropBoxStyle={cropBoxStyle}
           rotate={rotate}
-          hasModified={hasModified}
-          hasUnsaved={hasUnsaved}
+          hasModified={activeModified}
+          activeExported={activeExported}
         />
         <ImageInspector
           toolMeta={toolMeta}
           lastResult={lastResult}
-          okCount={okCount}
-          failCount={failCount}
           itemsCount={items.length}
           activePreset={activePreset}
           applyPreset={applyPreset}
@@ -1470,9 +1426,19 @@ export default function ImagesPage({ initialIn, initialIns }) {
           busy={busy}
           isMerge={isMerge}
           runCurrent={runCurrent}
-          savingResults={savingResults}
+          savingResults={!!imageExport.task}
           hasUnsaved={hasUnsaved}
           saveAiResults={saveAiResults}
+          unsavedCount={unsavedCount}
+          selectedCount={selected.length}
+          appliesFocused={appliesFocused}
+          applyScope={scope}
+          saveScope={saveScope}
+          saveCount={saveTargets.length}
+          previewSample={tool === 'compress' ? () => applyImages(true) : null}
+          directExport={tool === 'compress' ? () => exportImages('folder', true) : null}
+          setApplyScope={setApplyScope}
+          targetsCount={targets.length}
           dataDir={dataDir}
           targetDir={targetDir}
           setTargetDir={setTargetDir}

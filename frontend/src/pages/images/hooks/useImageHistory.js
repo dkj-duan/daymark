@@ -14,8 +14,10 @@ const EMPTY_SNAPSHOT = {
 /**
  * 图片工作区快照历史（撤回 / 重做 / 步骤跳转 / 恢复初始）。
  */
+const history = { stack: [], idx: -1 };
+
 export default function useImageHistory(stateRef, applySnap) {
-  const histRef = useRef({ stack: [], idx: -1 });
+  const histRef = useRef(history);
   const [histTick, setHistTick] = useState(0);
 
   const commitHistory = useCallback((snap) => {

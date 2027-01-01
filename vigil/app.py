@@ -339,6 +339,12 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
         if m and method == "GET":
             return self._compare_file(m.group(1), m.group(2))
         # 拖放导入：WebView2 不暴露 file.path，整文件流到系统临时目录（不污染 videos/）
+        if path == "/api/images/draft-upload" and method == "POST":
+            return self._image_draft_upload(query)
+        if path == "/api/images/draft-file" and method == "GET":
+            return self._image_draft_file(query)
+        if path == "/api/videos/frame-file" and method == "GET":
+            return self._video_frame_file(query)
         if path == "/api/videos/import" and method == "POST":
             return self._video_import(query)
         # PDF 工具集专用拖放上传：支持单文件最大 500MB，落 tmp/pdf-results/uploads/

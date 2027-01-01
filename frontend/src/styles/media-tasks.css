@@ -191,7 +191,7 @@ html[data-theme="dark"] .media-tasks-page .rw-list {
 .mt-status[data-status="done"] { color: color-mix(in srgb, var(--green) 82%, var(--text)); background: var(--green-bg); }
 .mt-status[data-status="running"] { color: var(--primary); background: var(--primary-weak); }
 .mt-status[data-status="error"] { color: color-mix(in srgb, var(--red) 84%, var(--text)); background: var(--red-bg); }
-.mt-status[data-status="interrupted"] { color: color-mix(in srgb, var(--orange) 58%, var(--text)); background: var(--orange-bg); }
+.mt-status:is([data-status="interrupted"], [data-status="partial"]) { color: color-mix(in srgb, var(--orange) 58%, var(--text)); background: var(--orange-bg); }
 .mt-times {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));

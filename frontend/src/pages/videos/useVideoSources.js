@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { createMediaDraft } from '../../features/media/createMediaDraft.js';
 import { allowUserPath } from '../../lib/util.js';
 import { MAX_SRCS } from './constants.jsx';
 import { formatBytes } from './utils.js';
@@ -6,10 +7,12 @@ import { formatBytes } from './utils.js';
 /**
  * 源视频列表：添加 / 拖放导入 / 系统对话框选择。
  */
-export function useVideoSources({ message, setResults }) {
+const useSourcesDraft = createMediaDraft();
+
+export function useVideoSources({ message, setResults, kind = 'video' }) {
   const inputRef = useRef(null);
-  const [srcs, setSrcs] = useState([]);
-  const [activeIdx, setActiveIdx] = useState(0);
+  const [srcs, setSrcs] = useSourcesDraft(`${kind}:srcs`, []);
+  const [activeIdx, setActiveIdx] = useSourcesDraft(`${kind}:active`, 0);
   const [dragOver, setDragOver] = useState(false);
 
   const addPaths = useCallback((paths) => {
@@ -30,7 +33,7 @@ export function useVideoSources({ message, setResults }) {
       return next;
     });
     setResults([]);
-  }, [message]);
+  }, [message, setResults, setSrcs]);
 
   /** WebView2 拖放没有 file.path → 流式传到本机换绝对路径。
       用 XHR 而不是 fetch：只有 XHR 能报上传进度——拖一个几 GB 的视频进来时

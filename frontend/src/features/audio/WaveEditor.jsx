@@ -4,13 +4,35 @@ import { PauseOutlined, PlayCircleOutlined } from '@ant-design/icons';
 import WaveSurfer from 'wavesurfer.js';
 import TimelinePlugin from 'wavesurfer.js/dist/plugins/timeline.esm.js';
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js';
-import { fmtTime, selKeyOf, SPEED_OPTIONS } from './audioUtils.js';
+import { allowUserPath } from '../../lib/util.js';
+import { fileUrl, loadWaveform, fmtTime, selKeyOf, SPEED_OPTIONS } from './audioUtils.js';
+import WaveOverview from './WaveOverview.jsx';
 
 const SEL_COLOR_KEEP = 'rgba(37, 99, 235, 0.16)';
 const SEL_COLOR_CUT = 'rgba(229, 72, 77, 0.20)';
+const WAVE_HEIGHT = 128;
+const TIMELINE_HEIGHT = 22;
 
 /** 波形编辑器：波形 + 时间轴 + 拖拽选区 + 播放/缩放/音量 */
-export default function WaveEditor({ url, selection, onSelection, cutMode, speed = 1, onSpeedChange }) {
+export default function WaveEditor({ path, selection, onSelection, cutMode, speed = 1, onSpeedChange }) {
+  const [playablePath, setPlayablePath] = useState('');
+  const url = path && path === playablePath ? new URL(fileUrl(path), window.location.origin).href : '';
+  const mediaRef = useRef(null);
+  const [wave, setWave] = useState(null);
+  useEffect(() => {
+    if (!path) return undefined;
+    let alive = true;
+    allowUserPath(path).then(() => {
+      if (alive) setPlayablePath(path);
+      if (alive) return loadWaveform(path);
+      return null;
+    }).then((data) => { if (alive) setWave({ path, data }); })
+      .catch(() => { if (alive) setWave({ path, data: null }); });
+    return () => { alive = false; };
+  }, [path]);
+  const envelope = wave?.path === path ? wave.data : null;
+  const missing = !!path && wave?.path === path && !envelope;
+  const frameRef = useRef(null);
   const holderRef = useRef(null);
   const wsRef = useRef(null);
   const regionsRef = useRef(null);
@@ -28,9 +50,11 @@ export default function WaveEditor({ url, selection, onSelection, cutMode, speed
   const [cur, setCur] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
-  const [zoom, setZoom] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [viewport, setViewport] = useState(null);
   const [failed, setFailed] = useState(false);
   const [hasSel, setHasSel] = useState(false);
+  const showOverview = !!viewport && duration > 0 && !!envelope && !failed;
   loopRef.current = loopSel;
 
   useEffect(() => {
@@ -39,12 +63,18 @@ export default function WaveEditor({ url, selection, onSelection, cutMode, speed
     setCur(0);
     setDuration(0);
     setHasSel(false);
+    setViewport(null);
+    setZoom(1);
     appliedKey.current = '';
-    if (!url) return undefined;
+    if (!url || !envelope || !mediaRef.current) return undefined;
     const ws = WaveSurfer.create({
       container: holderRef.current,
       url,
-      height: 128,
+      media: mediaRef.current,
+      peaks: [envelope.peaks],
+      duration: envelope.duration,
+      height: WAVE_HEIGHT,
+      hideScrollbar: true,
       waveColor: 'rgba(16, 185, 129, 0.55)',
       progressColor: 'rgba(16, 185, 129, 0.92)',
       cursorColor: '#2563eb',
@@ -57,10 +87,23 @@ export default function WaveEditor({ url, selection, onSelection, cutMode, speed
     const regions = RegionsPlugin.create();
     ws.registerPlugin(regions);
     ws.registerPlugin(TimelinePlugin.create({
-      height: 22, style: { fontSize: '11px', color: 'var(--text3)' },
+      height: TIMELINE_HEIGHT, style: { fontSize: '11px', color: 'var(--text3)' },
     }));
     wsRef.current = ws;
     regionsRef.current = regions;
+
+    const syncViewport = () => {
+      const length = ws.getDuration();
+      const width = ws.getWrapper().clientWidth;
+      const visible = ws.getWidth();
+      if (!length || !visible || width - visible < 2) {
+        setViewport(null);
+        return;
+      }
+      const span = length * visible / width;
+      const start = Math.max(0, Math.min(length - span, length * ws.getScroll() / width));
+      setViewport((prev) => prev?.span === span && prev?.start === start ? prev : { start, span });
+    };
 
     regions.enableDragSelection({ color: SEL_COLOR_KEEP });
     const keepSingle = (r) => {
@@ -72,20 +115,22 @@ export default function WaveEditor({ url, selection, onSelection, cutMode, speed
         r.setOptions?.({ color: selColor() });
         appliedKey.current = selKeyOf(r);
         setHasSel(r.end > r.start);
-        onSelection({ start: r.start, end: r.end });
+        onSelRef.current({ start: r.start, end: r.end });
       }),
       regions.on('region-updated', (r) => {
         appliedKey.current = selKeyOf(r);
         setHasSel(r.end > r.start);
-        onSelection({ start: r.start, end: r.end });
+        onSelRef.current({ start: r.start, end: r.end });
       }),
       regions.on('region-removed', () => {
         appliedKey.current = '';
         setHasSel(false);
-        onSelection(null);
+        onSelRef.current(null);
       }),
       ws.on('ready', () => {
         setDuration(ws.getDuration());
+        setCur(ws.getCurrentTime());
+        setPlaying(ws.isPlaying());
         ws.setVolume(volume);
         try { ws.setPlaybackRate(Number(speed) || 1); } catch { /* ignore */ }
       }),
@@ -99,6 +144,9 @@ export default function WaveEditor({ url, selection, onSelection, cutMode, speed
       ws.on('play', () => setPlaying(true)),
       ws.on('pause', () => setPlaying(false)),
       ws.on('finish', () => setPlaying(false)),
+      ws.on('scroll', syncViewport),
+      ws.on('redrawcomplete', syncViewport),
+      ws.on('zoom', syncViewport),
       ws.on('error', () => setFailed(true)),
     ];
     return () => {
@@ -108,7 +156,7 @@ export default function WaveEditor({ url, selection, onSelection, cutMode, speed
       wsRef.current = null;
       regionsRef.current = null;
     };
-  }, [url]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [url, envelope]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const selKey = selKeyOf(selection);
   useEffect(() => {
@@ -138,9 +186,25 @@ export default function WaveEditor({ url, selection, onSelection, cutMode, speed
   }, [speed]);
   useEffect(() => {
     const ws = wsRef.current;
-    if (!ws || !duration) return;
-    ws.zoom(zoom > 0 ? zoom : (holderRef.current?.clientWidth || 800) / duration);
-  }, [zoom, duration]);
+    const frame = frameRef.current;
+    if (!ws || !frame || !duration) return;
+    let previousWidth = -1;
+    let previousHeight = -1;
+    const fitWaveform = () => {
+      const width = ws.getWidth();
+      const guide = frame.querySelector('.aud-wave-overview');
+      const guideSpace = guide ? guide.offsetHeight + parseFloat(getComputedStyle(frame).rowGap) : 0;
+      const height = Math.min(WAVE_HEIGHT, Math.max(48, Math.floor(frame.clientHeight - guideSpace - TIMELINE_HEIGHT)));
+      if (!width || (width === previousWidth && height === previousHeight)) return;
+      previousWidth = width;
+      previousHeight = height;
+      ws.setOptions({ height, minPxPerSec: zoom === 1 ? 0 : width * zoom / duration });
+    };
+    fitWaveform();
+    const resize = new ResizeObserver(fitWaveform);
+    resize.observe(frame);
+    return () => resize.disconnect();
+  }, [zoom, duration, showOverview]);
 
   useEffect(() => {
     if (!duration) return undefined;
@@ -175,6 +239,10 @@ export default function WaveEditor({ url, selection, onSelection, cutMode, speed
   }, [duration]);
 
   const togglePlay = () => wsRef.current?.playPause?.();
+  const scrollWaveform = (time) => {
+    const ws = wsRef.current;
+    if (ws && duration) ws.setScroll(time / duration * ws.getWrapper().clientWidth);
+  };
   const playSelection = () => {
     const ws = wsRef.current;
     if (!ws || !selection || selection.end <= selection.start) return;
@@ -191,11 +259,21 @@ export default function WaveEditor({ url, selection, onSelection, cutMode, speed
 
   return (
     <div className="card aud-wave-card">
-      <div className="aud-wave-holder" ref={holderRef}>
-        {failed && <div className="aud-wave-failed">波形加载失败：文件可能不存在或无法解码</div>}
-        {!url && <div className="aud-wave-failed">正在解密音频…</div>}
+      <div ref={frameRef} className={`aud-wave-frame${showOverview ? ' has-overview' : ''}`}>
+        <div className="aud-wave-holder" ref={holderRef}>
+          {failed && <div className="aud-wave-failed">波形加载失败：文件可能不存在或无法解码</div>}
+          {!url && <div className="aud-wave-failed">正在准备音频…</div>}
+          {url && !envelope && !missing && <div className="aud-wave-failed">正在生成波形…</div>}
+          {missing && <div className="aud-wave-failed">波形加载失败，可直接试听</div>}
+        </div>
+        {showOverview && (
+          <WaveOverview peaks={envelope.peaks} duration={duration} start={viewport.start}
+            span={viewport.span} playhead={cur} onScroll={scrollWaveform} />
+        )}
       </div>
-      <div className="aud-wave-ctrl">
+      {url && <audio key={url} ref={mediaRef} controls={!envelope || failed}
+        hidden={!!envelope && !failed} preload="metadata" src={url} />}
+      {envelope && !failed && <div className="aud-wave-ctrl">
         <Button type="primary" shape="circle" icon={playing ? <PauseOutlined /> : <PlayCircleOutlined />}
           onClick={togglePlay} disabled={!duration} title="播放 / 暂停 (Space)" />
         {hasSel && (
@@ -227,16 +305,16 @@ export default function WaveEditor({ url, selection, onSelection, cutMode, speed
             ))}
           </div>
         )}
-        <Button size="small" onClick={() => setZoom((z) => Math.max(0, Math.round(z / 1.6)))}
+        <Button size="small" disabled={zoom === 1 || !duration} onClick={() => setZoom((z) => (z <= 1.61 ? 1 : z / 1.6))}
           title="缩小">−</Button>
-        <Button size="small" onClick={() => setZoom((z) => Math.max(24, (z || 24) * 1.6))}
+        <Button size="small" disabled={!duration || zoom >= 256} onClick={() => setZoom((z) => Math.min(256, z * 1.6))}
           title="放大">＋</Button>
-        {zoom > 0 && (
-          <Button size="small" type="text" onClick={() => setZoom(0)} title="适配宽度">适配</Button>
+        {zoom > 1 && (
+          <Button size="small" type="text" onClick={() => setZoom(1)} title="适配宽度">适配</Button>
         )}
         <Slider min={0} max={1} step={0.05} value={volume} style={{ width: 76 }}
           tooltip={{ open: false }} onChange={setVolume} />
-      </div>
+      </div>}
       {duration > 0 && (
         <div className="aud-wave-kbd">
           <span>Space 播放/暂停</span>

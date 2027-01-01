@@ -169,6 +169,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "images": {
         "output_dir": "",
+        "draft_limit_gib": 2,
     },
     "videos": {
         "ffmpeg_path": "",
@@ -774,7 +775,10 @@ def todo_view(stored: dict | None) -> dict:
 
 def images_view(stored: dict | None) -> dict:
     raw = stored or {}
-    return {"output_dir": str(raw.get("output_dir") or "")}
+    return {
+        "output_dir": str(raw.get("output_dir") or ""),
+        "draft_limit_gib": _clamp_int(raw.get("draft_limit_gib"), 1, 16, DEFAULTS["images"]["draft_limit_gib"]),
+    }
 
 
 def videos_view(stored: dict | None) -> dict:

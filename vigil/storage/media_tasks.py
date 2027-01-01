@@ -63,6 +63,19 @@ class MediaTaskStorageMixin:
                             "WHERE id = ? AND status = 'queued'", (now_ms(), task_id))
         return row.rowcount == 1
 
+    def active_media_inputs(self):
+        rows = self._fetch_all(
+            "SELECT request FROM media_tasks WHERE kind IN ('audio', 'video') AND status IN ('queued', 'running')",
+            (), lambda row: row[0])
+        paths = set()
+        for raw in rows:
+            request = json.loads(raw)
+            paths.update(request.get("srcs") or ())
+            options = request.get("options") or {}
+            if request.get("tool") == "cover" and isinstance(options.get("image"), str):
+                paths.add(options["image"])
+        return paths
+
     def active_media_paths(self, kind: str) -> set:
         return set(self._fetch_all(
             "SELECT path FROM media_tasks WHERE kind = ? AND status IN ('queued', 'running')",
@@ -86,6 +99,12 @@ class MediaTaskStorageMixin:
         row = self._execute("UPDATE media_tasks SET status = 'cancelled', finished_at = ? "
                             "WHERE id = ? AND status = 'queued'", (now_ms(), task_id))
         return row.rowcount == 1
+
+    def cancel_running_media_task(self, task_id: str, *, result=None):
+        self._execute(
+            "UPDATE media_tasks SET status = 'cancelled', finished_at = ?, result = ? "
+            "WHERE id = ? AND status = 'running'",
+            (now_ms(), json.dumps(result, ensure_ascii=False) if result is not None else None, task_id))
 
     def interrupt_media_tasks(self) -> int:
         row = self._execute("UPDATE media_tasks SET status = 'interrupted', finished_at = ?, error = ? "

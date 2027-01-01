@@ -1,4 +1,4 @@
-import { mediaTaskError, useMediaTaskPoll } from '../hooks/useMediaTaskPoll.js';
+import { submitMediaTask, waitForMediaTask } from '../hooks/useMediaTaskPoll.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePagePending } from '../components/PagePreparation.jsx';
 import {
@@ -9,6 +9,8 @@ import {
   PlusOutlined, StopOutlined, VideoCameraOutlined,
   CloudDownloadOutlined, CheckCircleOutlined, ReloadOutlined,
 } from '@ant-design/icons';
+import MediaJobActions from '../features/media/MediaJobActions.jsx';
+import { createMediaDraft } from '../features/media/createMediaDraft.js';
 import { api } from '../lib/api.js';
 import { revealSavedPath } from '../lib/downloads.js';
 import { allowUserPath } from '../lib/util.js';
@@ -29,6 +31,8 @@ import { stripInParam } from '../features/files/fmShared.jsx';
  * 视频处理：对齐图片处理设计语言——顶栏工具 + 大预览 + 右侧浮空坞 + 底栏。
  * 时长截取 = 缩略图时间轴拖选；画面裁剪 = 预览上框选（同图片变换）。
  */
+const useDraft = createMediaDraft();
+
 export default function VideosPage({ initialTool = null, initialIns = null }) {
   const { message, modal } = AntApp.useApp();
   const videoRef = useRef(null);
@@ -36,19 +40,20 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
   const filmstripRef = useRef(null);
 
   // 支持 #/videos?tool=audio 这类深链（工具箱「音频处理」卡片直达音频转换）
-  const [tool, setTool] = useState(
+  const [tool, setTool] = useDraft('tool',
     TOOLS.some((t) => t.key === initialTool) ? initialTool : 'compress',
   );
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [jobId, setJobId] = useState('');
+  const [busy, setBusy] = useDraft('busy', false);
+  const [progress, setProgress] = useDraft('progress', 0);
+  const [jobId, setJobId] = useDraft('jobId', '');
+  const [canCancel, setCanCancel] = useDraft('canCancel', false);
   const [targetDir, setTargetDir] = useState('');
   const [preferencesReady, setPreferencesReady] = useState(false);
   const [dataDir, setDataDir] = useState('');
   usePagePending(!preferencesReady);
-  const [results, setResults] = useState([]);
-  const [opHistory, setOpHistory] = useState([]);
-  const [busyLabel, setBusyLabel] = useState('处理中');
+  const [results, setResults] = useDraft('results', []);
+  const [opHistory, setOpHistory] = useDraft('opHistory', []);
+  const [busyLabel, setBusyLabel] = useDraft('busyLabel', '处理中');
   const hasPicker = typeof window !== 'undefined' && !!window.pywebview?.api?.pick_folder;
 
   // FFmpeg 探测/安装
@@ -115,34 +120,39 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
   const [framesLoading, setFramesLoading] = useState(false);
 
   // params
-  const [crf, setCrf] = useState(23);
-  const [maxH, setMaxH] = useState(0);
-  const [trimStart, setTrimStart] = useState(0);
-  const [trimEnd, setTrimEnd] = useState(0);
-  const [crop, setCrop] = useState({ x: 0, y: 0, w: 0, h: 0 });
-  const [cropRatio, setCropRatio] = useState('free');
-  const [fmt, setFmt] = useState('mp4');
-  const [resizeW, setResizeW] = useState(0);
-  const [resizeH, setResizeH] = useState(0);
-  const [rotate, setRotate] = useState(0);
-  const [flip, setFlip] = useState('');
-  const [coverImage, setCoverImage] = useState('');
-  const [audioFmt, setAudioFmt] = useState('mp3');
-  const [audioBitrate, setAudioBitrate] = useState('192k');
-  const [frameMode, setFrameMode] = useState('fps');
-  const [frameVal, setFrameVal] = useState(1);
-  const [frameFmt, setFrameFmt] = useState('jpg');
-  const [gifFps, setGifFps] = useState(10);
-  const [gifWidth, setGifWidth] = useState(480);
-  const [speed, setSpeed] = useState(1);
-  const [mute, setMute] = useState(false);
-  const [volume, setVolume] = useState(0);
+  const [crf, setCrf] = useDraft('crf', 23);
+  const [maxH, setMaxH] = useDraft('maxH', 0);
+  const [trimStart, setTrimStart] = useDraft('trimStart', 0);
+  const [trimEnd, setTrimEnd] = useDraft('trimEnd', 0);
+  const [crop, setCrop] = useDraft('crop', { x: 0, y: 0, w: 0, h: 0 });
+  const [cropRatio, setCropRatio] = useDraft('cropRatio', 'free');
+  const [fmt, setFmt] = useDraft('fmt', 'mp4');
+  const [resizeW, setResizeW] = useDraft('resizeW', 0);
+  const [resizeH, setResizeH] = useDraft('resizeH', 0);
+  const [rotate, setRotate] = useDraft('rotate', 0);
+  const [flip, setFlip] = useDraft('flip', '');
+  const [coverImage, setCoverImage] = useDraft('coverImage', '');
+  const [audioFmt, setAudioFmt] = useDraft('audioFmt', 'mp3');
+  const [audioBitrate, setAudioBitrate] = useDraft('audioBitrate', '192k');
+  const [frameMode, setFrameMode] = useDraft('frameMode', 'fps');
+  const [frameVal, setFrameVal] = useDraft('frameVal', 1);
+  const [frameFmt, setFrameFmt] = useDraft('frameFmt', 'jpg');
+  const [gifFps, setGifFps] = useDraft('gifFps', 10);
+  const [gifWidth, setGifWidth] = useDraft('gifWidth', 480);
+  const [speed, setSpeed] = useDraft('speed', 1);
+  const [mute, setMute] = useDraft('mute', false);
+  const [volume, setVolume] = useDraft('volume', 0);
   const [currentTime, setCurrentTime] = useState(0);
+  const [geometrySource, setGeometrySource] = useDraft('geometrySource', '');
+  const frameRequest = useRef(0);
   const [previewKey, setPreviewKey] = useState(0);
   const coverInputRef = useRef(null);
   const previewRetryRef = useRef('');   // 已做过 403 兜底重载的源路径
 
   const active = srcs[activeIdx] || '';
+  useEffect(() => {
+    if (TOOLS.some((entry) => entry.key === initialTool)) setTool(initialTool);
+  }, [initialTool, setTool]);
   const videoUrl = active
     ? `/api/videos/file?path=${encodeURIComponent(active)}`
     : '';
@@ -199,16 +209,17 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
       setFrames([]);
       return;
     }
+    const request = ++frameRequest.current;
     setFramesLoading(true);
     setFrames([]);
     try {
       const d = await api('GET',
-        `/api/videos/frames?path=${encodeURIComponent(path)}&count=${FRAME_COUNT}`);
-      setFrames(Array.isArray(d?.frames) ? d.frames : []);
+        `/api/videos/frames?path=${encodeURIComponent(path)}&count=${FRAME_COUNT}&delivery=file`);
+      if (request === frameRequest.current) setFrames(Array.isArray(d?.frames) ? d.frames : []);
     } catch {
-      setFrames([]);
+      if (request === frameRequest.current) setFrames([]);
     } finally {
-      setFramesLoading(false);
+      if (request === frameRequest.current) setFramesLoading(false);
     }
   }, []);
 
@@ -219,10 +230,16 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
     setVidH(0);
     setProbe(null);
     setFrames([]);
-    if (tool === 'trim') setTrimStart(0);
-    if (tool === 'trim') setTrimEnd(0);
-    // crop full by default after meta
-    setCrop({ x: 0, y: 0, w: 0, h: 0 });
+    frameRequest.current += 1;
+    setFramesLoading(false);
+    if (geometrySource !== active) {
+      setGeometrySource(active);
+      setTrimStart(0);
+      setTrimEnd(0);
+      setResizeW(0);
+      setResizeH(0);
+      setCrop({ x: 0, y: 0, w: 0, h: 0 });
+    }
     setPreviewKey((k) => k + 1);
   }, [active, tool]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -234,26 +251,28 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
     setVidW(v.videoWidth || 0);
     setVidH(v.videoHeight || 0);
     if (v.videoWidth && v.videoHeight) {
-      setResizeW(v.videoWidth);
-      setResizeH(v.videoHeight);
+      setResizeW((width) => width || v.videoWidth);
+      setResizeH((height) => height || v.videoHeight);
     }
     if (tool === 'trim' && trimEnd <= 0) setTrimEnd(d || 10);
     if (tool === 'trim' && trimStart > 0 && trimEnd <= trimStart) setTrimEnd(d || 10);
-    if (tool === 'crop' && (!crop.w || crop.w >= vidW)) {
-      setCrop({ x: 0, y: 0, w: v.videoWidth || 0, h: v.videoHeight || 0 });
+    if (tool === 'crop') {
+      setCrop((region) => region.w ? region : { x: 0, y: 0, w: v.videoWidth || 0, h: v.videoHeight || 0 });
     }
     if (active) {
       try {
         const p = await api('POST', '/api/videos/probe', { src: active });
+        if (videoRef.current !== v) return;
         setProbe(p);
         if (p.duration) setDuration(p.duration);
         if (p.width) setVidW(p.width);
         if (p.height) setVidH(p.height);
         if (p.width && p.height) {
-          setResizeW(p.width);
-          setResizeH(p.height);
+          setResizeW((width) => width || p.width);
+          setResizeH((height) => height || p.height);
         }
       } catch {
+        if (videoRef.current !== v) return;
         setProbe({
           duration: d || null,
           width: v.videoWidth || null,
@@ -351,18 +370,19 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
     }, ...prev].slice(0, 30));
   }, []);
 
-  const pollMedia = useMediaTaskPoll();
   const pollJob = useCallback(async (id, toolKey) => {
-    const task = await pollMedia('/api/videos/progress', id, (p) => {
+    const task = await waitForMediaTask('/api/videos/progress', id, (p) => {
       setProgress(p.percent || 0);
+      setCanCancel(p.cancellable);
       if (p.status === 'queued' || p.status === 'running') setBusyLabel(p.status === 'queued' ? '已排队' : '处理中');
     });
-    if (task.status !== 'done') throw new Error(mediaTaskError(task));
     const result = task.result || {};
     setResults(result.results || []);
     setPreviewKey((k) => k + 1);
     const openDir = result.path || task.path;
     recordOpHistory(toolKey, result.count || 0, result.failed?.length || 0, openDir);
+    if (task.status === 'cancelled') { message.info('已取消任务'); return; }
+    if (task.error) throw new Error(task.error);
     if (result.failed?.length) {
       message.warning(`${result.count} 成功，${result.failed.length} 失败：${result.failed[0].error}`);
     } else {
@@ -370,9 +390,10 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
     }
     setBusyLabel('已完成');
     await revealSavedPath(openDir, message);
-  }, [message, pollMedia, recordOpHistory]);
+  }, [message, recordOpHistory, setProgress, setBusyLabel, setResults, setCanCancel]);
 
   const process = async () => {
+    if (busy) return;
     if (!srcs.length) {
       message.warning('请先添加视频路径');
       return;
@@ -391,6 +412,7 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
     setBusy(true);
     setBusyLabel('处理中');
     setResults([]);
+    setJobId('');
     setProgress(5);
     try {
       const body = {
@@ -400,30 +422,19 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
         delivery: 'folder',
       };
       if (targetDir.trim()) body.target_dir = targetDir.trim();
-      const d = await api('POST', '/api/videos/process', body);
-      if (d.job_id) {
-        setJobId(d.job_id);
-        if (d.path) setTargetDir((prev) => prev || d.path);
-        await pollJob(d.job_id, tool);
-      } else {
-        setResults(d.results || []);
-        setProgress(100);
-        setPreviewKey((k) => k + 1);
-        recordOpHistory(tool, d.count || 0, d.failed?.length || 0, d.path);
-        message.success(`已处理 ${d.count} 个结果 → ${d.path || ''}`);
-        setBusyLabel('已完成');
-        await revealSavedPath(d.path, message);
-        await new Promise((r) => { setTimeout(r, 420); });
-      }
+      const d = await submitMediaTask('/api/videos/process', body);
+      setJobId(d.job_id);
+      if (d.path) setTargetDir((prev) => prev || d.path);
+      await pollJob(d.job_id, tool);
     } catch (e) {
-      if (e.name === 'AbortError') return;
+      if (e.name === 'AbortError') { message.info(e.message); return; }
       message.error(e.message);
       setProgress(0);
       setBusyLabel('失败');
       await new Promise((r) => { setTimeout(r, 500); });
     } finally {
       setBusy(false);
-      setJobId('');
+      setCanCancel(false);
       setBusyLabel('处理中');
     }
   };
@@ -799,7 +810,7 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
                   ? '请查看错误提示后重试'
                   : progress > 0 ? `进度 ${progress}%` : '正在调用 FFmpeg，请稍候…'}
             </div>
-            {jobId && <Button type="link" href={`#/media-tasks/${jobId}`}>在后台任务中心查看</Button>}
+            <MediaJobActions id={jobId} cancellable={canCancel} message={message} />
             <div className="vid-busy-ticks" aria-hidden="true">
               {Array.from({ length: 24 }, (_, i) => (
                 <i key={i} className={i < Math.round((progress || 0) / 100 * 24) ? ' on' : ''} />
@@ -1099,6 +1110,7 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
             </div>
             <div className="dock-hint">保存到上方目录 · 完成后自动打开文件夹</div>
           </div>
+          {!busy && <MediaJobActions id={jobId} message={message} />}
         </aside>
       </div>
     </div>

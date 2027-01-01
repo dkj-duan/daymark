@@ -32,6 +32,7 @@ from .devlog import DevlogApiMixin
 from .files import FilesApiMixin
 from .home import HomeApiMixin
 from .images import ImagesApiMixin
+from .image_workspace import ImageWorkspaceApiMixin
 from .inbox import InboxApiMixin
 from .ip import IpApiMixin
 from .json_tools import JsonToolsApiMixin
@@ -79,6 +80,7 @@ class Api(
     OcrApiMixin,
     RecordApiMixin,
     ImagesApiMixin,
+    ImageWorkspaceApiMixin,
     SettingsApiMixin,
     ReportApiMixin,
     ProjectWorkspaceApiMixin,
@@ -193,6 +195,8 @@ class Api(
             ("POST", re.compile(r"^/api/settings$"), self.save_settings),
             ("POST", re.compile(r"^/api/profile/avatar$"), self.upload_avatar),
             ("DELETE", re.compile(r"^/api/profile/avatar$"), self.delete_avatar),
+            ("POST", re.compile(r"^/api/images/draft/(import|touch|clear|edit|effect|export|alpha)$"), self.images_draft),
+            ("GET", re.compile(r"^/api/images/draft/progress$"), self.images_draft_progress),
             ("POST", re.compile(r"^/api/images/process$"), self.images_process),
             ("POST", re.compile(r"^/api/images/remove-watermark$"), self.images_remove_watermark),
             ("POST", re.compile(r"^/api/images/perler$"), self.images_perler),
@@ -740,6 +744,7 @@ class Api(
             ("POST", re.compile(r"^/api/audio/save$"), self.audio_save),
             ("GET", re.compile(r"^/api/audio/progress$"), self.audio_progress),
             ("POST", re.compile(r"^/api/audio/probe$"), self.audio_probe),
+            ("POST", re.compile(r"^/api/audio/waveform$"), self.audio_waveform),
             ("POST", re.compile(r"^/api/audio/extract$"), self.audio_extract),
             ("GET", re.compile(r"^/api/audio/separate/status$"), self.audio_separate_status),
             ("POST", re.compile(r"^/api/audio/separate/manifest$"), self.audio_separate_manifest),

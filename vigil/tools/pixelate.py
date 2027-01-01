@@ -82,7 +82,7 @@ def render(data: bytes, options: dict, name: str = "pixel.png"):
     kmeans = 8 if n_colors > 0 else 0
 
     try:
-        im = Image.open(io.BytesIO(data))
+        im = Image.open(io.BytesIO(data) if isinstance(data, bytes) else data)
         im.load()
     except Exception as e:
         raise ImageToolsError(422, "无法识别的图片") from e

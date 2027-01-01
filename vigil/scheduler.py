@@ -149,6 +149,7 @@ class Scheduler(SchedulerAutoMixin):
                                # 开了自动同步时也在这里静默提交 push/pull（_auto_sync_kinds）
     BACKUP_CHECK_EVERY = 3600  # 每小时检查是否需要创建每周数据库备份
     MEMORY_CLEAN_EVERY = 3600  # 屏幕记忆/时间追踪的保留期清理（小时级任务每小时看一眼）
+    MEDIA_SCRATCH_EVERY = 3600
     CAL_WARM_EVERY = 6 * 3600   # 日历节假日预热周期：库里没有的年份后台拉取
                                 # （已缓存年份零网络；失败走 cal_tools 的 30 分钟退避）
     TRENDING_CHECK_EVERY = 600   # 热榜自动落库的检查周期（每天一轮，失败按退避再来）
@@ -195,6 +196,7 @@ class Scheduler(SchedulerAutoMixin):
         self._last_sync_check = time.time()
         self._last_backup_check = time.time()
         self._last_memory_clean = time.time()
+        self._last_media_scratch = 0
         self._last_ssh_inspect_check = time.time()
         self._last_cal_warm = 0.0    # 0 = 启动第一拍就预热一次日历节假日
         self._last_trending_check = time.time()
@@ -346,6 +348,9 @@ class Scheduler(SchedulerAutoMixin):
                 if now - self._last_memory_clean >= self.MEMORY_CLEAN_EVERY:
                     self._last_memory_clean = now
                     self._pool.submit(self._memory_cleanup)
+                if now - self._last_media_scratch >= self.MEDIA_SCRATCH_EVERY:
+                    self._last_media_scratch = now
+                    self._pool.submit(self._clean_media_scratch)
                 if now - self._last_cal_warm >= self.CAL_WARM_EVERY:
                     self._last_cal_warm = now
                     self._pool.submit(self._calendar_warmup)
@@ -977,6 +982,19 @@ class Scheduler(SchedulerAutoMixin):
                 self.submit_sync(kind)
         except Exception:
             log.exception("同步检查失败")
+
+    def _clean_media_scratch(self):
+        from pathlib import Path
+        from .settings_contract import images_view
+        from .tools import image_workspace, media_scratch
+
+        if str(self.storage.path) == ":memory:":
+            return
+        tmp = Path(self.storage.path).resolve().parent / "tmp"
+        config = images_view(self.storage.get_setting("images"))
+        root = image_workspace.configure(tmp / "image-work", config["draft_limit_gib"])
+        image_workspace.cleanup(root)
+        media_scratch.cleanup(tmp, self.storage.active_media_inputs(), self.storage.active_media_paths("audio"))
 
     def _memory_cleanup(self):
         """保留期清理：屏幕记忆（过期图片/帧行/孤儿 JPEG/活动区间）。"""

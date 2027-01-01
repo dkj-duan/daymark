@@ -14,6 +14,7 @@ import TaskDetail, {
 } from '../features/media/TaskDetail.jsx';
 import TaskHistoryDialog from '../features/media/TaskHistoryDialog.jsx';
 import useWorkspaceQuery from '../hooks/useWorkspaceQuery.js';
+import { controlMediaTask } from '../hooks/useMediaTaskPoll.js';
 import { api } from '../lib/api.js';
 import { revealSavedPath } from '../lib/downloads.js';
 import { fmtTime } from '../lib/util.js';
@@ -70,12 +71,12 @@ function useTaskActions({ go, onRefresh, onRetried, onHistoryChanged }) {
     finally { actionRef.current = false; setBusy(false); }
   };
   const act = (action, id, payload = {}) => run(async () => {
-    const result = await api('POST', `${MEDIA_TASKS_ENDPOINT}/${id}/${action}`, payload);
+    const result = await controlMediaTask(id, action, payload);
     if (action === 'retry') {
       setRetry(null);
       onRetried(result.job_id);
       if (!result.existing) message.success('已重新排队');
-    } else if (action === 'cancel') message.success('任务已取消');
+    } else if (action === 'cancel') message.info('已请求取消任务');
     else {
       message.success('已保存结果');
       await revealSavedPath(result.path, message);
@@ -104,6 +105,7 @@ function useTaskActions({ go, onRefresh, onRetried, onHistoryChanged }) {
   const taskAction = (action, task) => {
     if (action === 'retry-link') go(`${BASE_ROUTE}/${task.retry_id}`);
     else if (action === 'delete') deleteRecord(task);
+    else if (action === 'retry-failed') act('retry', task.id, { failed_only: true });
     else if (action === 'retry' && task.password_fields.length) setRetry({ task, values: {} });
     else act(action, task.id);
   };

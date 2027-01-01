@@ -200,6 +200,8 @@ class SettingsApiMixin(SettingsAvatarMixin, SettingsDomainsMixin):
             img_cfg = self.storage.get_setting("images", {}) or {}
             if "output_dir" in body["images"]:
                 img_cfg["output_dir"] = str(body["images"].get("output_dir") or "").strip()[:500]
+            if "draft_limit_gib" in body["images"]:
+                img_cfg["draft_limit_gib"] = images_view(body["images"])["draft_limit_gib"]
             self.storage.set_setting("images", img_cfg)
         if isinstance(body.get("pdfs"), dict):
             p_cfg = self.storage.get_setting("pdfs", {}) or {}

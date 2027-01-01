@@ -1,10 +1,11 @@
 import React from 'react';
-import { Button, Input } from 'antd';
+import { Button, Input, Segmented } from 'antd';
 import {
   FolderOpenOutlined, PlayCircleOutlined, SaveOutlined, StopOutlined,
 } from '@ant-design/icons';
 import PresetsBar from './PresetsBar.jsx';
 import ParamsPanel from '../params/index.jsx';
+import { describeImageResult } from '../utils/processUtils.js';
 
 /**
  * 右侧专注参数坞：工具状态、预设快捷栏、参数面板、应用/保存操作与输出目录选择。
@@ -12,8 +13,6 @@ import ParamsPanel from '../params/index.jsx';
 export default function ImageInspector({
   toolMeta,
   lastResult,
-  okCount,
-  failCount,
   itemsCount,
   activePreset,
   applyPreset,
@@ -24,34 +23,35 @@ export default function ImageInspector({
   savingResults,
   hasUnsaved,
   saveAiResults,
+  unsavedCount,
+  selectedCount,
+  appliesFocused,
+  applyScope,
+  saveScope,
+  saveCount,
+  previewSample,
+  directExport,
+  setApplyScope,
+  targetsCount,
   dataDir,
   targetDir,
   setTargetDir,
   pickFolder,
 }) {
+  const showScope = !isMerge && itemsCount > 1;
+  const applyLabel = applyScope === 'all' ? `应用到全部 ${targetsCount} 张`
+    : applyScope === 'selected' ? (targetsCount ? `应用到选中 ${targetsCount} 张` : '请先勾选图片')
+      : '应用到当前图片';
+  const status = lastResult ? describeImageResult(lastResult)
+    : itemsCount ? { tone: 'muted', text: `${itemsCount} 张待处理` } : null;
+  const saveLabel = saveScope === 'all' ? `全部 ${saveCount} 张`
+    : saveScope === 'selected' ? `已选 ${saveCount} 张` : '当前图';
   return (
     <aside className="img-inspector">
       <div className="img-tools-dock-head">
         <span className="dock-tool">{toolMeta?.label}</span>
         <div className="spacer" />
-        <span className="dock-status">
-          {lastResult
-            ? (
-              <>
-                <b>{lastResult.stepLabel || '已完成'}</b>
-                {lastResult.failed ? <em className="fail"> · 失败 {lastResult.failed}</em> : null}
-                {lastResult.saved === false && <em className="unsaved">未保存</em>}
-                {lastResult.saved === true && <em className="saved">已保存</em>}
-              </>
-            )
-            : (
-              <>
-                {okCount > 0 && <span className="ok">{okCount} 已应用</span>}
-                {failCount > 0 && <span className="fail">{failCount} 失败</span>}
-                {!okCount && !failCount && <span className="muted">{itemsCount} 张待处理</span>}
-              </>
-            )}
-        </span>
+        {status && <span className={`dock-status ${status.tone}`} title={status.detail}>{status.text}</span>}
       </div>
       {activePreset.length > 0 && (
         <div className="img-presets-row">
@@ -62,31 +62,56 @@ export default function ImageInspector({
         <ParamsPanel {...paramsProps} />
       </div>
       <div className="img-tools-dock-foot">
+        {showScope && (
+          <div className="img-apply-scope">
+            <span>{appliesFocused ? '保存范围' : '处理与保存范围'}</span>
+            <Segmented
+              block
+              aria-label="图片处理与保存范围"
+              value={saveScope}
+              disabled={busy}
+              onChange={setApplyScope}
+              options={[
+                { label: '当前', value: 'current' },
+                { label: `已选 ${selectedCount}`, value: 'selected' },
+                { label: `全部 ${itemsCount}`, value: 'all' },
+              ]}
+            />
+          </div>
+        )}
         <div className="dock-actions">
           <Button
             type="primary"
             block
             icon={busy ? <StopOutlined /> : <PlayCircleOutlined />}
             loading={busy}
-            disabled={!itemsCount}
+            disabled={!itemsCount || (isMerge ? savingResults : !targetsCount)}
             onClick={runCurrent}
           >
-            {isMerge ? '合并并保存' : `应用「${toolMeta?.label || '效果'}」`}
+            {isMerge ? '合并并保存' : applyLabel}
           </Button>
           {!isMerge && (
             <div className="img-save-row">
               <Button
                 block
                 icon={<SaveOutlined />}
-                loading={savingResults}
-                disabled={!itemsCount}
+                disabled={busy || savingResults || !saveCount}
                 type="default"
                 className={hasUnsaved ? 'img-btn-unsaved' : ''}
-                onClick={saveAiResults}
-                title="保存当前画布全部图片到下方目录 (Ctrl+S)"
+                onClick={() => saveAiResults()}
+                title={`保存${saveLabel}到目录 (Ctrl+S)`}
               >
-                {hasUnsaved ? '保存修改到目录' : '保存到目录'}
+                保存{saveLabel}到目录
               </Button>
+              <Button disabled={busy || savingResults || !saveCount} title={`打包${saveLabel}`}
+                onClick={() => saveAiResults('zip')}>打包 ZIP</Button>
+            </div>
+          )}
+          {previewSample && (
+            <div className="img-save-row">
+              <Button disabled={busy || !itemsCount} onClick={previewSample}>预览一张</Button>
+              <Button disabled={busy || savingResults || !saveCount} onClick={directExport}
+                title={`用当前压缩参数直接导出${saveLabel}`}>压缩并保存{saveLabel}</Button>
             </div>
           )}
         </div>
@@ -108,9 +133,11 @@ export default function ImageInspector({
         </div>
         <div className="dock-hint">
           {isMerge
-            ? '合并后直接写入上方目录并打开文件夹'
-            : 'Enter 应用到画布（可多步叠加）· Ctrl+Z 撤回 · Ctrl+S 保存'}
+            ? '合并结果写入上方目录，可在导出详情打开'
+            : appliesFocused ? '选区或笔画应用到当前图片'
+              : showScope ? '勾选缩略图可处理其中几张 · Ctrl+Z 撤回' : 'Ctrl+Z 撤回 · Ctrl+S 保存'}
         </div>
+        {itemsCount > 0 && <div className="dock-hint">草稿保留 24 小时 · 未导出 {unsavedCount} 张</div>}
       </div>
     </aside>
   );

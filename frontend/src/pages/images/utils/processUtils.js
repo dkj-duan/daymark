@@ -2,32 +2,51 @@
  * 图片处理纯计算与参数组装工具（不含 JSX）。
  */
 
-export function mimeOfName(name) {
-  const ext = String(name || '').split('.').pop()?.toLowerCase();
-  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
-  if (ext === 'webp') return 'image/webp';
-  if (ext === 'gif') return 'image/gif';
-  return 'image/png';
+const RESULT_ACTIONS = {
+  apply: ['应用', '已应用'],
+  save: ['保存', '已保存'],
+  zip: ['打包', '已生成 ZIP'],
+  merge: ['合并', '已合并并保存'],
+};
+
+export function describeImageResult(result) {
+  const [action, completed] = RESULT_ACTIONS[result.operation];
+  if (result.cancelled) return { tone: 'muted', text: '已取消' };
+  const failed = result.failed?.length || 0;
+  const detail = result.error || result.failed?.[0]?.error;
+  if (result.error || (failed && !result.count)) {
+    return { tone: 'failure', text: `${action}失败`, detail };
+  }
+  if (failed) {
+    return { tone: 'partial', text: `部分${action}成功 · ${failed} 张失败`,
+      detail: `成功 ${result.count} 张，失败 ${failed} 张${detail ? `。首个错误：${detail}` : ''}` };
+  }
+  const text = {
+    merge: completed,
+    zip: `${completed} · ${result.count} 张`,
+  }[result.operation] || `${completed} ${result.count} 张`;
+  return { tone: 'success', text };
 }
 
-export function mapResultsToItems(results, prevItems, prefix, forcePng = false) {
-  const now = Date.now();
-  return (results || []).map((r, i) => {
-    const prev = prevItems[i] || prevItems[0];
-    const mime = forcePng ? 'image/png' : mimeOfName(r.name);
-    return {
-      key: `${prefix}-${now}-${i}`,
-      name: r.name,
-      data: r.data,
-      size: r.size || prev?.size || 0,
-      url: `data:${mime};base64,${r.data}`,
-      origName: prev?.origName || prev?.name || r.name,
-      origData: prev?.origData || prev?.data || r.data,
-      origUrl: prev?.origUrl || prev?.url || '',
-      origSize: prev?.origSize || prev?.size || 0,
+export function mapResultsToItems(results, prevItems, effect) {
+  const byRef = new Map();
+  for (const result of results || []) {
+    const versions = byRef.get(result.inputRef) || [];
+    versions.push(result);
+    byRef.set(result.inputRef, versions);
+  }
+  return prevItems.flatMap((item) => {
+    const versions = byRef.get(item.ref);
+    if (!versions?.length) return [item];
+    return versions.map((result, index) => ({
+      ...item,
+      ...result,
+      key: index === 0 ? item.key : result.ref,
+      size: result.size || 0,
+      effect,
       status: 'ok',
       error: '',
-    };
+    }));
   });
 }
 
@@ -185,7 +204,7 @@ export function buildProcessOptions({
         : {},
       image: wmImage
         ? {
-          data: wmImage.data,
+          ref: wmImage.ref,
           scale_self: wmScale / 100,
           position: wmPos,
           x: Math.round((wmX / 100) * (imgNat.w || 1)),

@@ -237,6 +237,67 @@ class FileStreamsMixin:
         self.end_headers()
         self.wfile.write(data)
 
+    def _image_draft_upload(self, query):
+        from .tools import image_workspace as draft
+        from .tools.image_tools import ImageToolsError
+
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.close_connection = True
+            return self._send_json(411, {"error": "缺少 Content-Length，无法接收图片"})
+        try:
+            with draft.workspace(self.app.api.image_workspace_root(),
+                                 (query.get("session") or [""])[0], create=True) as folder:
+                result = draft.upload(folder, (query.get("name") or [""])[0], self.rfile, length)
+            return self._send_json(200, result)
+        except ImageToolsError as exc:
+            self.close_connection = True
+            return self._send_json(exc.status, {"error": exc.message})
+
+    def _image_draft_file(self, query):
+        from datetime import date
+        from .tools import image_workspace as draft
+        from .tools.image_tools import ImageToolsError
+
+        ref = (query.get("ref") or [""])[0]
+        kind = (query.get("kind") or ["preview"])[0]
+        try:
+            with draft.workspace(self.app.api.image_workspace_root(), (query.get("session") or [""])[0]) as folder:
+                draft._key(ref)
+                ctype, name = "image/png", "preview.png"
+                if kind == "zip":
+                    path = folder / f"{ref}.zip"
+                    ctype, name = "application/zip", f"daymark-images-{date.today().isoformat()}.zip"
+                elif kind == "alpha":
+                    path = folder / f"preview-alpha-{ref}.png"
+                elif kind == "animation":
+                    node = draft._node(folder, ref)
+                    if not draft.describe(folder, ref, node)["url"].endswith("&kind=animation"):
+                        raise ImageToolsError(400, "该图片没有动画预览")
+                    path = draft._source(folder, node)
+                    ctype, name = "image/gif", "preview.gif"
+                elif kind in ("preview", "thumb"):
+                    path = draft.preview(folder, ref, thumb=kind == "thumb")
+                else:
+                    raise ImageToolsError(400, "未知预览类型")
+                with path.open("rb") as stream:
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(os.fstat(stream.fileno()).st_size))
+                    self.send_header("Cache-Control", "private, max-age=1800" if kind != "zip" else "no-store")
+                    self._user_content_headers(ctype, name)
+                    if kind == "zip":
+                        self.send_header("Content-Disposition", self._attachment_header(name))
+                    self.end_headers()
+                    shutil.copyfileobj(stream, self.wfile, 256 * 1024)
+        except FileNotFoundError:
+            self._send_json(404, {"error": "临时文件已过期，请重新生成"})
+        except ImageToolsError as exc:
+            self._send_json(exc.status, {"error": exc.message})
+
     def _video_import(self, query: dict):
         """POST /api/videos/import?name=clip.mp4 — body 为裸字节，流式落盘。
         桌面拖放拿不到绝对路径时，前端把 File 传到本机服务换回 path。
@@ -260,44 +321,52 @@ class FileStreamsMixin:
             self.close_connection = True
             gb = video_tools.VIDEO_IMPORT_MAX // (1024 ** 3)
             return self._send_json(413, {"error": f"视频超过导入上限 {gb}GB"})
-        out_dir = os.path.join(tempfile.gettempdir(), "vigil-import")
-        try:
-            os.makedirs(out_dir, exist_ok=True)
-        except OSError as e:
-            self.close_connection = True
-            return self._send_json(500, {"error": f"无法创建导入目录：{e}"})
-        stem, ext = os.path.splitext(safe)
-        final = os.path.join(out_dir, safe)
-        n = 1
-        while os.path.exists(final):
-            final = os.path.join(out_dir, f"{stem}-{n}{ext}")
-            n += 1
-        part = f"{final}.part"
+        from pathlib import Path
+        from .tools import media_scratch
+
+        root = Path(self._data_dir()) / "tmp" / "vigil-import"
         received = 0
         try:
-            with open(part, "wb") as f:
-                while received < length:
-                    block = self.rfile.read(min(1024 * 1024, length - received))
-                    if not block:
-                        raise ConnectionError("客户端中断了上传")
-                    f.write(block)
-                    received += len(block)
-            os.replace(part, final)
-        except (ConnectionError, OSError) as e:
-            try:
-                if os.path.isfile(part):
-                    os.remove(part)
-            except OSError:
-                pass
+            with media_scratch.import_file(root, safe, length, self.app.storage.active_media_inputs()) as final:
+                part = final.with_suffix(final.suffix + ".part")
+                with part.open("wb") as out:
+                    while received < length:
+                        block = self.rfile.read(min(1024 * 1024, length - received))
+                        if not block:
+                            raise ConnectionError("客户端中断了上传")
+                        out.write(block)
+                        received += len(block)
+                os.replace(part, final)
+        except video_tools.VideoToolsError as exc:
             self.close_connection = True
-            code = 400 if isinstance(e, ConnectionError) else 500
-            return self._send_json(code, {"error": f"导入接收失败：{e}"})
+            return self._send_json(exc.status, {"error": exc.message})
+        except (ConnectionError, OSError) as exc:
+            self.close_connection = True
+            status = 400 if isinstance(exc, ConnectionError) else 500
+            return self._send_json(status, {"error": f"导入接收失败：{exc}"})
         return self._send_json(200, {
-            "ok": True,
-            "path": final,
-            "name": os.path.basename(final),
-            "bytes": received,
+            "ok": True, "path": str(final), "name": final.name, "bytes": received,
         })
+
+    def _video_frame_file(self, query):
+        from pathlib import Path
+        from .tools import media_scratch
+
+        key = (query.get("key") or [""])[0]
+        name = (query.get("name") or [""])[0]
+        if not re.fullmatch(r"[0-9a-f]{64}", key) or not re.fullmatch(r"[0-9]+[.]jpg", name):
+            return self._send_json(400, {"error": "视频缩略图引用无效"})
+        try:
+            with media_scratch.open_frame(Path(self._data_dir()) / "tmp" / "video-frames", key, name) as stream:
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(os.fstat(stream.fileno()).st_size))
+                self.send_header("Cache-Control", "private, max-age=1800")
+                self._user_content_headers("image/jpeg", name)
+                self.end_headers()
+                shutil.copyfileobj(stream, self.wfile, 64 * 1024)
+        except FileNotFoundError:
+            return self._send_json(404, {"error": "视频缩略图已过期"})
 
     def _note_file_put(self, query: dict):
         """笔记附件上传：body 是文件裸字节，1MiB 块流式落盘到 notes/tmp 再交入库。
@@ -479,7 +548,7 @@ class FileStreamsMixin:
     @staticmethod
     def _path_key(path: str) -> str:
         """白名单键：绝对路径 + normcase（Windows 上统一大小写与分隔符）。"""
-        return os.path.normcase(os.path.abspath(os.path.expanduser(path)))
+        return os.path.normcase(os.path.realpath(os.path.expanduser(path)))
 
     @classmethod
     def allow_user_path(cls, path: str):
@@ -493,7 +562,7 @@ class FileStreamsMixin:
                 str(path or "").strip().strip('"')))
             if not p or not os.path.isfile(p):
                 return
-            key = os.path.normcase(p)
+            key = cls._path_key(p)
             now = time.time() * 1000
             with cls._user_files_lock:
                 cls._user_files[key] = now
@@ -511,7 +580,7 @@ class FileStreamsMixin:
     @classmethod
     def _user_file_allowed(cls, full: str) -> bool:
         with cls._user_files_lock:
-            seen = cls._user_files.get(os.path.normcase(full))
+            seen = cls._user_files.get(cls._path_key(full))
         return seen is not None and time.time() * 1000 - seen <= cls._USER_FILE_TTL_MS
 
     def _video_file_allowed(self, full: str) -> bool:
@@ -555,6 +624,11 @@ class FileStreamsMixin:
         return self._stream_video(full)
 
     def _stream_video(self, full):
+        from pathlib import Path
+        from .tools import media_scratch
+        tmp = Path(self._data_dir()) / "tmp"
+        media_scratch.touch_source(tmp / "vigil-import", full)
+        media_scratch.touch_source(tmp / "audio-results", full)
         if not os.path.isfile(full):
             return self._send_json(404, {"error": "文件不存在"})
         ext = os.path.splitext(full)[1].lower()
@@ -664,12 +738,12 @@ class FileStreamsMixin:
     def files_read_allowed(cls, full: str, data_dir: str = "") -> bool:
         """文件管理读放行：数据目录 / 导入临时目录 / 用户选过的单个文件 /
         本会话浏览过的目录（files API 与流式分支共用这一处判定）。"""
-        full = os.path.abspath(full)
+        full = cls._path_key(full)
         if data_dir:
-            base = os.path.abspath(data_dir)
+            base = cls._path_key(data_dir)
             if full == base or full.startswith(base + os.sep):
                 return True
-        imp = os.path.abspath(os.path.join(tempfile.gettempdir(), "vigil-import"))
+        imp = cls._path_key(os.path.join(tempfile.gettempdir(), "vigil-import"))
         if full.startswith(imp + os.sep):
             return True
         if cls._user_file_allowed(full):

@@ -273,7 +273,7 @@ def render(data: bytes, options: dict, name: str = "perler.png"):
     max_colors = _clamp_int(options.get("max_colors"), 0, 96, 0)   # 0 = 不限
 
     try:
-        im = Image.open(io.BytesIO(data))
+        im = Image.open(io.BytesIO(data) if isinstance(data, bytes) else data)
         im.load()
     except Exception as e:
         raise ImageToolsError(422, "无法识别的图片") from e

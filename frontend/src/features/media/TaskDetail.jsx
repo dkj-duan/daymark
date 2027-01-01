@@ -11,6 +11,7 @@ import DownloadButton from '../../components/DownloadButton.jsx';
 import { api } from '../../lib/api.js';
 import { fmtDuration, fmtTime } from '../../lib/util.js';
 import { MEDIA_TOOL_LABELS } from './toolLabels.js';
+import MediaOutcomeRows from './MediaOutcomeRows.jsx';
 
 const IMG_EXT = /\.(png|jpe?g|webp|gif|bmp|svg)$/i;
 const AUD_EXT = /\.(mp3|wav|flac|m4a|ogg|aac|opus)$/i;
@@ -43,6 +44,7 @@ function nextStepsForFile(file) {
 
 export const MEDIA_TASKS_ENDPOINT = '/api/media-tasks';
 const KINDS = {
+  image: { label: '图片', tone: 'blue', icon: <FileOutlined /> },
   audio: { label: '音频', tone: 'purple', icon: <AudioOutlined /> },
   video: { label: '视频', tone: 'blue', icon: <VideoCameraOutlined /> },
   pdf: { label: 'PDF', tone: 'red', icon: <FilePdfOutlined /> },
@@ -52,6 +54,7 @@ const STATUS = {
   queued: { label: '排队中', icon: <ClockCircleOutlined /> },
   running: { label: '进行中', icon: <SyncOutlined /> },
   done: { label: '已完成', icon: <CheckCircleOutlined /> },
+  partial: { label: '部分成功', icon: <ExclamationCircleOutlined /> },
   error: { label: '失败', icon: <ExclamationCircleOutlined /> },
   cancelled: { label: '已取消', icon: <CloseCircleOutlined /> },
   interrupted: { label: '已中断', icon: <ExclamationCircleOutlined /> },
@@ -116,12 +119,13 @@ function TaskFileRow({ task, file, onOpen, go }) {
 }
 
 function TaskResults({ detail, onOpen, onSave, go }) {
-  const { files, task, text, failed } = detail;
+  const { files, task, text, failed, items } = detail;
   const canSave = files.length > 0 && files.every((file) => file.available && !file.directory)
     && Boolean(window.pywebview?.api?.pick_folder) && ['audio', 'pdf'].includes(task.kind);
   return <>
-    {failed.length > 0 && <Alert type="warning" showIcon message={`${failed.length} 个文件处理失败`}
+    {!items?.length && task.kind === 'pdf' && failed.length > 0 && <Alert type="warning" showIcon message={`${failed.length} 个文件处理失败`}
       description={failed.slice(0, 5).map((entry) => `${entry.name}：${entry.error}`).join('；')} />}
+    {task.kind !== 'pdf' && <MediaOutcomeRows items={items} failed={failed} />}
     {files.length > 0 && <section className="mt-results">
       <div className="mt-section-head">
         <h3>输出文件 <span>{files.length}</span></h3>
@@ -155,10 +159,11 @@ export default function TaskDetail({ detail, busy, onAction, onOpen, onSave, go 
   const { task } = detail;
   const kind = taskKind(task);
   const canDelete = task.status === 'done' || isRetryable(task);
-  const canAct = canDelete || task.status === 'queued';
+  const canAct = canDelete || task.cancellable;
+  const resultStatus = task.status === 'done' && detail.failed.length ? 'partial' : task.status;
   return <>
     <WorkspaceDetailHead icon={kind.icon} tone={kind.tone} title={taskTitle(task)} subtitle={`${kind.label}处理`}
-      status={<TaskStatus status={task.status} />} />
+      status={<TaskStatus status={resultStatus} />} />
     <div className="rw-detail-body">
       {isActiveTask(task) && <div className="mt-progress">
         <span>{task.status === 'queued' ? '等待工作线程' : '处理进度'}</span>
@@ -166,12 +171,16 @@ export default function TaskDetail({ detail, busy, onAction, onOpen, onSave, go 
       </div>}
       <TaskTimes task={task} />
       {task.error && <Alert type="warning" message={task.error} showIcon />}
-      {task.status === 'done' && <TaskResults detail={detail} onOpen={onOpen} onSave={onSave} go={go} />}
+      {!isActiveTask(task) && <TaskResults detail={detail} onOpen={onOpen} onSave={onSave} go={go} />}
     </div>
     {canAct && <footer className="rw-action-bar">
-      {task.status === 'queued' && <Button disabled={busy} onClick={() => onAction('cancel', task)}>取消排队</Button>}
+      {task.cancellable && (
+        <Button disabled={busy} onClick={() => onAction('cancel', task)}>取消任务</Button>
+      )}
       {task.retry_id ? <Button onClick={() => onAction('retry-link', task)}>查看重试任务</Button>
-        : isRetryable(task) && <Button type="primary" disabled={busy} onClick={() => onAction('retry', task)}>重试</Button>}
+        : detail.can_retry_failed
+          ? <Button type="primary" disabled={busy} onClick={() => onAction('retry-failed', task)}>仅重试失败项</Button>
+          : isRetryable(task) && <Button type="primary" disabled={busy} onClick={() => onAction('retry', task)}>重试</Button>}
       {canDelete && <Button className="mt-delete" type="text" danger icon={<DeleteOutlined />}
         disabled={busy} onClick={() => onAction('delete', task)}>删除记录</Button>}
     </footer>}

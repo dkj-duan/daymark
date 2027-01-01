@@ -1,7 +1,9 @@
 """Bounded execution and lifecycle for persisted audio, video and PDF work."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Callable
 import logging
+from pathlib import Path
 import threading
 
 
@@ -16,6 +18,8 @@ class MediaWork:
     tool: str
     request: dict
     output: str
+    cooperative_cancel: bool = False
+    on_finish: Callable[[], None] | None = None
 
 
 class MediaQueueUnavailable(RuntimeError):
@@ -26,6 +30,53 @@ class MediaTaskMissing(LookupError):
     """A retry source was removed before the replacement could be queued."""
 
 
+class MediaTaskCancelled(Exception):
+    """A running job reached a safe cancellation point."""
+    result = None
+
+
+def run_media_files(paths, output, process, progress, *, file_error):
+    """Run independent source files under one job and preserve per-file results."""
+    result = {"count": 0, "results": [], "items": [], "failed": [], "path": output}
+    for index, path in enumerate(paths):
+        source = Path(path)
+        item = {"inputPath": path, "name": source.name}
+
+        def report(fraction, *, check_cancel=False):
+            progress(int(5 + 94 * (index + max(0, min(1, fraction))) / len(paths)), check_cancel=check_cancel)
+
+        try:
+            report(0, check_cancel=True)
+            item["inputBytes"] = source.stat().st_size
+            processed = process(path, report)
+            if processed.get("failed"):
+                result["failed"].append({**item, "error": processed["failed"][0]["error"]})
+            for file in processed.get("results") or ():
+                result["results"].append(file)
+                dest = Path(file["path"])
+                try:
+                    output_bytes = file.get("bytes")
+                    if output_bytes is None and dest.is_file():
+                        output_bytes = dest.stat().st_size
+                except OSError:
+                    output_bytes = None
+                result["items"].append({**item, "outputName": file["name"], "outputBytes": output_bytes})
+            result["count"] = len(result["results"])
+        except (OSError, file_error) as exc:
+            result["failed"].append({**item, "error": getattr(exc, "message", str(exc))})
+        except MediaTaskCancelled as exc:
+            exc.result = result
+            raise
+        try:
+            report(1, check_cancel=True)
+        except MediaTaskCancelled as exc:
+            exc.result = result
+            raise
+    if not result["count"] and result["failed"]:
+        result["error"] = result["failed"][0]["error"]
+    return result
+
+
 class MediaTaskRunner:
     def __init__(self, storage, *, max_workers=2, capacity=24):
         self.storage = storage
@@ -33,6 +84,7 @@ class MediaTaskRunner:
         self._lock = threading.RLock()
         self._capacity = capacity
         self._futures = {}
+        self._cancellations = {}
         self._closed = False
         self._ready = False
 
@@ -57,36 +109,53 @@ class MediaTaskRunner:
                 self.storage.add_media_task(work.id, work.kind, work.tool, work.request, work.output)
                 if retry_of:
                     self.storage.link_media_retry(retry_of, work.id)
+            cancelled = threading.Event() if work.cooperative_cancel else None
             try:
-                future = self._pool.submit(self._run, work, operation)
+                future = self._pool.submit(self._run, work, operation, cancelled)
             except RuntimeError as exc:
                 log.exception('媒体任务 %s 未能进入工作线程', work.id)
                 self.storage.finish_media_task(work.id, error='任务未能启动，可重试')
                 raise MediaQueueUnavailable('任务未能启动，可重试') from exc
             self._futures[work.id] = future
-            future.add_done_callback(lambda _: self._release(work.id))
+            if cancelled is not None:
+                self._cancellations[work.id] = cancelled
+            future.add_done_callback(lambda _: self._release(work))
             return work.id
 
-    def _release(self, task_id):
-        with self._lock:
-            self._futures.pop(task_id, None)
+    def _release(self, work):
+        try:
+            if work.on_finish is not None:
+                work.on_finish()
+        finally:
+            with self._lock:
+                self._futures.pop(work.id, None)
+                self._cancellations.pop(work.id, None)
 
     def cancel(self, task_id):
         with self._lock:
             self.ensure_ready()
-            if self._closed or not self.storage.cancel_queued_media_task(task_id):
+            if self._closed:
                 return False
-            future = self._futures.get(task_id)
-            if future is not None:
-                future.cancel()
-            return True
+            if self.storage.cancel_queued_media_task(task_id):
+                future = self._futures.get(task_id)
+                if future is not None:
+                    future.cancel()
+                return True
+            requested = self._cancellations.get(task_id)
+            task = self.storage.get_media_task(task_id) if requested is not None else None
+            if task and task["status"] == "running":
+                requested.set()
+                return True
+            return False
 
-    def _run(self, work, operation):
+    def _run(self, work, operation, cancelled):
         with self._lock:
             if self._closed or not self.storage.claim_media_task(work.id):
                 return
 
-        def progress(percent):
+        def progress(percent, *, check_cancel=True):
+            if check_cancel and cancelled is not None and cancelled.is_set():
+                raise MediaTaskCancelled()
             with self._lock:
                 if not self._closed:
                     self.storage.update_media_task_progress(work.id, percent)
@@ -95,7 +164,11 @@ class MediaTaskRunner:
             result = operation(progress)
             with self._lock:
                 if not self._closed:
-                    self.storage.finish_media_task(work.id, result=result)
+                    self.storage.finish_media_task(work.id, result=result, error=(result or {}).get("error"))
+        except MediaTaskCancelled as exc:
+            with self._lock:
+                if not self._closed:
+                    self.storage.cancel_running_media_task(work.id, result=exc.result)
         except Exception as exc:
             log.exception('媒体任务失败：%s/%s', work.kind, work.id)
             with self._lock:

@@ -23,6 +23,9 @@ export default function ImageStage({
   active,
   items,
   setActiveKey,
+  selectedKeys,
+  toggleSelected,
+  allowSelection,
   removeItem,
   clearAll,
   tool,
@@ -33,8 +36,6 @@ export default function ImageStage({
   runCurrent,
   stageBox,
   imgNat,
-  setImgNat,
-  setRoundScale,
   padT,
   padR,
   padB,
@@ -77,7 +78,7 @@ export default function ImageStage({
   cropBoxStyle,
   rotate,
   hasModified,
-  hasUnsaved,
+  activeExported,
 }) {
   return (
     <section
@@ -154,7 +155,7 @@ export default function ImageStage({
                       }}
                     >
                       <img
-                        src={it.url}
+                        src={it.thumbUrl}
                         alt={it.name}
                         draggable={false}
                         style={{ width: '100%', height: '100%', display: 'block' }}
@@ -210,9 +211,6 @@ export default function ImageStage({
                       alt={active.name}
                       draggable={false}
                       style={{ width: '100%', height: '100%', objectFit: 'fill', display: 'block' }}
-                      onLoad={(e) => {
-                        setImgNat({ w: e.target.naturalWidth, h: e.target.naturalHeight });
-                      }}
                     />
                   </div>
                 );
@@ -278,11 +276,6 @@ export default function ImageStage({
                       filter: adjustCssFilter || undefined,
                       ...(tool === 'rounded' ? { borderRadius: previewStyle.borderRadius } : {}),
                     }}
-                    onLoad={(e) => {
-                      const el = e.target;
-                      setImgNat({ w: el.naturalWidth, h: el.naturalHeight });
-                      if (el.naturalWidth) setRoundScale(el.clientWidth / el.naturalWidth);
-                    }}
                   />
                   {tool === 'nowm' && imgNat.w > 0 && singleFit.w > 0 && (() => {
                     const k = singleFit.w / imgNat.w;
@@ -311,8 +304,8 @@ export default function ImageStage({
                       <>
                         <canvas
                           ref={eraseCanvasRef}
-                          width={imgNat.w}
-                          height={imgNat.h}
+                          width={Math.max(1, Math.round(imgNat.w * Math.min(1, 1920 / Math.max(imgNat.w, imgNat.h))))}
+                          height={Math.max(1, Math.round(imgNat.h * Math.min(1, 1920 / Math.max(imgNat.w, imgNat.h))))}
                           style={{
                             position: 'absolute',
                             left: 0,
@@ -360,7 +353,7 @@ export default function ImageStage({
                       {wmImage && (
                         <img
                           className="wm-img"
-                          src={wmImage.url || (wmImage.data ? `data:image/png;base64,${wmImage.data}` : undefined)}
+                          src={wmImage.url}
                           alt=""
                           style={
                             wmImgNat.w && imgNat.w && singleFit.w
@@ -429,8 +422,8 @@ export default function ImageStage({
         <div className="img-meta-strip">
           <MetaBar active={active} imgNat={imgNat} rotate={rotate} />
           {hasModified && (
-            <span className="img-dirty-pill">
-              {hasUnsaved ? '有未保存修改' : '已保存当前版本'}
+            <span className={`img-dirty-pill${activeExported ? ' is-exported' : ''}`}>
+              {activeExported ? '已导出当前版本' : '当前版本未导出'}
             </span>
           )}
         </div>
@@ -455,40 +448,50 @@ export default function ImageStage({
             )}
             <button
               type="button"
-              title="清空全部图片"
+              title="清空草稿和撤回历史"
               onClick={clearAll}
             >
-              清空
+              清空草稿
             </button>
           </div>
-          {items.map((it) => (
-            <button
-              key={it.key}
-              type="button"
-              className={`img-tools-thumb${active?.key === it.key ? ' active' : ''}`}
-              onClick={() => setActiveKey(it.key)}
-              title={it.name}
-            >
-              <img src={it.url} alt="" />
-              <span
-                className="rm"
-                role="button"
-                aria-label="移除"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  removeItem(it.key);
-                }}
-              >
-                ×
-              </span>
-              {it.status === 'ok' && (
-                <span className="badge ok" title="已应用" aria-label="已应用">
-                  <CheckOutlined />
-                </span>
-              )}
-              {it.status === 'fail' && <span className="badge fail" title="失败">!</span>}
-            </button>
-          ))}
+          {items.map((it) => {
+            const checked = selectedKeys.includes(it.key);
+            return (
+              <div key={it.key} className={`img-thumb-tile${allowSelection && checked ? ' is-selected' : ''}`}>
+                <button
+                  type="button"
+                  className={`img-tools-thumb${active?.key === it.key ? ' active' : ''}`}
+                  onClick={(event) => {
+                    setActiveKey(it.key);
+                    if (allowSelection && (event.ctrlKey || event.metaKey || event.shiftKey)) toggleSelected(it.key);
+                  }}
+                  aria-label={`预览 ${it.name}`}
+                  title={it.name}
+                >
+                  <img src={it.thumbUrl} alt="" loading="lazy" />
+                  {it.status === 'ok' && (
+                    <span className="badge ok" title="已应用" aria-label="已应用">
+                      <CheckOutlined />
+                    </span>
+                  )}
+                  {it.status === 'fail' && <span className="badge fail" title="失败">!</span>}
+                </button>
+                {allowSelection && items.length > 1 && (
+                  <label className="img-thumb-select" title={`勾选 ${it.name}`}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      aria-label={`勾选 ${it.name}`}
+                      onChange={() => toggleSelected(it.key)}
+                    />
+                  </label>
+                )}
+                <button type="button" className="rm" aria-label={`移除 ${it.name}`} onClick={() => removeItem(it.key)}>
+                  ×
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
     </section>

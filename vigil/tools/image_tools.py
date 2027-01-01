@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import base64
 import io
+import math
+from pathlib import Path
 import logging
 import os
 import re
@@ -168,11 +170,12 @@ def _apply_text_watermark(im, wm: dict):
 def _apply_image_watermark(im, wm: dict):
     from PIL import Image
     raw = wm.get("data")
-    if not raw:
+    source = wm.get("path")
+    source = source if isinstance(source, Path) else None
+    if not raw and not source:
         return im
-    data = decode_base64_image(raw)
     try:
-        mark = Image.open(io.BytesIO(data))
+        mark = Image.open(source if source else io.BytesIO(decode_base64_image(raw)))
         mark.load()
     except Exception as e:
         raise ImageToolsError(400, "水印图片无法识别") from e
@@ -185,6 +188,7 @@ def _apply_image_watermark(im, wm: dict):
         except (TypeError, ValueError) as e:
             raise ImageToolsError(400, "水印缩放无效") from e
         s_self = max(0.05, min(4.0, s_self))
+        s_self *= wm.get("preview_scale", 1.0) if source is not None else 1.0
         target_w = max(1, int(round(mark.width * s_self)))
         target_h = max(1, int(round(mark.height * s_self)))
         if (target_w, target_h) != mark.size:
@@ -215,42 +219,45 @@ def _apply_watermark(im, watermark: dict):
     image = watermark.get("image") or {}
     if text.get("content"):
         im = _apply_text_watermark(im, text)
-    if image.get("data"):
+    if image.get("data") or image.get("path"):
         im = _apply_image_watermark(im, image)
     return im
 
 
-def _resize(im, resize_cfg: dict):
+def resize_size(size, resize_cfg: dict):
     if not resize_cfg:
-        return im
+        return size
     mode = str(resize_cfg.get("mode") or "longest")
     try:
         value = float(resize_cfg.get("value") or 0)
     except (TypeError, ValueError):
         value = 0
     if value <= 0:
-        return im
+        return size
     no_upscale = bool(resize_cfg.get("no_upscale", True))
-    from PIL import Image
-    w, h = im.size
+    w, h = size
     if mode == "percent":
         factor = value / 100.0
         if factor <= 0:
-            return im
+            return size
         if no_upscale and factor > 1:
-            return im
+            return size
         nw, nh = max(1, int(w * factor)), max(1, int(h * factor))
     else:
         longest = max(w, h)
         if longest == 0:
-            return im
+            return size
         if no_upscale and value >= longest:
-            return im
+            return size
         factor = value / float(longest)
         nw, nh = max(1, int(round(w * factor))), max(1, int(round(h * factor)))
-    if nw == w and nh == h:
-        return im
-    return im.resize((nw, nh), Image.LANCZOS)
+    return nw, nh
+
+
+def _resize(im, resize_cfg: dict):
+    from PIL import Image
+    size = resize_size(im.size, resize_cfg)
+    return im if size == im.size else im.resize(size, Image.LANCZOS)
 
 
 def _parse_color(value, default=(255, 255, 255, 255)):
@@ -511,40 +518,52 @@ def _target_format(im, fmt: str, original_format: str | None) -> str:
     return "png"
 
 
-def _save_image(im, fmt: str, quality: int, exif: bytes = b"") -> bytes:
+def jpeg_pixels(image):
     from PIL import Image
-    buf = io.BytesIO()
+    if image.mode not in ("RGBA", "LA", "P"):
+        return image.convert("RGB")
+    background = Image.new("RGB", image.size, (255, 255, 255))
+    rgba = image.convert("RGBA")
+    background.paste(rgba, mask=rgba.getchannel("A"))
+    return background
+
+
+def _save_image(im, fmt: str, quality: int, exif: bytes = b"", *,
+                fast=False, destination=None) -> bytes | None:
+    from PIL import Image
+    buf = destination if destination is not None else io.BytesIO()
     quality = max(1, min(100, int(quality or 85)))
     exif = exif or b""
     if fmt == "jpeg":
-        if im.mode in ("RGBA", "LA", "P"):
-            background = Image.new("RGB", im.size, (255, 255, 255))
-            rgba = im.convert("RGBA")
-            background.paste(rgba, mask=rgba.split()[-1])
-            out = background
-        else:
-            out = im.convert("RGB")
-        out.save(buf, format="JPEG", quality=quality, optimize=True, exif=exif)
+        out = jpeg_pixels(im)
+        out.save(buf, format="JPEG", quality=quality, optimize=not fast, exif=exif)
     elif fmt == "webp":
         out = im if im.mode in ("RGB", "RGBA") else im.convert("RGBA")
-        out.save(buf, format="WEBP", quality=quality, method=4, exif=exif)
+        out.save(buf, format="WEBP", quality=quality, method=0 if fast else 4, exif=exif)
     else:  # png
         out = im if im.mode in ("RGB", "RGBA", "L", "P") else im.convert("RGBA")
         # PNG 的 exif 参数需 Pillow ≥ 8；失败时不带元数据写出
+        params = {"compress_level": 1} if fast else {"optimize": True}
         try:
-            out.save(buf, format="PNG", optimize=True, exif=exif)
+            out.save(buf, format="PNG", exif=exif, **params)
         except TypeError:
-            out.save(buf, format="PNG", optimize=True)
+            out.save(buf, format="PNG", **params)
+    if destination is not None:
+        return None
     data = buf.getvalue()
     if not data:
         raise ImageToolsError(500, "图片编码失败")
     return data
 
 
-def _open_image(data: bytes):
+def image_input(data):
+    return io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data
+
+
+def _open_image(data):
     from PIL import Image
     try:
-        im = Image.open(io.BytesIO(data))
+        im = Image.open(image_input(data))
         im.load()
     except Exception as e:
         raise ImageToolsError(422, "无法识别的图片") from e
@@ -553,12 +572,8 @@ def _open_image(data: bytes):
     return im
 
 
-def process_one(data: bytes, name: str, options: dict) -> tuple[str, bytes]:
-    """处理单张图，返回 (输出文件名, 字节)。"""
-    from PIL import Image  # noqa: F401
+def transform_image(im, options, original_format, *, copy=True):
     options = options or {}
-    im = _open_image(data)
-    original_format = im.format
     # 默认 strip_exif=True：copy() 只留像素；关闭时挂回原 EXIF
     strip_exif = options.get("strip_exif", True)
     if strip_exif is None:
@@ -568,7 +583,7 @@ def process_one(data: bytes, name: str, options: dict) -> tuple[str, bytes]:
         raw_exif = (im.info or {}).get("exif") or b""
         if isinstance(raw_exif, bytes):
             exif = raw_exif
-    pixels = im.copy()
+    pixels = im.copy() if copy else im
     pixels = _apply_crop(pixels, options.get("crop") or {})
     if options.get("rotate") is not None and options.get("rotate") != "":
         pixels = _apply_rotate(pixels, options.get("rotate"))
@@ -589,7 +604,14 @@ def process_one(data: bytes, name: str, options: dict) -> tuple[str, bytes]:
     except (TypeError, ValueError):
         quality = 85
     quality = max(1, min(100, quality))
-    out_bytes = _save_image(pixels, fmt, quality, exif=exif)
+    return pixels, fmt, quality, exif
+
+
+def process_one(data, name: str, options: dict, *, destination=None) -> tuple[str, bytes | None]:
+    """处理单张图。提供目标文件时直接编码到磁盘。"""
+    with _open_image(data) as source:
+        pixels, fmt, quality, exif = transform_image(source, options, source.format)
+        out_bytes = _save_image(pixels, fmt, quality, exif=exif, destination=destination)
     return safe_output_name(name, fmt), out_bytes
 
 
@@ -625,7 +647,7 @@ def _merge_meta(options: dict) -> dict:
     }
 
 
-def _merge_images(ims: list, meta: dict) -> tuple[str, bytes]:
+def _merge_images(ims: list, meta: dict, *, destination=None) -> tuple[str, bytes | None]:
     from PIL import Image
     kind = meta["kind"]
     rgba_list = [im.convert("RGBA") for im in ims]
@@ -637,9 +659,9 @@ def _merge_images(ims: list, meta: dict) -> tuple[str, bytes]:
             bg = Image.new("RGB", im.size, (255, 255, 255))
             bg.paste(im, mask=im.split()[-1])
             pages.append(bg)
-        buf = io.BytesIO()
+        buf = destination if destination is not None else io.BytesIO()
         pages[0].save(buf, format="PDF", save_all=True, append_images=pages[1:])
-        return "merged.pdf", buf.getvalue()
+        return "merged.pdf", buf.getvalue() if destination is None else None
     if kind == "gif":
         # GIF 逻辑屏必须统一：所有帧放到 max 宽×max 高画布并居中，
         # 否则后续不同尺寸帧在播放器里会错位/缩成角标小图
@@ -651,12 +673,12 @@ def _merge_images(ims: list, meta: dict) -> tuple[str, bytes]:
             canvas = Image.new("RGBA", (cw, ch), gif_bg)
             canvas.paste(im, ((cw - im.width) // 2, (ch - im.height) // 2), im)
             frames.append(canvas.convert("P", palette=Image.ADAPTIVE))
-        buf = io.BytesIO()
+        buf = destination if destination is not None else io.BytesIO()
         frames[0].save(
             buf, format="GIF", save_all=True, append_images=frames[1:],
             duration=meta["delay_ms"], loop=0, disposal=2,
         )
-        return "merged.gif", buf.getvalue()
+        return "merged.gif", buf.getvalue() if destination is None else None
     # image：等比对齐公共边（横拼统一高、竖拼统一宽）
     direction = "horizontal" if meta["direction"] == "horizontal" else "vertical"
     gap = meta["gap"]
@@ -698,12 +720,12 @@ def _merge_images(ims: list, meta: dict) -> tuple[str, bytes]:
         out_fmt = "webp"
     else:
         out_fmt = "png"
-    out_bytes = _save_image(canvas, out_fmt, meta["quality"])
+    out_bytes = _save_image(canvas, out_fmt, meta["quality"], destination=destination)
     ext = {"jpeg": "jpg", "webp": "webp"}.get(out_fmt, "png")
     return f"merged.{ext}", out_bytes
 
 
-def process_batch(files: list[tuple[str, bytes]], options: dict) -> tuple[list[tuple[str, bytes]], list[dict]]:
+def process_batch(files: list[tuple[str, bytes]], options: dict, *, merge_destination=None) -> tuple[list[tuple[str, bytes]], list[dict]]:
     outs: list[tuple[str, bytes]] = []
     failed: list[dict] = []
     meta = _merge_meta(options)
@@ -731,7 +753,7 @@ def process_batch(files: list[tuple[str, bytes]], options: dict) -> tuple[list[t
             raise ImageToolsError(422, f"全部 {len(failed)} 张图片处理失败：{failed[0]['error']}")
         # apply single-image ops then merge? Spec: merge is its own tool — only merge options
         try:
-            out_name, out_bytes = _merge_images(good, meta)
+            out_name, out_bytes = _merge_images(good, meta, destination=merge_destination)
             outs.append((out_name, out_bytes))
         except ImageToolsError as e:
             raise e
@@ -762,7 +784,7 @@ def process_batch(files: list[tuple[str, bytes]], options: dict) -> tuple[list[t
     return outs, failed
 
 
-def validate_request(body: dict) -> tuple[list, dict, str, str]:
+def validate_request(body: dict, *, decode=True) -> tuple[list, dict, str, str]:
     files = body.get("files")
     if not isinstance(files, list) or not files:
         raise ImageToolsError(400, "请至少选择一张图片")
@@ -778,7 +800,8 @@ def validate_request(body: dict) -> tuple[list, dict, str, str]:
         raise ImageToolsError(400, "翻转方向必须是 horizontal/vertical/both")
     if options.get("rotate") is not None and options.get("rotate") != "":
         try:
-            float(options.get("rotate"))
+            if not math.isfinite(float(options.get("rotate"))):
+                raise ValueError("non-finite rotation")
         except (TypeError, ValueError) as e:
             raise ImageToolsError(400, "旋转角度无效") from e
     crop = options.get("crop")
@@ -804,7 +827,7 @@ def validate_request(body: dict) -> tuple[list, dict, str, str]:
         if not isinstance(item, dict):
             raise ImageToolsError(400, "图片列表格式无效")
         name = str(item.get("name") or f"image-{i + 1}")
-        data = decode_base64_image(item.get("data") or "")
+        data = decode_base64_image(item.get("data") or "") if decode else item.get("ref")
         decoded.append((name, data))
     return decoded, options, delivery, target_dir
 
@@ -815,13 +838,15 @@ def validate_watermark_image(options: dict) -> None:
     if not wm.get("enabled"):
         return
     img = wm.get("image") or {}
-    if not img.get("data"):
+    path = img.get("path")
+    path = path if isinstance(path, Path) else None
+    if not img.get("data") and path is None:
         return
     from PIL import Image
-    data = decode_base64_image(img.get("data") or "")
     try:
-        mark = Image.open(io.BytesIO(data))
-        mark.load()
+        source = path or image_input(decode_base64_image(img.get("data") or ""))
+        with Image.open(source) as mark:
+            mark.verify()
     except Exception as e:
         raise ImageToolsError(400, "水印图片无法识别") from e
 
@@ -977,7 +1002,7 @@ def validate_inpaint_options(options: dict, sizes: list[tuple[int, int]]) -> lis
     sizes 为每张图的 (宽, 高)。返回归一化的 per-image 掩膜构造参数列表：
     [{rects: [(x,y,w,h)], strokes_b64: [str], ...}]。"""
     areas = (options or {}).get("areas")
-    if not isinstance(areas, list) or not areas:
+    if not isinstance(areas, list) or (not areas and not (options or {}).get("brush")):
         raise ImageToolsError(400, "请先在图上框选或涂抹水印区域")
     if len(areas) > INPAINT_MAX_AREAS:
         raise ImageToolsError(400, f"选区最多 {INPAINT_MAX_AREAS} 个")
@@ -1010,7 +1035,7 @@ def validate_inpaint_options(options: dict, sizes: list[tuple[int, int]]) -> lis
             strokes.append(png)
         else:
             raise ImageToolsError(400, f"未知选区类型：{kind}")
-    if not rects and not strokes:
+    if not rects and not strokes and not options.get("brush"):
         raise ImageToolsError(400, "请先在图上框选或涂抹水印区域")
     return [{
         "rects": rects,
@@ -1019,7 +1044,7 @@ def validate_inpaint_options(options: dict, sizes: list[tuple[int, int]]) -> lis
     }], algo, radius
 
 
-def build_mask(width: int, height: int, rects: list, strokes: list) -> "object":
+def build_mask(width: int, height: int, rects: list, strokes: list, brush=None) -> "object":
     """矩形 ∪ 画笔 → 掩膜（cv2 uint8，0/255）。"""
     import numpy as np
     mask = np.zeros((height, width), np.uint8)
@@ -1028,6 +1053,8 @@ def build_mask(width: int, height: int, rects: list, strokes: list) -> "object":
     for png in strokes:
         s = decode_mask(png, width, height)
         mask[s > 0] = 255
+    if brush:
+        paint_strokes(mask, brush)
     return mask
 
 
@@ -1205,30 +1232,29 @@ def apply_cutout_strokes(rgba, strokes) -> "object":
     每笔按顺序生效：`erase=false` 强制保留（alpha=255），`erase=true`
     强制透明（alpha=0）——后者用于擦掉 AI 多识别的区域，与前端橡皮
     模式同一语义。strokes 为空时原样返回。"""
+    paint_strokes(rgba[:, :, 3], strokes)
+    return rgba
+
+
+def paint_strokes(alpha, strokes):
     if not strokes:
-        return rgba
+        return
     import numpy as np
     import cv2
-    h, w = rgba.shape[:2]
-    a = rgba[:, :, 3]
-    for s in strokes:
-        pts = s.get("points") or []
+    h, w = alpha.shape
+    for stroke in strokes:
+        pts = stroke.get("points") or []
         if not pts:
             continue
-        size = max(2, int(s.get("size") or 40))
-        sm = np.zeros((h, w), np.uint8)
+        size = max(2, int(stroke.get("size") or 40))
+        mask = np.zeros((h, w), np.uint8)
         for j, (px, py) in enumerate(pts):
             if 0 <= px < w and 0 <= py < h:
-                cv2.circle(sm, (int(px), int(py)), size // 2, 255, -1)
+                cv2.circle(mask, (int(px), int(py)), size // 2, 255, -1)
             if j > 0:
-                cv2.line(sm, (int(pts[j - 1][0]), int(pts[j - 1][1])),
+                cv2.line(mask, (int(pts[j - 1][0]), int(pts[j - 1][1])),
                          (int(px), int(py)), 255, size, cv2.LINE_AA)
-        if s.get("erase"):
-            a[sm > 0] = 0    # 橡皮：擦掉 AI/已涂的保留区
-        else:
-            a[sm > 0] = 255  # 补充：强制保留
-    rgba[:, :, 3] = a
-    return rgba
+        alpha[mask > 0] = 0 if stroke.get("erase") else 255
 
 
 def process_cutout(files: list[tuple[str, bytes]], strokes: list = None,
@@ -1249,7 +1275,7 @@ def process_cutout(files: list[tuple[str, bytes]], strokes: list = None,
     for i, (name, data) in enumerate(files):
         try:
             from PIL import Image
-            arr = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
+            arr = np.array(Image.open(image_input(data)).convert("RGB"))
             rgba = cutout.cutout(arr)
             apply_cutout_strokes(rgba, strokes)
             stem = os.path.splitext(os.path.basename(name))[0]
@@ -1286,7 +1312,7 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict,
     auto_mode = bool((options or {}).get("auto"))
     if not auto_mode:
         areas = (options or {}).get("areas")
-        if not isinstance(areas, list) or not areas:
+        if not isinstance(areas, list) or (not areas and not (options or {}).get("brush")):
             raise ImageToolsError(400, "请先在图上框选或涂抹水印区域")
     require_opencv()
     import numpy as np
@@ -1322,7 +1348,7 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict,
         outputs, failed = [], []
         for i, (name, data) in enumerate(files):
             try:
-                arr = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
+                arr = np.array(Image.open(image_input(data)).convert("RGB"))
                 if do_repair:
                     mask = restore_damage_mask(arr, sensitivity)
                     frac = float((mask > 0).mean())
@@ -1395,7 +1421,7 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict,
     sizes = []
     for name, data in files:
         try:
-            with Image.open(io.BytesIO(data)) as im:
+            with Image.open(image_input(data)) as im:
                 sizes.append(im.size)
         except Exception as e:
             # 坏图在预扫就可能炸（UnidentifiedImageError 是 OSError 子类）：
@@ -1418,8 +1444,8 @@ def process_watermark_remove(files: list[tuple[str, bytes]], options: dict,
             if (w, h) != spec["size"]:
                 raise ImageToolsError(
                     400, f"尺寸与首图不同（{w}×{h}），选区无法套用，请单独处理")
-            arr = np.array(Image.open(io.BytesIO(data)).convert("RGB"))
-            raw = build_mask(w, h, spec["rects"], spec["strokes"])
+            arr = np.array(Image.open(image_input(data)).convert("RGB"))
+            raw = build_mask(w, h, spec["rects"], spec["strokes"], options.get("brush"))
             # 误操作防御以用户原始选区为准
             frac = float((raw > 0).mean())
             if frac > INPAINT_MASK_MAX_FRACTION:

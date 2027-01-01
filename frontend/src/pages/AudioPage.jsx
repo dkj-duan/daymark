@@ -1,4 +1,4 @@
-import { mediaTaskError, useMediaTaskPoll } from '../hooks/useMediaTaskPoll.js';
+import { submitMediaTask, waitForMediaTask } from '../hooks/useMediaTaskPoll.js';
 import { MEDIA_TOOL_LABELS } from '../features/media/toolLabels.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePagePending } from '../components/PagePreparation.jsx';
@@ -10,6 +10,7 @@ import {
   FolderOpenOutlined, LoadingOutlined, PauseOutlined, PlayCircleOutlined, SaveOutlined,
   ScissorOutlined, SlidersOutlined, SwapOutlined, UndoOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
+import { createMediaDraft } from '../features/media/createMediaDraft.js';
 import { api } from '../lib/api.js';
 import { revealSavedPath } from '../lib/downloads.js';
 import PageHead from '../components/PageHead.jsx';
@@ -18,9 +19,10 @@ import { useFfmpeg } from './videos/useFfmpeg.js';
 import { useVideoSources } from './videos/useVideoSources.js';
 import { stripInParam } from '../features/files/fmShared.jsx';
 import {
-  baseName, BITRATES, decodeAudio, EQ_BANDS, EQ_PRESETS, fileUrl, fmtSize, fmtTime,
+  baseName, BITRATES, loadWaveform, EQ_BANDS, EQ_PRESETS, fileUrl, fmtSize, fmtTime,
   FORMATS, isNcm, LOSSLESS, LOUDNORM_OPTIONS, SAMPLE_RATES,
 } from '../features/audio/audioUtils.js';
+import MediaJobActions from '../features/media/MediaJobActions.jsx';
 import WaveEditor from '../features/audio/WaveEditor.jsx';
 import ResultCard from '../features/audio/ResultCard.jsx';
 import MergeTimeline from '../features/audio/MergeTimeline.jsx';
@@ -34,6 +36,9 @@ const TABS = [
   { key: 'separate', icon: <CustomerServiceOutlined /> },
   { key: 'denoise', icon: <SlidersOutlined /> },
 ].map((tab) => ({ ...tab, label: MEDIA_TOOL_LABELS.audio[tab.key] }));
+const useDraft = createMediaDraft();
+const ignoreResults = () => {};
+
 const SINGLE_TABS = ['edit', 'separate', 'denoise'];
 
 export default function AudioPage({ initialIns }) {
@@ -42,7 +47,7 @@ export default function AudioPage({ initialIns }) {
   const {
     srcs, setSrcs, activeIdx, setActiveIdx, dragOver, setDragOver,
     addPaths, importDroppedFile, onFiles, pickFiles, inputRef,
-  } = useVideoSources({ message, setResults: () => {} });
+  } = useVideoSources({ message, setResults: ignoreResults, kind: 'audio' });
 
   /* 文件管理「发去音频处理」交棒：?in=<路径>（可多条，多选发送）→ 直接进源列表
      （addPaths 自带白名单登记与按路径去重，和拖放/对话框同一条入列链） */
@@ -55,40 +60,40 @@ export default function AudioPage({ initialIns }) {
 
   /* 从视频提取音频：全程留在本页，提取产物作为新的源直接可处理（不落用户输出目录） */
   const videoInputRef = useRef(null);
-  const [extracting, setExtracting] = useState(false);
+  const [extracting, setExtracting] = useDraft('extracting', false);
 
-  const [tab, setTab] = useState('edit');
-  const [running, setRunning] = useState(false);
-  const [percent, setPercent] = useState(0);
-  const [results, setResults] = useState(null);
-  const [busyLabel, setBusyLabel] = useState('处理中');
+  const [tab, setTab] = useDraft('tab', 'edit');
+  const [running, setRunning] = useDraft('running', false);
+  const [percent, setPercent] = useDraft('percent', 0);
+  const [results, setResults] = useDraft('results', null);
+  const [busyLabel, setBusyLabel] = useDraft('busyLabel', '处理中');
 
   // 编辑
-  const [sel, setSel] = useState(null);
-  const [keep, setKeep] = useState('middle');
-  const [gain, setGain] = useState(0);
-  const [gains, setGains] = useState([0, 0, 0, 0, 0, 0]);
-  const [eqPreset, setEqPreset] = useState('普通');
-  const [fadeIn, setFadeIn] = useState(0);
-  const [fadeOut, setFadeOut] = useState(0);
-  const [editSpeed, setEditSpeed] = useState(1);
-  const [loudnorm, setLoudnorm] = useState('');
-  const [trimSilence, setTrimSilence] = useState(false);
-  const [fmt, setFmt] = useState('mp3');
-  const [bitrate, setBitrate] = useState('192k');
+  const [selections, setSelections] = useDraft('selections', {});
+  const [keep, setKeep] = useDraft('keep', 'middle');
+  const [gain, setGain] = useDraft('gain', 0);
+  const [gains, setGains] = useDraft('gains', [0, 0, 0, 0, 0, 0]);
+  const [eqPreset, setEqPreset] = useDraft('eqPreset', '普通');
+  const [fadeIn, setFadeIn] = useDraft('fadeIn', 0);
+  const [fadeOut, setFadeOut] = useDraft('fadeOut', 0);
+  const [editSpeed, setEditSpeed] = useDraft('editSpeed', 1);
+  const [loudnorm, setLoudnorm] = useDraft('loudnorm', '');
+  const [trimSilence, setTrimSilence] = useDraft('trimSilence', false);
+  const [fmt, setFmt] = useDraft('fmt', 'mp3');
+  const [bitrate, setBitrate] = useDraft('bitrate', '192k');
 
   // 转换 / 合并
-  const [convTargets, setConvTargets] = useState({});
+  const [convTargets, setConvTargets] = useDraft('convTargets', {});
   const [convInfo, setConvInfo] = useState({});
-  const [starts, setStarts] = useState({});
+  const [starts, setStarts] = useDraft('starts', {});
   const [tracks, setTracks] = useState([]);
 
   // 降噪 / 分离
-  const [dnStrength, setDnStrength] = useState(24);
-  const [dnRumble, setDnRumble] = useState(true);
-  const [sepMode, setSepMode] = useState('both');
+  const [dnStrength, setDnStrength] = useDraft('dnStrength', 24);
+  const [dnRumble, setDnRumble] = useDraft('dnRumble', true);
+  const [sepMode, setSepMode] = useDraft('sepMode', 'both');
   // 分离方式：model = 本地 AI 源分离（真的拆人声/伴奏）；phase = 快速相位抵消兜底
-  const [sepMethod, setSepMethod] = useState('model');
+  const [sepMethod, setSepMethod] = useDraft('sepMethod', 'model');
   const [sepModel, setSepModel] = useState({ installed: false, engine: true, size: 0, download: {} });
   const [modelChecked, setModelChecked] = useState(false);
   const [sepDlBusy, setSepDlBusy] = useState(false);
@@ -157,6 +162,14 @@ export default function AudioPage({ initialIns }) {
 
   const ffmpegReady = !!ffmpeg?.available;
   const active = srcs[activeIdx] || '';
+  const sel = selections[active] || null;
+  const setSel = (value) => setSelections((prev) => {
+    const next = { ...prev };
+    const selection = typeof value === 'function' ? value(prev[active] || null) : value;
+    if (selection) next[active] = selection;
+    else delete next[active];
+    return next;
+  });
   // .ncm 浏览器解不了：波形要等后端解密出可播放地址再挂
   const activeWavePath = convInfo[active]?.playPath || (isNcm(active) ? '' : active);
 
@@ -213,13 +226,12 @@ export default function AudioPage({ initialIns }) {
           const meta = await api('POST', '/api/audio/probe', { src: p });
           // .ncm 浏览器解不了：波形/试听走后端解密后的文件
           const playPath = meta.play_path || p;
-          const dec = await decodeAudio(playPath).catch(() => null);
           if (!alive) return;
           setConvInfo((prev) => ({
             ...prev,
             [p]: {
-              duration: meta.duration || dec?.duration || 0,
-              size: meta.size, sampleRate: dec?.sampleRate,
+              duration: meta.duration || 0,
+              size: meta.size, sampleRate: meta.sample_rate,
               playPath,
             },
           }));
@@ -227,60 +239,64 @@ export default function AudioPage({ initialIns }) {
       }
     })();
     return () => { alive = false; };
-  }, [srcs]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [srcs, ffmpegReady]);  // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* 合并轨（波形 peaks + 默认顺序首尾相接） */
+  /* Only request waveforms for the merge timeline when that tab is open. */
   useEffect(() => {
+    if (tab !== 'merge' || !ffmpegReady) return undefined;
     let alive = true;
     (async () => {
       const rows = [];
       let cursor = 0;
-      for (const p of srcs) {
-        // eslint-disable-next-line no-await-in-loop
-        const dec = await decodeAudio(convInfo[p]?.playPath || p).catch(() => null);
-        const start = starts[p] ?? cursor;
-        const duration = dec?.duration ?? convInfo[p]?.duration ?? 0;
+      for (const path of srcs) {
+        const info = convInfo[path];
+        const playPath = info?.playPath || (isNcm(path) ? '' : path);
+        const waveform = playPath ? await loadWaveform(playPath).catch(() => null) : null;
+        if (!alive) return;
+        const start = starts[path] ?? cursor;
+        const duration = waveform?.duration ?? info?.duration ?? 0;
         cursor = start + duration;
-        rows.push({ path: p, start, peaks: dec?.peaks || null, duration });
+        rows.push({ path, start, peaks: waveform?.peaks || null, duration });
       }
       if (alive) setTracks(rows);
     })();
     return () => { alive = false; };
-  }, [srcs, convInfo]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [srcs, convInfo, tab, ffmpegReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const setStart = (path, v) => {
     setStarts((prev) => ({ ...prev, [path]: v }));
     setTracks((prev) => prev.map((t) => (t.path === path ? { ...t, start: v } : t)));
   };
 
-  const pollMedia = useMediaTaskPoll();
-  const [mediaJobId, setMediaJobId] = useState('');
-  const pollJob = async (id, accumulate) => {
-    const task = await pollMedia('/api/audio/progress', id, (p) => setPercent(p.percent || 0));
-    if (task.status !== 'done') throw new Error(mediaTaskError(task));
-    const result = task.result || { results: [] };
-    setResults((prev) => (accumulate
-      ? { path: result.path || task.path, results: [...(prev?.results || []), ...(result.results || [])] }
-      : result));
-    setRunning(false);
-    setPercent(100);
-    message.success(`已处理 ${result.count ?? (result.results?.length ?? 0)} 个结果 → ${result.path || task.path || ''}`);
-    return true;
-  };
-
-  const runJob = async (tool, options, jobSrcs, accumulate = false) => {
+  const [mediaJobId, setMediaJobId] = useDraft('mediaJobId', '');
+  const [canCancel, setCanCancel] = useDraft('canCancel', false);
+  const runJob = async (tool, options, jobSrcs, fileOptions) => {
+    if (running) return;
     setRunning(true);
     setPercent(5);
-    if (!accumulate) setResults(null);
+    setResults(null);
+    setMediaJobId('');
     try {
-      const d = await api('POST', '/api/audio/process', { tool, srcs: jobSrcs, options });
-      if (!d.job_id) throw new Error('任务启动失败');
-      setMediaJobId(d.job_id);
-      await pollJob(d.job_id, accumulate);
-    } catch (e) {
-      if (e.name === 'AbortError') return;
+      const start = await submitMediaTask('/api/audio/process', {
+        tool, srcs: jobSrcs, options, file_options: fileOptions,
+      });
+      setMediaJobId(start.job_id);
+      const task = await waitForMediaTask('/api/audio/progress', start.job_id, (state) => {
+        setPercent(state.percent || 0);
+        setCanCancel(state.cancellable);
+      });
+      const result = task.result || { results: [] };
+      if (result.results?.length) setResults(result);
+      if (task.status === 'cancelled') message.info('已取消任务');
+      else if (task.error) message.error(task.error);
+      else if (result.failed?.length) message.warning(`成功 ${result.count} 个，失败 ${result.failed.length} 个`);
+      else message.success(`已处理 ${result.count} 个结果`);
+    } catch (error) {
+      if (error.name === 'AbortError') message.info(error.message);
+      else message.error(error.message);
+    } finally {
       setRunning(false);
-      message.error(e.message);
+      setCanCancel(false);
     }
   };
 
@@ -344,18 +360,13 @@ export default function AudioPage({ initialIns }) {
   const runConvertAll = async () => {
     if (!srcs.length) { message.warning('请先添加音频'); return; }
     setBusyLabel('转换中');
-    for (const p of srcs) {
-      const t = convTargets[p] || {};
-      const format = t.fmt || 'mp3';
-      const options = {
-        format, bitrate: LOSSLESS.has(format) ? '' : (t.bitrate || '192k'),
-        sample_rate: t.sampleRate ?? 0,
-      };
-      if (loudnorm) options.loudnorm = loudnorm;
-      // eslint-disable-next-line no-await-in-loop
-      const ok = await runJob('convert', options, [p], true);
-      if (!ok) break;
-    }
+    const fileOptions = Object.fromEntries(srcs.map((path) => {
+      const target = convTargets[path] || {};
+      const format = target.fmt || 'mp3';
+      return [path, { format, bitrate: LOSSLESS.has(format) ? '' : (target.bitrate || '192k'),
+        sample_rate: target.sampleRate ?? 0 }];
+    }));
+    await runJob('convert', loudnorm ? { loudnorm } : {}, srcs, fileOptions);
     setBusyLabel('处理中');
   };
 
@@ -846,7 +857,7 @@ export default function AudioPage({ initialIns }) {
                     <Button size="small" icon={<UndoOutlined />} onClick={resetEdit}>重置参数</Button>
                   ))}
                   <WaveEditor
-                    url={activeWavePath ? fileUrl(activeWavePath) : ''}
+                    path={activeWavePath}
                     selection={tab === 'edit' ? sel : null}
                     onSelection={setSel}
                     cutMode={tab === 'edit' ? (keep === 'middle' ? 'keep' : 'cut') : null}
@@ -1038,11 +1049,7 @@ export default function AudioPage({ initialIns }) {
             >
               {running ? `${busyLabel} ${percent}%` : primaryAction.label}
             </Button>
-            {mediaJobId && (
-              <Button type="link" size="small" href={`#/media-tasks/${mediaJobId}`} style={{ alignSelf: 'center' }}>
-                查看后台任务详情
-              </Button>
-            )}
+            <MediaJobActions id={mediaJobId} cancellable={running && canCancel} message={message} />
           </div>
         </aside>
       </div>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { App as AntApp, Button, Progress, Space, Tag, Tooltip } from 'antd';
+import { App as AntApp, Button, InputNumber, Progress, Space, Tag, Tooltip } from 'antd';
 import {
   CheckCircleOutlined, ClearOutlined, CloudDownloadOutlined, CompressOutlined,
   DeleteOutlined, ReloadOutlined, ThunderboltOutlined,
@@ -22,6 +22,28 @@ export default function StorageAndModels() {
   const [cleanBusy, setCleanBusy] = useState('');
   const [models, setModels] = useState(null);
   const [modelBusy, setModelBusy] = useState('');
+  const [draftLimit, setDraftLimit] = useState(null);
+  const [draftSaving, setDraftSaving] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    api('GET', '/api/settings').then((data) => {
+      if (alive) setDraftLimit(data.images?.draft_limit_gib);
+    }).catch((error) => { if (alive) message.error(error.message); });
+    return () => { alive = false; };
+  }, [message]);
+
+  const saveDraftLimit = async () => {
+    setDraftSaving(true);
+    try {
+      await api('POST', '/api/settings', { images: { draft_limit_gib: draftLimit } });
+      message.success('已保存图片草稿容量');
+    } catch (error) {
+      message.error(error.message);
+    } finally {
+      setDraftSaving(false);
+    }
+  };
 
   const loadAudit = useCallback(async () => {
     setAuditBusy(true);
@@ -274,6 +296,16 @@ export default function StorageAndModels() {
             </div>
           )}
         </div>
+      </SettingsSection>
+
+      <SettingsSection title="图片草稿" description="草稿最近一次使用后保留 24 小时，空间不足时优先回收可重建的预览。">
+        <SettingTile label="草稿容量上限" description="单位 GiB，范围 1–16。可在图片工作台手动清空草稿。">
+          <Space>
+            <InputNumber min={1} max={16} precision={0} value={draftLimit}
+              onChange={setDraftLimit} aria-label="图片草稿容量上限（GiB）" />
+            <Button loading={draftSaving} disabled={!draftLimit} onClick={saveDraftLimit}>保存</Button>
+          </Space>
+        </SettingTile>
       </SettingsSection>
 
       <SettingsSection
