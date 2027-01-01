@@ -1,0 +1,1 @@
+function i(n,t="application/octet-stream"){const o=atob(n),r=new Uint8Array(o.length);for(let e=0;e<o.length;e+=1)r[e]=o.charCodeAt(e);return new Blob([r],{type:t})}function a(n){const t=Number(n)||0;return t>=1024*1024*1024?`${(t/1024**3).toFixed(2)} GB`:t>=1024*1024?`${(t/(1024*1024)).toFixed(1)} MB`:t>=1024?`${(t/1024).toFixed(0)} KB`:`${t} B`}export{i as b,a as f};
