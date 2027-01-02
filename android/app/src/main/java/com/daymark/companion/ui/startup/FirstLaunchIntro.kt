@@ -1,6 +1,5 @@
 package com.daymark.companion.ui.startup
 
-import android.content.SharedPreferences
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
@@ -24,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,22 +37,18 @@ import com.daymark.companion.ui.theme.DaymarkMotion
 import com.daymark.companion.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.delay
 
-private const val INTRO_ENTER_MS = 380
-private const val INTRO_REVEAL_MS = 600L
-private const val INTRO_EXIT_MS = 160
-private const val INTRO_SEEN = "launch_intro_seen"
+private const val INTRO_ENTER_MS = 130
+private const val INTRO_REVEAL_MS = 380L
+private const val INTRO_EXIT_MS = 120
 
 @Composable
-internal fun FirstLaunchIntro(preferences: SharedPreferences, content: @Composable () -> Unit) {
+internal fun FirstLaunchIntro(content: @Composable () -> Unit) {
     val reducedMotion = LocalReducedMotion.current
-    var showIntro by remember(preferences) { mutableStateOf(!preferences.getBoolean(INTRO_SEEN, false)) }
+    var showIntro by rememberSaveable { mutableStateOf(true) }
 
-    LaunchedEffect(showIntro, reducedMotion) {
-        if (showIntro) {
-            preferences.edit().putBoolean(INTRO_SEEN, true).apply()
-            if (!reducedMotion) delay(INTRO_REVEAL_MS)
-            showIntro = false
-        }
+    LaunchedEffect(Unit) {
+        if (!reducedMotion) delay(INTRO_REVEAL_MS)
+        showIntro = false
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -82,7 +78,7 @@ private fun LaunchBrand() {
         Column(
             modifier = Modifier.padding(horizontal = 24.dp).graphicsLayer {
                 alpha = appearance.value
-                val scale = 0.94f + 0.06f * appearance.value
+                val scale = 0.97f + 0.03f * appearance.value
                 scaleX = scale
                 scaleY = scale
             },

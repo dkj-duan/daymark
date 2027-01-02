@@ -168,7 +168,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         consumeIntent(intent)
         val container = (application as DaymarkApp).container
-        val launchPreferences = getPreferences(MODE_PRIVATE)
 
         setContent {
             val themeMode by container.deviceStore.themeMode.collectAsState()
@@ -196,7 +195,7 @@ class MainActivity : ComponentActivity() {
             }
 
             DaymarkTheme(themeMode = themeMode, useDynamicColor = dynamicColor) {
-                FirstLaunchIntro(launchPreferences) {
+                FirstLaunchIntro {
                     DaymarkRoot(
                         container = container,
                         deepLinkDest = pendingDest,

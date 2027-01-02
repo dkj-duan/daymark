@@ -1,10 +1,10 @@
 {
-  "version": "2.7.2-beta.2",
+  "version": "2.7.2-beta.3",
   "channel": "slim",
-  "notes": "GitHub 热榜与寻宝雷达升级 · 手机传文件骨架修复 · Android 首启开屏",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.2-beta.2/DaymarkSetup-slim-2.7.2-beta.2.exe",
+  "notes": "手机伴侣配对稳定性与文件目录读取修复",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.2-beta.3/DaymarkSetup-slim-2.7.2-beta.3.exe",
   "fallback_urls": [],
-  "size": 183503780,
+  "size": 183511228,
   "published_at": "2027-01-03",
-  "sha256": "4f6106f0efa30419ebc560abcbc393ffe887f3cbada87df8047b583ed1ffec0e"
+  "sha256": "605269944d93aa9d4f334de507fb144761e11fb2ec263799cf43f7e3519a6105"
 }
