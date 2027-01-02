@@ -706,3 +706,186 @@
 @media (prefers-reduced-motion: reduce) {
   .ms-preview { animation: none; }
 }
+
+/* ---------- 原生 App 永久配对模式 ---------- */
+.ms-rail-mode {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
+}
+.ms-mode-btn {
+  height: 30px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, transform 140ms var(--ease-out);
+}
+.ms-mode-btn:active { transform: scale(0.97); }
+.ms-mode-btn.on {
+  background: var(--card);
+  color: var(--primary);
+  box-shadow: var(--shadow-1);
+}
+
+.ms-app-rail {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 2px;
+}
+.ms-app-svc {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
+}
+.ms-app-svc-info { min-width: 0; }
+.ms-app-svc-t {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text);
+}
+.ms-app-svc-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.ms-qr-plate.compact {
+  width: 176px;
+  height: 176px;
+  padding: 10px;
+}
+.ms-code-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--primary-weak);
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.ms-code-badge .k { font-size: 11.5px; color: var(--text2); }
+.ms-code-badge b {
+  font-size: 16px;
+  letter-spacing: 0.08em;
+  color: var(--primary);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+.ms-code-badge .t { font-size: 11.5px; color: var(--text3); }
+.ms-pair-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.ms-app-cta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ms-app-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text3);
+  text-align: center;
+}
+.ms-dev-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ms-dev-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text2);
+}
+.ms-dev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ms-dev-card {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--soft-border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ms-dev-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ms-dev-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+}
+.ms-dev-name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ms-dev-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.ms-dev-perm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 5px;
+  margin-top: 2px;
+  border-top: 1px dashed var(--soft-border);
+}
+.ms-dev-perm-k {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text2);
+}
+.ms-dev-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text3);
+  font-size: 12px;
+}

@@ -517,59 +517,65 @@ def run_desktop(host: str = "127.0.0.1", port: int = 0, data_dir: str = None,
     import webview as wv
 
     server_holder = {}
+    server_ready = threading.Event()
 
     def serve():
         nonlocal port, url
-        app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
-        app.api.hotkey_listeners = hotkey_listeners  # 设置保存后热重载
-        api_holder["api"] = app.api
-
-        def _do_restart():
-            lock.release()  # 释放单实例锁，避免新进程抢锁失败
-            if getattr(sys, "frozen", False):
-                os.execv(sys.argv[0], sys.argv)
-            os.execv(sys.executable, [sys.executable] + sys.argv)
-
-        app.api.restart_callback = _do_restart
-
-        def _exit_for_update():
-            """自更新 / 主动退出：本应用完全退出，升级脚本随后弹出安装向导。"""
-            quitting.append(True)  # 否则 destroy 触发 closing 事件被 on_closing 拦成隐藏
-            stop_event.set()
-            log.info("应用退出：关闭窗口")
-            # 旧进程赖着不走，安装器就会去覆盖正在运行的 exe —— 先上硬退出兜底
-            _arm_force_exit(2.5)
-            force_close_windows()
-
-        app.api.app_exit_callback = _exit_for_update
         try:
-            server = app_mod.VigilServer((host, port), app)
-        except OSError as e:
-            # free_port 到 bind 之间端口被抢 / 排除段竞态：换端口重试一次
-            new_port = free_port(0)
-            log.warning("绑定 %s:%s 失败（%s），改用端口 %s", host, port, e, new_port)
-            port = new_port
-            url = f"http://{host}:{port}"
-            _persist_port(port_file, port)
-            notifier.dashboard_url = url
             app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
-            app.api.hotkey_listeners = hotkey_listeners
+            app.api.hotkey_listeners = hotkey_listeners  # 设置保存后热重载
             api_holder["api"] = app.api
+
+            def _do_restart():
+                lock.release()  # 释放单实例锁，避免新进程抢锁失败
+                if getattr(sys, "frozen", False):
+                    os.execv(sys.argv[0], sys.argv)
+                os.execv(sys.executable, [sys.executable] + sys.argv)
+
             app.api.restart_callback = _do_restart
+
+            def _exit_for_update():
+                """自更新 / 主动退出：本应用完全退出，升级脚本随后弹出安装向导。"""
+                quitting.append(True)  # 否则 destroy 触发 closing 事件被 on_closing 拦成隐藏
+                stop_event.set()
+                log.info("应用退出：关闭窗口")
+                # 旧进程赖着不走，安装器就会去覆盖正在运行的 exe —— 先上硬退出兜底
+                _arm_force_exit(2.5)
+                force_close_windows()
+
             app.api.app_exit_callback = _exit_for_update
-            server = app_mod.VigilServer((host, port), app)
-            w = win_holder.get("win")
-            if w is not None:
-                try:
-                    w.load_url(url)
-                except Exception:
-                    log.exception("切换端口后刷新窗口失败，请手动打开 %s", url)
-        server_holder["s"] = server
-        ssh_handoff.write_ipc_info(data_dir, port)
+            try:
+                server = app_mod.VigilServer((host, port), app)
+            except OSError as e:
+                # free_port 到 bind 之间端口被抢 / 排除段竞态：换端口重试一次
+                new_port = free_port(0)
+                log.warning("绑定 %s:%s 失败（%s），改用端口 %s", host, port, e, new_port)
+                port = new_port
+                url = f"http://{host}:{port}"
+                _persist_port(port_file, port)
+                notifier.dashboard_url = url
+                app = app_mod.VigilApp(storage, scheduler, notifier, self_port=port)
+                app.api.hotkey_listeners = hotkey_listeners
+                api_holder["api"] = app.api
+                app.api.restart_callback = _do_restart
+                app.api.app_exit_callback = _exit_for_update
+                server = app_mod.VigilServer((host, port), app)
+                w = win_holder.get("win")
+                if w is not None:
+                    try:
+                        w.load_url(url)
+                    except Exception:
+                        log.exception("切换端口后刷新窗口失败，请手动打开 %s", url)
+            server_holder["s"] = server
+            ssh_handoff.write_ipc_info(data_dir, port)
+        finally:
+            server_ready.set()
         server.serve_forever()
 
     scheduler.start()
     threading.Thread(target=serve, name="vigil-http", daemon=True).start()
+    if not server_ready.wait(timeout=4.0):
+        log.warning("本地 HTTP 服务在 4s 内尚未完成绑定，继续创建主窗口")
     log.info("日迹 桌面端已启动：%s（数据目录 %s；日志 %s）",
              url, data_dir, log_file or "仅 stderr")
 

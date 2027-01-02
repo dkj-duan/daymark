@@ -37,6 +37,7 @@ from .inbox import InboxApiMixin
 from .ip import IpApiMixin
 from .json_tools import JsonToolsApiMixin
 from .lan import LanApiMixin, LanTransferApiMixin
+from .mobile import MobileApiMixin
 from .ssh import SshApiMixin
 from .ssh_ext import SshExtApiMixin
 from .launcher import LauncherApiMixin
@@ -112,6 +113,7 @@ class Api(
     QrApiMixin,
     LanApiMixin,
     LanTransferApiMixin,
+    MobileApiMixin,
     AiApiMixin,
     SshApiMixin,
     SshExtApiMixin,
@@ -143,6 +145,16 @@ class Api(
             self._lan_svc()
         except Exception as e:
             log.warning("局域网传输：启动自检失败：%s", e)
+        # 手机伴侣（原生 Android App）：异步拉起固定端口服务，绝不阻塞桌面主 HTTP 端口绑定
+        def _boot_mobile_async():
+            try:
+                self._mobile_bridge(auto_boot=True)
+            except Exception as e:
+                log.warning("手机伴侣：启动自检失败：%s", e)
+
+        threading.Thread(
+            target=_boot_mobile_async, name="vigil-mobile-boot", daemon=True
+        ).start()
         self.routes = [
             ("GET", re.compile(r"^/api/overview$"), self.overview),
             ("POST", re.compile(r"^/api/seed$"), self.seed),
@@ -646,6 +658,14 @@ class Api(
             ("POST", re.compile(r"^/api/lan/firewall-allow$"), self.lan_firewall_allow),
             ("POST", re.compile(r"^/api/lan/clipboard/push$"), self.lan_clipboard_push),
             ("POST", re.compile(r"^/api/lan/received/delete$"), self.lan_received_delete),
+            # 手机伴侣（原生 Android App）：常驻服务 / 永久配对 / 设备权限与撤销
+            ("GET", re.compile(r"^/api/mobile/status$"), self.mobile_status),
+            ("POST", re.compile(r"^/api/mobile/service$"), self.mobile_service_set),
+            ("POST", re.compile(r"^/api/mobile/pair/start$"), self.mobile_pair_start),
+            ("POST", re.compile(r"^/api/mobile/pair/cancel$"), self.mobile_pair_cancel),
+            ("POST", re.compile(r"^/api/mobile/devices/([A-Za-z0-9_-]{4,64})/permissions$"), self.mobile_device_permissions),
+            ("DELETE", re.compile(r"^/api/mobile/devices/([A-Za-z0-9_-]{4,64})$"), self.mobile_device_delete),
+            ("POST", re.compile(r"^/api/mobile/browse-roots$"), self.mobile_browse_roots_set),
             # 局域网设备直传（设备 ↔ 电脑）：服务开关 / 配对 / 发送 / 进度
             ("GET", re.compile(r"^/api/lan/service$"), self.lan_service),
             ("POST", re.compile(r"^/api/lan/service$"), self.lan_service_set),

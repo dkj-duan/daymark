@@ -445,9 +445,15 @@ html[data-theme] .settings-about-dialog-settings .settings-nav-empty {
 /* InputNumber 步进按钮 */
 .settings-about-dialog-settings .settings-main .ant-input-number-group-addon {
   border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-inline-start: 0;
+  border-radius: 0 8px 8px 0;
   background: var(--surface-2);
   color: var(--text3);
   font-size: 12.5px;
+}
+.settings-about-dialog-settings .settings-main .ant-input-number-group-wrapper .ant-input-number {
+  border-start-end-radius: 0 !important;
+  border-end-end-radius: 0 !important;
 }
 /* Password 眼睛 */
 .settings-about-dialog-settings .settings-main .ant-input-password-icon {

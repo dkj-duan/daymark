@@ -115,9 +115,10 @@ DEFAULTS: dict[str, Any] = {
         # 「附终端输出」的上限（KB，默认 32，4~256）——一轮跑很多命令时 4KB 只剩尾巴。
         "ssh": {"connection_id": "", "model": "", "thinking": "auto",
                 "system_extra": "", "temperature": -1, "max_tokens": 4000,
-                "screen_kb": 32},
+                "screen_kb": 32, "agent_turns": 0},
         "notes": {"connection_id": "", "model": "", "thinking": "auto",
-                  "system_extra": "", "temperature": -1, "max_tokens": 4000},
+                  "system_extra": "", "temperature": -1, "max_tokens": 4000,
+                  "copilot_rounds": 0, "copilot_tool_calls": 0},
         # github 场景：GitHub 热榜的 LLM 中文总结（trending.summarize）。
         "github": {"connection_id": "", "model": "", "thinking": "auto",
                    "system_extra": "", "temperature": -1, "max_tokens": 4000},
@@ -301,6 +302,16 @@ DEFAULTS: dict[str, Any] = {
         "inbox": "",
         "port": 45301,
         "pair_code": "",
+    },
+    # 手机伴侣（原生 Android App）：常驻固定端口 + UDP 自动发现 + 永久配对设备。
+    "mobile": {
+        "auto_start": True,
+        "port": 18689,
+        "discovery_port": 18688,
+        "device_name": "",
+        "pc_id": "",
+        "allow_remote": False,
+        "browse_roots": [],
     },
     # 网络抓包代理（#/proxy，基于 mitmproxy）：
     # 运行状态不落库，只持久化监听参数、上游代理策略、解密模式（all/allowlist/off）、
@@ -1292,22 +1303,27 @@ def ai_view(stored: dict | None, *, mask_secrets: bool = True) -> dict:
     ssh_raw = raw.get("ssh") or {}
     ssh = scene(ssh_raw, "ssh")
     ssh["screen_kb"] = _clamp_field(ssh_raw, "screen_kb", 4, 256, 32)
+    ssh["agent_turns"] = _clamp_field(ssh_raw, "agent_turns", 0, 50, 0)
+    notes_raw = raw.get("notes") or {}
+    notes = scene(notes_raw, "notes")
+    notes["copilot_rounds"] = _clamp_field(notes_raw, "copilot_rounds", 0, 50, 0)
+    notes["copilot_tool_calls"] = _clamp_field(notes_raw, "copilot_tool_calls", 0, 120, 0)
     auto_raw = raw.get("auto") or {}
     auto = scene(auto_raw, "auto")
     # 自动化 AI 的五个可调上限：0 = 引擎内置（见 int_limit），钳制区间与
     # api.settings._save_ai_settings 保持一致
     auto.update({
         "timeout_sec": _clamp_field(auto_raw, "timeout_sec", 0, 600, 0),
-        "tool_calls": _clamp_field(auto_raw, "tool_calls", 0, 100, 0),
-        "tool_turns": _clamp_field(auto_raw, "tool_turns", 0, 30, 0),
-        "flow_turns": _clamp_field(auto_raw, "flow_turns", 0, 20, 0),
+        "tool_calls": _clamp_field(auto_raw, "tool_calls", 0, 120, 0),
+        "tool_turns": _clamp_field(auto_raw, "tool_turns", 0, 50, 0),
+        "flow_turns": _clamp_field(auto_raw, "flow_turns", 0, 30, 0),
         "max_repairs": _clamp_field(auto_raw, "max_repairs", 0, 10, 0),
         # 节点/连线数量闸（0 = 内置 30/60；区间与 auto_engine 的硬顶一致）
         "max_nodes": _clamp_field(auto_raw, "max_nodes", 0, 200, 0),
         "max_edges": _clamp_field(auto_raw, "max_edges", 0, 400, 0),
     })
     return {"ssh": ssh,
-            "notes": scene(raw.get("notes") or {}, "notes"),
+            "notes": notes,
             "github": scene(raw.get("github") or {}, "github"),
             "files": scene(raw.get("files") or {}, "files"),
             "git": scene(raw.get("git") or {}, "git"),
@@ -1397,3 +1413,32 @@ def scene_llm_params(storage, scene: str, *, temp_fallback: float,
         n = 0
     max_tokens = tokens_fallback if n <= 0 else n
     return temperature, max_tokens
+
+
+def mobile_settings(storage) -> dict:
+    """手机伴侣服务设置（含持久化 pc_id，首次访问自动生成一次）。"""
+    import os
+    import uuid
+
+    raw = storage.get_setting("mobile", {}) if storage is not None else {}
+    cfg = merge_defaults("mobile", raw if isinstance(raw, dict) else {})
+    changed = False
+    if not str(cfg.get("pc_id") or "").strip():
+        cfg["pc_id"] = uuid.uuid4().hex[:16]
+        changed = True
+    if not str(cfg.get("device_name") or "").strip():
+        cfg["device_name"] = (os.environ.get("COMPUTERNAME") or "日迹电脑")[:40]
+    cfg["port"] = _clamp_int(cfg.get("port"), 1024, 65535, 18689)
+    cfg["discovery_port"] = _clamp_int(cfg.get("discovery_port"), 1024, 65535, 18688)
+    cfg["auto_start"] = bool(cfg.get("auto_start", True))
+    cfg["allow_remote"] = bool(cfg.get("allow_remote", False))
+    roots = cfg.get("browse_roots")
+    cfg["browse_roots"] = roots if isinstance(roots, list) else []
+    if changed and storage is not None:
+        try:
+            stored = dict(raw) if isinstance(raw, dict) else {}
+            stored["pc_id"] = cfg["pc_id"]
+            storage.set_setting("mobile", stored)
+        except Exception as exc:
+            log.warning("保存手机伴侣 pc_id 失败：%s", exc)
+    return cfg

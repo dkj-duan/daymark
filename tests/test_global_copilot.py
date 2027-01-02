@@ -124,7 +124,8 @@ class GlobalCopilotTest(unittest.TestCase):
         self.assertFalse(self.storage.get_todo(21)["done"])
 
         # 用户勾选批准并调用 /api/ai/copilot/execute
-        api = Api(self.storage, None, None)
+        from vigil.notify import Notifier
+        api = Api(self.storage, None, Notifier(self.storage))
         st, exec_res = api.handle("POST", "/api/ai/copilot/execute", {}, {"actions": proposals})
         self.assertEqual(st, 200)
         self.assertEqual(exec_res["executed"], 4)
@@ -138,7 +139,8 @@ class GlobalCopilotTest(unittest.TestCase):
         self.assertTrue(note_res["href"].startswith("#/notes/"))
 
     def test_copilot_agent_loop_end_to_end_and_fallback(self):
-        api = Api(self.storage, None, None)
+        from vigil.notify import Notifier
+        api = Api(self.storage, None, Notifier(self.storage))
         fake_cfg = {"api_key": "test-key", "base_url": "https://example.invalid", "model": "mock-model"}
 
         # 场景 A：第 1 轮调用 check_local_ports + propose_create_todos，第 2 轮产出中文总结
@@ -215,7 +217,8 @@ class GlobalCopilotTest(unittest.TestCase):
         import io
         from PIL import Image
 
-        api = Api(self.storage, None, None)
+        from vigil.notify import Notifier
+        api = Api(self.storage, None, Notifier(self.storage))
         buf = io.BytesIO()
         Image.new("RGB", (900, 600), (20, 90, 180)).save(buf, format="PNG")
         big_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
@@ -354,7 +357,8 @@ class GlobalCopilotTest(unittest.TestCase):
         Image.new("RGB", (200, 120), (40, 110, 210)).save(buf, format="PNG")
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
-        api = Api(self.storage, None, None)
+        from vigil.notify import Notifier
+        api = Api(self.storage, None, Notifier(self.storage))
         with patch("vigil.tools.ocr_tools.ocr_image", return_value={"ok": True, "text": "HTTP 502 error"}):
             st, res = api.handle("POST", "/api/ai/ask-image", {}, {
                 "name": "snip.png",
@@ -378,6 +382,103 @@ class GlobalCopilotTest(unittest.TestCase):
         self.assertTrue(any(b.get("act") == "ask_ai" for b in tb["buttons"]))
         _, _, hits = snip_pin_menu.menu_layout(1.0)
         self.assertTrue(any(h.get("act") == "ask_ai" for h in hits))
+
+    def test_work_summary_includes_commit_content_and_round_exhaustion_still_proposes(self):
+        import threading
+        import datetime as dt
+
+        today = dt.date.today().isoformat()
+        self.storage.add_report_entry(today, "手动补充：联调手机伴侣笔记详情页", source="manual", title="今日速记")
+        self.storage.save_devlog(today, title="今日开发日志", content="完成笔记详情页与 AI 确认卡片", source="manual")
+
+        # 1. query_work_summary 必须直接返回提交正文、手动速记与开发日志摘要，避免模型多轮盲搜
+        summary = global_copilot.execute_tool_call(self.storage, "query_work_summary", {"days": 1}, [], [])
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["recent_commits"][0]["content"], "实现只读查证与确认卡")
+        self.assertEqual(len(summary["manual_entries"]), 1)
+        self.assertIn("联调手机伴侣", summary["manual_entries"][0]["content"])
+        self.assertIn("AI 确认卡片", summary["devlogs"][0]["excerpt"])
+
+        # 2. 自定义 copilot_rounds 设置经 /api/settings 落库并被运行循环实时读取；
+        # 即使前 N 轮全花在只读查证，收口轮也必须允许 propose_create_note 并生成正文
+        from vigil.notify import Notifier
+        api = Api(self.storage, None, Notifier(self.storage))
+        st_cfg, _ = api.handle("POST", "/api/settings", {}, {
+            "ai": {
+                "notes": {"copilot_rounds": 3, "copilot_tool_calls": 10},
+                "ssh": {"agent_turns": 25},
+                "auto": {"tool_turns": 15, "tool_calls": 30, "flow_turns": 15},
+            },
+        })
+        self.assertEqual(st_cfg, 200)
+        st_get, got = api.handle("GET", "/api/settings", {}, {})
+        self.assertEqual(st_get, 200)
+        self.assertEqual(got["ai"]["notes"]["copilot_rounds"], 3)
+        self.assertEqual(got["ai"]["notes"]["copilot_tool_calls"], 10)
+        self.assertEqual(got["ai"]["ssh"]["agent_turns"], 25)
+        self.assertEqual(got["ai"]["auto"]["tool_turns"], 15)
+
+        calls = {"n": 0}
+
+        class _FakeReports:
+            @staticmethod
+            def llm_tool_turn(messages, cfg, tools=None, on_content=None, **kwargs):
+                calls["n"] += 1
+                if calls["n"] <= 3:
+                    return ({
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": f"r_{calls['n']}",
+                            "type": "function",
+                            "function": {"name": "query_work_summary", "arguments": '{"days": 1}'},
+                        }],
+                    }, None)
+                if tools:
+                    return ({
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "final_note",
+                            "type": "function",
+                            "function": {
+                                "name": "propose_create_note",
+                                "arguments": json.dumps({
+                                    "title": f"{today} 工作总结",
+                                    "body": "## 今日完成\n- 实现只读查证与确认卡",
+                                    "folder": "工作问题记录",
+                                }, ensure_ascii=False),
+                            },
+                        }],
+                    }, None)
+                txt = "已为你整理今日工作总结并生成笔记保存确认卡，点击下方确认即可写入。"
+                if on_content:
+                    on_content(txt)
+                return ({"role": "assistant", "content": txt, "tool_calls": []}, None)
+
+        job = {
+            "text": "",
+            "reasoning": "",
+            "done": False,
+            "error": None,
+            "stop": False,
+            "touch": time.time(),
+            "lock": threading.Lock(),
+            "events": [],
+            "activity": None,
+            "meta": {"citations": [], "proposals": []},
+        }
+        global_copilot.run_copilot_job(
+            self.storage,
+            _FakeReports(),
+            job,
+            [{"role": "system", "content": "sys"}, {"role": "user", "content": "今天做了哪些事？帮我总结并记入笔记"}],
+            {"api_key": "k", "model": "mock"},
+        )
+        self.assertTrue(job["done"])
+        self.assertIn("确认卡", job["text"])
+        self.assertEqual(len(job["meta"]["proposals"]), 1)
+        self.assertEqual(job["meta"]["proposals"][0]["kind"], "create_note")
 
 
 if __name__ == "__main__":

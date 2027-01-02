@@ -1,10 +1,10 @@
 {
-  "version": "2.7.1",
+  "version": "2.7.2-beta.1",
   "channel": "slim",
-  "notes": "全站整页骨架屏与缓存回访动效 · 深浅色切换动画 · 倒数日封面 · SSH 与稳定性修复",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.1/DaymarkSetup-slim-2.7.1.exe",
+  "notes": "原生 Android「日迹伴侣」全能升级 · 媒体草稿工作台与批量导出 · 文件管理/AI 批量重命名 · 开发日志批量补写 · 小窗失焦自动收起",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.2-beta.1/DaymarkSetup-slim-2.7.2-beta.1.exe",
   "fallback_urls": [],
-  "size": 183088627,
-  "published_at": "2027-01-01",
-  "sha256": "6174671b58b60f320b02e051ca65c5f85072ece0a4ba6b46401c8b4ded369ad7"
+  "size": 183347408,
+  "published_at": "2027-01-02",
+  "sha256": "771b2053c64ee4136155a0cc6180466b566b3ad6dd330fba10f49011fcd7604c"
 }

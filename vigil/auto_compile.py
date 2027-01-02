@@ -531,7 +531,7 @@ def repair_node_params(storage, node: dict, error: str, inputs_brief: str) -> di
 
 FLOW_CHAT_MAX_HISTORY = 200     # 每轮最多携带的历史条数（真源是上下文预算，见 context_budget）
 FLOW_CHAT_CONTENT_MAX = 4000    # 单条消息内容上限
-FLOW_CHAT_TURNS_MAX = 8         # 探测→出图→试跑→修正→总结 的往复轮次上限
+FLOW_CHAT_TURNS_MAX = 12        # 探测→出图→试跑→修正→总结 的往复轮次上限（可在「AI 设置」自定义）
 # 服务端催办话术。**只在用户明确要求动手时才发**：对话框的定位是「先谈方案、
 # 说『开始执行』才动图」的真智能体——讨论轮模型只回文本是正确行为，绝不能催；
 # 2026-10-15 实测过反面：无差别催办前，模型每轮都问、画布永远不动。

@@ -282,6 +282,14 @@ export default function SettingsPage({
   /** 报告提示词侧（report.llm） */
   /** LLM 连接注册表（llm 域）：多厂商连接与模型目录 */
   const setLlmReg = (patch) => setS((old) => ({ ...old, llm: { ...(old.llm ?? {}), ...patch } }));
+  /** 场景级 AI 参数（ai 域）：全局 Copilot / SSH Agent / 自动化轮次与预算 */
+  const setAiScene = (scene, patch) => setS((old) => ({
+    ...old,
+    ai: {
+      ...(old.ai ?? {}),
+      [scene]: { ...(old.ai?.[scene] ?? {}), ...patch },
+    },
+  }));
   /** 删除模型连接后联动清空各场景对它的引用：不清的话保存时后端
       会按「连接不存在」拦下——整单回滚，用户改什么设置都保存不了（死锁）。 */
   const clearConnRefs = (connId) => setS((old) => {
@@ -509,6 +517,24 @@ export default function SettingsPage({
               : (c.api_key || '').trim() ? { api_key: c.api_key } : {}),
           })),
           default_id: llmReg.default_id || '',
+          ...(llmReg.timeout_sec != null ? { timeout_sec: Number(llmReg.timeout_sec) || 60 } : {}),
+        },
+        ai: {
+          notes: {
+            copilot_rounds: Number(s.ai?.notes?.copilot_rounds ?? 0),
+            copilot_tool_calls: Number(s.ai?.notes?.copilot_tool_calls ?? 0),
+          },
+          ssh: {
+            agent_turns: Number(s.ai?.ssh?.agent_turns ?? 0),
+            screen_kb: Number(s.ai?.ssh?.screen_kb ?? 32),
+          },
+          auto: {
+            tool_turns: Number(s.ai?.auto?.tool_turns ?? 0),
+            tool_calls: Number(s.ai?.auto?.tool_calls ?? 0),
+            flow_turns: Number(s.ai?.auto?.flow_turns ?? 0),
+            max_repairs: Number(s.ai?.auto?.max_repairs ?? 0),
+            timeout_sec: Number(s.ai?.auto?.timeout_sec ?? 0),
+          },
         },
         report: {
           hotkey_enabled: report.hotkey_enabled !== false,
@@ -740,6 +766,8 @@ export default function SettingsPage({
       <LlmPanel
         llm={llmReg}
         setLlm={setLlmReg}
+        ai={s.ai ?? {}}
+        setAiScene={setAiScene}
         providers={providers}
         onConnRemoved={clearConnRefs}
       />

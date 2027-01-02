@@ -23,6 +23,7 @@ from .lan import LanStorageMixin
 from .launcher import LauncherStorageMixin
 from .memory import MemoryStorageMixin
 from .media_tasks import MediaTaskStorageMixin
+from .mobile import MobileStorageMixin
 from .monitor import MonitorStorageMixin
 from .notes import NotesStorageMixin
 from .passwords import PasswordsStorageMixin
@@ -66,6 +67,7 @@ class Storage(
     CaptureStorageMixin,
     MemoryStorageMixin,
     MediaTaskStorageMixin,
+    MobileStorageMixin,
     SshStorageMixin,
     CalStorageMixin,
     LauncherStorageMixin,

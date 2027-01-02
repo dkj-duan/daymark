@@ -273,8 +273,16 @@ class SettingsDomainsMixin:
                 cur["temperature"] = _ai_temperature(s_in["temperature"])
             if "max_tokens" in s_in and s_in["max_tokens"] is not None:
                 cur["max_tokens"] = _clamp_int(s_in["max_tokens"], 256, 10 ** 9, 4000)
-            if scene == "ssh" and "screen_kb" in s_in and s_in["screen_kb"] is not None:
-                cur["screen_kb"] = _clamp_int(s_in["screen_kb"], 4, 256, 32)
+            if scene == "ssh":
+                if "screen_kb" in s_in and s_in["screen_kb"] is not None:
+                    cur["screen_kb"] = _clamp_int(s_in["screen_kb"], 4, 256, 32)
+                if "agent_turns" in s_in and s_in["agent_turns"] is not None:
+                    cur["agent_turns"] = _clamp_int(s_in["agent_turns"], 0, 50, 0)
+            if scene == "notes":
+                if "copilot_rounds" in s_in and s_in["copilot_rounds"] is not None:
+                    cur["copilot_rounds"] = _clamp_int(s_in["copilot_rounds"], 0, 50, 0)
+                if "copilot_tool_calls" in s_in and s_in["copilot_tool_calls"] is not None:
+                    cur["copilot_tool_calls"] = _clamp_int(s_in["copilot_tool_calls"], 0, 120, 0)
             if scene == "translate":
                 if "target_lang" in s_in:
                     cur["target_lang"] = _target_lang_val(s_in.get("target_lang"))
@@ -306,8 +314,8 @@ class SettingsDomainsMixin:
             if scene == "auto":
                 if "timeout_sec" in s_in and s_in["timeout_sec"] is not None:
                     cur["timeout_sec"] = _clamp_int(s_in["timeout_sec"], 0, 600, 0)
-                for key, hi in (("tool_calls", 100), ("tool_turns", 30),
-                                ("flow_turns", 20), ("max_repairs", 10),
+                for key, hi in (("tool_calls", 120), ("tool_turns", 50),
+                                ("flow_turns", 30), ("max_repairs", 10),
                                 ("max_nodes", 200), ("max_edges", 400)):
                     if key in s_in and s_in[key] is not None:
                         cur[key] = _clamp_int(s_in[key], 0, hi, 0)

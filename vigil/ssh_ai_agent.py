@@ -29,7 +29,7 @@ from . import ssh_tools
 
 log = logging.getLogger("vigil.ssh_ai_agent")
 
-MAX_AGENT_TURNS = 12
+MAX_AGENT_TURNS = 20
 MAX_AGENT_CALLS = 16
 MAX_OUTPUT_CHARS = 10_000
 MAX_DIFF_CHARS = 12_000
@@ -681,9 +681,12 @@ def run_collab_agent(
     echo_to_terminal: bool = True,
 ) -> None:
     """在后台线程中运行 SSH AI「安全协作操控模式」主循环。"""
+    from .settings_contract import int_limit
+
     temperature = scene.get("temperature")
     temp_val = temperature if temperature is not None and temperature >= 0 else 0.3
     max_tokens = scene.get("max_tokens")
+    max_turns = max(1, min(50, int_limit(scene, "agent_turns", MAX_AGENT_TURNS)))
     calls_used = 0
 
     def _stopped() -> bool:
@@ -710,7 +713,7 @@ def run_collab_agent(
             job["touch"] = time.time()
 
     try:
-        for turn in range(MAX_AGENT_TURNS):
+        for turn in range(max_turns):
             if _stopped():
                 with job["lock"]:
                     job["text"] = (job.get("text") or "").rstrip() + "\n\n> 已停止协作操作，终端已交还给你。"

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">日迹伴侣</string>
+    <string name="share_target_label">发到日迹电脑</string>
+    <string name="widget_todo_label">日迹 · 今日待办</string>
+    <string name="widget_todo_desc">在桌面查看今日待办并一键打卡，与电脑端实时同步</string>
+    <string name="tile_clipboard_label">发剪贴板到电脑</string>
+    <string name="tile_ocr_label">拍图 OCR 识字</string>
+</resources>

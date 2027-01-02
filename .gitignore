@@ -45,3 +45,13 @@ daily-notes/
 
 # 打包缓存（内嵌 Python zip 等）
 /build/
+
+# Android 伴侣本地签名与编译产物（私钥绝不入库）
+android/.gradle/
+android/local.properties
+android/signing.properties
+android/app/build/
+android/build/
+android/.idea/
+*.jks
+*.keystore

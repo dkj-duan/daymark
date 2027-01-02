@@ -8,7 +8,7 @@ import {
   ExportOutlined, PlusOutlined, RobotOutlined, SearchOutlined, SettingOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { PanelHead, SettingRow, SettingRows, SettingsSection } from '../fields.jsx';
+import { PanelHead, PresetNumber, SettingRow, SettingRows, SettingTile, SettingsSection } from '../fields.jsx';
 import AiUsageAndPrompts from './AiUsageAndPrompts.jsx';
 import LlmVendorPickerModal from './llm/LlmVendorPickerModal.jsx';
 import LlmBatchImportModal from './llm/LlmBatchImportModal.jsx';
@@ -25,7 +25,9 @@ import { formatTokenCount, parseTokenCount } from '../../../lib/aiModelTokens.js
  *   接口地址 / 备注名 / 切换厂商收进「高级选项」（自定义厂商默认展开）；
  * · 拉取模型后支持批量勾选导入到「模型目录」，测试连接显示真实响应延迟。
  */
-export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
+export default function LlmPanel({
+  llm, setLlm, ai = {}, setAiScene, providers, onConnRemoved,
+}) {
   const { message, modal } = AntApp.useApp();
   const [selId, setSelId] = useState(null);
   const [testing, setTesting] = useState(false);
@@ -571,6 +573,204 @@ export default function LlmPanel({ llm, setLlm, providers, onConnRemoved }) {
           </SettingsSection>
         </>
       )}
+
+      {/* 各场景 AI 代理轮次与工具预算：统一采用 PresetNumber 预设+自定义，告别割裂 addon 框 */}
+      <SettingsSection
+        title="AI 代理轮次与工具预算"
+        description="选择推荐预设或点「自定义…」输入精确值，对电脑端与手机伴侣同步生效，点击「保存设置」后生效"
+      >
+        <SettingTile
+          label="全局 AI 助手最大轮次"
+          description="电脑全局助手 & 手机 AI 知识库往复上限（1–50 轮）"
+        >
+          <PresetNumber
+            value={ai?.notes?.copilot_rounds ?? 0}
+            min={0}
+            max={50}
+            suffix="轮"
+            options={[
+              { value: 0, label: '默认（20）' },
+              { value: 10, label: '10' },
+              { value: 20, label: '20' },
+              { value: 30, label: '30' },
+              { value: 50, label: '50' },
+            ]}
+            onChange={(v) => setAiScene?.('notes', { copilot_rounds: v ?? 0 })}
+          />
+        </SettingTile>
+        <SettingTile
+          label="全局 AI 工具调用上限"
+          description="单次提问最多执行的只读查证与起草次数（1–120 次）"
+        >
+          <PresetNumber
+            value={ai?.notes?.copilot_tool_calls ?? 0}
+            min={0}
+            max={120}
+            suffix="次"
+            options={[
+              { value: 0, label: '默认（40）' },
+              { value: 20, label: '20' },
+              { value: 40, label: '40' },
+              { value: 60, label: '60' },
+              { value: 100, label: '100' },
+            ]}
+            onChange={(v) => setAiScene?.('notes', { copilot_tool_calls: v ?? 0 })}
+          />
+        </SettingTile>
+        <SettingTile
+          label="SSH 终端协作最大轮次"
+          description="终端 AI 排障与协作命令执行往复上限（1–50 轮）"
+        >
+          <PresetNumber
+            value={ai?.ssh?.agent_turns ?? 0}
+            min={0}
+            max={50}
+            suffix="轮"
+            options={[
+              { value: 0, label: '默认（20）' },
+              { value: 12, label: '12' },
+              { value: 20, label: '20' },
+              { value: 30, label: '30' },
+              { value: 50, label: '50' },
+            ]}
+            onChange={(v) => setAiScene?.('ssh', { agent_turns: v ?? 0 })}
+          />
+        </SettingTile>
+        <SettingTile
+          label="SSH 附带终端输出上限"
+          description="发给 AI 的最近终端日志上下文上限（4–256 KB）"
+        >
+          <PresetNumber
+            value={ai?.ssh?.screen_kb ?? 32}
+            min={4}
+            max={256}
+            step={8}
+            suffix="KB"
+            options={[
+              { value: 16, label: '16' },
+              { value: 32, label: '32' },
+              { value: 64, label: '64' },
+              { value: 128, label: '128' },
+              { value: 256, label: '256' },
+            ]}
+            onChange={(v) => setAiScene?.('ssh', { screen_kb: v ?? 32 })}
+          />
+        </SettingTile>
+        <SettingTile
+          label="自动化 AI 查证轮次"
+          description="自动化查证节点模型↔工具最大往复轮次（1–50 轮）"
+        >
+          <PresetNumber
+            value={ai?.auto?.tool_turns ?? 0}
+            min={0}
+            max={50}
+            suffix="轮"
+            options={[
+              { value: 0, label: '默认（12）' },
+              { value: 6, label: '6' },
+              { value: 12, label: '12' },
+              { value: 20, label: '20' },
+              { value: 30, label: '30' },
+            ]}
+            onChange={(v) => setAiScene?.('auto', { tool_turns: v ?? 0 })}
+          />
+        </SettingTile>
+        <SettingTile
+          label="自动化 AI 工具调用上限"
+          description="单查证节点最多工具调用次数（1–120 次）"
+        >
+          <PresetNumber
+            value={ai?.auto?.tool_calls ?? 0}
+            min={0}
+            max={120}
+            suffix="次"
+            options={[
+              { value: 0, label: '默认（24）' },
+              { value: 10, label: '10' },
+              { value: 24, label: '24' },
+              { value: 40, label: '40' },
+              { value: 80, label: '80' },
+            ]}
+            onChange={(v) => setAiScene?.('auto', { tool_calls: v ?? 0 })}
+          />
+        </SettingTile>
+        <SettingTile
+          label="自动化对话编排轮次"
+          description="对话式编排流程的往复探测与修正上限（1–30 轮）"
+        >
+          <PresetNumber
+            value={ai?.auto?.flow_turns ?? 0}
+            min={0}
+            max={30}
+            suffix="轮"
+            options={[
+              { value: 0, label: '默认（12）' },
+              { value: 8, label: '8' },
+              { value: 12, label: '12' },
+              { value: 20, label: '20' },
+              { value: 30, label: '30' },
+            ]}
+            onChange={(v) => setAiScene?.('auto', { flow_turns: v ?? 0 })}
+          />
+        </SettingTile>
+        <SettingTile
+          label="自动化运行 AI 自愈次数"
+          description="单次运行失败后允许自动诊断修复次数（1–10 次）"
+        >
+          <PresetNumber
+            value={ai?.auto?.max_repairs ?? 0}
+            min={0}
+            max={10}
+            suffix="次"
+            options={[
+              { value: 0, label: '默认（3）' },
+              { value: 1, label: '1' },
+              { value: 3, label: '3' },
+              { value: 6, label: '6' },
+              { value: 10, label: '10' },
+            ]}
+            onChange={(v) => setAiScene?.('auto', { max_repairs: v ?? 0 })}
+          />
+        </SettingTile>
+        <SettingTile
+          label="全局 AI 请求超时"
+          description="单次模型调用最大等待时长，思考模型建议 120–180 秒"
+        >
+          <PresetNumber
+            value={llm.timeout_sec ?? 60}
+            min={5}
+            max={600}
+            step={15}
+            suffix="秒"
+            options={[
+              { value: 60, label: '60' },
+              { value: 120, label: '120' },
+              { value: 180, label: '180' },
+              { value: 300, label: '300' },
+              { value: 600, label: '600' },
+            ]}
+            onChange={(v) => setLlm({ timeout_sec: v ?? 60 })}
+          />
+        </SettingTile>
+        <SettingTile
+          label="恢复推荐默认"
+          description="将各场景轮次与工具预算重置为推荐内置值"
+        >
+          <Button
+            size="small"
+            onClick={() => {
+              setAiScene?.('notes', { copilot_rounds: 0, copilot_tool_calls: 0 });
+              setAiScene?.('ssh', { agent_turns: 0, screen_kb: 32 });
+              setAiScene?.('auto', {
+                tool_turns: 0, tool_calls: 0, flow_turns: 0, max_repairs: 0, timeout_sec: 0,
+              });
+              message.info('已恢复默认预算，点击「保存设置」生效');
+            }}
+          >
+            恢复默认预算
+          </Button>
+        </SettingTile>
+      </SettingsSection>
 
       <AiUsageAndPrompts />
 

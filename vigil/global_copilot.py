@@ -22,8 +22,8 @@ from . import history_qa, inbox as inbox_mod, ports as ports_mod
 
 log = logging.getLogger("vigil.global_copilot")
 
-MAX_AGENT_ROUNDS = 5
-MAX_TOOL_CALLS = 10
+MAX_AGENT_ROUNDS = 20
+MAX_TOOL_CALLS = 40
 
 TOOL_LABELS = {
     "check_local_ports": "检查本机端口监听",
@@ -409,7 +409,7 @@ def _tool_query_work_summary(storage, args: dict) -> dict:
         manual_entries = [e for e in entries if e["source"] != "git"]
 
         devlogs = db.execute(
-            "SELECT day, title, word_count FROM devlogs WHERE day >= ? ORDER BY day DESC LIMIT 15",
+            "SELECT day, title, word_count, content FROM devlogs WHERE day >= ? ORDER BY day DESC LIMIT 15",
             (since_day,),
         ).fetchall()
 
@@ -417,10 +417,13 @@ def _tool_query_work_summary(storage, args: dict) -> dict:
             "SELECT id, title, priority, due_at, tags FROM todos WHERE done = 0 "
             "ORDER BY priority DESC, (due_at IS NULL) ASC, due_at ASC LIMIT 50"
         ).fetchall()
-        done_recent = db.execute(
-            "SELECT COUNT(*) FROM todos WHERE done = 1 AND completed_at >= ?",
-            (int((time.time() - days * 86400) * 1000),),
-        ).fetchone()[0]
+        since_ms = int((time.time() - days * 86400) * 1000)
+        done_rows = db.execute(
+            "SELECT id, title, completed_at FROM todos WHERE done = 1 AND completed_at >= ? "
+            "ORDER BY completed_at DESC LIMIT 20",
+            (since_ms,),
+        ).fetchall()
+        done_recent = len(done_rows)
 
     high_todos = [t for t in pending_todos if int(t["priority"] or 1) == 2]
     overdue_todos = [t for t in pending_todos if t["due_at"] and int(t["due_at"]) < now_ms]
@@ -435,13 +438,27 @@ def _tool_query_work_summary(storage, args: dict) -> dict:
         "recent_commits": [
             {
                 "day": e["day"],
-                "project": e["project_name"] or "",
-                "title": e["title"] or str(e["content"] or "").splitlines()[0][:80],
+                "project": e["project_name"] or e["title"] or "",
+                "content": str(e["content"] or "").strip()[:300],
             }
-            for e in git_commits[:12]
+            for e in git_commits[:25]
+        ],
+        "manual_entries": [
+            {
+                "day": e["day"],
+                "project": e["project_name"] or "",
+                "title": str(e["title"] or "").strip()[:100],
+                "content": str(e["content"] or "").strip()[:300],
+            }
+            for e in manual_entries[:20]
         ],
         "devlogs": [
-            {"day": d["day"], "title": d["title"] or f"{d['day']} 开发日志", "word_count": d["word_count"]}
+            {
+                "day": d["day"],
+                "title": d["title"] or f"{d['day']} 开发日志",
+                "word_count": d["word_count"],
+                "excerpt": str(d["content"] or "").strip()[:600],
+            }
             for d in devlogs[:7]
         ],
         "todos": {
@@ -450,6 +467,10 @@ def _tool_query_work_summary(storage, args: dict) -> dict:
             "overdue_count": len(overdue_todos),
             "due_today_count": len(due_today),
             "completed_in_range": int(done_recent or 0),
+            "completed_items": [
+                {"id": t["id"], "title": str(t["title"] or "")[:120]}
+                for t in done_rows[:15]
+            ],
             "high_priority_items": [
                 {
                     "id": t["id"],
@@ -1215,9 +1236,27 @@ def inject_copilot_system_guide(messages: list[dict]) -> list[dict]:
     return out
 
 
+def _set_job_text(job: dict, txt: str) -> None:
+    with job["lock"]:
+        job["text"] = txt
+        job["touch"] = time.time()
+
+
+def _set_job_reasoning(job: dict, reasoning_acc: list[str], txt: str) -> None:
+    merged = "\n".join(x for x in (*reasoning_acc, txt) if x)
+    with job["lock"]:
+        job["reasoning"] = merged
+        job["touch"] = time.time()
+
+
 def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: dict, *,
                     temperature: float = 0.25, max_tokens=None) -> None:
     """在后台线程运行带只读工具循环 + 审批提案的流式 Copilot 任务。"""
+    from .settings_contract import ai_scene_settings, int_limit
+
+    scene_cfg = ai_scene_settings(storage, "notes") if storage is not None else {}
+    max_rounds = max(1, min(50, int_limit(scene_cfg, "copilot_rounds", MAX_AGENT_ROUNDS)))
+    max_calls = max(1, min(120, int_limit(scene_cfg, "copilot_tool_calls", MAX_TOOL_CALLS)))
     work_msgs = inject_copilot_system_guide(messages)
     proposals: list[dict] = []
     with job["lock"]:
@@ -1258,7 +1297,7 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
                 job["error"] = err
 
     try:
-        for round_idx in range(MAX_AGENT_ROUNDS):
+        for round_idx in range(max_rounds):
             if _stopped():
                 break
 
@@ -1324,7 +1363,7 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
             work_msgs.append(assistant_msg)
 
             for tc in tool_calls:
-                if _stopped() or total_calls >= MAX_TOOL_CALLS:
+                if _stopped() or total_calls >= max_calls:
                     break
                 total_calls += 1
                 fn = tc.get("function") or {}
@@ -1393,10 +1432,81 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
             with job["lock"]:
                 job["activity"] = {"text": "正在整理答复…", "at": time.time()}
 
-        # 若用完轮次还未吐出正文但已有提案，给出兜底提示
+        # 轮次用尽仍未吐出最终答复时，强制进入「收口轮」：仅开放 propose_* 写操作确认工具，
+        # 确保总结内容与「保存笔记/建待办」确认卡片绝不会因为只读查询轮次耗尽而丢失。
+        if not _stopped():
+            proposal_tools = [t for t in COPILOT_TOOLS if str((t.get("function") or {}).get("name") or "").startswith("propose_")]
+            work_msgs.append({
+                "role": "system",
+                "content": (
+                    "只读查证阶段已结束。请立刻基于已查到的全部事实直接输出清晰完整的中文答复；"
+                    "如果用户要求写入笔记、建待办、存收件箱或记日报，请立即调用对应的 propose_* 工具生成确认卡片，不要再做额外查询。"
+                ),
+            })
+            with job["lock"]:
+                job["activity"] = {"text": "正在总结并生成确认卡片…", "at": time.time()}
+            final_msg, _final_err = reports_mod.llm_tool_turn(
+                work_msgs, cfg,
+                tools=proposal_tools,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                on_content=lambda txt: _set_job_text(job, txt),
+                on_reasoning=lambda txt: _set_job_reasoning(job, reasoning_acc, txt),
+                checkpoint=lambda: not _stopped(),
+            )
+            if final_msg and not _stopped():
+                final_calls = final_msg.get("tool_calls") or []
+                if final_calls:
+                    assistant_msg = {"role": "assistant", "content": final_msg.get("content") or "", "tool_calls": final_calls}
+                    work_msgs.append(assistant_msg)
+                    for tc in final_calls[:5]:
+                        fn = tc.get("function") or {}
+                        tname = str(fn.get("name") or "")
+                        if not tname.startswith("propose_"):
+                            continue
+                        targs = fn.get("arguments") or "{}"
+                        tlabel = TOOL_LABELS.get(tname, tname)
+                        res = execute_tool_call(storage, tname, targs, proposals, citations_ref,
+                                                history_filter=job.get("history_filter"))
+                        with job["lock"]:
+                            job["events"].append({
+                                "id": uuid.uuid4().hex[:8],
+                                "tool": tname,
+                                "label": tlabel,
+                                "kind": "proposal",
+                                "status": "ok" if res.get("ok", True) else "error",
+                                "summary": str(res.get("summary") or "完成")[:90],
+                            })
+                            job["meta"]["proposals"] = list(proposals)
+                        work_msgs.append({
+                            "role": "tool",
+                            "tool_call_id": tc.get("id") or f"final_{uuid.uuid4().hex[:6]}",
+                            "content": json.dumps(res, ensure_ascii=False)[:4000],
+                        })
+                    from . import auto_tools
+                    auto_tools.pad_unanswered_tool_calls(work_msgs, assistant_msg)
+                    # 生成完确认卡片后补一轮纯文本总结
+                    summary_msg, _ = reports_mod.llm_tool_turn(
+                        work_msgs, cfg,
+                        tools=[],
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        on_content=lambda txt: _set_job_text(job, txt),
+                        on_reasoning=lambda txt: _set_job_reasoning(job, reasoning_acc, txt),
+                        checkpoint=lambda: not _stopped(),
+                    )
+                    if summary_msg and summary_msg.get("content"):
+                        _set_job_text(job, summary_msg["content"])
+                elif final_msg.get("content"):
+                    _set_job_text(job, final_msg["content"])
+
+        # 若仍未吐出正文，按是否有提案给出明确兜底提示，绝不留空白气泡
         with job["lock"]:
-            if not job["text"] and proposals:
-                job["text"] = f"已为你准备好 {len(proposals)} 项待确认操作，请在下方卡片核对后点击「确认执行」。"
+            if not job["text"]:
+                if proposals:
+                    job["text"] = f"已为你准备好 {len(proposals)} 项待确认操作，请在下方卡片核对后点击「确认执行」。"
+                elif not job.get("error"):
+                    job["text"] = "本轮查证步骤较多未能生成最终文本，请再试一次或缩小问题范围。"
             job["activity"] = None
             job["meta"]["proposals"] = proposals
             job["meta"]["citations"] = citations_ref

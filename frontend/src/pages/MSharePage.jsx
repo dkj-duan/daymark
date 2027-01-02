@@ -10,6 +10,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../lib/api.js';
 import PageHead from '../components/PageHead.jsx';
+import MobileCompanionRail from '../features/mshare/MobileCompanionRail.jsx';
 import '../styles/mshare.css';
 
 const DURATIONS = [
@@ -65,6 +66,7 @@ export default function MSharePage() {
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [sessionTotal, setSessionTotal] = useState(7200);
   const [now, setNow] = useState(Date.now());
+  const [railMode, setRailMode] = useState('app'); // 'app' | 'web'
 
   // 右侧工作台状态
   const [tab, setTab] = useState('recv'); // 'recv' | 'share' | 'text'
@@ -381,9 +383,32 @@ export default function MSharePage() {
       />
 
       <div className="ms-workbench">
-        {/* 左侧：配对与网络诊断台 */}
+        {/* 左侧：配对与网络诊断台（支持原生 App 永久配对 & 临时网页扫码） */}
         <aside className="ms-rail">
-          {running ? (
+          <div className="ms-rail-mode" role="tablist" aria-label="连接模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={railMode === 'app'}
+              className={`ms-mode-btn${railMode === 'app' ? ' on' : ''}`}
+              onClick={() => setRailMode('app')}
+            >
+              App 永久配对
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={railMode === 'web'}
+              className={`ms-mode-btn${railMode === 'web' ? ' on' : ''}`}
+              onClick={() => setRailMode('web')}
+            >
+              网页免装扫码
+            </button>
+          </div>
+
+          {railMode === 'app' ? (
+            <MobileCompanionRail activeIp={activeIp} />
+          ) : running ? (
             <div className="ms-pair-active">
               <div className="ms-qr-stage">
                 <div className="ms-qr-plate">

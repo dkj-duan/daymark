@@ -87,8 +87,8 @@ REPAIRABLE_TYPES = ("local_fetch", "shell_run", "script_run", "http_fetch", "ssh
 MAX_REPAIRS_PER_RUN = 3       # 单次运行的自愈总预算，防长链路烧钱
 
 # 「AI 查证」工具模式（ai_generate with_tools=on）：只读三件套，次数/轮次有上限
-AI_TOOL_CALLS_MAX = 8         # 单节点最多工具调用次数
-AI_TOOL_TURNS_MAX = 6         # 模型↔工具最多往复轮次
+AI_TOOL_CALLS_MAX = 24        # 单节点最多工具调用次数（可在「AI 设置」自定义）
+AI_TOOL_TURNS_MAX = 12        # 模型↔工具最多往复轮次（可在「AI 设置」自定义）
 TOOL_RESULT_MAX = 4000        # 单次工具结果截断，防撑爆上下文
 
 # 取数的「空结果」标记：skip_empty=skip 时命中即整次运行标记 skipped

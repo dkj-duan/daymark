@@ -862,6 +862,27 @@ CREATE TABLE IF NOT EXISTS global_chat_messages (
 CREATE INDEX IF NOT EXISTS idx_global_chat_messages_session
     ON global_chat_messages (session_id, seq ASC);
 
+-- 手机伴侣（原生 Android App）：已配对设备与离线补传幂等记录（密钥 DPAPI 加密，不进云同步）
+CREATE TABLE IF NOT EXISTS mobile_devices (
+    device_id        TEXT PRIMARY KEY,
+    name             TEXT NOT NULL DEFAULT '',
+    model            TEXT NOT NULL DEFAULT '',
+    app_version      TEXT NOT NULL DEFAULT '',
+    secret_enc       TEXT NOT NULL DEFAULT '',
+    permissions_json TEXT NOT NULL DEFAULT '{}',
+    last_ip          TEXT NOT NULL DEFAULT '',
+    last_seen_at     INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mobile_idempotency (
+    client_id    TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL DEFAULT '',
+    result_json  TEXT NOT NULL DEFAULT '{}',
+    created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mobile_idempotency_created
+    ON mobile_idempotency (created_at DESC);
+
 -- 高频查询覆盖索引（仪表盘在线率、回顾统计、剪贴板去重、屏幕记忆 OCR 队列、附件下载队列）
 CREATE INDEX IF NOT EXISTS idx_hb_time_mon_status
     ON heartbeats (time, monitor_id, status);
