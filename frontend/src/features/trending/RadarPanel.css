@@ -1,89 +1,309 @@
 .trend-radar {
+  --radar-accent-text: color-mix(in srgb, var(--primary) 78%, var(--text));
   display: grid;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
 }
 
-.trend-radar-row {
+.trend-radar .trend-radar-toolbar,
+.trend-radar-feed-head {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 9px 14px;
+}
+
+.trend-radar-summary,
+.trend-radar-toolbar-actions,
+.trend-radar-feed-title,
+.trend-radar-feed-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 14px;
+  gap: 6px 8px;
+  min-width: 0;
 }
 
-.trend-radar h2,
-.trend-radar h3,
-.trend-radar p {
-  margin: 0;
+.trend-radar-summary strong { color: var(--text); font-size: 13px; font-weight: 650; }
+.trend-radar-toolbar-actions { margin-inline-start: auto; }
+
+.trend-radar-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--soft-border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text2);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 17px;
   overflow-wrap: anywhere;
 }
 
-.trend-radar h2 { font-size: 18px; }
-.trend-radar h2 .anticon { color: var(--primary); }
-.trend-radar h3 { font-size: 15px; }
+.trend-radar-chip-accent {
+  background: var(--primary-weak);
+  border-color: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--radar-accent-text);
+}
 
-.trend-radar-tasks,
+.trend-radar-filter-pill {
+  max-width: 190px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.trend-radar-filter-pill:hover { color: var(--primary); }
+.trend-radar-filter-pill > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trend-radar-filter-pill .anticon { flex: none; font-size: 10px; }
+
+.trend-radar-tasks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 10px 12px;
+}
+
+.trend-radar-card.card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 380px;
+  min-width: 0;
+  background: var(--card);
+  cursor: pointer;
+}
+
+.trend-radar-card.card:hover { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); }
+.trend-radar-card.card.is-selected {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary-weak) 45%, var(--card));
+}
+
+.trend-radar-card-body { display: grid; gap: 8px; padding: 12px 13px; }
+.trend-radar-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.trend-radar-card-head h3 { min-width: 0; margin: 0; }
+.trend-radar-task-name,
+.trend-radar-hit-main {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+}
+
+.trend-radar-task-name {
+  display: block;
+  max-width: 100%;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trend-radar-card.is-selected .trend-radar-task-name { color: var(--radar-accent-text); }
+.trend-radar-task-controls,
+.trend-radar-task-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  cursor: default;
+}
+
+.trend-radar-status { border-radius: 999px; white-space: nowrap; }
+.trend-radar-status i,
+.trend-radar-language i,
+.trend-radar-hit-dot {
+  flex: none;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text3);
+}
+
+.trend-radar-status.is-scheduled i { background: var(--green); }
+.trend-radar-language { display: inline-flex; align-items: center; gap: 5px; }
+
+.trend-radar .trend-radar-goal {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--text2);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.trend-radar-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.trend-radar-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: auto;
+  padding: 8px 10px 8px 13px;
+  border-top: 1px solid var(--soft-border);
+}
+
+.trend-radar-last-run,
+.trend-radar-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
+  color: var(--text3);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.trend-radar-last-run time { white-space: nowrap; }
+.trend-radar-run-error { color: var(--danger); }
+.trend-radar-card-warning { padding: 0 10px 10px; overflow-wrap: anywhere; }
+.trend-radar-task-actions { gap: 2px; }
+.trend-radar-task-actions .trend-radar-run {
+  background: var(--primary-weak);
+  border-color: color-mix(in srgb, var(--primary) 18%, var(--border));
+  color: var(--radar-accent-text);
+  margin-inline-end: 2px;
+}
+
+.trend-radar-feed.card { min-width: 0; padding: 0; container-type: inline-size; }
+.trend-radar-feed-head { min-height: 46px; padding-block: 10px; border-bottom: 1px solid var(--soft-border); }
+.trend-radar-feed-title h3 { margin: 0 4px 0 0; font-size: 14px; font-weight: 650; color: var(--text); }
+.trend-radar-feed-controls { justify-content: flex-end; margin-inline-start: auto; }
+.trend-radar-search { width: min(100%, 226px); }
+.trend-radar-search .ant-input-prefix { color: var(--text3); }
+.trend-radar-select { width: 108px; max-width: 100%; }
+.trend-radar-sort { min-width: 108px; }
+
+.trend-radar-hit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 14px;
+}
+
+.trend-radar-hit + .trend-radar-hit { border-top: 1px solid var(--soft-border); }
+.trend-radar-hit:hover,
+.trend-radar-hit:focus-within { background: color-mix(in srgb, var(--surface-2) 55%, var(--card)); }
+
+.trend-radar-hit-main {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+  min-width: 0;
+  border-radius: 6px;
+  padding-inline-start: 14px;
+  position: relative;
+}
+
+.trend-radar-hit.is-read .trend-radar-hit-main { opacity: 0.78; }
+.trend-radar-hit.is-read:hover .trend-radar-hit-main,
+.trend-radar-hit.is-read:focus-within .trend-radar-hit-main { opacity: 1; }
+
+.trend-radar-hit-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  min-width: 0;
+}
+
+.trend-radar-hit-title > .anticon { color: var(--text2); font-size: 14px; }
+.trend-radar-hit-dot { display: none; position: absolute; inset-inline-start: 0; top: 7px; background: var(--primary); }
+.trend-radar-hit.is-unread .trend-radar-hit-dot { display: inline-block; }
+.trend-radar-repo { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.trend-radar-hit-main:hover .trend-radar-repo,
+.trend-radar-hit-main:focus-visible .trend-radar-repo { color: var(--primary); }
+
+.trend-radar-reason {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: min(100%, 85ch);
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--primary-weak);
+  color: var(--text2);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.trend-radar-reason .anticon { color: var(--primary); flex: none; }
+.trend-radar-hit-side { display: grid; justify-items: end; gap: 8px; min-width: 0; }
+.trend-radar-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.trend-radar-stars .anticon { color: var(--text3); font-size: 12px; }
+.trend-radar-hit-actions,
+.trend-radar-secondary-actions,
+.trend-radar-key-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; }
+.trend-radar-secondary-actions { gap: 1px; }
+.trend-radar-secondary-actions .ant-btn { color: var(--text3); }
+.trend-radar-hit:hover .trend-radar-secondary-actions .ant-btn,
+.trend-radar-hit:focus-within .trend-radar-secondary-actions .ant-btn { color: var(--text2); }
+.trend-radar-hit .trend-radar-secondary-actions .ant-btn:hover,
+.trend-radar-hit .trend-radar-secondary-actions .ant-btn:focus-visible { color: var(--primary); }
+.trend-radar-key-actions .ant-btn-default { background: var(--surface); border-color: var(--border); }
+.trend-radar-key-actions .ant-btn-default:hover { color: var(--primary); border-color: var(--primary); }
+.trend-radar-task-name:focus-visible,
+.trend-radar-hit-main:focus-visible,
+.trend-radar-filter-pill:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+.trend-radar-pages { display: flex; justify-content: flex-end; padding: 8px 14px; border-top: 1px solid var(--soft-border); }
+.trend-radar-presets { margin-bottom: 12px; }
 .trend-radar-fields {
   display: grid;
   gap: 0 12px;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 146px), 1fr));
 }
 
-.trend-radar-tasks {
-  gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-}
-
-.trend-radar-card {
-  display: grid;
-  align-content: start;
-  gap: 9px;
-  min-width: 0;
-  padding: 14px;
-}
-
-.trend-radar-goal,
-.trend-radar-hit p {
-  color: var(--text2);
-  white-space: pre-line;
-}
-
-.trend-radar-hit-main { min-width: 0; }
-.trend-radar-meta,
-.trend-radar-hit-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-}
-
-.trend-radar-meta { color: var(--text3); font-size: 12px; }
-.trend-radar-hit p { margin-top: 4px; }
-.trend-radar-feed { padding: 0; }
-.trend-radar-feed-head { padding: 14px 16px; }
-.trend-radar-feed-head .ant-select { min-width: 118px; }
-
-.trend-radar-hit {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 16px;
-  border-top: 1px solid var(--border);
-  padding: 12px 16px;
-}
-
-.trend-radar-repo {
-  cursor: pointer;
-  text-align: start;
-  overflow-wrap: anywhere;
-  background: none;
-  border: 0;
-  padding: 0;
-}
-
-.trend-radar-pages { padding: 12px 16px; }
-.trend-radar-presets { margin-bottom: 12px; }
 .trend-radar-fields .ant-input-number,
 .trend-radar-fields .ant-picker { width: 100%; }
+
+@media (max-width: 719px) {
+  .trend-radar-tasks { grid-template-columns: 1fr; }
+  .trend-radar-card.card { max-width: none; }
+}
+
+@container (max-width: 599px) {
+  .trend-radar-hit { grid-template-columns: minmax(0, 1fr); }
+  .trend-radar-hit-side {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    padding-inline-start: 14px;
+  }
+}

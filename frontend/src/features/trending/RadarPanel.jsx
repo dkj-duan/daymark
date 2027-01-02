@@ -1,16 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import {
-  Alert, App, Badge, Button, Empty, Form, Input, InputNumber, Modal, Popconfirm,
-  Select, Space, Spin, Switch, Tag, TimePicker,
+  Alert, App, Button, Empty, Form, Input, InputNumber, Modal, Popconfirm,
+  Segmented, Select, Space, Spin, Switch, TimePicker, Tooltip,
 } from 'antd';
 import {
-  CheckSquareOutlined, PlusOutlined, RadarChartOutlined, ReloadOutlined,
-  SearchOutlined, StarFilled, StarOutlined,
+  CheckOutlined, CheckSquareOutlined, ClockCircleOutlined, CloseOutlined, DeleteOutlined,
+  EditOutlined, ExperimentOutlined, EyeInvisibleOutlined, GithubOutlined, PlusOutlined,
+  ReloadOutlined, RobotOutlined, SearchOutlined, StarFilled, StarOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { api } from '../../lib/api.js';
-import { fmtTime } from '../../lib/util.js';
 import { AI_MODE_OPTIONS } from './AiSearchPanel.jsx';
+import { fmtStars, langColor } from './langColors.js';
 import './RadarPanel.css';
 
 const TASKS = '/api/trending/radars';
@@ -20,6 +21,11 @@ const SCHEDULES = [
   { value: 'daily', label: '每天' },
   { value: 'weekly', label: '每周' },
   { value: 'manual', label: '仅手动' },
+];
+const SORTS = [
+  { value: 'found', label: '最新发现' },
+  { value: 'stars', label: '星标 ↓' },
+  { value: 'activity', label: '最近活跃 ↓' },
 ];
 const PRESETS = [
   ['自托管工具', '好部署、适合个人或小团队的自托管工具', 'balanced'],
@@ -37,6 +43,24 @@ function scheduleLabel(task) {
   if (task.schedule === 'manual') return '仅手动';
   const frequency = task.schedule === 'weekly' ? `每${WEEKDAYS[task.run_weekday - 1]}` : '每天';
   return `${frequency} ${task.run_time}`;
+}
+
+function sortHits(hits, sort) {
+  const newestFirst = (a, b) => b.found_at - a.found_at || b.id - a.id;
+  if (sort === 'stars') return hits.sort((a, b) => b.stars - a.stars || newestFirst(a, b));
+  if (sort === 'activity') {
+    return hits.sort((a, b) => (b.pushed_at || '').localeCompare(a.pushed_at || '') || newestFirst(a, b));
+  }
+  return hits.sort(newestFirst);
+}
+
+function RadarLanguage({ lang }) {
+  return (
+    <span className="trend-radar-language">
+      <i aria-hidden="true" style={{ backgroundColor: langColor(lang) }} />
+      {lang}
+    </span>
+  );
 }
 
 function RadarEditor({ task, saving, onSave, onClose }) {
@@ -110,76 +134,139 @@ function RadarEditor({ task, saving, onSave, onClose }) {
   );
 }
 
-function RadarTaskCard({ task, busy, onEdit, onEnable, onRun, onDelete }) {
+function RadarTaskCard({ task, busy, selected, onSelect, onEdit, onEnable, onRun, onDelete }) {
   const mode = AI_MODE_OPTIONS.find(({ value }) => value === task.mode)?.label;
+  const scheduling = Boolean(task.enabled && task.schedule !== 'manual');
+  const status = task.schedule === 'manual' ? '仅手动' : scheduling ? '定时开启' : '已暂停';
+  const failed = task.last_status === 'error';
   return (
-    <article className="card trend-radar-card">
-      <div className="trend-radar-row">
-        <h3>{task.name}</h3>
-        <Switch
-          aria-label={`启用 ${task.name} 的定时寻宝`} checked={Boolean(task.enabled)}
-          size="small" onChange={onEnable} disabled={busy}
-        />
+    <article className={`card trend-radar-card${selected ? ' is-selected' : ''}`} onClick={onSelect}>
+      <div className="trend-radar-card-body">
+        <div className="trend-radar-card-head">
+          <h3>
+            <button
+              type="button" className="trend-radar-task-name" aria-pressed={selected}
+              onClick={(event) => { event.stopPropagation(); onSelect(); }} title={task.name}
+            >
+              {task.name}
+            </button>
+          </h3>
+          <div className="trend-radar-task-controls" onClick={(event) => event.stopPropagation()}>
+            <span className={`trend-radar-chip trend-radar-status${scheduling ? ' is-scheduled' : ''}`}>
+              <i aria-hidden="true" />{status}
+            </span>
+            <Switch
+              aria-label={`启用 ${task.name} 的定时寻宝`} checked={Boolean(task.enabled)}
+              size="small" onChange={onEnable} disabled={busy}
+            />
+          </div>
+        </div>
+        <p className="trend-radar-goal" title={task.goal}>{task.goal}</p>
+        <div className="trend-radar-chips">
+          {task.schedule !== 'manual' && (
+            <span className="trend-radar-chip trend-radar-chip-accent"><ClockCircleOutlined />{scheduleLabel(task)}</span>
+          )}
+          {mode && <span className="trend-radar-chip">{mode}</span>}
+          {task.language && <span className="trend-radar-chip"><RadarLanguage lang={task.language} /></span>}
+          <span className="trend-radar-chip" title={`至少 ${task.min_stars} 颗星`}>≥ {fmtStars(task.min_stars)}★</span>
+          {task.max_stale_months > 0 && <span className="trend-radar-chip">{task.max_stale_months} 月内</span>}
+        </div>
       </div>
-      <p className="trend-radar-goal">{task.goal}</p>
-      <Space wrap size={[2, 5]}>
-        <Tag color="blue">{scheduleLabel(task)}</Tag>
-        <Tag>{mode}</Tag>
-        {task.language && <Tag>{task.language}</Tag>}
-        <Tag>≥ {task.min_stars} Stars</Tag>
-        {task.max_stale_months > 0 && <Tag>{task.max_stale_months} 个月内活跃</Tag>}
-      </Space>
-      <div className="trend-radar-meta">
-        {task.last_run_at ? (
-          <>
-            <span>{fmtTime(task.last_run_at)}</span>
-            <span>{task.last_status === 'error' ? '运行失败' : `新增 ${task.last_new_count} 个`}</span>
-          </>
-        ) : <span>尚未运行</span>}
-        {task.unread_count > 0 && <span>{task.unread_count} 个未读</span>}
-      </div>
-      {task.last_error && <Alert type="warning" showIcon message={task.last_error} />}
-      <Space wrap>
-        <Button size="small" loading={busy} icon={<SearchOutlined />} onClick={onRun}>立即寻宝</Button>
-        <Button size="small" type="text" disabled={busy} onClick={onEdit}>编辑</Button>
-        <Popconfirm
-          title="删除这项寻宝雷达？" description="该雷达的发现记录也会删除。"
-          okText="删除" cancelText="取消" onConfirm={onDelete}
-        >
-          <Button size="small" type="text" danger disabled={busy}>删除</Button>
-        </Popconfirm>
-      </Space>
+      <footer className="trend-radar-card-footer">
+        <div className="trend-radar-last-run">
+          {task.last_run_at ? (
+            <>
+              <time dateTime={dayjs(task.last_run_at).toISOString()} title={dayjs(task.last_run_at).format('YYYY-MM-DD HH:mm')}>
+                {dayjs(task.last_run_at).format('MM-DD HH:mm')}
+              </time>
+              <span className={failed ? 'trend-radar-run-error' : undefined} title={task.last_error || undefined}>
+                {failed ? '寻宝失败' : `新增 ${task.last_new_count} 个`}
+              </span>
+            </>
+          ) : <span>尚未寻宝</span>}
+          {task.unread_count > 0 && <span className="trend-radar-chip trend-radar-chip-accent">{task.unread_count} 条未读</span>}
+        </div>
+        <div className="trend-radar-task-actions" onClick={(event) => event.stopPropagation()}>
+          <Button size="small" loading={busy} className="trend-radar-run" onClick={onRun}>立即寻宝</Button>
+          <Tooltip title="编辑">
+            <Button size="small" type="text" icon={<EditOutlined />} aria-label="编辑雷达" onClick={onEdit} disabled={busy} />
+          </Tooltip>
+          <Popconfirm
+            title="删除这项寻宝雷达？" description="该雷达的发现记录也会删除。"
+            okText="删除" cancelText="取消" onConfirm={onDelete} disabled={busy}
+          >
+            <Tooltip title="删除">
+              <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="删除雷达" disabled={busy} />
+            </Tooltip>
+          </Popconfirm>
+        </div>
+      </footer>
+      {task.last_error && <div className="trend-radar-card-warning"><Alert type="warning" showIcon message={task.last_error} /></div>}
     </article>
   );
 }
 
 function RadarHit({ hit, taskName, fav, onOpen, onFav, onTodo, onEval, onIgnore, onRead }) {
+  const descriptionId = useId();
+  const favLabel = fav ? '取消收藏' : '收藏';
+  const reason = hit.reason || hit.desc;
+  const found = hit.found_at ? dayjs(hit.found_at) : null;
   return (
-    <article className="trend-radar-hit">
-      <div className="trend-radar-hit-main">
-        <div className="trend-radar-hit-title">
-          {!hit.seen && <Badge status="processing" title="未读" />}
-          <button type="button" className="trend-name trend-radar-repo" onClick={onOpen}>{hit.repo}</button>
-          {hit.tag && <Tag color="geekblue">{hit.tag}</Tag>}
+    <article className={`trend-radar-hit${hit.seen ? ' is-read' : ' is-unread'}`}>
+      <button
+        type="button" className="trend-radar-hit-main" onClick={onOpen}
+        aria-label={`查看 ${hit.repo} 详情${hit.seen ? '' : '，未读'}`}
+        aria-describedby={reason ? `${descriptionId}-reason ${descriptionId}-meta` : `${descriptionId}-meta`}
+      >
+        <span className="trend-radar-hit-title">
+          <i className="trend-radar-hit-dot" aria-hidden="true" />
+          <GithubOutlined />
+          <strong className="trend-radar-repo">{hit.repo}</strong>
+          {hit.tag && <span className="trend-radar-chip trend-radar-chip-accent">{hit.tag}</span>}
+          {taskName && <span className="trend-radar-chip" title={taskName}>{taskName}</span>}
+        </span>
+        {reason && (
+          <span className="trend-radar-reason" id={`${descriptionId}-reason`}>
+            <RobotOutlined />
+            <span>{reason}</span>
+          </span>
+        )}
+        <span className="trend-radar-meta" id={`${descriptionId}-meta`}>
+          {hit.lang && <RadarLanguage lang={hit.lang} />}
+          {hit.pushed_at && <span>最近活跃 <time dateTime={hit.pushed_at}>{hit.pushed_at.slice(0, 10)}</time></span>}
+          {found && <span>发现于 <time dateTime={found.toISOString()}>{found.format('MM-DD HH:mm')}</time></span>}
+        </span>
+      </button>
+      <div className="trend-radar-hit-side">
+        <span className="trend-radar-stars" title={`${Number(hit.stars).toLocaleString()} 颗星`}>
+          <StarFilled />{fmtStars(hit.stars)}
+        </span>
+        <div className="trend-radar-hit-actions">
+          <div className="trend-radar-secondary-actions">
+            <Tooltip title="加入试用待办">
+              <Button size="small" type="text" aria-label="加入试用待办" icon={<CheckSquareOutlined />} onClick={onTodo} />
+            </Tooltip>
+            {!hit.seen && (
+              <Tooltip title="标为已读">
+                <Button size="small" type="text" aria-label="标为已读" icon={<CheckOutlined />} onClick={onRead} />
+              </Tooltip>
+            )}
+            <Tooltip title="忽略">
+              <Button size="small" type="text" aria-label="忽略" icon={<EyeInvisibleOutlined />} onClick={onIgnore} />
+            </Tooltip>
+          </div>
+          <div className="trend-radar-key-actions">
+            {onEval && <Button size="small" icon={<ExperimentOutlined />} onClick={onEval}>Agent 评测</Button>}
+            <Button size="small" onClick={onOpen}>详情</Button>
+            <Tooltip title={favLabel}>
+              <Button
+                size="small" type={fav ? 'primary' : 'default'} ghost={fav} aria-label={favLabel}
+                aria-pressed={Boolean(fav)} icon={fav ? <StarFilled /> : <StarOutlined />} onClick={onFav}
+              />
+            </Tooltip>
+          </div>
         </div>
-        <div className="trend-radar-meta">
-          <span><StarOutlined /> {Number(hit.stars).toLocaleString()}</span>
-          {hit.lang && <span>{hit.lang}</span>}
-          {hit.pushed_at && <span>最近活跃 {hit.pushed_at.slice(0, 10)}</span>}
-          {taskName && <span>{taskName}</span>}
-        </div>
-        {(hit.reason || hit.desc) && <p>{hit.reason || hit.desc}</p>}
       </div>
-      <Space wrap size={4}>
-        <Button size="small" type="text" onClick={onOpen}>详情</Button>
-        <Button size="small" type="text" icon={fav ? <StarFilled /> : <StarOutlined />} onClick={onFav}>
-          {fav ? '取消收藏' : '收藏'}
-        </Button>
-        <Button size="small" type="text" onClick={onTodo}>加入试用待办</Button>
-        {onEval && <Button size="small" type="text" onClick={onEval}>Agent 评测</Button>}
-        {!hit.seen && <Button size="small" type="text" onClick={onRead}>标为已读</Button>}
-        <Button size="small" type="text" onClick={onIgnore}>忽略</Button>
-      </Space>
     </article>
   );
 }
@@ -189,6 +276,9 @@ export default function RadarPanel({ favs, onToggleFav, onOpenDetail, onCreateTo
   const [tasks, setTasks] = useState([]);
   const [hits, setHits] = useState([]);
   const [filter, setFilter] = useState(null);
+  const [readFilter, setReadFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState('found');
   const [cursors, setCursors] = useState([]);
   const [nextCursor, setNextCursor] = useState(null);
   const [revision, setRevision] = useState(0);
@@ -221,6 +311,10 @@ export default function RadarPanel({ favs, onToggleFav, onOpenDetail, onCreateTo
   }, [filter, before, revision]);
 
   const refresh = () => setRevision((prev) => prev + 1);
+  const selectRadar = (id) => {
+    setFilter(id);
+    setCursors([]);
+  };
   const refreshAll = async () => {
     setCursors([]);
     refresh();
@@ -285,18 +379,36 @@ export default function RadarPanel({ favs, onToggleFav, onOpenDetail, onCreateTo
   const markHit = (hit, patch) => mutate('POST', `${HITS}/${hit.id}/state`, patch);
   const taskNames = new Map(tasks.map((task) => [task.id, task.name]));
   const unread = tasks.reduce((total, task) => total + task.unread_count, 0);
+  const selectedTask = taskNames.get(filter);
+  const pageHits = filter === null ? hits : hits.filter((hit) => hit.task_id === filter);
+  const pageUnread = pageHits.filter((hit) => !hit.seen).length;
+  const query = search.trim().toLowerCase();
+  const visibleHits = sortHits(pageHits.filter((hit) => (
+    (readFilter === 'all' || !hit.seen)
+    && (!query || [hit.repo, hit.reason || hit.desc, hit.lang].some((value) => value?.toLowerCase().includes(query)))
+  )), sort);
 
   return (
     <div className="trend-radar">
-      <header className="trend-radar-row">
-        <h2><RadarChartOutlined /> 寻宝雷达</h2>
-        <Space wrap>
-          <Button icon={<ReloadOutlined />} onClick={refreshAll} loading={loading}>刷新</Button>
-          <Button icon={<CheckSquareOutlined />} disabled={!unread} loading={marking} onClick={markAll}>
-            全部标为已读{unread ? ` (${unread})` : ''}
+      <header className="trend-toolbar card trend-radar-toolbar">
+        <div className="trend-radar-summary">
+          <strong>{tasks.length} 个雷达</strong>
+          <span className={`trend-radar-chip${unread ? ' trend-radar-chip-accent' : ''}`}>{unread} 条未读</span>
+          {selectedTask && (
+            <button type="button" className="trend-radar-chip trend-radar-filter-pill"
+              aria-label={`清除 ${selectedTask} 筛选`} title={`清除 ${selectedTask} 筛选`} onClick={() => selectRadar(null)}
+            >
+              <span>{selectedTask}</span><CloseOutlined />
+            </button>
+          )}
+        </div>
+        <div className="trend-radar-toolbar-actions">
+          <Button size="small" type="text" icon={<ReloadOutlined />} onClick={refreshAll} loading={loading}>刷新</Button>
+          <Button size="small" icon={<CheckOutlined />} disabled={!unread} loading={marking} onClick={markAll}>
+            全部已读
           </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setEditing(DEFAULT_TASK)}>新建寻宝雷达</Button>
-        </Space>
+          <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => setEditing(DEFAULT_TASK)}>新建寻宝雷达</Button>
+        </div>
       </header>
 
       {error && <Alert type="error" showIcon message={error} />}
@@ -305,6 +417,7 @@ export default function RadarPanel({ favs, onToggleFav, onOpenDetail, onCreateTo
           {tasks.map((task) => (
             <RadarTaskCard
               key={task.id} task={task} busy={running[task.id]}
+              selected={filter === task.id} onSelect={() => selectRadar(filter === task.id ? null : task.id)}
               onRun={() => run(task)} onEdit={() => setEditing(task)}
               onEnable={(enabled) => mutate('PUT', `${TASKS}/${task.id}`, { enabled })}
               onDelete={async () => {
@@ -319,26 +432,48 @@ export default function RadarPanel({ favs, onToggleFav, onOpenDetail, onCreateTo
       )}
 
       <section className="card trend-radar-feed" aria-label="雷达发现记录">
-        <div className="trend-radar-row trend-radar-feed-head">
-          <h3>发现记录</h3>
-          {(tasks.length > 1 || filter !== null) && (
-            <Select
-              size="small" aria-label="按雷达筛选发现记录" value={filter ?? undefined}
-              placeholder="全部雷达" allowClear popupMatchSelectWidth={false}
-              options={tasks.map((task) => ({ label: task.name, value: task.id }))}
-              onChange={(value) => { setFilter(value ?? null); setCursors([]); }}
+        <div className="trend-radar-feed-head">
+          <div className="trend-radar-feed-title">
+            <h3>发现记录</h3>
+            <Segmented
+              size="small" aria-label="筛选本页已读状态" name="radar-read-filter" value={readFilter}
+              options={[{ value: 'all', label: '全部' }, { value: 'unread', label: `未读 (${pageUnread})` }]}
+              onChange={setReadFilter}
             />
-          )}
+          </div>
+          <div className="trend-radar-feed-controls">
+            <Input
+              size="small" className="trend-radar-search" prefix={<SearchOutlined />} allowClear
+              value={search} aria-label="筛选本页发现记录" placeholder="筛仓库 / 推荐理由 / 语言…"
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            {tasks.length > 1 && (
+              <Select
+                size="small" className="trend-radar-select" aria-label="按雷达筛选发现记录" value={filter ?? 'all'}
+                popupMatchSelectWidth={false}
+                options={[{ label: '全部雷达', value: 'all' }, ...tasks.map((task) => ({ label: task.name, value: task.id }))]}
+                onChange={(value) => selectRadar(value === 'all' ? null : value)}
+              />
+            )}
+            <Select
+              size="small" className="trend-radar-sort" aria-label="排序本页发现记录" value={sort}
+              options={SORTS} onChange={setSort}
+            />
+          </div>
         </div>
         <Spin spinning={loading}>
-          {!hits.length && !error && !loading && (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tasks.length ? '暂无发现记录' : '新建雷达后即可开始寻宝'} />
+          {!visibleHits.length && !error && !loading && (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={pageHits.length ? '本页没有符合筛选条件的记录' : '暂无发现记录'}
+            />
           )}
-          {hits.map((hit) => {
+          {visibleHits.map((hit) => {
             const item = { ...hit, full_name: hit.repo, ai_reason: hit.reason, ai_tag: hit.tag };
             return (
               <RadarHit
-                key={hit.id} hit={hit} taskName={taskNames.get(hit.task_id)} fav={favs?.has(hit.repo)}
+                key={hit.id} hit={hit} taskName={filter === null ? taskNames.get(hit.task_id) : undefined}
+                fav={favs?.has(hit.repo)}
                 onOpen={() => { onOpenDetail(hit.repo, item); if (!hit.seen) markHit(hit, { seen: true }); }}
                 onFav={() => onToggleFav(item)} onTodo={() => onCreateTodo(item)}
                 onEval={onEval ? () => onEval(item) : undefined}
