@@ -111,6 +111,7 @@ class ReportStorageMixin:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (day, project_id, source, title, content, tags, detail, ref,
                  author or "", committed_at, now_ms()))
+            self._emit_change("daily")
             return cur.lastrowid
         except sqlite3.IntegrityError:
             return None
@@ -153,9 +154,10 @@ class ReportStorageMixin:
         return bool(cur.rowcount)
 
     def update_report_entry(self, eid: int, **fields):
-        self._patch_row(
+        if self._patch_row(
             "report_entries", eid, fields,
-            {"day": None, "title": None, "content": None, "tags": None})
+            {"day": None, "title": None, "content": None, "tags": None}):
+            self._emit_change("daily")
 
     def get_report_entry(self, eid: int):
         return self._fetch_one(
@@ -341,7 +343,8 @@ class ReportStorageMixin:
             "GROUP BY author ORDER BY n DESC, author ASC")
 
     def delete_report_entry(self, eid: int):
-        self._execute("DELETE FROM report_entries WHERE id = ?", (eid,))
+        if self._execute("DELETE FROM report_entries WHERE id = ?", (eid,)).rowcount > 0:
+            self._emit_change("daily")
 
     # ---------- 报告（生成结果） ----------
 
@@ -432,6 +435,7 @@ class ReportStorageMixin:
             self._commit()
             row = self._db.execute(
                 "SELECT * FROM devlogs WHERE day = ?", (day,)).fetchone()
+        self._emit_change("devlog")
         return dict(row)
 
     def get_devlog(self, day: str):
@@ -441,7 +445,10 @@ class ReportStorageMixin:
         return self._fetch_one("SELECT * FROM devlogs WHERE id = ?", (did,))
 
     def delete_devlog(self, did: int) -> bool:
-        return self._execute("DELETE FROM devlogs WHERE id = ?", (did,)).rowcount > 0
+        ok = self._execute("DELETE FROM devlogs WHERE id = ?", (did,)).rowcount > 0
+        if ok:
+            self._emit_change("devlog")
+        return ok
 
     def list_devlogs(self, start_day: str = None, end_day: str = None,
                      q: str = None, has_content: bool = False,

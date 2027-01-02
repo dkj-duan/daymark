@@ -80,6 +80,9 @@ class Storage(
         self.path = os.path.abspath(path)
         self._lock = threading.RLock()
         self._txn_depth = 0   # >0 表示正处在 transaction() 块内，写操作不单独提交
+        # 域写变更订阅者（供手机伴侣 SSE 等实时推送使用，严格保持单向依赖）
+        self._change_listeners: list = []
+        self._pending_change_domains: set = set()
         # settings 读缓存（键 -> 原始 JSON 串或 None）：必须在 _migrate 之前就绪，
         # 迁移链里就有 get_setting 调用
         self._setting_cache: dict = {}
@@ -530,6 +533,42 @@ class Storage(
     # 全部写路径最终都经 _commit()：事务外立刻提交（与历史行为一致），
     # 事务内跳过，由 transaction() 统一提交或回滚。
 
+    def add_change_listener(self, cb) -> None:
+        """注册数据写变更监听（签名 `cb(domains: set[str])`），用于实时推送。"""
+        if not callable(cb):
+            return
+        with self._lock:
+            if cb not in self._change_listeners:
+                self._change_listeners.append(cb)
+
+    def remove_change_listener(self, cb) -> None:
+        with self._lock:
+            if cb in self._change_listeners:
+                self._change_listeners.remove(cb)
+
+    def _dispatch_change(self, domains: set, listeners: list) -> None:
+        if not domains or not listeners:
+            return
+        for cb in listeners:
+            try:
+                cb(domains)
+            except Exception:
+                logging.getLogger("vigil.storage").debug(
+                    "数据变更监听回调异常（忽略）", exc_info=True)
+
+    def _emit_change(self, *domains: str) -> None:
+        """通知业务域发生写变更：事务内暂存到提交后统一派发，事务外在锁外派发。"""
+        clean = {str(d).strip() for d in domains if d}
+        if not clean:
+            return
+        with self._lock:
+            if self._txn_depth > 0:
+                self._pending_change_domains.update(clean)
+                return
+            listeners = list(self._change_listeners)
+        if listeners:
+            self._dispatch_change(clean, listeners)
+
     def _commit(self):
         """提交写操作；处于 transaction() 块内时交给外层统一收口。"""
         if self._txn_depth == 0:
@@ -547,6 +586,8 @@ class Storage(
         sqlite3 默认在第一条 DML 前隐式 BEGIN，所以这里不需要显式 BEGIN；
         块内没有任何写操作时 commit/rollback 都是空操作，安全。
         """
+        pending_domains: set = set()
+        listeners: list = []
         with self._lock:
             self._txn_depth += 1
             try:
@@ -554,6 +595,7 @@ class Storage(
             except BaseException:
                 self._txn_depth -= 1
                 if self._txn_depth == 0:
+                    self._pending_change_domains.clear()
                     try:
                         self._db.rollback()
                     except sqlite3.Error:
@@ -566,6 +608,12 @@ class Storage(
                 self._txn_depth -= 1
                 if self._txn_depth == 0:
                     self._db.commit()
+                    if self._pending_change_domains:
+                        pending_domains = set(self._pending_change_domains)
+                        self._pending_change_domains.clear()
+                        listeners = list(self._change_listeners)
+        if pending_domains and listeners:
+            self._dispatch_change(pending_domains, listeners)
 
     def _execute(self, sql: str, args=()):
         """单条写语句：持锁执行并提交，返回 cursor。"""

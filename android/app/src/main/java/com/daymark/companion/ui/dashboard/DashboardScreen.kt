@@ -21,9 +21,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -54,13 +60,16 @@ import com.daymark.companion.domain.model.AppResult
 import com.daymark.companion.domain.model.DashboardSnapshot
 import com.daymark.companion.domain.model.MediaTaskStatusItem
 import com.daymark.companion.domain.model.MonitorStatusItem
+import com.daymark.companion.ui.components.CircularGaugeRing
 import com.daymark.companion.ui.components.DashboardFullPageSkeleton
 import com.daymark.companion.ui.components.DaymarkPullRefresh
+import com.daymark.companion.ui.components.DualTrendSparkline
 import com.daymark.companion.ui.components.EmptyStateView
 import com.daymark.companion.ui.components.Formatters
 import com.daymark.companion.ui.components.GroupedListCard
 import com.daymark.companion.ui.components.HairlineDivider
 import com.daymark.companion.ui.components.IconSquircle
+import com.daymark.companion.ui.components.LatencyMiniBar
 import com.daymark.companion.ui.components.MinimalSectionTitle
 import com.daymark.companion.ui.components.SkeletonCrossfade
 import com.daymark.companion.ui.theme.LocalDaymarkSemantics
@@ -79,11 +88,23 @@ fun DashboardScreen(
     val scope = rememberCoroutineScope()
     val sem = LocalDaymarkSemantics.current
     val conn by repository.connection.collectAsState()
+    val dashboardRevision by repository.dashboardRevision.collectAsState()
 
     val initDash = remember { repository.getCachedDashboard() }
     var snapshot by remember { mutableStateOf(initDash) }
+    var cpuHistory by remember {
+        mutableStateOf(listOfNotNull(initDash?.system?.cpuPercent))
+    }
+    var memHistory by remember {
+        mutableStateOf(listOfNotNull(initDash?.system?.memPercent))
+    }
     var loading by remember { mutableStateOf(false) }
     var loadGen by remember { mutableIntStateOf(0) }
+
+    fun recordSample(d: DashboardSnapshot) {
+        d.system.cpuPercent?.let { v -> cpuHistory = (cpuHistory + v).takeLast(18) }
+        d.system.memPercent?.let { v -> memHistory = (memHistory + v).takeLast(18) }
+    }
 
     fun load(manual: Boolean = false, silent: Boolean = false) {
         val gen = ++loadGen
@@ -99,6 +120,7 @@ fun DashboardScreen(
             when (r) {
                 is AppResult.Success -> {
                     snapshot = r.data
+                    recordSample(r.data)
                     if (manual) onNotify("状态看板已更新")
                 }
                 is AppResult.Failure -> {
@@ -109,19 +131,19 @@ fun DashboardScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (snapshot == null) load(manual = false)
+    LaunchedEffect(dashboardRevision) {
+        if (snapshot == null) load(manual = false) else load(manual = false, silent = true)
     }
 
-    // 有进行中的媒体任务时，每 3 秒静默拉取一次最新进度，不打断浏览也不弹骨架屏
-    LaunchedEffect(snapshot?.mediaTasks?.activeCount) {
-        if ((snapshot?.mediaTasks?.activeCount ?: 0) <= 0) return@LaunchedEffect
+    // 看板页面停留期间每 4 秒静默采样一次最新 CPU/内存与任务进度，驱动实时趋势折线图
+    LaunchedEffect(conn.online) {
+        if (!conn.online) return@LaunchedEffect
         while (true) {
-            delay(3000L)
+            delay(4000L)
             val r = repository.fetchDashboard(notifyAlerts = true)
             if (r is AppResult.Success) {
                 snapshot = r.data
-                if (r.data.mediaTasks.activeCount <= 0) break
+                recordSample(r.data)
             } else {
                 break
             }
@@ -190,7 +212,11 @@ fun DashboardScreen(
                             subtitle = "下拉刷新获取电脑 CPU/内存、站点监控与后台媒体任务进度",
                         )
                     } else {
-                        DashboardContent(data = data)
+                        DashboardContent(
+                            data = data,
+                            cpuHistory = cpuHistory,
+                            memHistory = memHistory,
+                        )
                     }
                 },
             )
@@ -199,7 +225,11 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun DashboardContent(data: DashboardSnapshot) {
+private fun DashboardContent(
+    data: DashboardSnapshot,
+    cpuHistory: List<Int>,
+    memHistory: List<Int>,
+) {
     val sem = LocalDaymarkSemantics.current
     val sys = data.system
     val mons = data.monitors
@@ -258,7 +288,7 @@ private fun DashboardContent(data: DashboardSnapshot) {
             }
         }
 
-        // 2. 电脑资源
+        // 2. 电脑资源（三环形仪表盘 + 实时双线趋势图）
         item(key = "dash-system") {
             MinimalSectionTitle(title = "电脑资源")
             GroupedListCard {
@@ -266,44 +296,68 @@ private fun DashboardContent(data: DashboardSnapshot) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    ResourceMeterRow(
-                        label = "处理器 CPU",
-                        valueText = sys.cpuPercent?.let { "$it%" } ?: "—",
-                        fraction = ((sys.cpuPercent ?: 0) / 100f).coerceIn(0f, 1f),
-                        barColor = if ((sys.cpuPercent ?: 0) >= 85) sem.offlineRed else sem.inkPrimary,
-                    )
+                    val cpuFrac = ((sys.cpuPercent ?: 0) / 100f).coerceIn(0f, 1f)
                     val memFrac = ((sys.memPercent ?: 0) / 100f).coerceIn(0f, 1f)
-                    val memLabel = when {
-                        sys.memUsedGb != null && sys.memTotalGb != null ->
-                            String.format(Locale.US, "%.1f / %.1f GB (%d%%)", sys.memUsedGb, sys.memTotalGb, sys.memPercent ?: 0)
-                        sys.memPercent != null -> "${sys.memPercent}%"
-                        else -> "—"
-                    }
-                    ResourceMeterRow(
-                        label = "内存 RAM",
-                        valueText = memLabel,
-                        fraction = memFrac,
-                        barColor = if ((sys.memPercent ?: 0) >= 88) sem.warnAmber else sem.inkPrimary,
-                    )
                     val diskUsedFrac = if (sys.diskFreeGb != null && sys.diskTotalGb != null && sys.diskTotalGb > 0) {
                         ((sys.diskTotalGb - sys.diskFreeGb) / sys.diskTotalGb).toFloat().coerceIn(0f, 1f)
                     } else {
                         0f
                     }
-                    val diskLabel = when {
-                        sys.diskFreeGb != null && sys.diskTotalGb != null ->
-                            String.format(Locale.US, "剩余 %.1f / %.0f GB", sys.diskFreeGb, sys.diskTotalGb)
-                        sys.diskFreeGb != null -> String.format(Locale.US, "剩余 %.1f GB", sys.diskFreeGb)
-                        else -> "—"
+                    val diskPct = (diskUsedFrac * 100f).toInt()
+                    val memSub = when {
+                        sys.memUsedGb != null && sys.memTotalGb != null ->
+                            String.format(Locale.US, "%.1f/%.0fG", sys.memUsedGb, sys.memTotalGb)
+                        else -> "已用内存"
                     }
-                    ResourceMeterRow(
-                        label = "系统盘",
-                        valueText = diskLabel,
-                        fraction = diskUsedFrac,
-                        barColor = if (diskUsedFrac >= 0.90f) sem.offlineRed else sem.linkBlue,
-                    )
+                    val diskSub = when {
+                        sys.diskFreeGb != null -> String.format(Locale.US, "余 %.0fG", sys.diskFreeGb)
+                        else -> "系统盘"
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        CircularGaugeRing(
+                            label = "CPU",
+                            valueText = sys.cpuPercent?.let { "$it%" } ?: "—",
+                            subText = if ((sys.cpuPercent ?: 0) >= 80) "高负载" else "平稳",
+                            fraction = cpuFrac,
+                            ringColor = if ((sys.cpuPercent ?: 0) >= 85) sem.offlineRed else sem.linkBlue,
+                            icon = Icons.Outlined.Speed,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CircularGaugeRing(
+                            label = "内存",
+                            valueText = sys.memPercent?.let { "$it%" } ?: "—",
+                            subText = memSub,
+                            fraction = memFrac,
+                            ringColor = if ((sys.memPercent ?: 0) >= 88) sem.warnAmber else sem.onlineGreen,
+                            icon = Icons.Outlined.Memory,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CircularGaugeRing(
+                            label = "系统盘",
+                            valueText = if (sys.diskTotalGb != null) "$diskPct%" else "—",
+                            subText = diskSub,
+                            fraction = diskUsedFrac,
+                            ringColor = if (diskUsedFrac >= 0.90f) sem.offlineRed else sem.inkPrimary,
+                            icon = Icons.Outlined.Storage,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    if (cpuHistory.isNotEmpty() || memHistory.isNotEmpty()) {
+                        HairlineDivider(startIndent = 0.dp, endIndent = 0.dp)
+                        DualTrendSparkline(
+                            cpuSamples = cpuHistory,
+                            memSamples = memHistory,
+                        )
+                    }
+
                     if (sys.uptimeSec != null || sys.activeWindow.isNotBlank()) {
                         HairlineDivider(startIndent = 0.dp, endIndent = 0.dp)
                         Row(
@@ -365,10 +419,13 @@ private fun DashboardContent(data: DashboardSnapshot) {
                     if (mons.expiringSoon > 0) StatusCountPill("临期 ${mons.expiringSoon}", sem.warnAmber, sem.warnAmberSoft)
                 }
                 Spacer(modifier = Modifier.height(6.dp))
+                val maxLat = remember(mons.items) {
+                    (mons.items.mapNotNull { it.latencyMs }.maxOrNull() ?: 200.0).coerceAtLeast(120.0)
+                }
                 GroupedListCard {
                     mons.items.forEachIndexed { idx, mon ->
-                        if (idx > 0) HairlineDivider(startIndent = 38.dp, endIndent = 16.dp)
-                        MonitorRow(mon = mon)
+                        if (idx > 0) HairlineDivider(startIndent = 64.dp, endIndent = 16.dp)
+                        MonitorRow(mon = mon, maxLatencyMs = maxLat)
                     }
                 }
             }
@@ -408,45 +465,6 @@ private fun DashboardContent(data: DashboardSnapshot) {
 }
 
 @Composable
-private fun ResourceMeterRow(
-    label: String,
-    valueText: String,
-    fraction: Float,
-    barColor: Color,
-) {
-    val sem = LocalDaymarkSemantics.current
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = sem.inkSecondary,
-            )
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                color = sem.inkPrimary,
-            )
-        }
-        LinearProgressIndicator(
-            progress = { fraction },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(99.dp)),
-            color = barColor,
-            trackColor = sem.iconWell,
-            gapSize = 0.dp,
-            drawStopIndicator = {},
-        )
-    }
-}
-
-@Composable
 private fun StatusCountPill(label: String, fg: Color, bg: Color) {
     Surface(
         shape = RoundedCornerShape(99.dp),
@@ -465,7 +483,7 @@ private fun StatusCountPill(label: String, fg: Color, bg: Color) {
 }
 
 @Composable
-private fun MonitorRow(mon: MonitorStatusItem) {
+private fun MonitorRow(mon: MonitorStatusItem, maxLatencyMs: Double) {
     val sem = LocalDaymarkSemantics.current
     val dotColor = when (mon.state) {
         "up" -> sem.onlineGreen
@@ -473,17 +491,29 @@ private fun MonitorRow(mon: MonitorStatusItem) {
         "degraded" -> sem.warnAmber
         else -> sem.inkTertiary
     }
+    val typeIcon = when (mon.type.lowercase()) {
+        "tcp", "port" -> Icons.Outlined.Lan
+        "dns", "ping" -> Icons.Outlined.Dns
+        else -> Icons.Outlined.Language
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.5.dp)
-                .clip(CircleShape)
-                .background(dotColor),
+        IconSquircle(
+            icon = typeIcon,
+            tint = dotColor,
+            containerColor = when (mon.state) {
+                "up" -> sem.onlineGreenSoft
+                "down" -> sem.offlineRedSoft
+                "degraded" -> sem.warnAmberSoft
+                else -> sem.iconWell
+            },
+            size = 34.dp,
+            iconSize = 17.dp,
+            cornerRadius = 9.dp,
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -532,11 +562,26 @@ private fun MonitorRow(mon: MonitorStatusItem) {
             "paused" -> "已暂停"
             else -> "待探测"
         }
-        Text(
-            text = trailing,
-            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-            color = dotColor,
-        )
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = trailing,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = dotColor,
+            )
+            if ((mon.state == "up" || mon.state == "degraded") && mon.latencyMs != null && mon.latencyMs > 0) {
+                LatencyMiniBar(
+                    latencyMs = mon.latencyMs,
+                    maxLatencyMs = maxLatencyMs,
+                    barColor = dotColor,
+                )
+            }
+        }
     }
 }
 

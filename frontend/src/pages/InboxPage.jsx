@@ -39,7 +39,19 @@ function stripMdInline(text) {
 }
 
 function cleanPreview(item) {
-  const preview = stripMdInline(item.preview);
+  const raw = String(item.preview || '').trim();
+  if ((item.source === 'mshare' || item.source === 'lan') && /^(?:[A-Za-z]:[\\/]|\/|目标工作台[：:])/.test(raw)) {
+    const names = raw
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^文件路径[：:]\s*/, '').trim())
+      .filter((l) => /^(?:[A-Za-z]:[\\/]|\/)/.test(l))
+      .map((p) => p.split(/[\\/]/).pop())
+      .filter(Boolean);
+    if (names.length) {
+      return names.length === 1 ? `文件：${names[0]}` : `${names.slice(0, 2).join('、')} 等 ${names.length} 个文件`;
+    }
+  }
+  const preview = stripMdInline(raw);
   const title = stripMdInline(item.title);
   if (!preview || preview === title) return '';
   if (title && preview.startsWith(title)) {

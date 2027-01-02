@@ -85,6 +85,7 @@ class CountdownStorageMixin:
                  device_id or "", rev if rev is not None else 1, rev_at,
                  created_at or t, updated_at or t, deleted_at))
             self._commit()
+        self._emit_change("countdowns")
         return self.get_countdown(new_uid)
 
     def update_countdown(self, uid: str, **fields) -> dict:
@@ -138,6 +139,7 @@ class CountdownStorageMixin:
         sets += ["rev = rev + 1", "rev_at = ?", "device_id = ?", "updated_at = ?"]
         args += [self._hlc_next(), self.sync_device_id(), now_ms(), uid]
         self._execute(f"UPDATE countdowns SET {', '.join(sets)} WHERE uid = ?", tuple(args))
+        self._emit_change("countdowns")
         return self.get_countdown(uid)
 
     def delete_countdown(self, uid: str) -> bool:
@@ -151,6 +153,7 @@ class CountdownStorageMixin:
             (now_ms(), self._hlc_next(), self.sync_device_id(), now_ms(), uid))
         if row.get("cover_sha"):
             self.recount_blob_refs(row["cover_sha"])
+        self._emit_change("countdowns")
         return True
 
     # ---------- 封面 ----------

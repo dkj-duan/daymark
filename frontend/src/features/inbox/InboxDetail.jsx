@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { App, Button, Checkbox, Image, Input, Modal, Tooltip } from 'antd';
 import {
-  ArrowRightOutlined, CalendarOutlined, CheckCircleOutlined, CheckSquareOutlined, CodeOutlined,
-  CopyOutlined, DeleteOutlined, FileTextOutlined, FireOutlined, FolderOutlined, GlobalOutlined,
-  InboxOutlined, LinkOutlined, MobileOutlined, PaperClipOutlined, PictureOutlined,
-  RadarChartOutlined, ReloadOutlined, RobotOutlined, ShareAltOutlined, SnippetsOutlined,
-  ThunderboltOutlined,
+  ArrowRightOutlined, AudioOutlined, CalendarOutlined, CheckCircleOutlined, CheckSquareOutlined,
+  CodeOutlined, CopyOutlined, DeleteOutlined, FileOutlined, FilePdfOutlined, FileTextOutlined,
+  FireOutlined, FolderOpenOutlined, FolderOutlined, GlobalOutlined, InboxOutlined, LinkOutlined,
+  MobileOutlined, PaperClipOutlined, PictureOutlined, PlaySquareOutlined, RadarChartOutlined,
+  ReloadOutlined, RobotOutlined, ShareAltOutlined, SnippetsOutlined, ThunderboltOutlined,
+  VideoCameraOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { WorkspaceDetailHead } from '../../components/RecordWorkspace.jsx';
@@ -57,6 +58,148 @@ function targetRoute(item) {
   return `#/daily?day=${dayjs(item.updated_at).format('YYYY-MM-DD')}&focus=entry-${target}`;
 }
 
+function fmtFileSize(bytes) {
+  const n = Number(bytes || 0);
+  if (!n) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function workbenchForFile(file) {
+  if (!file?.exists || !file?.path) return null;
+  const q = encodeURIComponent(file.path);
+  if (file.kind === 'image') return { label: '图片工作台', route: `#/images?in=${q}` };
+  if (file.kind === 'pdf') return { label: 'PDF 工具', route: `#/pdfs?in=${q}` };
+  if (file.kind === 'video') return { label: '视频工作台', route: `#/videos?in=${q}` };
+  if (file.kind === 'audio') return { label: '音频工作台', route: `#/audio?in=${q}` };
+  return null;
+}
+
+function fileIconFor(kind) {
+  if (kind === 'image') return <PictureOutlined />;
+  if (kind === 'video') return <VideoCameraOutlined />;
+  if (kind === 'audio') return <AudioOutlined />;
+  if (kind === 'pdf') return <FilePdfOutlined />;
+  return <FileOutlined />;
+}
+
+function isOnlyPathBody(rawBody, localFiles) {
+  if (!rawBody || !localFiles?.length) return false;
+  const pathSet = new Set(localFiles.map((f) => String(f.path || '').trim().toLowerCase()));
+  const lines = String(rawBody).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return true;
+  return lines.every((line) => {
+    const clean = line.replace(/^文件路径[：:]\s*/, '').trim().toLowerCase();
+    return pathSet.has(clean) || /^目标工作台[：:]/.test(line) || line === '文件路径：';
+  });
+}
+
+function InboxTransferredFiles({ files, hasAssets, go }) {
+  const { message } = App.useApp();
+  const [busyPath, setBusyPath] = useState('');
+
+  const openFile = async (f) => {
+    setBusyPath(f.path);
+    try {
+      await api('POST', '/api/files/open', { path: f.path });
+    } catch (e) {
+      message.error(e.message || '打开文件失败');
+    } finally {
+      setBusyPath('');
+    }
+  };
+
+  const revealFile = async (f) => {
+    setBusyPath(f.path);
+    try {
+      await api('POST', '/api/files/reveal', { path: f.path });
+    } catch (e) {
+      message.error(e.message || '无法在资源管理器中定位');
+    } finally {
+      setBusyPath('');
+    }
+  };
+
+  const inlineImages = hasAssets ? [] : files.filter((f) => f.exists && f.kind === 'image' && f.preview_url);
+
+  return (
+    <section className="ib-local-files">
+      <h3><PaperClipOutlined /> 收到文件 <span>{files.length} 个</span></h3>
+      {inlineImages.length > 0 && (
+        <Image.PreviewGroup>
+          <div className="ib-gallery ib-local-gallery">
+            {inlineImages.map((f) => (
+              <figure key={f.path}>
+                <Image alt={f.name} src={f.preview_url} loading="lazy" />
+                <figcaption>
+                  <span title={f.name}>{f.name}</span>
+                  <em>{fmtFileSize(f.size)}</em>
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+        </Image.PreviewGroup>
+      )}
+      <div className="ib-file-list">
+        {files.map((f) => {
+          const wb = workbenchForFile(f);
+          return (
+            <div className={`ib-file-card${f.exists ? '' : ' is-missing'}`} key={f.path}>
+              <div className="ib-file-main">
+                <span className={`ib-file-ico is-${f.kind}`}>{fileIconFor(f.kind)}</span>
+                <div className="ib-file-meta">
+                  <strong title={f.name}>{f.name}</strong>
+                  <span>
+                    {f.exists
+                      ? `${f.ext || 'FILE'}${f.size ? ` · ${fmtFileSize(f.size)}` : ''}`
+                      : '文件已移动或删除'}
+                  </span>
+                </div>
+                <div className="ib-file-acts">
+                  {f.exists && wb && (
+                    <Button size="small" onClick={() => go(wb.route)}>
+                      {wb.label}
+                    </Button>
+                  )}
+                  {f.exists && (
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      icon={<PlaySquareOutlined />}
+                      loading={busyPath === f.path}
+                      onClick={() => openFile(f)}
+                    >
+                      打开
+                    </Button>
+                  )}
+                  {f.exists && (
+                    <Tooltip title="在文件夹中显示">
+                      <Button
+                        size="small"
+                        icon={<FolderOpenOutlined />}
+                        onClick={() => revealFile(f)}
+                      />
+                    </Tooltip>
+                  )}
+                </div>
+              </div>
+              {f.exists && f.kind === 'video' && f.preview_url && (
+                <video className="ib-file-media" controls preload="metadata" src={f.preview_url} />
+              )}
+              {f.exists && f.kind === 'audio' && f.preview_url && (
+                <audio className="ib-file-audio" controls preload="metadata" src={f.preview_url} />
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function InboxAttachments({ itemId, assets }) {
   return (
     <section className="ib-attachments">
@@ -95,8 +238,10 @@ export default function InboxDetail({ item, working, onOrganize, onDelete, go })
   }, [item?.id]);
 
   const assets = item.assets || [];
+  const localFiles = item.local_files || [];
   const rawBody = (item.body || '').trim();
-  const bodyText = rawBody || (!assets.length ? (item.title || '').trim() : '');
+  const hideRawPaths = localFiles.length > 0 && isOnlyPathBody(rawBody, localFiles);
+  const bodyText = hideRawPaths ? '' : (rawBody || (!assets.length && !localFiles.length ? (item.title || '').trim() : ''));
   const urls = useMemo(() => extractUrls(`${item.title || ''}\n${item.body || ''}`), [item.title, item.body]);
   const localSuggestions = useMemo(
     () => (item.state === 'pending' ? suggestInboxActions(item) : []),
@@ -218,6 +363,10 @@ export default function InboxDetail({ item, working, onOrganize, onDelete, go })
         )}
 
         {!!assets.length && <InboxAttachments itemId={item.id} assets={assets} />}
+
+        {!!localFiles.length && (
+          <InboxTransferredFiles files={localFiles} hasAssets={assets.length > 0} go={go} />
+        )}
 
         {localSuggestions.length > 0 && (
           <section className="ib-ai-bar is-local">

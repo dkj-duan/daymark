@@ -85,6 +85,7 @@ fun AutoRemoteScreen(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val conn by repository.connection.collectAsState()
+    val autoRevision by repository.autoRevision.collectAsState()
 
     val cached = remember { repository.getCachedAutoTasks() }
     var tasks by remember { mutableStateOf(cached.orEmpty()) }
@@ -126,9 +127,11 @@ fun AutoRemoteScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(autoRevision) {
         if (!loadedOnce) {
             loadTasks(manual = false)
+        } else {
+            loadTasks(manual = false, silent = true)
         }
     }
 

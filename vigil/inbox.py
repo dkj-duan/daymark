@@ -39,6 +39,118 @@ def capture_text(storage, text) -> dict:
     return storage.add_inbox_item('quick', _title(body, ''), body, '', [])
 
 
+_IMAGE_FILE_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'})
+_VIDEO_FILE_EXTS = frozenset({'.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'})
+_AUDIO_FILE_EXTS = frozenset({'.mp3', '.wav', '.m4a', '.flac', '.ogg', '.aac', '.opus'})
+_PDF_FILE_EXTS = frozenset({'.pdf'})
+_MAX_INBOX_IMAGE_BYTES = 15 * 1024 * 1024
+
+
+def _file_kind(name: str) -> str:
+    ext = Path(str(name or '')).suffix.lower()
+    if ext in _IMAGE_FILE_EXTS:
+        return 'image'
+    if ext in _VIDEO_FILE_EXTS:
+        return 'video'
+    if ext in _AUDIO_FILE_EXTS:
+        return 'audio'
+    if ext in _PDF_FILE_EXTS:
+        return 'pdf'
+    return 'file'
+
+
+def capture_files(
+    storage,
+    source: str,
+    title: str,
+    files: list[dict],
+    *,
+    text: str = '',
+    source_ref: str = '',
+) -> dict:
+    """将手机/局域网传来的文件存入收件箱：图片自动附带为可预览附件，并保留完整文件路径供工作台直通。"""
+    if source not in CAPTURE_SOURCES or source == 'clipboard':
+        raise ValueError('不支持的收件来源')
+    valid_paths: list[str] = []
+    seen = set()
+    for f in (files or [])[:20]:
+        p = str((f or {}).get('path') or '').strip()
+        if p and p not in seen:
+            seen.add(p)
+            valid_paths.append(p)
+    body = _validated_text(text if text else '\n'.join(valid_paths))
+    clean_title = str(title or '').strip()[:100] or _title(body, '收到文件')
+    ref = str(source_ref or (valid_paths[0] if valid_paths else ''))[:200]
+
+    assets: list[tuple[str, str]] = []
+    img_paths = [p for p in valid_paths if _file_kind(p) == 'image'][:6]
+    if img_paths:
+        with notes.attachment_import_lock:
+            for p in img_paths:
+                fp = Path(p)
+                try:
+                    if not fp.is_file() or fp.stat().st_size > _MAX_INBOX_IMAGE_BYTES:
+                        continue
+                    data = fp.read_bytes()
+                    blob, _ = notes.ingest_bytes(storage, data, fp.name, convert_images=False)
+                    assets.append((blob['sha256'], fp.name))
+                except OSError:
+                    continue
+    return storage.add_inbox_item(source, clean_title, body, ref, assets)
+
+
+def extract_local_files(item: dict) -> list[dict]:
+    """从 mshare/lan 收件记录的 source_ref 与正文中提取本机文件路径元数据（兼容历史记录）。"""
+    if not isinstance(item, dict):
+        return []
+    if str(item.get('source') or '') not in ('mshare', 'lan'):
+        return []
+    candidates: list[str] = []
+    seen = set()
+
+    def _add(raw: str):
+        s = str(raw or '').strip().strip('"').strip("'")
+        if not s or len(s) > 400 or s in seen:
+            return
+        # 仅识别绝对路径（Windows 盘符或 POSIX 根）
+        is_win = len(s) >= 3 and s[1] == ':' and s[2] in ('\\', '/')
+        is_posix = s.startswith('/') and not s.startswith('//')
+        if not (is_win or is_posix):
+            return
+        seen.add(s)
+        candidates.append(s)
+
+    _add(item.get('source_ref') or '')
+    for line in str(item.get('body') or '').splitlines():
+        clean = line.strip()
+        if clean.startswith('文件路径：'):
+            clean = clean[5:].strip()
+        _add(clean)
+
+    out: list[dict] = []
+    for raw in candidates[:20]:
+        fp = Path(raw)
+        exists = False
+        size = 0
+        try:
+            if fp.is_file():
+                exists = True
+                size = int(fp.stat().st_size)
+        except OSError:
+            exists = False
+        name = fp.name or raw
+        ext = fp.suffix.lstrip('.').upper()[:8]
+        out.append({
+            'name': name,
+            'path': str(fp),
+            'size': size,
+            'ext': ext,
+            'kind': _file_kind(name),
+            'exists': exists,
+        })
+    return out
+
+
 def capture_external(storage, source: str, title: str, text: str, source_ref: str = '') -> dict:
     if source not in CAPTURE_SOURCES or source == 'clipboard':
         raise ValueError('不支持的收件来源')

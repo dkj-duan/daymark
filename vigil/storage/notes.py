@@ -58,6 +58,7 @@ class NotesStorageMixin:
                  device_id or "", rev if rev is not None else 1, rev_at,
                  created_at or t, updated_at or t, deleted_at))
             self._commit()
+        self._emit_change("notes")
         return self.get_note(note_uid)
 
     def get_note(self, uid: str, row_by: str = "uid"):
@@ -109,7 +110,8 @@ class NotesStorageMixin:
             self._db.execute(f"UPDATE notes SET {', '.join(sets)} WHERE uid = ?",
                              (*args, uid))
             self._commit()
-            return self.get_note(uid)
+        self._emit_change("notes")
+        return self.get_note(uid)
 
     def delete_note(self, uid: str):
         """删除 = 写墓碑（参与 LWW，同步到哪台都不会复活）。
@@ -143,6 +145,7 @@ class NotesStorageMixin:
                         (t, att_rev, self.sync_device_id(), uid))
                     for a in atts:
                         self._blob_ref(a["sha256"], -1)
+                self._emit_change("notes")
         return self.get_note(uid)
 
     def trashed_notes(self):
@@ -162,6 +165,7 @@ class NotesStorageMixin:
                 "UPDATE notes SET title = '', body = '', tags = '', folder = '', day = '', "
                 f"pinned = 0, word_count = 0, deleted_at = -1, {_REVISION_UPDATE} WHERE uid = ?",
                 (*self._next_note_revision(row), uid))
+            self._emit_change("notes")
         return True
 
     def restore_deleted_note(self, uid: str):
@@ -190,6 +194,7 @@ class NotesStorageMixin:
                     self.ensure_blob(attachment["sha256"],
                                      ext=os.path.splitext(attachment["name"] or "")[1])
                     self._blob_ref(attachment["sha256"], 1)
+            self._emit_change("notes")
         return self.get_note(uid)
 
     def _note_filters(self, view: str, q: str, tag: str, args: list, folder=None) -> str:

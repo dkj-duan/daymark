@@ -667,6 +667,22 @@ fun RemoteScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
+                                PowerActionTile(
+                                    icon = Icons.Outlined.PowerSettingsNew,
+                                    label = "立刻关机",
+                                    containerColor = sem.offlineRedSoft,
+                                    tint = sem.offlineRed,
+                                    onClick = {
+                                        if (!conn.online) {
+                                            onNotify("电脑当前离线")
+                                        } else if (!remoteEnabled) {
+                                            onNotify("请先在电脑端「App 永久配对」开启允许电脑遥控")
+                                        } else {
+                                            confirmAction = RemoteAction.SHUTDOWN_NOW
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                     }
@@ -697,7 +713,7 @@ fun RemoteScreen(
         )
     }
 
-    // ---- 锁屏 / 关屏 / 睡眠二次确认 ----
+    // ---- 锁屏 / 关屏 / 睡眠 / 立刻关机二次确认 ----
     confirmAction?.let { act ->
         val (icon, title, desc, btn) = when (act) {
             RemoteAction.LOCK -> Quad(
@@ -712,6 +728,12 @@ fun RemoteScreen(
                 "仅关闭显示器背光以省电，移动鼠标或按任意键即可唤醒。",
                 "关闭屏幕",
             )
+            RemoteAction.SHUTDOWN_NOW -> Quad(
+                Icons.Outlined.PowerSettingsNew,
+                "确认立刻关闭电脑？",
+                "电脑将在 2 秒后直接关机，未保存的文档与后台任务可能会丢失，请确认已保存工作。",
+                "确认立刻关机",
+            )
             else -> Quad(
                 Icons.Outlined.Bedtime,
                 "让电脑进入睡眠？",
@@ -724,7 +746,7 @@ fun RemoteScreen(
             title = title,
             message = desc,
             confirmLabel = btn,
-            destructive = act == RemoteAction.SLEEP,
+            destructive = act == RemoteAction.SLEEP || act == RemoteAction.SHUTDOWN_NOW,
             onConfirm = {
                 confirmAction = null
                 runAction(act)

@@ -224,12 +224,16 @@ class MobileApiMixin:
         updated = self.storage.update_mobile_device_permissions(device_id, patch)
         if not updated:
             raise ApiError(404, "设备不存在或已被撤销")
+        bridge = self._mobile_bridge()
+        if bridge.running:
+            bridge.publish_event("status")
         return 200, {"ok": True, "device": updated}
 
     def mobile_device_delete(self, match, query, body):
         device_id = match.group(1)
         bridge = self._mobile_bridge()
         bridge.tickets.revoke_device(device_id)
+        bridge.events.close_device(device_id)
         if not self.storage.delete_mobile_device(device_id):
             raise ApiError(404, "设备不存在")
         return 200, {"ok": True, "devices": self.storage.list_mobile_devices()}
@@ -269,4 +273,7 @@ class MobileApiMixin:
 
         stored["browse_roots"] = [{"name": r["name"], "path": r["path"]} for r in current]
         self.storage.set_setting("mobile", stored)
+        bridge = self._mobile_bridge()
+        if bridge.running:
+            bridge.publish_event("status")
         return self.mobile_status(match, query, body)

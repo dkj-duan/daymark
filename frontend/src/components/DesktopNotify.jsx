@@ -1,26 +1,22 @@
 import React, { useEffect } from 'react';
 
-/* 桌面提醒卡片（pywebview 无边框窗口加载，入口 notify.html）。
-   内容经 URL 参数传入（title/body/link/event/theme），Python 侧控制窗口
-   位置、按 .notify-card 实际尺寸贴合窗口并定时销毁。
-   事件类型 → 配色与语义标签（故障红 / 恢复绿 / 待办紫 / 提醒蓝 /
-   倒数日金 / 自动化青 / 到期橙 / 测试中性），色值走 base.css 的设计变量，
-   暗色模式自动跟随。标签文字保证不只靠颜色区分事件。
-   点击卡片 → pywebview.api.activate()（唤回主面板并跳转）；
-   关闭按钮 / Esc → pywebview.api.dismiss()。 */
+/* 桌面无感提醒卡片（pywebview 无边框 + WS_EX_NOACTIVATE + 无任务栏图标窗口）。
+   设计原则（Operate 模式 · 克制高效）：
+   - 紧凑单卡布局：左侧 32px 柔和图标槽 + 右侧清晰主副文案 + 悬停显隐关闭键；
+   - 鼠标悬停自动暂停倒计时、移出继续，不抢焦点、不打断输入法；
+   - 点击卡片打开对应页面，快捷动作按钮就地执行。 */
 
 const EVENTS = {
-  down: { icon: 'alert', label: '故障告警' },
-  up: { icon: 'check', label: '恢复正常' },
-  todo: { icon: 'todo', label: '待办提醒' },
-  remind: { icon: 'bell', label: '提醒' },
+  down: { icon: 'alert', label: '故障' },
+  up: { icon: 'check', label: '已恢复' },
+  todo: { icon: 'todo', label: '待办' },
+  remind: { icon: 'bell', label: '日迹' },
   countdown: { icon: 'calendar', label: '倒数日' },
-  auto: { icon: 'bolt', label: '自动化任务' },
-  expiry: { icon: 'clock', label: '到期提醒' },
-  test: { icon: 'info', label: '渠道测试' },
+  auto: { icon: 'bolt', label: '自动化' },
+  expiry: { icon: 'clock', label: '到期' },
+  test: { icon: 'info', label: '测试' },
 };
 
-// Feather 风格线性图标（stroke=currentColor，颜色交给 .evt-* 的 CSS 变量）
 const ICON_PATHS = {
   alert: (
     <>
@@ -104,14 +100,17 @@ export default function DesktopNotify() {
   const kind = EVENTS[event] ? event : 'remind';
   const style = EVENTS[kind];
   const link = q('link');
+  const ttlSec = Math.max(3, Math.min(30, Number(q('ttl')) || 7));
   const actions = parseActions();
+  const title = q('title') || '提醒';
+  const body = q('body');
 
   const activate = () => { if (!callApi('activate')) window.close(); };
   const dismiss = () => { if (!callApi('dismiss')) window.close(); };
   const runAction = (id) => { if (!callApi('run_action', id)) dismiss(); };
 
   useEffect(() => {
-    const onKey = e => {
+    const onKey = (e) => {
       if (e.defaultPrevented || e.isComposing || e.repeat) return;
       if (e.key === 'Escape') dismiss();
       if (e.key === 'Enter' && !e.target.closest?.('button')) activate();
@@ -123,14 +122,59 @@ export default function DesktopNotify() {
   return (
     <div
       className={`notify-card evt-${kind}`}
+      style={{ '--nc-ttl': `${ttlSec}s` }}
       onClick={activate}
+      onMouseEnter={() => callApi('pause_timer')}
+      onMouseLeave={() => callApi('resume_timer')}
       role="alert"
     >
-      <div className="nc-head">
-        <span className="nc-kind">
-          <span className="nc-dot" aria-hidden />
-          {style.label}
+      <div className="nc-row">
+        <span className="nc-icon" aria-hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none"
+            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            {ICON_PATHS[style.icon]}
+          </svg>
         </span>
+
+        <div className="nc-main">
+          <div className="nc-title-row">
+            <span className="nc-title">{title}</span>
+            <span className="nc-tag">{style.label}</span>
+          </div>
+          {body && <div className="nc-body">{body}</div>}
+
+          {(link || actions.length > 0) && (
+            <div className="nc-foot">
+              <div className="nc-actions">
+                {actions.map((act) => (
+                  <button
+                    key={act.id}
+                    type="button"
+                    className="nc-act-btn"
+                    onClick={(e) => { e.stopPropagation(); runAction(act.id); }}
+                  >
+                    {act.label}
+                  </button>
+                ))}
+              </div>
+              {link && (
+                <button
+                  type="button"
+                  className="nc-go"
+                  onClick={(e) => { e.stopPropagation(); activate(); }}
+                >
+                  打开
+                  <svg viewBox="0 0 24 24" width="11" height="11" fill="none"
+                    stroke="currentColor" strokeWidth="2.3" strokeLinecap="round"
+                    strokeLinejoin="round" aria-hidden>
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
         <button
           type="button"
           className="nc-close"
@@ -138,52 +182,15 @@ export default function DesktopNotify() {
           title="关闭"
           onClick={(e) => { e.stopPropagation(); dismiss(); }}
         >
-          ×
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none"
+            stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden>
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
         </button>
       </div>
 
-      <div className="nc-content">
-        <span className="nc-icon" aria-hidden>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none"
-            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            {ICON_PATHS[style.icon]}
-          </svg>
-        </span>
-        <div className="nc-main">
-          <div className="nc-title">{q('title') || '提醒'}</div>
-          {q('body') && <div className="nc-body">{q('body')}</div>}
-        </div>
-      </div>
-
-      {(link || actions.length > 0) && (
-        <div className="nc-foot">
-          <div className="nc-actions">
-            {actions.map((act) => (
-              <button
-                key={act.id}
-                type="button"
-                className="nc-act-btn"
-                onClick={(e) => { e.stopPropagation(); runAction(act.id); }}
-              >
-                {act.label}
-              </button>
-            ))}
-          </div>
-          {link && (
-            <button type="button" className="nc-go" title="查看详情 · Enter">
-              查看详情
-              <svg viewBox="0 0 24 24" width="12" height="12" fill="none"
-                stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"
-                strokeLinejoin="round" aria-hidden>
-                <polyline points="9 18 15 12 9 6" />
-              </svg>
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* 自动消失倒计时：时长与 Python 端 AUTO_CLOSE_SECS 保持一致（notify.css 里 10s） */}
-      <span className="nc-progress" aria-hidden />
+      <div className="nc-progress" aria-hidden />
     </div>
   );
 }

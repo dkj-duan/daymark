@@ -23,6 +23,7 @@ class TodoStorageMixin:
             (title, notes or "", subtasks or "[]", int(1 if priority is None else priority), tags or "",
              due_at, remind_at, repeat or "", 1 if pinned else 0, source,
              source_note_uid or "", t, t))
+        self._emit_change("todos")
         return cur.lastrowid
 
     def _todo_row(self, row) -> dict:
@@ -161,6 +162,7 @@ class TodoStorageMixin:
         args.append(now_ms())
         args.append(tid)
         self._execute(f"UPDATE todos SET {', '.join(sets)} WHERE id = ?", args)
+        self._emit_change("todos")
         return self.get_todo(tid)
 
     def apply_remote_todo_patch(self, tid: int, *, notes: str = "", subtasks: str = "[]",
@@ -177,6 +179,7 @@ class TodoStorageMixin:
              due_at, remind_at, repeat or "", 1 if pinned else 0,
              1 if done else 0, completed_at if done else None, ts, int(tid)),
         )
+        self._emit_change("todos")
         return self.get_todo(tid)
 
     def toggle_todo(self, tid: int):
@@ -213,15 +216,18 @@ class TodoStorageMixin:
                         (next_due, next_remind, t, tid))
                     # 重复滚动：completed_at 为空进不了「完成待办」，用 source=todo 条目补日报
                     self._log_todo_report_locked(row, t)
+                    self._emit_change("todos", "daily")
                 elif row["done"]:
                     self._db.execute(
                         "UPDATE todos SET done = 0, completed_at = NULL, updated_at = ? "
                         "WHERE id = ?", (t, tid))
+                    self._emit_change("todos")
                 else:
                     # 普通完成：只靠 todos 表进「完成待办」，不写 manual 条目（避免双显）
                     self._db.execute(
                         "UPDATE todos SET done = 1, completed_at = ?, reminded = 1, "
                         "updated_at = ? WHERE id = ?", (t, t, tid))
+                    self._emit_change("todos")
         return self.get_todo(tid)
 
     def _log_todo_report_locked(self, row, at_ms: int) -> None:
@@ -257,16 +263,23 @@ class TodoStorageMixin:
                 (t, t, tid))
             # done=1 + completed_at 已进「完成待办」，不写 manual 条目
             self._commit()
+        self._emit_change("todos")
         return self.get_todo(tid)
 
     def set_todo_pinned(self, tid: int, pinned: bool):
         return self.update_todo(tid, pinned=pinned)
 
     def delete_todo(self, tid: int) -> bool:
-        return self._execute("DELETE FROM todos WHERE id = ?", (tid,)).rowcount > 0
+        deleted = self._execute("DELETE FROM todos WHERE id = ?", (tid,)).rowcount > 0
+        if deleted:
+            self._emit_change("todos")
+        return deleted
 
     def clear_done_todos(self) -> int:
-        return self._execute("DELETE FROM todos WHERE done = 1").rowcount
+        cnt = self._execute("DELETE FROM todos WHERE done = 1").rowcount
+        if cnt:
+            self._emit_change("todos")
+        return cnt
 
     def due_todo_reminders(self, now: int = None) -> list:
         """到提醒时间且尚未提醒过的未完成待办（调度器扫描用）。"""

@@ -131,6 +131,41 @@ class Notifier:
         # 桌面右上角弹窗回调，由 desktop.py 注入：(title, body, link, event) -> bool。
         # CLI/浏览器模式没有 GUI 层，保持 None，dispatch 自动回退 PowerShell Toast。
         self.desktop_popup = desktop_popup
+        self._alert_lock = threading.Lock()
+        self._alert_listeners: list = []
+
+    def add_alert_listener(self, cb) -> None:
+        """注册实时告警监听（供手机伴侣 SSE 即时推送），严格保持单向依赖。"""
+        if not callable(cb):
+            return
+        with self._alert_lock:
+            if cb not in self._alert_listeners:
+                self._alert_listeners.append(cb)
+
+    def remove_alert_listener(self, cb) -> None:
+        with self._alert_lock:
+            if cb in self._alert_listeners:
+                self._alert_listeners.remove(cb)
+
+    def emit_alert(self, kind: str, title: str, detail: str = "", *, level: str = "info", key: str = "") -> None:
+        """向实时订阅者（如手机伴侣 SSE）派发通知，不触发邮件/Webhook/桌面弹窗。"""
+        with self._alert_lock:
+            listeners = list(self._alert_listeners)
+        if not listeners:
+            return
+        payload = {
+            "key": str(key or f"{kind}:{int(time.time() * 1000)}"),
+            "level": str(level or "info"),
+            "kind": str(kind or "notice"),
+            "title": str(title or "")[:120],
+            "detail": str(detail or "")[:240],
+            "ts": int(time.time() * 1000),
+        }
+        for cb in listeners:
+            try:
+                cb(payload)
+            except Exception:
+                log.debug("实时告警监听回调跳过", exc_info=True)
 
     # ---------- 对外入口 ----------
 
@@ -146,21 +181,28 @@ class Notifier:
             value = {**value, "toast": True}
         return value
 
-    def send_state(self, mon: dict, event: str, message: str, duration_ms=None):
+    def send_state(self, mon: dict, event: str, message: str, duration_ms=None,
+                   *, local_only: bool = False):
         """监控/待办/提醒类通知分发。event: "down" | "up" | "todo" | "remind"。
+        local_only=True 时仅弹出本机桌面卡片/Toast，不触发邮件与外部 Webhook。
         返回各渠道结果列表；异常时返回空列表（通知不该拖垮调用方）。"""
         try:
-            return self.dispatch(mon, event, message, duration_ms)
+            return self.dispatch(mon, event, message, duration_ms, local_only=local_only)
         except Exception:
             traceback.print_exc()
             return []
 
+    def send_local(self, mon: dict, event: str, message: str, duration_ms=None):
+        """仅本机桌面提醒（用于手机传文件、局域网互传等高频本地提示，不发邮件/Webhook）。"""
+        return self.send_state(mon, event, message, duration_ms, local_only=True)
+
     def dispatch(self, mon: dict, event: str, message: str, duration_ms=None,
-                 settings: dict = None) -> list:
-        """向所有已启用渠道发送，返回 [(渠道名, 结果), ...]。
+                 settings: dict = None, *, local_only: bool = False) -> list:
+        """向已启用渠道发送，返回 [(渠道名, 结果), ...]。
 
         settings 只给设置页的「测试通知」用：把页面上还没保存的草稿传进来，
         避免用户刚填完 SMTP 点测试却走着旧配置（不传则读已存设置）。
+        local_only=True 时仅走本机桌面弹窗/Toast，跳过 Webhook 与邮件。
         """
         s = settings if isinstance(settings, dict) else self.settings()
         title, body = self._compose(mon, event, message, duration_ms)
@@ -185,16 +227,22 @@ class Notifier:
                 results.append(("popup", "ok"))
             elif s.get("toast"):
                 results.append(("toast", self._toast(title, body)))
-        for wh in s.get("webhooks") or []:
-            if wh.get("enabled", True) and wh.get("url"):
-                results.append((f"webhook({wh.get('type', 'generic')})",
-                                self._webhook(wh, mon, event, title, body, duration_ms)))
-        mail = s.get("email") or {}
-        if mail.get("enabled") and mail.get("to"):
-            results.append(("email", self._email(mail, ctx)))
+        if not local_only:
+            for wh in s.get("webhooks") or []:
+                if wh.get("enabled", True) and wh.get("url"):
+                    results.append((f"webhook({wh.get('type', 'generic')})",
+                                    self._webhook(wh, mon, event, title, body, duration_ms)))
+            mail = s.get("email") or {}
+            if mail.get("enabled") and mail.get("to"):
+                results.append(("email", self._email(mail, ctx)))
         for name, res in results:
             if res != "ok" and not str(res).startswith("silenced:"):
                 print(f"[daymark] 通知渠道 {name} 发送失败：{res}")
+        if not local_only and event in ("down", "up", "todo", "countdown", "expiry", "auto"):
+            lvl = "error" if event == "down" else ("warning" if event == "expiry" else "info")
+            mid = mon.get("id") if isinstance(mon, dict) else None
+            key = f"{event}:{mid or title}:{int(time.time() // 10)}"
+            self.emit_alert(event, title, body, level=lvl, key=key)
         return results
 
     # ---------- 文案与上下文 ----------
@@ -235,8 +283,12 @@ class Notifier:
             subject = f"【日迹 自动化】{name}：{body}"
         elif event == "countdown":
             subject = f"【日迹 倒数日】{name}：{body}"
-        else:
+        elif event == "remind":
+            subject = f"【日迹 提醒】{name}：{body}"
+        elif event == "test":
             subject = "【日迹】测试通知 —— 邮件渠道工作正常"
+        else:
+            subject = f"【日迹 通知】{title}"
         now_ms = int(time.time() * 1000)
         recent, uptime24 = [], None
         mid = mon.get("id")
@@ -248,7 +300,10 @@ class Notifier:
                 log.debug("取监控近期数据失败（邮件里省略该段）：%s", e)
         url = ""
         if self.dashboard_url:
-            if event == "todo":
+            custom_url = str(mon.get("url") or "").strip() if isinstance(mon, dict) else ""
+            if custom_url.startswith("#/"):
+                url = f"{self.dashboard_url}/{custom_url}"
+            elif event == "todo":
                 url = f"{self.dashboard_url}/#/todo"
             elif event == "auto":
                 url = f"{self.dashboard_url}/#/auto"
@@ -371,11 +426,12 @@ class Notifier:
 
     def _email_plain(self, ctx: dict) -> str:
         lines = [ctx["title"], "", ctx["body"], ""]
-        if ctx["event"] == "todo":
+        if ctx["event"] in ("todo", "remind", "countdown"):
             lines += [f"提醒时间：{ctx['start_str']}", ""]
             if ctx["url"]:
-                lines += [f"打开待办：{ctx['url']}", ""]
-            lines.append(f"日迹 · 待办提醒 · {ctx['time_str']}")
+                lines += [f"打开日迹：{ctx['url']}", ""]
+            label = {"todo": "待办提醒", "remind": "桌面提醒", "countdown": "倒数日"}.get(ctx["event"], "提醒")
+            lines.append(f"日迹 · {label} · {ctx['time_str']}")
             return "\n".join(lines)
         if ctx["event"] != "test":
             mon = ctx["mon"]
@@ -406,6 +462,8 @@ class Notifier:
                      "banner": "已恢复"},
             "todo": {"color": "#4a3fd0", "bg": "#f4f3fd", "border": "#dbd8f4",
                      "banner": "待办提醒"},
+            "remind": {"color": "#0f766e", "bg": "#f0fdfa", "border": "#ccfbf1",
+                       "banner": "提醒"},
             "countdown": {"color": "#b4691e", "bg": "#fdf7ef", "border": "#f0e2cc",
                           "banner": "倒数日提醒"},
             "test": {"color": "#1a56c4", "bg": "#f1f5fd", "border": "#d3e0f5",

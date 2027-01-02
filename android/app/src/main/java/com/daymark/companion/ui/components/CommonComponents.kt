@@ -25,6 +25,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -173,7 +175,7 @@ fun MinimalSectionTitle(
     }
 }
 
-/** 纯白分组卡片（零边框，靠温润画布反差自然建立层次）。 */
+/** 精致分组卡片（0.5dp 精细描边 + 温润画布反差，单一层次声明、干净利落）。 */
 @Composable
 fun GroupedListCard(
     modifier: Modifier = Modifier,
@@ -187,6 +189,7 @@ fun GroupedListCard(
             .padding(horizontal = 16.dp),
         shape = RoundedCornerShape(cornerRadius),
         color = sem.cardSurface,
+        border = BorderStroke(0.5.dp, sem.subtleStroke),
         shadowElevation = 0.dp,
     ) {
         Column(content = content)
@@ -213,7 +216,7 @@ fun HairlineDivider(startIndent: Dp = 16.dp, endIndent: Dp = 16.dp) {
     )
 }
 
-/** 统一尺寸的柔和圆角图标槽（36dp，圆角 10dp，一致线宽）。 */
+/** 统一尺寸的柔和圆角图标槽（36dp，圆角 10.5dp，带细腻描边提升立体质感）。 */
 @Composable
 fun IconSquircle(
     icon: ImageVector,
@@ -222,22 +225,25 @@ fun IconSquircle(
     containerColor: Color = LocalDaymarkSemantics.current.iconWell,
     size: Dp = 36.dp,
     iconSize: Dp = 19.dp,
-    cornerRadius: Dp = 10.dp,
+    cornerRadius: Dp = 10.5.dp,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(containerColor),
-        contentAlignment = Alignment.Center,
+    val sem = LocalDaymarkSemantics.current
+    Surface(
+        modifier = modifier.size(size),
+        shape = RoundedCornerShape(cornerRadius),
+        color = containerColor,
+        border = BorderStroke(0.5.dp, sem.subtleStroke.copy(alpha = 0.55f)),
+        shadowElevation = 0.dp,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(iconSize),
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(iconSize),
+            )
+        }
     }
 }
 
@@ -372,6 +378,9 @@ fun MinimalSegmentedBar(
 ) {
     val sem = LocalDaymarkSemantics.current
     val haptic = LocalHapticFeedback.current
+    val reduced = LocalReducedMotion.current
+    val safeIndex = selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0))
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -380,37 +389,62 @@ fun MinimalSegmentedBar(
             .background(sem.pillTrack)
             .padding(3.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp),
         ) {
-            options.forEachIndexed { idx, label ->
-                val selected = idx == selectedIndex
-                val bg by animateColorAsState(
-                    targetValue = if (selected) sem.cardSurface else Color.Transparent,
-                    animationSpec = tween(DaymarkMotion.STATE_MS, easing = DaymarkMotion.EaseOut),
-                    label = "segBg",
-                )
-                val fg by animateColorAsState(
-                    targetValue = if (selected) sem.inkPrimary else sem.inkSecondary,
-                    animationSpec = tween(DaymarkMotion.STATE_MS),
-                    label = "segFg",
-                )
-                Surface(
-                    onClick = {
-                        if (!selected) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelect(idx)
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    color = bg,
-                    shadowElevation = if (selected) 0.5.dp else 0.dp,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
+            val count = options.size.coerceAtLeast(1)
+            val segWidth = maxWidth / count
+            val thumbOffsetX by animateDpAsState(
+                targetValue = segWidth * safeIndex,
+                animationSpec = if (reduced) {
+                    tween(0)
+                } else {
+                    spring(
+                        dampingRatio = 0.80f,
+                        stiffness = 500f,
+                    )
+                },
+                label = "segThumbX",
+            )
+
+            // 弹簧滑动白底滑块（仿 iOS UISegmentedControl 手感）
+            Surface(
+                modifier = Modifier
+                    .offset(x = thumbOffsetX)
+                    .width(segWidth)
+                    .height(34.dp),
+                shape = RoundedCornerShape(8.5.dp),
+                color = sem.cardSurface,
+                border = BorderStroke(0.5.dp, sem.subtleStroke),
+                shadowElevation = 1.dp,
+            ) {}
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                options.forEachIndexed { idx, label ->
+                    val selected = idx == safeIndex
+                    val fg by animateColorAsState(
+                        targetValue = if (selected) sem.inkPrimary else sem.inkSecondary,
+                        animationSpec = tween(DaymarkMotion.STATE_MS),
+                        label = "segFg$idx",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(8.5.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                if (!selected) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(idx)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelLarge.copy(
@@ -1832,18 +1866,64 @@ fun HostDiscoverySkeleton(
     }
 }
 
-/** 状态小圆点（8.5dp）。 */
+/** 状态小圆点（8dp，实时 SSE 在线时支持克制的呼吸光环，遵守系统减弱动效设置）。 */
 @Composable
 fun StatusDot(
     color: Color,
     modifier: Modifier = Modifier,
+    pulsing: Boolean = false,
 ) {
-    Box(
-        modifier = modifier
-            .size(8.5.dp)
-            .clip(CircleShape)
-            .background(color),
+    val reduced = LocalReducedMotion.current
+    if (!pulsing || reduced) {
+        Box(
+            modifier = modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        return
+    }
+    val inf = rememberInfiniteTransition(label = "liveDotPulse")
+    val ringScale by inf.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = DaymarkMotion.EaseOut),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "liveRingScale",
     )
+    val ringAlpha by inf.animateFloat(
+        initialValue = 0.36f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "liveRingAlpha",
+    )
+    Box(
+        modifier = modifier.size(12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.5.dp)
+                .graphicsLayer {
+                    scaleX = ringScale
+                    scaleY = ringScale
+                    alpha = ringAlpha
+                }
+                .clip(CircleShape)
+                .background(color),
+        )
+        Box(
+            modifier = Modifier
+                .size(7.5.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+    }
 }
 
 /** 底部弹窗里的通用行级按钮项（48dp 最小热区，清晰层次）。 */
@@ -2204,11 +2284,27 @@ object Formatters {
     fun todayHeading(): String =
         SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(Date())
 
-    /** 去重标题与摘要（彻底避免「发士大夫 / 发士大夫」重复显示）。 */
+    /** 去重标题与摘要（彻底避免重复显示，并把手机互传的本机裸路径转换为可读文件名列表）。 */
     fun distinctBody(title: String, body: String): String {
         val t = title.trim()
         val b = body.trim()
         if (b.isEmpty()) return ""
+        val lines = b.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val fileNames = lines.mapNotNull { line ->
+            val clean = line.removePrefix("文件路径：").removePrefix("文件路径:").trim().trim('"', '\'')
+            val isAbsPath = (clean.length >= 3 && clean[1] == ':' && (clean[2] == '\\' || clean[2] == '/')) ||
+                (clean.startsWith("/") && !clean.startsWith("//"))
+            if (isAbsPath) clean.substringAfterLast('\\').substringAfterLast('/').takeIf { it.isNotBlank() } else null
+        }
+        if (fileNames.isNotEmpty() && fileNames.size >= lines.count { !it.startsWith("目标工作台") && it != "文件路径：" }) {
+            val wbLine = lines.firstOrNull { it.startsWith("目标工作台") }
+            val filesLabel = if (fileNames.size == 1) {
+                "文件：${fileNames[0]}"
+            } else {
+                "文件：${fileNames.take(3).joinToString("、")}${if (fileNames.size > 3) " 等 ${fileNames.size} 个" else ""}"
+            }
+            return if (!wbLine.isNullOrBlank()) "$wbLine · $filesLabel" else filesLabel
+        }
         if (t.isEmpty()) return b
         if (b == t) return ""
         val normTitle = t.removeSuffix("…").removeSuffix("...").trim()

@@ -398,6 +398,7 @@ fun NoteDetailScreen(
                                             isFirst = idx == 0,
                                             compact = false,
                                             onCopyCode = { code -> copyText(code, "已复制代码段") },
+                                            imageLoader = { url -> repository.loadNoteImage(url) },
                                         )
                                     }
                                 }

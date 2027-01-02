@@ -196,6 +196,33 @@ class SpawnNoFocusStealTest(unittest.TestCase):
         self._spawn_with(fake_create)
         self.assertNotIn("focus", calls["kw"])
 
+    def test_stealth_styles_never_touch_winforms_show_in_taskbar(self):
+        """禁止修改 WinForms ShowInTaskbar（会触发 RecreateHandle 导致 WebView2 0x80004004）。"""
+        class StrictForm:
+            InvokeRequired = False
+
+            def __setattr__(self, name, value):
+                if name == "ShowInTaskbar":
+                    raise AssertionError("不得修改 WinForms ShowInTaskbar，避免销毁 WebView2 HWND")
+                super().__setattr__(name, value)
+
+        fake_win = types.SimpleNamespace(native=StrictForm())
+        fake_u32 = MagicMock()
+        fake_u32.GetWindowLongPtrW.return_value = 0x00040000  # WS_EX_APPWINDOW
+        fake_dwm = MagicMock()
+
+        def fake_windll(name, **kw):
+            return fake_u32 if name == "user32" else fake_dwm
+
+        with patch("ctypes.WinDLL", side_effect=fake_windll):
+            DesktopPopupManager._apply_stealth_styles(fake_win, 12345)
+
+        self.assertTrue(fake_u32.SetWindowLongPtrW.called)
+        new_style = fake_u32.SetWindowLongPtrW.call_args[0][2]
+        self.assertTrue(new_style & 0x00000080, "必须设置 WS_EX_TOOLWINDOW 隐藏任务栏图标")
+        self.assertTrue(new_style & 0x08000000, "必须设置 WS_EX_NOACTIVATE 防止抢焦点与打断输入法")
+        self.assertFalse(new_style & 0x00040000, "必须清除 WS_EX_APPWINDOW")
+
 
 if __name__ == "__main__":
     unittest.main()

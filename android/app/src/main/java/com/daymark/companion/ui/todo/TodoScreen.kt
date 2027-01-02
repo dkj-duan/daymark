@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.rounded.Add
@@ -88,6 +89,7 @@ import com.daymark.companion.ui.components.SheetActionButton
 import com.daymark.companion.ui.components.SkeletonCrossfade
 import com.daymark.companion.ui.components.TodoSkeletonList
 import com.daymark.companion.ui.components.groupedRowShape
+import com.daymark.companion.ui.records.VoiceCaptureSheet
 import com.daymark.companion.ui.theme.DaymarkMotion
 import com.daymark.companion.ui.theme.LocalDaymarkSemantics
 import kotlinx.coroutines.async
@@ -109,6 +111,7 @@ fun TodoScreen(
     val haptic = LocalHapticFeedback.current
     val sem = LocalDaymarkSemantics.current
     val offlineCount by repository.offlineCount.collectAsState(initial = 0)
+    val todoRevision by repository.todoRevision.collectAsState()
 
     val listState = rememberLazyListState()
     var filter by remember { mutableStateOf(TodoFilter.TODAY) }
@@ -126,12 +129,13 @@ fun TodoScreen(
     var quickDraft by remember { mutableStateOf("") }
     var showAddSheet by remember { mutableStateOf(false) }
     var selectedTodo by remember { mutableStateOf<TodoItem?>(null) }
+    var showVoiceCapture by remember { mutableStateOf(false) }
 
-    fun load(manual: Boolean = false) {
+    fun load(manual: Boolean = false, silent: Boolean = false) {
         val gen = ++requestGen
         val targetFilter = filter
         scope.launch {
-            loading = true
+            if (!silent) loading = true
             loadingMore = false
             loadMoreError = null
             val (page, live) = coroutineScope {
@@ -145,7 +149,7 @@ fun TodoScreen(
             hasMore = page.hasMore
             totalCount = page.total
             fromLive = live
-            loading = false
+            if (!silent) loading = false
             loadedOnce = true
             repository.saveCachedTodos(targetFilter, page, live)
             if (manual) {
@@ -211,8 +215,7 @@ fun TodoScreen(
         }
     }
 
-    LaunchedEffect(filter) {
-        listState.scrollToItem(0)
+    LaunchedEffect(filter, todoRevision) {
         val cached = repository.getCachedTodos(filter)
         if (cached != null) {
             items = cached.first.items
@@ -223,12 +226,15 @@ fun TodoScreen(
             loadingMore = false
             loadMoreError = null
             loadedOnce = true
+            // 0ms 先出缓存，静默 SWR 同步最新待办（零骨架闪屏）
+            load(manual = false, silent = true)
         } else {
+            listState.scrollToItem(0)
             items = emptyList()
             hasMore = false
             totalCount = null
             loadedOnce = false
-            load(manual = false)
+            load(manual = false, silent = false)
         }
     }
 
@@ -359,8 +365,41 @@ fun TodoScreen(
             actionIcon = if (hasDraft) Icons.AutoMirrored.Rounded.Send else Icons.Rounded.Add,
             actionContentDescription = if (hasDraft) "添加待办" else "新建待办",
             actionTint = if (hasDraft) sem.linkBlue else sem.inkPrimary,
+            leadingContent = {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showVoiceCapture = true
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Mic,
+                        contentDescription = "语音记待办",
+                        tint = sem.inkSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            },
             onActionClick = { submitQuick() },
             onSubmit = { submitQuick() },
+        )
+    }
+
+    if (showVoiceCapture) {
+        VoiceCaptureSheet(
+            repository = repository,
+            initialTarget = "todo",
+            onDismiss = { showVoiceCapture = false },
+            onCommitted = { _, msg ->
+                showVoiceCapture = false
+                onNotify(msg)
+                load(manual = false, silent = true)
+            },
+            onNotify = onNotify,
         )
     }
 

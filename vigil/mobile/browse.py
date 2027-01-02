@@ -9,11 +9,31 @@
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import os
+import threading
+from collections import OrderedDict
 from pathlib import Path
 
 MAX_BROWSE_ROOTS = 12
 MAX_LIST_ITEMS = 200
+MAX_TEXT_PREVIEW_BYTES = 128 * 1024
+
+_IMAGE_PREVIEW_EXTS = frozenset({
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".ico",
+})
+_TEXT_PREVIEW_EXTS = frozenset({
+    ".txt", ".md", ".markdown", ".json", ".log", ".csv", ".tsv",
+    ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".properties",
+    ".xml", ".html", ".htm", ".css", ".scss", ".less",
+    ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+    ".kt", ".kts", ".java", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".cs",
+    ".sh", ".bash", ".ps1", ".bat", ".cmd", ".sql", ".gradle", ".dockerfile",
+})
+_THUMB_CACHE_LOCK = threading.Lock()
+_THUMB_CACHE: OrderedDict[tuple[str, int, int, int], tuple[bytes, str, str]] = OrderedDict()
+_THUMB_CACHE_MAX = 160
 
 _BLOCKED_DIR_NAMES = frozenset({
     "windows",
@@ -240,4 +260,111 @@ def list_directory(roots: list[dict], root_id: str, rel: str = "", query: str = 
         "total": len(dirs) + len(files),
         "truncated": (len(dirs) + len(files)) > cap,
         "items": combined,
+    }
+
+
+def render_image_preview(
+    roots: list[dict],
+    root_id: str,
+    rel: str,
+    *,
+    max_side: int = 360,
+) -> tuple[bytes, str, str]:
+    """为授权目录中的图片生成高速缩放预览/缩略图（带 160 项内存 LRU 与 ETag）。"""
+    _root, target, _norm_rel = resolve_entry(roots, root_id, rel)
+    if not target.is_file():
+        raise FileNotFoundError("目标图片不存在")
+    ext = target.suffix.lower()
+    if ext not in _IMAGE_PREVIEW_EXTS:
+        raise TypeError("该文件不是支持预览的图片格式")
+
+    side = max(120, min(1920, int(max_side or 360)))
+    st = target.stat()
+    cache_key = (str(target), int(st.st_mtime_ns), int(st.st_size), side)
+    with _THUMB_CACHE_LOCK:
+        hit = _THUMB_CACHE.get(cache_key)
+        if hit is not None:
+            _THUMB_CACHE.move_to_end(cache_key)
+            return hit
+
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as exc:
+        raise RuntimeError("当前环境未安装 Pillow，无法生成图片预览") from exc
+
+    with Image.open(target) as raw_img:
+        img = ImageOps.exif_transpose(raw_img)
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            rgba = img.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[-1])
+            img = bg
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+
+        if max(img.size) > side:
+            img.thumbnail((side, side), Image.Resampling.LANCZOS)
+
+        buf = io.BytesIO()
+        quality = 84 if side >= 1000 else 78
+        img.save(buf, format="JPEG", quality=quality)
+        data = buf.getvalue()
+
+    etag_raw = f"{target}|{st.st_mtime_ns}|{st.st_size}|{side}".encode("utf-8")
+    etag = '"' + hashlib.sha256(etag_raw).hexdigest()[:24] + '"'
+    result = (data, "image/jpeg", etag)
+    with _THUMB_CACHE_LOCK:
+        _THUMB_CACHE[cache_key] = result
+        _THUMB_CACHE.move_to_end(cache_key)
+        while len(_THUMB_CACHE) > _THUMB_CACHE_MAX:
+            _THUMB_CACHE.popitem(last=False)
+    return result
+
+
+def read_text_preview(
+    roots: list[dict],
+    root_id: str,
+    rel: str,
+    *,
+    max_bytes: int = MAX_TEXT_PREVIEW_BYTES,
+) -> dict:
+    """只读读取授权目录内文本/代码文件前 N 字节用于手机端内联预览。"""
+    _root, target, norm_rel = resolve_entry(roots, root_id, rel)
+    if not target.is_file():
+        raise FileNotFoundError("目标文件不存在")
+    ext = target.suffix.lower()
+    if ext not in _TEXT_PREVIEW_EXTS:
+        raise TypeError("该文件类型暂不支持文本预览")
+
+    cap = max(4096, min(MAX_TEXT_PREVIEW_BYTES, int(max_bytes or MAX_TEXT_PREVIEW_BYTES)))
+    st = target.stat()
+    size = int(st.st_size)
+    with open(target, "rb") as f:
+        raw = f.read(cap + 1)
+    truncated = len(raw) > cap
+    if truncated:
+        raw = raw[:cap]
+
+    if b"\x00" in raw[:4096]:
+        raise TypeError("检测到二进制内容，请直接下载查看")
+
+    text = None
+    for enc in ("utf-8", "utf-8-sig", "gb18030"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        text = raw.decode("utf-8", errors="replace")
+
+    return {
+        "ok": True,
+        "name": target.name,
+        "rel": norm_rel,
+        "ext": ext.lstrip(".").upper()[:12],
+        "size": size,
+        "truncated": truncated,
+        "lines": text.count("\n") + (1 if text else 0),
+        "text": text,
     }

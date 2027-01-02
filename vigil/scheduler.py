@@ -164,7 +164,7 @@ class Scheduler(SchedulerAutoMixin):
         from .media_tasks import MediaTaskRunner
 
         self.storage = storage
-        self.media_tasks = MediaTaskRunner(storage)
+        self.media_tasks = MediaTaskRunner(storage, notifier=notifier)
         self.notifier = notifier
         self.stop_event = stop_event
         self._pool = concurrent.futures.ThreadPoolExecutor(

@@ -28,6 +28,7 @@ class MonitorStorageMixin:
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (name, mtype, target, json.dumps(config, ensure_ascii=False),
              1 if notify else 0, 1 if active else 0, t, t))
+        self._emit_change("dashboard")
         return cur.lastrowid
 
     def update_monitor(self, monitor_id: int, **fields):
@@ -42,6 +43,7 @@ class MonitorStorageMixin:
                  "config": lambda v: json.dumps(v, ensure_ascii=False),
                  "notify": bool_int, "active": bool_int},
                 touch="updated_at")
+            self._emit_change("dashboard")
 
     def delete_monitor(self, monitor_id: int):
         with self._lock:
@@ -50,6 +52,7 @@ class MonitorStorageMixin:
             self._db.execute("DELETE FROM incidents WHERE monitor_id = ?", (monitor_id,))
             self._db.execute("DELETE FROM monitors WHERE id = ?", (monitor_id,))
             self._commit()
+        self._emit_change("dashboard")
 
     def get_monitor(self, monitor_id: int):
         return self._fetch_one("SELECT * FROM monitors WHERE id = ?",
@@ -191,6 +194,7 @@ class MonitorStorageMixin:
         cur = self._execute(
             "INSERT INTO incidents (monitor_id, start_time, message) VALUES (?, ?, ?)",
             (monitor_id, time_ms, message))
+        self._emit_change("dashboard")
         return cur.lastrowid
 
     def close_incidents(self, monitor_id: int, time_ms: int):
@@ -205,7 +209,9 @@ class MonitorStorageMixin:
                 "UPDATE incidents SET end_time = ? WHERE monitor_id = ? AND end_time IS NULL",
                 (time_ms, monitor_id))
             self._commit()
-            return time_ms - min(r["start_time"] for r in rows)
+            dur = time_ms - min(r["start_time"] for r in rows)
+        self._emit_change("dashboard")
+        return dur
 
     def open_incident_map(self):
         """当前进行中的故障 {monitor_id: start_time}（用于重启后恢复状态机）。"""

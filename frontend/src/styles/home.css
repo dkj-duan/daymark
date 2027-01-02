@@ -586,9 +586,9 @@
   min-height: 0;
   overflow: hidden;
 }
-.hm-track { grid-column: 1; grid-row: 1; }
-.hm-cd    { grid-column: 2; grid-row: 1; }
-.hm-feed  { grid-column: 1 / -1; grid-row: 2; }
+.hm-body .hm-track { grid-column: 1; grid-row: 1; }
+.hm-body .hm-cd    { grid-column: 2; grid-row: 1; }
+.hm-body .hm-feed  { grid-column: 1 / -1; grid-row: 2; }
 
 /* 右栏永不出现列级滚动条：待办卡弹性填充，收件卡自适应上限内滚动，人生与状态卡自然紧凑落底 */
 .hm-col-side {
@@ -1285,7 +1285,7 @@
 .c-blue { color: var(--primary) !important; }
 .c-orange { color: var(--orange) !important; }
 
-/* ---------- 响应式 1：2K / 超宽屏（≥1960）三栏均衡布局，零重复 DOM ---------- */
+/* ---------- 响应式 1：2K / 超宽屏（≥1960）三栏均衡布局，仅作用于旧 v5 .hm-body ---------- */
 @media (min-width: 1960px) {
   .hm-body {
     grid-template-columns: minmax(0, 1.55fr) minmax(360px, 440px) 320px;
@@ -1295,16 +1295,16 @@
       "feed   todo    inbox"
       "feed   status  life";
   }
-  .hm-col-main, .hm-col-side { display: contents; }
-  .hm-track  { grid-area: track; }
-  .hm-feed   { grid-area: feed; }
-  .hm-todo   { grid-area: todo; }
-  .hm-inbox  { grid-area: inbox; max-height: none; }
-  .hm-status { grid-area: status; }
-  .hm-cd     { grid-area: cd; }
-  .hm-cd-list { max-height: none; }
-  .hm-life   { grid-area: life; }
-  .hm-chart  { height: clamp(148px, 19vh, 210px); max-width: 860px; }
+  .hm-body .hm-col-main, .hm-body .hm-col-side { display: contents; }
+  .hm-body .hm-track  { grid-area: track; }
+  .hm-body .hm-feed   { grid-area: feed; }
+  .hm-body .hm-todo   { grid-area: todo; }
+  .hm-body .hm-inbox  { grid-area: inbox; max-height: none; }
+  .hm-body .hm-status { grid-area: status; }
+  .hm-body .hm-cd     { grid-area: cd; }
+  .hm-body .hm-cd-list { max-height: none; }
+  .hm-body .hm-life   { grid-area: life; }
+  .hm-body .hm-chart  { height: clamp(148px, 19vh, 210px); max-width: 860px; }
 }
 
 /* ---------- 响应式 2：紧凑桌面（821–1139，含最小窗 980×640）仍保持一屏无全局滚动条 ---------- */
@@ -1315,13 +1315,13 @@
   .hm-delta, .hm-sep, .hm-greet p > span:last-child { display: none; }
   .hm-legend, .hm-cap-hint { display: none; }
   .hm-body { grid-template-columns: minmax(0, 1fr) 268px; }
-  .hm-col-main {
+  .hm-body .hm-col-main {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto minmax(0, 1fr);
   }
-  .hm-track { grid-column: 1; grid-row: 1; }
-  .hm-cd    { grid-column: 1; grid-row: 2; padding: 8px 12px; }
-  .hm-feed  { grid-column: 1; grid-row: 3; }
+  .hm-body .hm-track { grid-column: 1; grid-row: 1; }
+  .hm-body .hm-cd    { grid-column: 1; grid-row: 2; padding: 8px 12px; }
+  .hm-body .hm-feed  { grid-column: 1; grid-row: 3; }
   .hm-cd .hm-panel-head { margin-bottom: 5px; }
   .hm-cd-list {
     flex-direction: row;
@@ -1385,9 +1385,9 @@
   .hm-cap-hint, .hm-legend { display: none; }
   .hm-body { grid-template-columns: 1fr; overflow: visible; }
   .hm-col-main { grid-template-columns: 1fr; grid-template-rows: auto auto auto; overflow: visible; }
-  .hm-track { grid-column: 1; grid-row: 1; }
-  .hm-cd    { grid-column: 1; grid-row: 2; }
-  .hm-feed  { grid-column: 1; grid-row: 3; }
+  .hm-body .hm-track { grid-column: 1; grid-row: 1; }
+  .hm-body .hm-cd    { grid-column: 1; grid-row: 2; }
+  .hm-body .hm-feed  { grid-column: 1; grid-row: 3; }
   .hm-col-side { overflow: visible; }
   .hm-feed-list { max-height: 360px; }
 }
@@ -1467,7 +1467,15 @@
   overflow: hidden;
 }
 
-/* 左侧行动卡舒展高度 */
+/* 左侧行动卡舒展高度，彻底隔离旧 v5 的显式 grid-area/grid-row */
+.home-v6 .hm-todo,
+.home-v6 .hm-inbox,
+.home-v6 .hm-feed,
+.home-v6 .hm-track,
+.home-v6 .hm-pulse,
+.home-v6 .hm-timescale {
+  grid-area: auto;
+}
 .home-v6 .hm-todo,
 .home-v6 .hm-inbox,
 .home-v6 .hm-feed {
@@ -1853,6 +1861,31 @@
   padding: 8px;
   font-size: 11.5px;
   color: var(--text3);
+}
+
+/* 2K / 全屏超宽桌面（≥1960px）：保持两栏清晰结构、舒展留白与合适侧栏宽度，绝不错位 */
+@media (min-width: 1960px) {
+  .home-v6 {
+    --hm-gap: 14px;
+  }
+  .home-v6 .hm6-body {
+    grid-template-columns: minmax(0, 1fr) minmax(380px, 440px);
+    gap: 14px;
+  }
+  .home-v6 .hm6-col-action {
+    grid-template-rows: minmax(210px, 0.85fr) minmax(0, 1.35fr);
+    gap: 14px;
+  }
+  .home-v6 .hm6-action-split {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 14px;
+  }
+  .home-v6 .hm6-col-context {
+    gap: 12px;
+  }
+  .home-v6 .hm-chart {
+    height: 104px;
+  }
 }
 
 /* 响应式：中窄窗口自动收敛不挤爆 */

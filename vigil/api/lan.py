@@ -58,9 +58,11 @@ class LanApiMixin:
         paths_text = "\n".join(str(x.get("path") or "") for x in saved[:10])
         try:
             from .. import inbox
-            item = inbox.capture_external(
-                self.storage, source="mshare",
+            item = inbox.capture_files(
+                self.storage,
+                source="mshare",
                 title=f"手机传来：{names}"[:100],
+                files=saved,
                 text=paths_text,
                 source_ref=str(saved[0].get("path") or ""),
             )
@@ -70,9 +72,12 @@ class LanApiMixin:
         except Exception as exc:
             log.debug("手机传文件写入收件箱失败（忽略）：%s", exc)
         notifier = getattr(self, "notifier", None)
-        if notifier is not None and hasattr(notifier, "send_state"):
+        if notifier is not None:
             try:
-                notifier.send_state({"name": "手机传文件", "id": None}, "remind", f"已收到：{names}")
+                if hasattr(notifier, "send_local"):
+                    notifier.send_local({"name": "手机传文件", "id": None}, "remind", f"已收到：{names}")
+                elif hasattr(notifier, "send_state"):
+                    notifier.send_state({"name": "手机传文件", "id": None}, "remind", f"已收到：{names}", local_only=True)
             except Exception as exc:
                 log.debug("手机传文件桌面提醒失败（忽略）：%s", exc)
 
@@ -235,7 +240,13 @@ class LanApiMixin:
             os.remove(full)
         except OSError as e:
             raise ApiError(500, f"删除失败：{e}") from e
+        self._notify_mobile_event("shared")
         return 200, {"ok": True, "received": share.received_list(100)}
+
+    def _notify_mobile_event(self, *domains: str) -> None:
+        svc = getattr(self, "_mobile_svc", None)
+        if svc is not None and getattr(svc, "running", False) and hasattr(svc, "publish_event"):
+            svc.publish_event(*domains)
 
     def lan_shared_add(self, match, query, body):
         body = body or {}
@@ -243,6 +254,7 @@ class LanApiMixin:
         if not isinstance(paths, list) or not paths:
             raise ApiError(400, "请先选择要共享的文件")
         shared = self._lan().add_shared([str(p) for p in paths])
+        self._notify_mobile_event("shared")
         return 200, {"ok": True, "shared": shared}
 
     def lan_shared_remove(self, match, query, body):
@@ -252,10 +264,12 @@ class LanApiMixin:
         except (TypeError, ValueError) as e:
             raise ApiError(400, "索引无效") from e
         shared = self._lan().remove_shared(index)
+        self._notify_mobile_event("shared")
         return 200, {"ok": True, "shared": shared}
 
     def lan_shared_clear(self, match, query, body):
         shared = self._lan().clear_shared()
+        self._notify_mobile_event("shared")
         return 200, {"ok": True, "shared": shared}
 
 

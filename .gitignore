@@ -48,6 +48,7 @@ daily-notes/
 
 # Android 伴侣本地签名与编译产物（私钥绝不入库）
 android/.gradle/
+android/.kotlin/
 android/local.properties
 android/signing.properties
 android/app/build/

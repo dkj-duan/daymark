@@ -186,6 +186,7 @@ enum class RemoteAction(val apiValue: String, val label: String) {
     LOCK("lock", "锁定电脑"),
     SCREEN_OFF("screen_off", "关闭屏幕"),
     SLEEP("sleep", "电脑睡眠"),
+    SHUTDOWN_NOW("shutdown_now", "立刻关机"),
     SHUTDOWN_DELAY("shutdown_delay", "定时关机"),
     SHUTDOWN_CANCEL("shutdown_cancel", "取消定时关机"),
     VOL_MUTE("vol_mute", "静音切换"),
@@ -476,6 +477,16 @@ data class BrowseListing(
     val items: List<BrowseEntry> = emptyList(),
 )
 
+data class BrowseTextPreview(
+    val name: String,
+    val rel: String = "",
+    val ext: String = "",
+    val size: Long = 0L,
+    val truncated: Boolean = false,
+    val lines: Int = 0,
+    val text: String = "",
+)
+
 // ---------- M20：指纹查 2FA 动态码（永不落盘） ----------
 
 data class TotpAccountItem(
@@ -499,7 +510,33 @@ data class TotpCodeResult(
     val remaining: Int = 0,
 )
 
+// ---------- M11：倒数日 / 纪念日 ----------
+
+data class CountdownItem(
+    val uid: String,
+    val title: String,
+    val day: String,
+    val kind: String = "countdown",
+    val repeat: String = "none",
+    val lunar: Boolean = false,
+    val lunarLabel: String = "",
+    val nextDay: String = "",
+    val daysUntil: Int? = null,
+    val daysSince: Int? = null,
+    val daysLeft: Int? = null,
+    val note: String = "",
+)
+
 // ---------- 手机端首页聚合快照 ----------
+
+data class WeekDayActivity(
+    val day: String,
+    val manual: Int = 0,
+    val git: Int = 0,
+    val todosDone: Int = 0,
+) {
+    val total: Int get() = manual + git + todosDone
+}
 
 data class HomeSnapshot(
     val loadedAtMs: Long = System.currentTimeMillis(),
@@ -510,4 +547,6 @@ data class HomeSnapshot(
     val recentNotes: List<NoteSummary> = emptyList(),
     val dashboard: DashboardSnapshot? = null,
     val dailyCount: Int = 0,
+    val countdowns: List<CountdownItem> = emptyList(),
+    val weekSeries: List<WeekDayActivity> = emptyList(),
 )

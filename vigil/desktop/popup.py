@@ -18,12 +18,28 @@ import urllib.parse
 
 log = logging.getLogger("vigil.desktop.popup")
 
-POPUP_WIDTH = 400
-POPUP_HEIGHT = 200
-MARGIN = 16           # 距工作区右/上边缘的留白
-GAP = 12              # 多条堆叠的纵向间隔
+POPUP_WIDTH = 368
+POPUP_HEIGHT = 148
+MARGIN = 18           # 距工作区右/上边缘的留白
+GAP = 10              # 多条堆叠的纵向间隔
 MAX_STACK = 4         # 同时最多几张卡片
-AUTO_CLOSE_SECS = 10.0
+AUTO_CLOSE_SECS = 7.0
+
+# Win32 窗口样式常量：无任务栏图标 + 绝不抢占前台焦点/不打断输入法 + 始终置顶
+_GWL_EXSTYLE = -20
+_WS_EX_TOPMOST = 0x00000008
+_WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_APPWINDOW = 0x00040000
+_WS_EX_NOACTIVATE = 0x08000000
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
+_SWP_FRAMECHANGED = 0x0020
+_SWP_SHOWWINDOW = 0x0040
+_SW_SHOWNA = 8
+_DWMWA_WINDOW_CORNER_PREFERENCE = 33
+_DWMWCP_ROUND = 2
 
 
 def stack_layout(plan: list, margin: int = MARGIN, gap: int = GAP) -> list:
@@ -77,6 +93,12 @@ class NotifyPopupApi:
     def run_action(self, action_id):
         return self._manager.run_action(self._popup_id, str(action_id or ""))
 
+    def pause_timer(self):
+        self._manager.pause_timer(self._popup_id)
+
+    def resume_timer(self):
+        self._manager.resume_timer(self._popup_id)
+
 
 class DesktopPopupManager:
     def __init__(self, base_url, win_holder, focus_main=None):
@@ -107,6 +129,33 @@ class DesktopPopupManager:
         with self._lock:
             self._close_locked(popup_id)
         self._relayout()   # 下面那张立刻补上来，别在屏幕上留空洞
+
+    def pause_timer(self, popup_id):
+        """鼠标悬停卡片时暂停自动关闭倒计时，移出后继续。"""
+        import time as _time
+        with self._lock:
+            e = self._find(popup_id)
+            if e is None:
+                return
+            if e.get("timer"):
+                e["timer"].cancel()
+                e["timer"] = None
+            deadline = float(e.get("deadline") or 0.0)
+            rem = max(2.5, deadline - _time.monotonic()) if deadline else AUTO_CLOSE_SECS
+            e["remaining"] = min(AUTO_CLOSE_SECS, rem)
+
+    def resume_timer(self, popup_id):
+        import time as _time
+        with self._lock:
+            e = self._find(popup_id)
+            if e is None or e.get("timer") is not None:
+                return
+            rem = float(e.get("remaining") or 3.5)
+            timer = threading.Timer(rem, self.close, (popup_id,))
+            timer.daemon = True
+            e["timer"] = timer
+            e["deadline"] = _time.monotonic() + rem
+        timer.start()
 
     def close_all(self):
         """退出前关掉全部提醒卡片。
@@ -225,14 +274,13 @@ class DesktopPopupManager:
                 "link": link or "",
                 "event": str(event or "remind")[:32],
                 "theme": self._main_theme(),
+                "ttl": str(int(AUTO_CLOSE_SECS)),
             }
             if eff_actions:
                 qs_obj["actions"] = json.dumps(eff_actions, ensure_ascii=False)
             params = urllib.parse.urlencode(qs_obj)
-            # 提醒弹窗绝不抢键盘焦点：focus=False 让 WebView2 在创建/显示时
-            # 不激活窗口（剪贴板/速记/待办等功能小窗保持原行为，会抢焦点）。
-            # 旧版 pywebview 没有该参数——签名里没有就不传，交给 _place 的
-            # NOACTIVATE + 焦点归还兜底。
+            # 提醒弹窗绝不抢键盘焦点：focus=False + 纯 Win32 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+            # + SW_SHOWNA 无激活显示（严禁改 WinForms ShowInTaskbar 避免 RecreateHandle 毁掉 WebView2）。
             extra = {}
             if "focus" in inspect.signature(webview.create_window).parameters:
                 extra["focus"] = False
@@ -242,9 +290,17 @@ class DesktopPopupManager:
                 resizable=False, frameless=True, on_top=True,
                 hidden=True, js_api=NotifyPopupApi(self, popup_id),
                 # 窗口底色跟随主题：内容渲染前/圆角边角处不再露白
-                background_color="#181818" if self._main_theme() == "dark" else "#ffffff",
+                background_color="#16181d" if self._main_theme() == "dark" else "#ffffff",
                 **extra)
-            entry = {"id": popup_id, "win": win, "link": link or "", "timer": None}
+            import time as _time
+            entry = {
+                "id": popup_id,
+                "win": win,
+                "link": link or "",
+                "timer": None,
+                "deadline": _time.monotonic() + AUTO_CLOSE_SECS,
+                "remaining": AUTO_CLOSE_SECS,
+            }
             self._popups.append(entry)
 
         timer = threading.Timer(AUTO_CLOSE_SECS, self.close, (popup_id,))
@@ -294,14 +350,112 @@ class DesktopPopupManager:
             _time.sleep(0.1)
         return None, 1, None
 
-    def _place(self, popup_id):
-        """等句柄就绪后把窗口摆到鼠标所在显示器工作区右上角（Win32，不抢焦点）。
+    @staticmethod
+    def _apply_stealth_styles(win, raw_hwnd: int) -> None:
+        """隐藏任务栏图标、施加 WS_EX_NOACTIVATE（永不激活/不打断 IME）并开启 Win11 原生圆角阴影。
 
-        注意必须走 pywebview 的 win.show() 显示：hidden 窗口里 WebView2 的渲染
-        是挂起的，用原生 ShowWindow 直接显示的话控制器 IsVisible 不会被同步，
-        窗口会永远是白屏（DOM 已加载但不绘制）。show() 可能短暂抢走前台焦点，
-        显示后立刻把焦点还给之前的窗口。
+        严禁在窗口创建后修改 WinForms `form.ShowInTaskbar = False`：该属性会触发
+        `Control.RecreateHandle()` 销毁底层 HWND，直接打断正在初始化或运行中的 WebView2
+        控制器（导致 0x80004004 报错与弹窗不可见）。纯 Win32 `WS_EX_TOOLWINDOW` +
+        清除 `WS_EX_APPWINDOW` 即可在不重建句柄的前提下彻底隐藏任务栏图标。
         """
+        import ctypes
+
+        u32 = ctypes.WinDLL("user32", use_last_error=False)
+        hwnd = ctypes.c_void_p(raw_hwnd)
+        # 64 位 Windows 必须走 GetWindowLongPtrW / SetWindowLongPtrW
+        get_wl = getattr(u32, "GetWindowLongPtrW", u32.GetWindowLongW)
+        set_wl = getattr(u32, "SetWindowLongPtrW", u32.SetWindowLongW)
+        get_wl.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        get_wl.restype = ctypes.c_ssize_t
+        set_wl.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+        set_wl.restype = ctypes.c_ssize_t
+        u32.SetWindowPos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+        ]
+        u32.SetWindowPos.restype = ctypes.c_bool
+
+        try:
+            ex = int(get_wl(hwnd, _GWL_EXSTYLE))
+            next_ex = (ex | _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE | _WS_EX_TOPMOST) & ~_WS_EX_APPWINDOW
+            if next_ex != ex:
+                set_wl(hwnd, _GWL_EXSTYLE, next_ex)
+                u32.SetWindowPos(
+                    hwnd,
+                    ctypes.c_void_p(-1),
+                    0, 0, 0, 0,
+                    _SWP_NOSIZE | _SWP_NOMOVE | _SWP_NOACTIVATE | _SWP_FRAMECHANGED,
+                )
+        except Exception as exc:
+            log.debug("设置提醒弹窗无感扩展样式跳过：%s", exc)
+
+        # Windows 11 原生硬件圆角 + DWM 柔和浮层阴影（Win10 上返回错误码自动忽略）
+        try:
+            dwm = ctypes.WinDLL("dwmapi", use_last_error=False)
+            pref = ctypes.c_int(_DWMWCP_ROUND)
+            dwm.DwmSetWindowAttribute(
+                hwnd,
+                ctypes.c_uint(_DWMWA_WINDOW_CORNER_PREFERENCE),
+                ctypes.byref(pref),
+                ctypes.sizeof(pref),
+            )
+        except Exception as exc:
+            log.debug("设置提醒弹窗 Win11 圆角跳过：%s", exc)
+
+    @staticmethod
+    def _show_without_activate(win, raw_hwnd: int) -> None:
+        """无感显示提醒窗口：走 Win32 ShowWindow(SW_SHOWNA) + 同步 WebView2 可见性，
+        绝不调用 Form.Show()/Form.Activate()/ShowInTaskbar，零句柄重建、零焦点抢占、
+        零输入法打断、零任务栏图标。"""
+        import ctypes
+
+        u32 = ctypes.WinDLL("user32", use_last_error=False)
+        u32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        u32.ShowWindow.restype = ctypes.c_bool
+        u32.SetWindowPos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+        ]
+        u32.SetWindowPos.restype = ctypes.c_bool
+        hwnd = ctypes.c_void_p(raw_hwnd)
+        form = getattr(win, "native", None)
+        if form is not None:
+            try:
+                from System import Func, Type  # type: ignore
+
+                def _silent_show():
+                    # SW_SHOWNA(8) 在 Win32 内核层保证绝不激活窗口（即使同进程主窗正处前台）
+                    u32.ShowWindow(hwnd, _SW_SHOWNA)
+                    u32.SetWindowPos(
+                        hwnd,
+                        ctypes.c_void_p(-1),
+                        0, 0, 0, 0,
+                        _SWP_NOSIZE | _SWP_NOMOVE | _SWP_NOACTIVATE | _SWP_SHOWWINDOW,
+                    )
+                    browser = getattr(form, "browser", None)
+                    wv = getattr(browser, "webview", None) if browser is not None else None
+                    if wv is not None and not getattr(wv, "Visible", True):
+                        wv.Visible = True
+
+                if getattr(form, "InvokeRequired", False):
+                    form.Invoke(Func[Type](_silent_show))
+                else:
+                    _silent_show()
+                return
+            except Exception as exc:
+                log.debug("WinForms 无感显示降级到纯 Win32 SW_SHOWNA：%s", exc)
+        # 兜底：纯 Win32 无激活显示，绝不退化到会抢焦点的 win.show()
+        u32.ShowWindow(hwnd, _SW_SHOWNA)
+        u32.SetWindowPos(
+            hwnd,
+            ctypes.c_void_p(-1),
+            0, 0, 0, 0,
+            _SWP_NOSIZE | _SWP_NOMOVE | _SWP_NOACTIVATE | _SWP_SHOWWINDOW,
+        )
+
+    def _place(self, popup_id):
+        """等 WebView2 渲染就绪后把窗口无感摆到鼠标所在显示器工作区右上角（零焦点抢占、零任务栏图标、零输入法打断）。"""
         import ctypes
         import time as _time
 
@@ -317,27 +471,24 @@ class DesktopPopupManager:
                         ("rcWork", RECT), ("dwFlags", ctypes.c_uint)]
 
         from .win32 import window_hwnd
-        u32 = ctypes.windll.user32
-        # 句柄型返回值必须显式声明 c_void_p，否则 ctypes 按 c_int 截断（同 _force_topmost）
+        u32 = ctypes.WinDLL("user32", use_last_error=False)
         u32.MonitorFromPoint.restype = ctypes.c_void_p
-        u32.GetForegroundWindow.restype = ctypes.c_void_p
         u32.GetMonitorInfoW.restype = ctypes.c_bool
         u32.GetWindowRect.restype = ctypes.c_bool
         for _ in range(400):  # 最多等 20 秒：覆盖 wv.start() 尚未执行的启动竞态
             if self._entry(popup_id) is None:
-                return  # 已被关掉（自动销毁/上限淘汰）
+                return
             win = self._win_of(popup_id)
             raw = window_hwnd(win)
             if not raw:
                 _time.sleep(0.05)
                 continue
-            hwnd = ctypes.c_void_p(raw)
-            # 等卡片渲染完，把窗口精确缩到卡片高度：固定高度会在卡片下方留
-            # 一大块空白；pywebview 的 resize() 对无边框窗口会多加标题栏高度，
-            # 所以这里直接用 SetWindowPos 设物理像素（高 × devicePixelRatio）
+            # 先等 WebView2 完成初始化与卡片首帧渲染（此时窗口仍 hidden，不会露面也不进任务栏）
             height_css, dpr, width_css = self._content_metrics(win)
             if self._entry(popup_id) is None:
                 return
+            raw = window_hwnd(win) or raw
+            hwnd = ctypes.c_void_p(raw)
             rect = RECT()
             if not u32.GetWindowRect(hwnd, ctypes.byref(rect)):
                 return
@@ -350,7 +501,6 @@ class DesktopPopupManager:
                 return
             if self._entry(popup_id) is None:
                 return
-            # 宽也贴卡片：卡片铺满时量到的就是视口宽（不变），万一没铺满也不会露白边
             w = int((width_css or POPUP_WIDTH) * dpr)
             h = int(height_css * dpr) if height_css else rect.bottom - rect.top
             with self._lock:
@@ -359,29 +509,16 @@ class DesktopPopupManager:
                     return
                 e["w"], e["h"] = w, h
                 e["work"] = (mi.rcWork.right, mi.rcWork.top)
-            # 趁窗口还藏着把整列重排（含这张）：位置/尺寸都定好，show() 时才不闪跳
+            # 先挂无任务栏 + NOACTIVATE 样式，再摆位，最后 SW_SHOWNA 无感亮出
+            self._apply_stealth_styles(win, raw)
             self._relayout()
             if self._entry(popup_id) is None:
-                return  # 摆位期间被关掉
-            fg = u32.GetForegroundWindow()
+                return
             try:
-                win.show()  # pywebview 显示：同步 WebView2 可见性，渲染真正开始
+                self._show_without_activate(win, raw)
             except Exception:
                 log.exception("显示提醒弹窗失败")
                 return
-            # show() 内部用 SW_SHOW 会激活窗口；补一次 NOACTIVATE 置顶，再把焦点还给原窗口
-            u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0,
-                             0x0001 | 0x0002 | 0x0010)  # NOSIZE|NOMOVE|NOACTIVATE
-            if fg and fg != raw:
-                cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
-                fg_tid = u32.GetWindowThreadProcessId(ctypes.c_void_p(fg), None)
-                if fg_tid and fg_tid != cur_tid and u32.AttachThreadInput(cur_tid, fg_tid, True):
-                    try:
-                        u32.SetForegroundWindow(ctypes.c_void_p(fg))
-                    finally:
-                        u32.AttachThreadInput(cur_tid, fg_tid, False)
-                else:
-                    u32.SetForegroundWindow(ctypes.c_void_p(fg))
             return
 
     def _entry(self, popup_id):
@@ -397,7 +534,12 @@ class DesktopPopupManager:
         import ctypes
 
         from .win32 import window_hwnd
-        u32 = ctypes.windll.user32
+        u32 = ctypes.WinDLL("user32", use_last_error=False)
+        u32.SetWindowPos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+        ]
+        u32.SetWindowPos.restype = ctypes.c_bool
         with self._lock:
             plan = [(e["id"], e.get("w"), e.get("h"), e.get("work")) for e in self._popups]
         for popup_id, x, y, w, h in stack_layout(plan):

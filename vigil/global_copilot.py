@@ -1236,10 +1236,18 @@ def inject_copilot_system_guide(messages: list[dict]) -> list[dict]:
     return out
 
 
+def _notify_job_locked(job: dict) -> None:
+    """调用方须已持有 job['lock']：唤醒正在等待 SSE 增量帧的流式订阅线程。"""
+    cond = job.get("cond")
+    if cond is not None:
+        cond.notify_all()
+
+
 def _set_job_text(job: dict, txt: str) -> None:
     with job["lock"]:
         job["text"] = txt
         job["touch"] = time.time()
+        _notify_job_locked(job)
 
 
 def _set_job_reasoning(job: dict, reasoning_acc: list[str], txt: str) -> None:
@@ -1247,6 +1255,7 @@ def _set_job_reasoning(job: dict, reasoning_acc: list[str], txt: str) -> None:
     with job["lock"]:
         job["reasoning"] = merged
         job["touch"] = time.time()
+        _notify_job_locked(job)
 
 
 def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: dict, *,
@@ -1276,6 +1285,8 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
             with job["lock"]:
                 job["text"] = text
                 job["reasoning"] = reasoning
+                job["touch"] = time.time()
+                _notify_job_locked(job)
 
         try:
             _, _, err = reports_mod.llm_call_stream(
@@ -1295,6 +1306,7 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
         with job["lock"]:
             if err and not job["text"]:
                 job["error"] = err
+            _notify_job_locked(job)
 
     try:
         for round_idx in range(max_rounds):
@@ -1310,6 +1322,7 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
                 with job["lock"]:
                     job["text"] = txt
                     job["touch"] = time.time()
+                    _notify_job_locked(job)
 
             def _on_reasoning(txt):
                 nonlocal round_reason
@@ -1318,6 +1331,7 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
                 with job["lock"]:
                     job["reasoning"] = merged
                     job["touch"] = time.time()
+                    _notify_job_locked(job)
 
             msg, err = reports_mod.llm_tool_turn(
                 work_msgs, cfg,
@@ -1354,6 +1368,7 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
                     job["activity"] = None
                     job["meta"]["proposals"] = proposals
                     job["meta"]["citations"] = citations_ref
+                    _notify_job_locked(job)
                 return
 
             # 有工具调用：把 assistant message 入历史并逐个执行
@@ -1383,6 +1398,7 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
                         "kind": "proposal" if is_proposal else "read",
                         "status": "running",
                     })
+                    _notify_job_locked(job)
 
                 res = execute_tool_call(storage, tname, targs, proposals, citations_ref,
                                         history_filter=job.get("history_filter"))
@@ -1417,6 +1433,7 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
                     job["meta"]["proposals"] = list(proposals)
                     job["meta"]["citations"] = list(citations_ref)
                     job["touch"] = time.time()
+                    _notify_job_locked(job)
 
                 work_msgs.append({
                     "role": "tool",
@@ -1431,6 +1448,7 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
 
             with job["lock"]:
                 job["activity"] = {"text": "正在整理答复…", "at": time.time()}
+                _notify_job_locked(job)
 
         # 轮次用尽仍未吐出最终答复时，强制进入「收口轮」：仅开放 propose_* 写操作确认工具，
         # 确保总结内容与「保存笔记/建待办」确认卡片绝不会因为只读查询轮次耗尽而丢失。
@@ -1445,6 +1463,7 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
             })
             with job["lock"]:
                 job["activity"] = {"text": "正在总结并生成确认卡片…", "at": time.time()}
+                _notify_job_locked(job)
             final_msg, _final_err = reports_mod.llm_tool_turn(
                 work_msgs, cfg,
                 tools=proposal_tools,
@@ -1478,6 +1497,7 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
                                 "summary": str(res.get("summary") or "完成")[:90],
                             })
                             job["meta"]["proposals"] = list(proposals)
+                            _notify_job_locked(job)
                         work_msgs.append({
                             "role": "tool",
                             "tool_call_id": tc.get("id") or f"final_{uuid.uuid4().hex[:6]}",
@@ -1520,3 +1540,4 @@ def run_copilot_job(storage, reports_mod, job: dict, messages: list[dict], cfg: 
         with job["lock"]:
             job["done"] = True
             job["activity"] = None
+            _notify_job_locked(job)

@@ -3,6 +3,8 @@ package com.daymark.companion.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -11,8 +13,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,20 +24,30 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -45,6 +59,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.daymark.companion.ui.theme.LocalDaymarkSemantics
 
 sealed class MdBlock {
@@ -56,12 +72,14 @@ sealed class MdBlock {
     data class Quote(val text: String) : MdBlock()
     data class CodeBlock(val language: String, val code: String) : MdBlock()
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock()
+    data class Image(val alt: String, val url: String) : MdBlock()
     data object Divider : MdBlock()
 }
 
 private val ORDERED_RE = Regex("""^(\d+)[.)]\s+(.*)$""")
 private val TASK_RE = Regex("""^[-*+]\s+\[([ xX])\]\s+(.*)$""")
 private val HEADING_RE = Regex("""^(#{1,6})\s+(.*)$""")
+private val IMAGE_LINE_RE = Regex("""^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$""")
 private val DIVIDER_RE = Regex("""^([-*_])\1{2,}$""")
 private val TABLE_SEP_RE = Regex("""^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$""")
 private val INLINE_RE = Regex("""(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*\n]+\*|\[[^\]]+\]\([^)]+\))""")
@@ -117,6 +135,12 @@ fun parseMarkdownBlocks(raw: String): List<MdBlock> {
                 continue
             }
         }
+        val imageMatch = IMAGE_LINE_RE.matchEntire(trimmed)
+        if (imageMatch != null) {
+            out.add(MdBlock.Image(alt = imageMatch.groupValues[1].trim(), url = imageMatch.groupValues[2].trim()))
+            i++
+            continue
+        }
         val heading = HEADING_RE.matchEntire(trimmed)
         if (heading != null) {
             out.add(MdBlock.Heading(heading.groupValues[1].length, heading.groupValues[2].trim()))
@@ -157,7 +181,8 @@ fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             val isNextTable = nxt.contains("|") && i + 1 < lines.size && TABLE_SEP_RE.matches(lines[i + 1].trim())
             if (nxt.isEmpty() || nxt.startsWith("```") || nxt.startsWith("#") ||
                 nxt.startsWith(">") || nxt.startsWith("- ") || nxt.startsWith("* ") ||
-                nxt.startsWith("+ ") || ORDERED_RE.matches(nxt) || DIVIDER_RE.matches(nxt) || isNextTable
+                nxt.startsWith("+ ") || ORDERED_RE.matches(nxt) || DIVIDER_RE.matches(nxt) ||
+                IMAGE_LINE_RE.matches(nxt) || isNextTable
             ) {
                 break
             }
@@ -236,6 +261,7 @@ fun MarkdownText(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     onCopyCode: ((String) -> Unit)? = null,
+    imageLoader: (suspend (String) -> Bitmap?)? = null,
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     Column(
@@ -248,6 +274,7 @@ fun MarkdownText(
                 isFirst = idx == 0,
                 compact = compact,
                 onCopyCode = onCopyCode,
+                imageLoader = imageLoader,
             )
         }
     }
@@ -260,6 +287,7 @@ fun MarkdownBlockView(
     isFirst: Boolean = false,
     compact: Boolean = false,
     onCopyCode: ((String) -> Unit)? = null,
+    imageLoader: (suspend (String) -> Bitmap?)? = null,
 ) {
     val sem = LocalDaymarkSemantics.current
     val context = LocalContext.current
@@ -558,12 +586,154 @@ fun MarkdownBlockView(
             }
         }
 
+        is MdBlock.Image -> {
+            MarkdownInlineImage(
+                alt = block.alt,
+                url = block.url,
+                imageLoader = imageLoader,
+            )
+        }
+
         MdBlock.Divider -> {
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 4.dp),
                 thickness = 0.5.dp,
                 color = sem.divider,
             )
+        }
+    }
+}
+
+@Composable
+private fun MarkdownInlineImage(
+    alt: String,
+    url: String,
+    imageLoader: (suspend (String) -> Bitmap?)?,
+) {
+    val sem = LocalDaymarkSemantics.current
+    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(url) { mutableStateOf(imageLoader != null) }
+    var failed by remember(url) { mutableStateOf(imageLoader == null) }
+    var showLightbox by remember { mutableStateOf(false) }
+
+    LaunchedEffect(url, imageLoader) {
+        if (imageLoader == null) {
+            loading = false
+            failed = true
+            return@LaunchedEffect
+        }
+        loading = true
+        failed = false
+        val loaded = runCatching { imageLoader(url) }.getOrNull()
+        bitmap = loaded
+        loading = false
+        failed = loaded == null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(enabled = bitmap != null) { showLightbox = true },
+            shape = RoundedCornerShape(12.dp),
+            color = sem.iconWell,
+        ) {
+            when {
+                bitmap != null -> {
+                    Image(
+                        bitmap = bitmap!!.asImageBitmap(),
+                        contentDescription = alt.ifBlank { "笔记图片" },
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                    )
+                }
+                loading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.dp,
+                            color = sem.inkSecondary,
+                        )
+                    }
+                }
+                else -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BrokenImage,
+                            contentDescription = null,
+                            tint = sem.inkTertiary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = alt.ifBlank { "图片暂无法加载（请确认电脑在线）" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = sem.inkTertiary,
+                        )
+                    }
+                }
+            }
+        }
+        if (alt.isNotBlank() && bitmap != null) {
+            Text(
+                text = alt,
+                style = MaterialTheme.typography.labelSmall,
+                color = sem.inkTertiary,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+    }
+
+    if (showLightbox && bitmap != null) {
+        Dialog(
+            onDismissRequest = { showLightbox = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.92f))
+                    .clickable { showLightbox = false },
+            ) {
+                Image(
+                    bitmap = bitmap!!.asImageBitmap(),
+                    contentDescription = alt.ifBlank { "预览大图" },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                )
+                IconButton(
+                    onClick = { showLightbox = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 36.dp, end = 16.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "关闭",
+                        tint = Color.White,
+                    )
+                }
+            }
         }
     }
 }

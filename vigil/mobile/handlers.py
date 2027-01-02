@@ -52,6 +52,12 @@ CAPABILITIES = [
     "browse",
     "totp",
     "idempotency",
+    "sse",
+    "ai_stream",
+    "home",
+    "countdowns",
+    "note_images",
+    "alerts_sse",
 ]
 
 _TAG_RE = re.compile(r"#([^\s#]{1,24})")
@@ -220,6 +226,10 @@ class MobileRouter:
 
         if method == "GET" and path == "/mobile/v1/status":
             return self._status(device)
+        if method == "GET" and path == "/mobile/v1/home":
+            return self._home_snapshot(device)
+        if method == "GET" and path == "/mobile/v1/countdowns":
+            return self._list_countdowns(query)
 
         # 文件互传
         if method == "POST" and path == "/mobile/v1/files/upload-ticket":
@@ -347,6 +357,9 @@ class MobileRouter:
         if method == "GET" and path == "/mobile/v1/browse/list":
             self._require_perm(device, "browse", "授权目录只读浏览")
             return self._browse_list(query)
+        if method == "GET" and path == "/mobile/v1/browse/preview":
+            self._require_perm(device, "browse", "授权目录只读浏览")
+            return self._browse_preview(query)
 
         # 指纹查 2FA 动态码（M20，高敏双闸门：设备权限 + 电脑密码库已解锁，绝不暴露明文密码）
         if method == "GET" and path == "/mobile/v1/totp/items":
@@ -411,6 +424,106 @@ class MobileRouter:
             },
         }
 
+    def _list_countdowns(self, query: dict) -> dict:
+        from .. import countdowns as cd_mod
+
+        limit = _q_int(query, "limit", 20, 1, 60)
+        today = datetime.date.today()
+        rows = self.storage.list_countdowns(include_deleted=False) or []
+        enriched = []
+        for item in rows:
+            kind = str(item.get("kind") or "countdown")
+            next_dt = cd_mod.next_occurrence(item, today)
+            until = (next_dt - today).days if next_dt is not None else None
+            since = cd_mod.days_since(item, today) if kind == "anniversary" else None
+            raw_left = cd_mod.days_left(item.get("day"), kind, today)
+            lunar_label = ""
+            if item.get("lunar") and item.get("lunar_m") and item.get("lunar_d"):
+                lunar_label = cd_mod.lunar_text(item["lunar_m"], item["lunar_d"])
+            # 排序键：未来/今天事件优先（按剩余天数升序），已过期一次性倒数排后
+            if until is not None and until >= 0:
+                sort_key = (0, until, str(item.get("title") or ""))
+            elif raw_left is not None:
+                sort_key = (1, abs(raw_left), str(item.get("title") or ""))
+            else:
+                sort_key = (2, 999999, str(item.get("title") or ""))
+            enriched.append((
+                sort_key,
+                {
+                    "uid": str(item.get("uid") or ""),
+                    "title": str(item.get("title") or "").strip() or "未命名倒数日",
+                    "day": str(item.get("day") or ""),
+                    "kind": kind,
+                    "repeat": cd_mod.effective_repeat(item),
+                    "lunar": bool(item.get("lunar")),
+                    "lunar_label": lunar_label,
+                    "next_day": next_dt.isoformat() if next_dt is not None else "",
+                    "days_until": until,
+                    "days_since": since,
+                    "days_left": raw_left,
+                    "note": str(item.get("note") or "")[:200],
+                },
+            ))
+        enriched.sort(key=lambda x: x[0])
+        items = [x[1] for x in enriched[:limit]]
+        return {"ok": True, "today": today.isoformat(), "items": items, "total": len(enriched)}
+
+    def _home_snapshot(self, device: dict) -> dict:
+        """首页单次聚合接口：把原先 6 次并发 HTTP 请求合并为 1 次低延迟响应，显著降低握手与锁竞争。"""
+        status = self._status(device)
+        perms = device.get("permissions") or {}
+        can_records = bool(perms.get("records"))
+        today_todos: list[dict] = []
+        inbox_items: list[dict] = []
+        inbox_total = int((status.get("stats") or {}).get("inbox_pending") or 0)
+        recent_notes: list[dict] = []
+        daily_count = 0
+        week_series: list[dict] = []
+
+        if can_records:
+            todo_res = self._list_todos({"view": ["today"], "limit": ["6"], "offset": ["0"]})
+            today_todos = [t for t in (todo_res.get("items") or []) if not t.get("done")][:5]
+            inbox_res = self._list_inbox({"state": ["pending"], "limit": ["3"], "offset": ["0"]})
+            inbox_items = inbox_res.get("items") or []
+            inbox_total = int(inbox_res.get("total") or inbox_total)
+            notes_res = self._list_notes({"page": ["1"], "page_size": ["3"]})
+            recent_notes = notes_res.get("items") or []
+            today_date = datetime.date.today()
+            today_str = today_date.strftime("%Y-%m-%d")
+            daily_rows = self.storage.report_entries(day=today_str, order="desc", limit=50) or []
+            daily_count = len(daily_rows)
+            try:
+                monday = today_date - datetime.timedelta(days=today_date.weekday())
+                sunday = monday + datetime.timedelta(days=6)
+                raw_series = self.storage.stats_series(monday.isoformat(), sunday.isoformat()) or []
+                by_day = {str(r.get("day") or ""): r for r in raw_series}
+                for offset in range(7):
+                    d_str = (monday + datetime.timedelta(days=offset)).isoformat()
+                    hit = by_day.get(d_str) or {}
+                    week_series.append({
+                        "day": d_str,
+                        "manual": int(hit.get("manual") or 0),
+                        "git": int(hit.get("git") or 0),
+                        "todos_done": int(hit.get("todos_done") or 0),
+                    })
+            except Exception as exc:
+                log.debug("读取本周活动序列跳过：%s", exc)
+
+        dashboard = self._dashboard()
+        countdowns_res = self._list_countdowns({"limit": ["4"]})
+        return {
+            "ok": True,
+            "status": status,
+            "today_todos": today_todos,
+            "inbox_items": inbox_items,
+            "inbox_total": inbox_total,
+            "recent_notes": recent_notes,
+            "daily_count": daily_count,
+            "week_series": week_series,
+            "dashboard": dashboard,
+            "countdowns": countdowns_res.get("items") or [],
+        }
+
     def _issue_upload_ticket(self, device: dict, body: dict) -> dict:
         next_action = str(body.get("next_action") or "inbox").strip().lower()
         if next_action not in (
@@ -419,10 +532,17 @@ class MobileRouter:
         ):
             next_action = "inbox"
         source = str(body.get("source") or "app").strip().lower()[:32] or "app"
+        batch_id = str(body.get("batch_id") or "").strip()[:48]
+        try:
+            batch_total = max(1, min(100, int(body.get("batch_total") or 1)))
+        except (TypeError, ValueError):
+            batch_total = 1
         ticket = self.bridge.tickets.issue(
             device["device_id"],
             next_action=next_action,
             source=source,
+            batch_id=batch_id,
+            batch_total=batch_total,
         )
         return {
             "ok": True,
@@ -1003,6 +1123,7 @@ class MobileRouter:
         eff_temp = temperature if temperature is not None and temperature >= 0 else 0.25
 
         job_id = uuid.uuid4().hex
+        job_lock = threading.Lock()
         job = {
             "device_id": device["device_id"],
             "text": "",
@@ -1012,7 +1133,8 @@ class MobileRouter:
             "stop": False,
             "created": time.time(),
             "touch": time.time(),
-            "lock": threading.Lock(),
+            "lock": job_lock,
+            "cond": threading.Condition(job_lock),
             "events": [],
             "activity": None,
             "history_filter": {"enabled": use_history, "scopes": scopes, "days": days, "project_id": 0},
@@ -1043,6 +1165,8 @@ class MobileRouter:
                 with job["lock"]:
                     job["text"] = text
                     job["reasoning"] = reasoning
+                    job["touch"] = time.time()
+                    job["cond"].notify_all()
 
             try:
                 _, _, err = reports_mod.llm_call_stream(
@@ -1059,6 +1183,7 @@ class MobileRouter:
                 if err and not job["text"]:
                     job["error"] = err
                 job["done"] = True
+                job["cond"].notify_all()
 
         th = threading.Thread(target=_work, name=f"mobile-ai-{job_id[:6]}", daemon=True)
         job["thread"] = th
@@ -1072,27 +1197,40 @@ class MobileRouter:
             "total_matched": int(retrieval["total_matched"] or 0),
         }
 
-    def _ai_result(self, device: dict, query: dict) -> dict:
-        from ..history_qa import answer_citations
-
-        job_id = _q_str(query, "job_id", "")
-        if not job_id:
+    def get_ai_job(self, device: dict, job_id: str) -> dict:
+        clean = str(job_id or "").strip()
+        if not clean:
             raise MobileError(400, "INVALID_INPUT", "缺少 job_id")
         with self._ai_lock:
-            job = self._ai_jobs.get(job_id)
+            job = self._ai_jobs.get(clean)
         if not job or job.get("device_id") != device["device_id"]:
             raise MobileError(404, "NOT_FOUND", "问答任务不存在或已过期")
+        return job
 
-        with job["lock"]:
-            job["touch"] = time.time()
-            text = str(job.get("text") or "")
-            reasoning = str(job.get("reasoning") or "")
-            done = bool(job.get("done"))
-            error = job.get("error")
-            stop = bool(job.get("stop"))
-            activity = job.get("activity")
-            events = list(job.get("events") or [])
-            meta = dict(job.get("meta") or {})
+    def notify_all_ai_jobs(self) -> None:
+        """服务停止时唤醒全部等待中的 AI SSE 流线程，避免 server.shutdown 阻塞。"""
+        with self._ai_lock:
+            jobs = list(self._ai_jobs.values())
+        for job in jobs:
+            cond = job.get("cond")
+            if cond is not None:
+                with job["lock"]:
+                    cond.notify_all()
+
+    @staticmethod
+    def snapshot_ai_job_locked(job_id: str, job: dict) -> dict:
+        """调用方须已持有 job['lock']：读取当前任务的结构化快照。"""
+        from ..history_qa import answer_citations
+
+        job["touch"] = time.time()
+        text = str(job.get("text") or "")
+        reasoning = str(job.get("reasoning") or "")
+        done = bool(job.get("done"))
+        error = job.get("error")
+        stop = bool(job.get("stop"))
+        activity = job.get("activity")
+        events = list(job.get("events") or [])
+        meta = dict(job.get("meta") or {})
 
         pool = meta.get("citations") or []
         cited = answer_citations(text, pool) if (done and text and pool) else pool[:8]
@@ -1124,17 +1262,21 @@ class MobileRouter:
             "model": str(meta.get("model") or ""),
         }
 
+    def _ai_result(self, device: dict, query: dict) -> dict:
+        job_id = _q_str(query, "job_id", "")
+        job = self.get_ai_job(device, job_id)
+        with job["lock"]:
+            return self.snapshot_ai_job_locked(job_id, job)
+
     def _ai_stop(self, device: dict, body: dict) -> dict:
         job_id = str(body.get("job_id") or "").strip()
-        if not job_id:
-            raise MobileError(400, "INVALID_INPUT", "缺少 job_id")
-        with self._ai_lock:
-            job = self._ai_jobs.get(job_id)
-        if not job or job.get("device_id") != device["device_id"]:
-            raise MobileError(404, "NOT_FOUND", "问答任务不存在或已过期")
+        job = self.get_ai_job(device, job_id)
         with job["lock"]:
             job["stop"] = True
             done = bool(job.get("done"))
+            cond = job.get("cond")
+            if cond is not None:
+                cond.notify_all()
         return {"ok": True, "done": done}
 
     def _ai_execute(self, body: dict) -> dict:
@@ -1376,6 +1518,23 @@ class MobileRouter:
             raise MobileError(404, "NOT_FOUND", str(exc)) from exc
         except ValueError as exc:
             raise MobileError(404, "ROOT_NOT_FOUND", str(exc)) from exc
+
+    def _browse_preview(self, query: dict) -> dict:
+        from . import browse as browse_mod
+
+        root_id = _q_str(query, "root", "")
+        rel = _q_str(query, "rel", "")
+        roots = self.bridge.browse_roots()
+        try:
+            return browse_mod.read_text_preview(roots, root_id, rel)
+        except PermissionError as exc:
+            raise MobileError(403, "PATH_DENIED", str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise MobileError(404, "FILE_NOT_FOUND", str(exc)) from exc
+        except ValueError as exc:
+            raise MobileError(404, "ROOT_NOT_FOUND", str(exc)) from exc
+        except TypeError as exc:
+            raise MobileError(415, "UNSUPPORTED_MEDIA", str(exc)) from exc
 
     # ---------- M20：指纹查 2FA 动态码（双闸门保护，零密码明文暴露） ----------
 

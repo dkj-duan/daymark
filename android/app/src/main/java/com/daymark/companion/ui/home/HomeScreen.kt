@@ -26,12 +26,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Cake
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
@@ -66,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.animation.core.animateFloatAsState
 import com.daymark.companion.data.repository.CompanionRepository
 import com.daymark.companion.domain.model.AppResult
+import com.daymark.companion.domain.model.CountdownItem
 import com.daymark.companion.domain.model.DashboardSnapshot
 import com.daymark.companion.domain.model.HomeSnapshot
 import com.daymark.companion.domain.model.InboxItem
@@ -77,9 +83,11 @@ import com.daymark.companion.ui.components.GroupedListCard
 import com.daymark.companion.ui.components.HairlineDivider
 import com.daymark.companion.ui.components.HomeFullPageSkeleton
 import com.daymark.companion.ui.components.IconSquircle
+import com.daymark.companion.ui.components.MiniRingMetric
 import com.daymark.companion.ui.components.MinimalSectionTitle
 import com.daymark.companion.ui.components.SkeletonCrossfade
 import com.daymark.companion.ui.components.StatusDot
+import com.daymark.companion.ui.components.WeeklyActivityBarChart
 import com.daymark.companion.ui.records.VoiceCaptureSheet
 import com.daymark.companion.ui.theme.DaymarkMotion
 import com.daymark.companion.ui.theme.LocalDaymarkSemantics
@@ -88,6 +96,7 @@ import com.daymark.companion.worker.TransferCoordinator
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -120,6 +129,8 @@ fun HomeScreen(
     val conn by repository.connection.collectAsState()
     val pcs by repository.store.pcs.collectAsState()
     val activePcId by repository.store.activePcId.collectAsState()
+    val homeRevision by repository.homeRevision.collectAsState()
+    val sseConnected by repository.sseConnected.collectAsState()
     val offlineCount by repository.offlineCount.collectAsState(initial = 0)
     val activePc = pcs.firstOrNull { it.pcId == activePcId } ?: pcs.firstOrNull()
 
@@ -140,9 +151,9 @@ fun HomeScreen(
         }
     }
 
-    fun loadHome(manual: Boolean = false) {
+    fun loadHome(manual: Boolean = false, silent: Boolean = false) {
         scope.launch {
-            refreshing = true
+            if (!silent) refreshing = true
             val (st, snap) = coroutineScope {
                 val minShimmer = if (manual) async { delay(680L) } else null
                 val result = repository.loadHomeSnapshot()
@@ -151,20 +162,33 @@ fun HomeScreen(
             }
             snapshot = snap
             loadedOnce = true
-            refreshing = false
+            if (!silent) refreshing = false
             if (manual) {
                 onNotify(if (st.online) "首页已刷新" else "电脑当前离线，已显示本地缓存")
             }
         }
     }
 
-    LaunchedEffect(activePcId) {
+    LaunchedEffect(activePcId, homeRevision) {
         val cached = repository.getCachedHomeSnapshot()
         if (cached != null) {
             snapshot = cached
             loadedOnce = true
+            // 0ms 先出缓存，随即在后台静默同步最新数据（不闪骨架屏）
+            loadHome(manual = false, silent = true)
         } else {
-            loadHome(manual = false)
+            loadHome(manual = false, silent = false)
+        }
+    }
+
+    // SSE 已连通时完全由电脑端毫秒级推送驱动，零轮询；仅在 SSE 未连通（如旧版电脑未重启）时走低频兜底
+    LaunchedEffect(activePcId, sseConnected) {
+        if (sseConnected) return@LaunchedEffect
+        while (isActive) {
+            delay(12_000L)
+            if (!refreshing) {
+                loadHome(manual = false, silent = true)
+            }
         }
     }
 
@@ -230,6 +254,7 @@ fun HomeScreen(
             HostStatusPill(
                 pcName = activePc?.pcName?.ifBlank { conn.pcName } ?: "电脑",
                 online = conn.online,
+                sseConnected = sseConnected,
                 latencyMs = conn.latencyMs,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -401,6 +426,41 @@ fun HomeScreen(
                             )
                         }
 
+                        // ---- 4.2 本周轨迹 7 日堆叠柱状图（与电脑端同源，0 额外请求） ----
+                        if (snapshot.weekSeries.isNotEmpty()) {
+                            item(key = "home-week-hdr") {
+                                MinimalSectionTitle(
+                                    title = "本周轨迹",
+                                    trailing = {
+                                        SectionJumpLink(
+                                            label = "日报",
+                                            onClick = { onOpenRecordsTab(1) },
+                                        )
+                                    },
+                                )
+                            }
+                            item(key = "home-week-chart") {
+                                GroupedListCard {
+                                    WeeklyActivityBarChart(series = snapshot.weekSeries)
+                                }
+                            }
+                        }
+
+                        // ---- 4.5 近期倒数日 / 纪念日（随 /mobile/v1/home 零额外请求返回） ----
+                        if (snapshot.countdowns.isNotEmpty()) {
+                            item(key = "home-cd-hdr") {
+                                MinimalSectionTitle(title = "倒数日与纪念日")
+                            }
+                            item(key = "home-cd-card") {
+                                GroupedListCard {
+                                    snapshot.countdowns.take(3).forEachIndexed { idx, cd ->
+                                        if (idx > 0) HairlineDivider(startIndent = 16.dp, endIndent = 16.dp)
+                                        HomeCountdownRow(item = cd)
+                                    }
+                                }
+                            }
+                        }
+
                         // ---- 5. 待整理收件箱（仅在有待整理项时展示，避免空卡片占位） ----
                         if (snapshot.inboxItems.isNotEmpty()) {
                             item(key = "home-inbox-hdr") {
@@ -477,6 +537,7 @@ fun HomeScreen(
 private fun HostStatusPill(
     pcName: String,
     online: Boolean,
+    sseConnected: Boolean = false,
     latencyMs: Int?,
     onClick: () -> Unit,
 ) {
@@ -488,15 +549,20 @@ private fun HostStatusPill(
         border = BorderStroke(0.5.dp, sem.subtleStroke),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            StatusDot(color = if (online) sem.onlineGreen else sem.offlineRed)
+            StatusDot(
+                color = if (online) sem.onlineGreen else sem.offlineRed,
+                pulsing = online && sseConnected,
+            )
             Text(
                 text = buildString {
                     append(pcName.take(10))
-                    if (online && latencyMs != null) {
+                    if (online && sseConnected) {
+                        append(" · 实时")
+                    } else if (online && latencyMs != null) {
                         append(" · ${latencyMs}ms")
                     } else if (!online) {
                         append(" · 离线")
@@ -523,27 +589,30 @@ private fun HomeCommandBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = sem.cardSurface,
+        border = BorderStroke(0.5.dp, sem.subtleStroke),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onOpenAi)
-                .padding(start = 15.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Outlined.AutoAwesome,
-                contentDescription = null,
-                tint = sem.inkPrimary,
-                modifier = Modifier.size(19.dp),
+            IconSquircle(
+                icon = Icons.Outlined.AutoAwesome,
+                tint = sem.linkBlue,
+                containerColor = sem.linkBlueSoft,
+                size = 34.dp,
+                iconSize = 18.dp,
+                cornerRadius = 10.dp,
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = "问 AI 知识库，总结今日进展或查资料…",
                 style = MaterialTheme.typography.bodyMedium,
-                color = sem.inkTertiary,
+                color = sem.inkSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -605,9 +674,9 @@ private fun HomeDockButton(
             icon = icon,
             tint = sem.inkPrimary,
             containerColor = sem.iconWell,
-            size = 40.dp,
+            size = 42.dp,
             iconSize = 20.dp,
-            cornerRadius = 11.dp,
+            cornerRadius = 12.dp,
         )
         Text(
             text = label,
@@ -831,28 +900,69 @@ private fun HomePcOverviewCard(
         val sys = dashboard?.system
         val mon = dashboard?.monitors
         val mt = dashboard?.mediaTasks
+        val cpuVal = sys?.cpuPercent
+        val memVal = sys?.memPercent
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onOpenDashboard)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // CPU + 内存迷你圆环指示器
+            Row(
+                modifier = Modifier.weight(1.25f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MiniRingMetric(
+                        percent = cpuVal,
+                        ringColor = if ((cpuVal ?: 0) >= 85) sem.offlineRed else sem.linkBlue,
+                    )
+                    Column {
+                        Text("CPU", style = MaterialTheme.typography.labelSmall, color = sem.inkTertiary)
+                        Text(
+                            text = cpuVal?.let { "$it%" } ?: "--",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = sem.inkPrimary,
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MiniRingMetric(
+                        percent = memVal,
+                        ringColor = if ((memVal ?: 0) >= 88) sem.warnAmber else sem.onlineGreen,
+                    )
+                    Column {
+                        Text("内存", style = MaterialTheme.typography.labelSmall, color = sem.inkTertiary)
+                        Text(
+                            text = memVal?.let { "$it%" } ?: "--",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = sem.inkPrimary,
+                        )
+                    }
+                }
+            }
             TelemetryColumn(
-                label = "CPU / 内存",
-                value = buildString {
-                    append(sys?.cpuPercent?.let { "$it%" } ?: "--")
-                    append(" / ")
-                    append(sys?.memPercent?.let { "$it%" } ?: "--")
-                },
-                valueColor = sem.inkPrimary,
-                modifier = Modifier.weight(1.15f),
-            )
-            TelemetryColumn(
+                icon = Icons.Outlined.MonitorHeart,
                 label = "站点监控",
                 value = when {
                     mon == null || mon.total == 0 -> "未配置"
-                    mon.down > 0 -> "${mon.down} 项故障"
+                    mon.down > 0 -> "${mon.down} 故障"
                     else -> "${mon.up}/${mon.total} 正常"
                 },
                 valueColor = when {
@@ -860,17 +970,18 @@ private fun HomePcOverviewCard(
                     mon.down > 0 -> sem.offlineRed
                     else -> sem.onlineGreen
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(0.95f),
             )
             TelemetryColumn(
+                icon = Icons.Outlined.Bolt,
                 label = "后台任务",
                 value = when {
                     mt == null -> "--"
-                    mt.activeCount > 0 -> "${mt.activeCount} 运行中"
+                    mt.activeCount > 0 -> "${mt.activeCount} 运行"
                     else -> "空闲"
                 },
                 valueColor = if ((mt?.activeCount ?: 0) > 0) sem.linkBlue else sem.inkSecondary,
-                modifier = Modifier.weight(0.85f),
+                modifier = Modifier.weight(0.75f),
             )
         }
     }
@@ -878,6 +989,7 @@ private fun HomePcOverviewCard(
 
 @Composable
 private fun TelemetryColumn(
+    icon: ImageVector,
     label: String,
     value: String,
     valueColor: Color,
@@ -885,15 +997,26 @@ private fun TelemetryColumn(
 ) {
     val sem = LocalDaymarkSemantics.current
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = sem.inkTertiary,
-            maxLines = 1,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = sem.inkTertiary,
+                modifier = Modifier.size(12.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = sem.inkTertiary,
+                maxLines = 1,
+            )
+        }
         Text(
             text = value,
-            style = MaterialTheme.typography.titleSmall.copy(
+            style = MaterialTheme.typography.labelLarge.copy(
                 fontWeight = FontWeight.SemiBold,
                 fontFeatureSettings = "tnum",
             ),
@@ -959,51 +1082,65 @@ private fun HomeNoteRow(
 ) {
     val sem = LocalDaymarkSemantics.current
     val snippet = remember(note.excerpt) { Formatters.stripMarkdownSnippet(note.excerpt) }
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        IconSquircle(
+            icon = Icons.AutoMirrored.Outlined.Article,
+            tint = if (note.isOfflineFavorite) sem.linkBlue else sem.inkSecondary,
+            containerColor = if (note.isOfflineFavorite) sem.linkBlueSoft else sem.iconWell,
+            size = 34.dp,
+            iconSize = 17.dp,
+            cornerRadius = 9.dp,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text(
-                text = note.title.ifBlank { "无标题笔记" },
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = sem.inkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (note.isOfflineFavorite) {
-                Spacer(modifier = Modifier.width(6.dp))
-                Icon(
-                    imageVector = Icons.Rounded.Bookmark,
-                    contentDescription = "已离线收藏",
-                    tint = sem.linkBlue,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            if (note.updatedAt > 0L) {
-                Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = Formatters.relativeTime(note.updatedAt),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = sem.inkTertiary,
+                    text = note.title.ifBlank { "无标题笔记" },
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = sem.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (note.isOfflineFavorite) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Bookmark,
+                        contentDescription = "已离线收藏",
+                        tint = sem.linkBlue,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                if (note.updatedAt > 0L) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = Formatters.relativeTime(note.updatedAt),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = sem.inkTertiary,
+                    )
+                }
+            }
+            if (snippet.isNotBlank()) {
+                Text(
+                    text = snippet,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = sem.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        if (snippet.isNotBlank()) {
-            Text(
-                text = snippet,
-                style = MaterialTheme.typography.bodySmall,
-                color = sem.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -1016,5 +1153,80 @@ private fun timeGreeting(): String {
         in 14..17 -> "下午好"
         in 18..22 -> "晚上好"
         else -> "夜深了"
+    }
+}
+
+@Composable
+private fun HomeCountdownRow(item: CountdownItem) {
+    val sem = LocalDaymarkSemantics.current
+    val badge = remember(item) {
+        when {
+            item.kind == "anniversary" && item.daysSince != null && item.daysSince >= 0 -> "已 ${item.daysSince} 天"
+            item.daysUntil == 0 -> "就是今天"
+            item.daysUntil != null && item.daysUntil > 0 -> "还有 ${item.daysUntil} 天"
+            item.daysLeft == 0 -> "就是今天"
+            item.daysLeft != null && item.daysLeft > 0 -> "还有 ${item.daysLeft} 天"
+            item.daysLeft != null -> "已过 ${-item.daysLeft} 天"
+            else -> item.day.take(10)
+        }
+    }
+    val highlight = item.daysUntil == 0 || item.daysLeft == 0
+    val cdIcon = remember(item.title, item.kind) {
+        if (item.title.contains("生日") || item.kind == "anniversary") Icons.Outlined.Cake else Icons.Outlined.Event
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconSquircle(
+            icon = cdIcon,
+            tint = if (highlight) sem.onlineGreen else sem.linkBlue,
+            containerColor = if (highlight) sem.onlineGreenSoft else sem.linkBlueSoft,
+            size = 34.dp,
+            iconSize = 17.dp,
+            cornerRadius = 9.dp,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = sem.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val sub = buildList {
+                if (item.nextDay.isNotBlank()) add(item.nextDay) else if (item.day.isNotBlank()) add(item.day)
+                if (item.lunarLabel.isNotBlank()) add(item.lunarLabel)
+                if (item.note.isNotBlank()) add(item.note)
+            }.joinToString(" · ")
+            if (sub.isNotBlank()) {
+                Text(
+                    text = sub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = sem.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Surface(
+            shape = CircleShape,
+            color = if (highlight) sem.onlineGreenSoft else sem.iconWell,
+        ) {
+            Text(
+                text = badge,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = if (highlight) sem.onlineGreen else sem.inkPrimary,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
     }
 }

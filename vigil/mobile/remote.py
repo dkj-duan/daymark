@@ -14,16 +14,27 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import webbrowser
 from urllib.parse import urlparse
 
 log = logging.getLogger("vigil.mobile.remote")
 
+_MAC_CACHE_LOCK = threading.Lock()
+_MAC_CACHE: dict[str, tuple[float, str]] = {}
+_MAC_CACHE_TTL_SEC = 300.0
+
+_SYSINFO_CACHE_LOCK = threading.Lock()
+_SYSINFO_CACHE: tuple[float, str, dict] | None = None
+_SYSINFO_CACHE_TTL_SEC = 3.0
+_CPU_PRIMED = False
+
 ALLOWED_REMOTE_ACTIONS = (
     "lock",
     "screen_off",
     "sleep",
+    "shutdown_now",
     "shutdown_delay",
     "shutdown_cancel",
     "media_play_pause",
@@ -66,6 +77,7 @@ _ACTION_LABELS = {
     "lock": "已锁定电脑屏幕",
     "screen_off": "已关闭显示器",
     "sleep": "电脑即将进入睡眠",
+    "shutdown_now": "电脑将在 2 秒后立即关机",
     "shutdown_delay": "已设置定时关机",
     "shutdown_cancel": "已取消定时关机",
     "media_play_pause": "已切换播放 / 暂停",
@@ -119,28 +131,37 @@ def normalize_mac(raw: str) -> str:
 
 
 def detect_primary_mac(preferred_ip: str = "") -> str:
-    """探测本机物理局域网网卡 MAC（优先匹配 preferred_ip 及有线网卡，自动跳过虚拟/TUN 网卡）。"""
+    """探测本机物理局域网网卡 MAC（优先匹配 preferred_ip 及有线网卡，自动跳过虚拟/TUN 网卡，带 5 分钟缓存）。"""
     pref = str(preferred_ip or "").strip()
-    if os.name == "nt":
-        mac = _detect_windows_mac_psutil(pref) or _detect_windows_mac_getmac(pref)
-        if mac:
-            return mac
-    else:
-        mac = _detect_windows_mac_psutil(pref)
-        if mac:
-            return mac
-    # 兜底：uuid.getnode()（过滤掉随机多播位，仅在硬件 MAC 有效时返回）
-    try:
-        import uuid
+    now = time.monotonic()
+    with _MAC_CACHE_LOCK:
+        hit = _MAC_CACHE.get(pref)
+        if hit is not None and (now - hit[0]) < _MAC_CACHE_TTL_SEC:
+            return hit[1]
 
-        node = uuid.getnode()
-        # IEEE 802: 最高字节 bit0 (multicast) 为 0 才是真实硬件地址
-        if ((node >> 40) & 0x01) == 0:
-            raw = ":".join(f"{(node >> shift) & 0xFF:02X}" for shift in range(40, -1, -8))
-            return normalize_mac(raw)
-    except Exception as exc:
-        log.debug("uuid.getnode 探测 MAC 跳过：%s", exc)
-    return ""
+    result = ""
+    if os.name == "nt":
+        result = _detect_windows_mac_psutil(pref) or _detect_windows_mac_getmac(pref)
+    else:
+        result = _detect_windows_mac_psutil(pref)
+    if not result:
+        # 兜底：uuid.getnode()（过滤掉随机多播位，仅在硬件 MAC 有效时返回）
+        try:
+            import uuid
+
+            node = uuid.getnode()
+            # IEEE 802: 最高字节 bit0 (multicast) 为 0 才是真实硬件地址
+            if ((node >> 40) & 0x01) == 0:
+                raw = ":".join(f"{(node >> shift) & 0xFF:02X}" for shift in range(40, -1, -8))
+                result = normalize_mac(raw)
+        except Exception as exc:
+            log.debug("uuid.getnode 探测 MAC 跳过：%s", exc)
+
+    with _MAC_CACHE_LOCK:
+        if len(_MAC_CACHE) > 16:
+            _MAC_CACHE.clear()
+        _MAC_CACHE[pref] = (now, result)
+    return result
 
 
 def _is_virtual_name(name: str) -> bool:
@@ -283,6 +304,23 @@ def execute_remote_action(action: str, *, minutes: int | None = None) -> dict:
     if act not in ALLOWED_REMOTE_ACTIONS:
         raise ValueError(f"不支持的遥控动作：{act}")
 
+    if act == "shutdown_now":
+        if os.name != "nt":
+            return {"action": act, "message": "电脑即将立即关机（非 Windows 模拟）", "simulated": True}
+        kwargs: dict = {"capture_output": True, "timeout": 5, "check": False}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        subprocess.run(["shutdown", "/a"], **kwargs)
+        # 预留 2 秒缓冲让 HTTP 响应先安全回到手机端，随后立即执行系统关机
+        res = subprocess.run(
+            ["shutdown", "/s", "/t", "2", "/c", "日迹伴侣远程立即关机"],
+            **kwargs,
+        )
+        if res.returncode != 0:
+            raise RuntimeError("系统拒绝执行立即关机")
+        log.info("手机伴侣触发立即关机")
+        return {"action": act, "message": _ACTION_LABELS[act]}
+
     if act == "shutdown_delay":
         mins = 30 if minutes is None else int(minutes)
         if mins < 1 or mins > 720:
@@ -332,8 +370,20 @@ def execute_remote_action(action: str, *, minutes: int | None = None) -> dict:
     return {"action": act, "message": _ACTION_LABELS[act]}
 
 
-def collect_sysinfo(preferred_ip: str = "") -> dict:
-    """采集电脑轻量运行状态（纯标准库 + ctypes，可选 psutil 补充 CPU）。"""
+def collect_sysinfo(preferred_ip: str = "", *, force: bool = False) -> dict:
+    """采集电脑轻量运行状态（非阻塞 CPU 采样 + 3s 短缓存，消除 100ms 同步阻塞）。"""
+    global _SYSINFO_CACHE, _CPU_PRIMED
+    pref = str(preferred_ip or "").strip()
+    now_mono = time.monotonic()
+    if not force:
+        with _SYSINFO_CACHE_LOCK:
+            if (
+                _SYSINFO_CACHE is not None
+                and _SYSINFO_CACHE[1] == pref
+                and (now_mono - _SYSINFO_CACHE[0]) < _SYSINFO_CACHE_TTL_SEC
+            ):
+                return dict(_SYSINFO_CACHE[2])
+
     info: dict = {
         "cpu_percent": None,
         "mem_percent": None,
@@ -343,7 +393,7 @@ def collect_sysinfo(preferred_ip: str = "") -> dict:
         "disk_total_gb": None,
         "uptime_sec": None,
         "active_window": "",
-        "wol_mac": detect_primary_mac(preferred_ip),
+        "wol_mac": detect_primary_mac(pref),
         "ts": int(time.time()),
     }
 
@@ -396,12 +446,20 @@ def collect_sysinfo(preferred_ip: str = "") -> dict:
     try:
         import psutil  # type: ignore
 
-        info["cpu_percent"] = int(round(psutil.cpu_percent(interval=0.1)))
+        # 非阻塞采样：首次热身不阻塞请求线程，后续直接返回上一周期真实 CPU 占比
+        val = psutil.cpu_percent(interval=None)
+        if not _CPU_PRIMED:
+            _CPU_PRIMED = True
+            info["cpu_percent"] = int(round(val)) if val > 0 else 0
+        else:
+            info["cpu_percent"] = int(round(val))
     except ImportError:
         log.debug("未安装 psutil，跳过 CPU 占比采集")
     except Exception as exc:
         log.debug("psutil 采集 CPU 跳过：%s", exc)
 
+    with _SYSINFO_CACHE_LOCK:
+        _SYSINFO_CACHE = (now_mono, pref, dict(info))
     return info
 
 

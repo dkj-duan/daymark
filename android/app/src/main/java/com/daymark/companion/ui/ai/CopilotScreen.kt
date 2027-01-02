@@ -4,6 +4,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,9 +20,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -48,6 +58,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
@@ -62,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,8 +83,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -141,8 +155,38 @@ fun CopilotScreen(
         mutableStateOf(cachedActive?.messages?.lastOrNull { it.model.isNotBlank() }?.model.orEmpty())
     }
     var executingMsgId by remember { mutableStateOf<String?>(null) }
+    var autoFollow by remember { mutableStateOf(true) }
 
     val isStreaming = activeJobId != null || messages.any { it.isStreaming }
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val isAtBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total == 0) true
+            else (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= total - 2
+        }
+    }
+
+    LaunchedEffect(listState.isScrollInProgress, isAtBottom) {
+        if (listState.isScrollInProgress) {
+            autoFollow = isAtBottom
+        } else if (isAtBottom) {
+            autoFollow = true
+        }
+    }
+
+    suspend fun scrollToBottom(smooth: Boolean = false) {
+        val total = listState.layoutInfo.totalItemsCount
+        if (total <= 0) return
+        val target = total - 1
+        if (smooth) {
+            listState.animateScrollToItem(target)
+        } else {
+            listState.scrollToItem(target)
+        }
+    }
 
     fun copyText(text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -302,6 +346,7 @@ fun CopilotScreen(
             createdAt = now,
         )
         messages = messages + userMsg + assistantPlaceholder
+        autoFollow = true
         repository.setActiveAiSession(buildCurrentSession(messages))
 
         pollJob = scope.launch {
@@ -336,47 +381,53 @@ fun CopilotScreen(
                     }
 
                     activeJobId = data.jobId
-                    var consecutiveErr = 0
-                    while (isActive) {
-                        delay(280L)
-                        when (val poll = repository.pollAiResult(data.jobId)) {
-                            is AppResult.Failure -> {
-                                consecutiveErr++
-                                if (consecutiveErr >= 4 || !poll.isNetworkError) {
-                                    val updated = updateAssistant(assistantId) {
-                                        it.copy(
-                                            isStreaming = false,
-                                            activity = "",
-                                            error = if (it.content.isBlank()) poll.message else "",
-                                        )
-                                    }
-                                    activeJobId = null
-                                    persistSession(updated)
-                                    break
-                                }
+                    val streamRes = repository.streamAiJob(data.jobId) { p ->
+                        if (p.model.isNotBlank()) currentModel = p.model
+                        updateAssistant(assistantId) {
+                            it.copy(
+                                content = p.text,
+                                reasoning = p.reasoning,
+                                activity = if (p.done) "" else p.activity.ifBlank { if (p.text.isBlank()) "正在思考…" else "" },
+                                events = p.events,
+                                citations = p.citations,
+                                proposals = p.proposals,
+                                model = p.model.ifBlank { it.model },
+                                isStreaming = !p.done,
+                                error = p.error,
+                            )
+                        }
+                    }
+                    when (streamRes) {
+                        is AppResult.Success -> {
+                            val p = streamRes.data
+                            if (p.model.isNotBlank()) currentModel = p.model
+                            val updated = updateAssistant(assistantId) {
+                                it.copy(
+                                    content = p.text,
+                                    reasoning = p.reasoning,
+                                    activity = "",
+                                    events = p.events,
+                                    citations = p.citations,
+                                    proposals = p.proposals,
+                                    model = p.model.ifBlank { it.model },
+                                    isStreaming = false,
+                                    error = p.error,
+                                )
                             }
-                            is AppResult.Success -> {
-                                consecutiveErr = 0
-                                val p = poll.data
-                                if (p.model.isNotBlank()) currentModel = p.model
+                            activeJobId = null
+                            persistSession(updated)
+                        }
+                        is AppResult.Failure -> {
+                            if (streamRes.code != "CANCELLED") {
                                 val updated = updateAssistant(assistantId) {
                                     it.copy(
-                                        content = p.text,
-                                        reasoning = p.reasoning,
-                                        activity = if (p.done) "" else p.activity.ifBlank { if (p.text.isBlank()) "正在思考…" else "" },
-                                        events = p.events,
-                                        citations = p.citations,
-                                        proposals = p.proposals,
-                                        model = p.model.ifBlank { it.model },
-                                        isStreaming = !p.done,
-                                        error = p.error,
+                                        isStreaming = false,
+                                        activity = "",
+                                        error = if (it.content.isBlank()) streamRes.message else "",
                                     )
                                 }
-                                if (p.done) {
-                                    activeJobId = null
-                                    persistSession(updated)
-                                    break
-                                }
+                                activeJobId = null
+                                persistSession(updated)
                             }
                         }
                     }
@@ -385,14 +436,28 @@ fun CopilotScreen(
         }
     }
 
-    // 仅当用户接近底部时自动跟随滚动，不抢占用户上滑阅读
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length, messages.lastOrNull()?.proposals?.size) {
-        if (messages.isEmpty()) return@LaunchedEffect
-        val info = listState.layoutInfo
-        val lastIdx = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-        if (lastIdx >= (messages.size - 3).coerceAtLeast(0)) {
-            listState.animateScrollToItem(messages.lastIndex)
+    // 1. 呼出/调节软键盘时，立即将聊天内容贴紧最新底部，绝不被键盘遮挡
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx > 0 && messages.isNotEmpty()) {
+            autoFollow = true
+            scrollToBottom(smooth = false)
         }
+    }
+
+    // 2. 流式输出（正文 / 思考过程 / 工具事件 / 审批卡片增长）或切会话时，只要处于自动跟随态即丝滑贴底
+    val lastMsg = messages.lastOrNull()
+    LaunchedEffect(
+        sessionId,
+        messages.size,
+        lastMsg?.content?.length,
+        lastMsg?.reasoning?.length,
+        lastMsg?.events?.size,
+        lastMsg?.proposals?.size,
+        lastMsg?.activity,
+        lastMsg?.isStreaming,
+    ) {
+        if (messages.isEmpty() || !autoFollow) return@LaunchedEffect
+        scrollToBottom(smooth = false)
     }
 
     Column(
@@ -606,24 +671,71 @@ fun CopilotScreen(
                 }
             }
         } else {
-            LazyColumn(
-                state = listState,
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(messages, key = { it.id }) { msg ->
-                    if (msg.role == "user") {
-                        UserMessageBubble(content = msg.content)
-                    } else {
-                        AssistantMessageCard(
-                            msg = msg,
-                            isExecuting = executingMsgId == msg.id,
-                            onExecuteProposals = { selected -> executeProposals(msg.id, selected) },
-                            onCopy = { copyText(it) },
-                        )
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(messages, key = { it.id }) { msg ->
+                        if (msg.role == "user") {
+                            UserMessageBubble(content = msg.content)
+                        } else {
+                            AssistantMessageCard(
+                                msg = msg,
+                                isExecuting = executingMsgId == msg.id,
+                                onExecuteProposals = { selected -> executeProposals(msg.id, selected) },
+                                onCopy = { copyText(it) },
+                            )
+                        }
+                    }
+                    // 底部锚点：确保超高流式回复与键盘弹出时始终滚到真正最底端
+                    item(key = "chat-bottom-anchor") {
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+
+                // 用户手动上滑阅读历史时显示轻盈「回到底部」胶囊
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isAtBottom && messages.isNotEmpty(),
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 10.dp),
+                ) {
+                    Surface(
+                        onClick = {
+                            autoFollow = true
+                            scope.launch { scrollToBottom(smooth = true) }
+                        },
+                        shape = CircleShape,
+                        color = sem.cardSurface,
+                        border = BorderStroke(0.5.dp, sem.subtleStroke),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDownward,
+                                contentDescription = "回到最新",
+                                tint = sem.inkPrimary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (isStreaming) "跟随输出" else "回到最新",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = sem.inkPrimary,
+                            )
+                        }
                     }
                 }
             }
@@ -919,8 +1031,15 @@ private fun AssistantMessageCard(
     onCopy: (String) -> Unit,
 ) {
     val sem = LocalDaymarkSemantics.current
-    var showReasoning by remember(msg.id) { mutableStateOf(false) }
+    var showReasoning by remember(msg.id) { mutableStateOf(msg.isStreaming && msg.reasoning.isNotBlank() && msg.content.isBlank()) }
+    var userToggledReasoning by remember(msg.id) { mutableStateOf(false) }
     var showCitations by remember(msg.id) { mutableStateOf(false) }
+
+    // 思考中自动展开流式思考内容，正文开始流式输出后自动平滑收起（若用户未手动干预）
+    LaunchedEffect(msg.isStreaming, msg.reasoning.isNotEmpty(), msg.content.isNotEmpty()) {
+        if (userToggledReasoning) return@LaunchedEffect
+        showReasoning = msg.isStreaming && msg.reasoning.isNotEmpty() && msg.content.isEmpty()
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -987,7 +1106,10 @@ private fun AssistantMessageCard(
             // 可折叠深度思考过程
             if (msg.reasoning.isNotBlank()) {
                 Surface(
-                    onClick = { showReasoning = !showReasoning },
+                    onClick = {
+                        userToggledReasoning = true
+                        showReasoning = !showReasoning
+                    },
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.background,
                 ) {
@@ -1012,9 +1134,9 @@ private fun AssistantMessageCard(
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Text(
-                                    text = "思考过程",
+                                    text = if (msg.isStreaming && msg.content.isBlank()) "正在深度思考…" else "思考过程",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = sem.inkSecondary,
+                                    color = if (msg.isStreaming && msg.content.isBlank()) sem.linkBlue else sem.inkSecondary,
                                 )
                             }
                             Icon(
@@ -1036,7 +1158,7 @@ private fun AssistantMessageCard(
                 }
             }
 
-            // 错误提示或 Markdown 正文
+            // 错误提示或 Markdown 正文（流式输出时附带动态闪烁光标与节奏指示）
             if (msg.error.isNotBlank()) {
                 Text(
                     text = msg.error,
@@ -1046,10 +1168,36 @@ private fun AssistantMessageCard(
             } else if (msg.content.isNotBlank()) {
                 SelectionContainer {
                     MarkdownText(
-                        markdown = msg.content,
+                        markdown = if (msg.isStreaming) "${msg.content}▍" else msg.content,
                         compact = true,
                         onCopyCode = onCopy,
                     )
+                }
+                if (msg.isStreaming) {
+                    val pulse = rememberInfiniteTransition(label = "aiStreamPulse")
+                    val alpha by pulse.animateFloat(
+                        initialValue = 0.35f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                        label = "aiPulseAlpha",
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .graphicsLayer { this.alpha = alpha }
+                                .clip(CircleShape)
+                                .background(sem.linkBlue),
+                        )
+                        Text(
+                            text = "正在生成回答…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = sem.inkTertiary,
+                        )
+                    }
                 }
             }
 

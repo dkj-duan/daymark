@@ -78,8 +78,9 @@ def run_media_files(paths, output, process, progress, *, file_error):
 
 
 class MediaTaskRunner:
-    def __init__(self, storage, *, max_workers=2, capacity=24):
+    def __init__(self, storage, *, max_workers=2, capacity=24, notifier=None):
         self.storage = storage
+        self.notifier = notifier
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='vigil-media')
         self._lock = threading.RLock()
         self._capacity = capacity
@@ -162,18 +163,49 @@ class MediaTaskRunner:
 
         try:
             result = operation(progress)
+            err = (result or {}).get("error")
             with self._lock:
                 if not self._closed:
-                    self.storage.finish_media_task(work.id, result=result, error=(result or {}).get("error"))
+                    self.storage.finish_media_task(work.id, result=result, error=err)
+            if self.notifier is not None and hasattr(self.notifier, "emit_alert"):
+                kind_label = {"image": "图片处理", "video": "视频处理", "audio": "音频处理", "pdf": "PDF 工具"}.get(work.kind, work.kind)
+                if err:
+                    self.notifier.emit_alert(
+                        "media",
+                        f"{kind_label}失败：{work.tool}",
+                        str(err)[:160],
+                        level="warning",
+                        key=f"media_err:{work.id}",
+                    )
+                else:
+                    cnt = int((result or {}).get("count") or len((result or {}).get("results") or []))
+                    detail = f"已产出 {cnt} 个文件" if cnt > 0 else "任务处理完成"
+                    self.notifier.emit_alert(
+                        "media",
+                        f"{kind_label}已完成：{work.tool}",
+                        detail,
+                        level="info",
+                        key=f"media_done:{work.id}",
+                    )
         except MediaTaskCancelled as exc:
             with self._lock:
                 if not self._closed:
                     self.storage.cancel_running_media_task(work.id, result=exc.result)
         except Exception as exc:
             log.exception('媒体任务失败：%s/%s', work.kind, work.id)
+            err_msg = (getattr(exc, 'message', None) or str(exc) or '处理失败')[:1000]
             with self._lock:
                 if not self._closed:
-                    self.storage.finish_media_task(work.id, error=(getattr(exc, 'message', None) or str(exc) or '处理失败')[:1000])
+                    self.storage.finish_media_task(work.id, error=err_msg)
+            if self.notifier is not None and hasattr(self.notifier, "emit_alert"):
+                kind_label = {"image": "图片处理", "video": "视频处理", "audio": "音频处理", "pdf": "PDF 工具"}.get(work.kind, work.kind)
+                self.notifier.emit_alert(
+                    "media",
+                    f"{kind_label}失败：{work.tool}",
+                    err_msg[:160],
+                    level="warning",
+                    key=f"media_err:{work.id}",
+                )
 
     def shutdown(self):
         with self._lock:

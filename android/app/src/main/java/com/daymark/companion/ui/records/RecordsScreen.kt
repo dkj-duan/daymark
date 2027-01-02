@@ -153,6 +153,7 @@ fun RecordsScreen(
     val sem = LocalDaymarkSemantics.current
 
     val listState = rememberLazyListState()
+    val recordsRevision by repository.recordsRevision.collectAsState()
     var subTab by rememberSaveable { mutableIntStateOf(initialSubTab.coerceIn(0, 3)) } // 0=收件箱 1=日报 2=笔记 3=日志
 
     LaunchedEffect(subTabNonce) {
@@ -212,14 +213,14 @@ fun RecordsScreen(
     var dailyContent by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
-    fun loadNotes(manual: Boolean = false, query: String = notesQuery, folder: String = selectedFolder) {
+    fun loadNotes(manual: Boolean = false, query: String = notesQuery, folder: String = selectedFolder, silent: Boolean = false) {
         if (folder == FOLDER_FAVORITES) {
             if (manual) onNotify("离线收藏已就绪（共 ${favoriteNotes.size} 篇）")
             return
         }
         val gen = ++notesGen
         scope.launch {
-            notesLoading = true
+            if (!silent) notesLoading = true
             notesLoadingMore = false
             notesMoreError = null
             val r = coroutineScope {
@@ -247,10 +248,10 @@ fun RecordsScreen(
                     if (manual) onNotify("笔记已刷新")
                 }
                 is AppResult.Failure -> {
-                    if (manual || !notesLoadedOnce) onNotify(r.message)
+                    if (manual || (!silent && !notesLoadedOnce)) onNotify(r.message)
                 }
             }
-            notesLoading = false
+            if (!silent) notesLoading = false
             notesLoadedOnce = true
         }
     }
@@ -290,10 +291,10 @@ fun RecordsScreen(
         }
     }
 
-    fun loadDevlogs(manual: Boolean = false, query: String = devlogQuery) {
+    fun loadDevlogs(manual: Boolean = false, query: String = devlogQuery, silent: Boolean = false) {
         val gen = ++devlogGen
         scope.launch {
-            devlogLoading = true
+            if (!silent) devlogLoading = true
             devlogLoadingMore = false
             devlogMoreError = null
             val r = coroutineScope {
@@ -314,20 +315,20 @@ fun RecordsScreen(
                     if (manual) onNotify("开发日志已刷新")
                 }
                 is AppResult.Failure -> {
-                    onNotify(r.message)
+                    if (!silent || manual) onNotify(r.message)
                 }
             }
-            devlogLoading = false
+            if (!silent) devlogLoading = false
             devlogLoadedOnce = true
         }
     }
 
-    fun loadCurrent(manual: Boolean = false) {
+    fun loadCurrent(manual: Boolean = false, silent: Boolean = false) {
         when (subTab) {
             0 -> {
                 val gen = ++inboxGen
                 scope.launch {
-                    inboxLoading = true
+                    if (!silent) inboxLoading = true
                     inboxLoadingMore = false
                     inboxMoreError = null
                     val (page, live) = coroutineScope {
@@ -341,7 +342,7 @@ fun RecordsScreen(
                     inboxHasMore = page.hasMore
                     inboxTotal = page.total
                     inboxLive = live
-                    inboxLoading = false
+                    if (!silent) inboxLoading = false
                     inboxLoadedOnce = true
                     repository.saveCachedInbox(page, live)
                     if (manual) {
@@ -352,7 +353,7 @@ fun RecordsScreen(
             1 -> {
                 val gen = ++dailyGen
                 scope.launch {
-                    dailyLoading = true
+                    if (!silent) dailyLoading = true
                     val r = coroutineScope {
                         val minShimmer = if (manual) async { delay(680L) } else null
                         val fetched = repository.fetchDailyEntries()
@@ -369,11 +370,11 @@ fun RecordsScreen(
                             if (manual) onNotify(r.message)
                         }
                     }
-                    dailyLoading = false
+                    if (!silent) dailyLoading = false
                 }
             }
-            2 -> loadNotes(manual = manual)
-            else -> loadDevlogs(manual = manual)
+            2 -> loadNotes(manual = manual, silent = silent)
+            else -> loadDevlogs(manual = manual, silent = silent)
         }
     }
 
@@ -478,6 +479,9 @@ fun RecordsScreen(
 
     LaunchedEffect(subTab) {
         listState.scrollToItem(0)
+    }
+
+    LaunchedEffect(subTab, recordsRevision) {
         when (subTab) {
             0 -> {
                 val cached = repository.getCachedInbox()
@@ -487,16 +491,18 @@ fun RecordsScreen(
                     inboxTotal = cached.first.total
                     inboxLive = cached.second
                     inboxLoadedOnce = true
+                    loadCurrent(manual = false, silent = true)
                 } else {
-                    loadCurrent(manual = false)
+                    loadCurrent(manual = false, silent = false)
                 }
             }
             1 -> {
                 val cached = repository.getCachedDaily()
                 if (cached != null) {
                     dailyEntries = cached
+                    loadCurrent(manual = false, silent = true)
                 } else {
-                    loadCurrent(manual = false)
+                    loadCurrent(manual = false, silent = false)
                 }
             }
             2 -> {
@@ -508,8 +514,9 @@ fun RecordsScreen(
                     notesHasMore = cached.first.hasMore
                     notesPage = cached.second
                     notesLoadedOnce = true
+                    loadNotes(manual = false, silent = true)
                 } else {
-                    loadNotes(manual = false)
+                    loadNotes(manual = false, silent = false)
                 }
             }
             3 -> {
@@ -519,8 +526,9 @@ fun RecordsScreen(
                     devlogHasMore = cached.first.hasMore
                     devlogPage = cached.second
                     devlogLoadedOnce = true
+                    loadDevlogs(manual = false, silent = true)
                 } else {
-                    loadDevlogs(manual = false)
+                    loadDevlogs(manual = false, silent = false)
                 }
             }
         }
@@ -590,29 +598,16 @@ fun RecordsScreen(
             title = "记录",
             subtitle = subtitle,
             trailing = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { showVoiceCapture = true },
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Mic,
-                            contentDescription = "语音速记",
-                            tint = sem.inkPrimary,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenAi,
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AutoAwesome,
-                            contentDescription = "AI 知识库问答",
-                            tint = sem.inkPrimary,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
+                IconButton(
+                    onClick = onOpenAi,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = "AI 知识库问答",
+                        tint = sem.inkPrimary,
+                        modifier = Modifier.size(21.dp),
+                    )
                 }
             },
         )
@@ -929,33 +924,53 @@ fun RecordsScreen(
                                 color = sem.inkTertiary,
                                 modifier = Modifier.padding(start = 6.dp),
                             )
-                            Button(
-                                onClick = {
-                                    val c = dailyContent.trim()
-                                    if (c.isEmpty()) return@Button
-                                    scope.launch {
-                                        busy = true
-                                        when (val r = repository.createDaily(c, dailyTitle.trim())) {
-                                            is AppResult.Success -> {
-                                                dailyTitle = ""
-                                                dailyContent = ""
-                                                onNotify(r.data)
-                                                loadCurrent(manual = false)
-                                            }
-                                            is AppResult.Failure -> onNotify(r.message)
-                                        }
-                                        busy = false
-                                    }
-                                },
-                                enabled = dailyContent.isNotBlank() && !busy,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = sem.inkPrimary,
-                                    contentColor = MaterialTheme.colorScheme.background,
-                                ),
-                                modifier = Modifier.height(46.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(if (busy) "正在保存…" else "记入今日日报", style = MaterialTheme.typography.labelLarge)
+                                Surface(
+                                    onClick = { showVoiceCapture = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = sem.cardSurface,
+                                    modifier = Modifier.size(46.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Mic,
+                                            contentDescription = "语音记日报",
+                                            tint = sem.inkPrimary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        val c = dailyContent.trim()
+                                        if (c.isEmpty()) return@Button
+                                        scope.launch {
+                                            busy = true
+                                            when (val r = repository.createDaily(c, dailyTitle.trim())) {
+                                                is AppResult.Success -> {
+                                                    dailyTitle = ""
+                                                    dailyContent = ""
+                                                    onNotify(r.data)
+                                                    loadCurrent(manual = false)
+                                                }
+                                                is AppResult.Failure -> onNotify(r.message)
+                                            }
+                                            busy = false
+                                        }
+                                    },
+                                    enabled = dailyContent.isNotBlank() && !busy,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = sem.inkPrimary,
+                                        contentColor = MaterialTheme.colorScheme.background,
+                                    ),
+                                    modifier = Modifier.height(46.dp),
+                                ) {
+                                    Text(if (busy) "正在保存…" else "记入今日日报", style = MaterialTheme.typography.labelLarge)
+                                }
                             }
                         }
                     }
@@ -1145,7 +1160,7 @@ fun RecordsScreen(
             )
         }
 
-        // 收件箱底部极简悬浮输入栏
+        // 收件箱底部极简悬浮输入栏（语音入口放在大拇指顺手位置）
         if (subTab == 0) {
             FloatingInputBar(
                 value = inboxDraft,
@@ -1154,6 +1169,22 @@ fun RecordsScreen(
                 actionIcon = Icons.AutoMirrored.Rounded.Send,
                 actionContentDescription = "存入收件箱",
                 actionTint = if (inboxDraft.isNotBlank()) sem.linkBlue else sem.inkTertiary,
+                leadingContent = {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .clickable { showVoiceCapture = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Mic,
+                            contentDescription = "语音速记",
+                            tint = sem.inkSecondary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                },
                 onActionClick = { submitInboxDraft() },
                 onSubmit = { submitInboxDraft() },
             )
@@ -1163,6 +1194,7 @@ fun RecordsScreen(
     if (showVoiceCapture) {
         VoiceCaptureSheet(
             repository = repository,
+            initialTarget = if (subTab == 1) "daily" else "auto",
             onDismiss = { showVoiceCapture = false },
             onCommitted = { target, msg ->
                 showVoiceCapture = false

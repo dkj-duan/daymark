@@ -45,7 +45,6 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Settings
@@ -113,7 +112,6 @@ import com.daymark.companion.ui.components.MinimalSectionTitle
 import com.daymark.companion.ui.components.MinimalTopHeader
 import com.daymark.companion.ui.components.StatusDot
 import com.daymark.companion.ui.pair.QrScannerDialog
-import com.daymark.companion.ui.records.VoiceCaptureSheet
 import com.daymark.companion.ui.theme.DaymarkMotion
 import com.daymark.companion.ui.theme.LocalDaymarkSemantics
 import com.daymark.companion.worker.TransferCoordinator
@@ -121,6 +119,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -153,6 +152,8 @@ fun TransferScreen(
     val conn by repository.connection.collectAsState()
     val pcs by repository.store.pcs.collectAsState()
     val activePcId by repository.store.activePcId.collectAsState()
+    val transferRevision by repository.transferRevision.collectAsState()
+    val sseConnected by repository.sseConnected.collectAsState()
     val tasks by transfers.tasks.collectAsState()
 
     var refreshing by remember { mutableStateOf(false) }
@@ -168,7 +169,6 @@ fun TransferScreen(
     var showBarcodeGun by remember { mutableStateOf(false) }
     var scannedBarcode by remember { mutableStateOf<String?>(null) }
     var uploadDest by remember { mutableStateOf("inbox") }
-    var showVoiceCapture by remember { mutableStateOf(false) }
 
     var showOcrChooser by remember { mutableStateOf(false) }
     var ocrLoading by remember { mutableStateOf(false) }
@@ -183,17 +183,19 @@ fun TransferScreen(
         }
     }
 
-    fun refreshAll(manual: Boolean = false) {
+    fun refreshAll(manual: Boolean = false, silent: Boolean = false) {
         scope.launch {
-            refreshing = true
+            if (!silent) refreshing = true
             val st = coroutineScope {
                 val minShimmer = if (manual) async { delay(680L) } else null
                 val status = repository.refreshStatus()
                 var latestFiles = sharedFiles
                 var latestClips = clips
                 if (status.online) {
-                    (repository.fetchSharedFiles() as? AppResult.Success)?.let { latestFiles = it.data }
-                    (repository.fetchClipboard() as? AppResult.Success)?.let { latestClips = it.data }
+                    val filesJob = async { repository.fetchSharedFiles() }
+                    val clipsJob = async { repository.fetchClipboard() }
+                    (filesJob.await() as? AppResult.Success)?.let { latestFiles = it.data }
+                    (clipsJob.await() as? AppResult.Success)?.let { latestClips = it.data }
                     repository.saveTransferCache(latestFiles, latestClips)
                 }
                 minShimmer?.await()
@@ -201,7 +203,7 @@ fun TransferScreen(
                 clips = latestClips
                 status
             }
-            refreshing = false
+            if (!silent) refreshing = false
             initialLoaded = true
             if (manual) {
                 onNotify(if (st.online) "已刷新" else "电脑当前离线")
@@ -209,13 +211,26 @@ fun TransferScreen(
         }
     }
 
-    LaunchedEffect(activePcId, pcs.size) {
+    LaunchedEffect(activePcId, pcs.size, transferRevision) {
         if (repository.hasTransferCache()) {
             sharedFiles = repository.getCachedSharedFiles()
             clips = repository.getCachedClips()
             initialLoaded = true
+            // 0ms 秒显缓存，后台静默同步电脑最新共享文件与剪贴板（零闪屏）
+            refreshAll(manual = false, silent = true)
         } else {
-            refreshAll(manual = false)
+            refreshAll(manual = false, silent = false)
+        }
+    }
+
+    // SSE 已连通时剪贴板/共享文件由电脑即时推送，零轮询；仅 SSE 未建立时温和兜底
+    LaunchedEffect(activePcId, sseConnected) {
+        if (sseConnected) return@LaunchedEffect
+        while (isActive) {
+            delay(10_000L)
+            if (!refreshing) {
+                refreshAll(manual = false, silent = true)
+            }
         }
     }
 
@@ -313,23 +328,13 @@ fun TransferScreen(
         MinimalTopHeader(
             title = "互传",
             trailing = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { showVoiceCapture = true }, modifier = Modifier.size(44.dp)) {
-                        Icon(
-                            imageVector = Icons.Outlined.Mic,
-                            contentDescription = "语音速记",
-                            tint = sem.inkPrimary,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
-                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "设置",
-                            tint = sem.inkPrimary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = "设置",
+                        tint = sem.inkPrimary,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             },
         )
@@ -390,6 +395,7 @@ fun TransferScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = when {
+                                        isOnline && sseConnected -> "${conn.latencyMs ?: 1}ms · 实时"
                                         isOnline -> "${conn.latencyMs ?: 1}ms · 在线"
                                         isCurrent && refreshing -> "连接中…"
                                         isCurrent -> "已离线"
@@ -749,18 +755,6 @@ fun TransferScreen(
     }
 
     // ---- 扫码枪 & OCR 弹窗 ----
-    if (showVoiceCapture) {
-        VoiceCaptureSheet(
-            repository = repository,
-            onDismiss = { showVoiceCapture = false },
-            onCommitted = { _, msg ->
-                showVoiceCapture = false
-                onNotify(msg)
-            },
-            onNotify = onNotify,
-        )
-    }
-
     if (showBarcodeGun) {
         QrScannerDialog(
             title = "无线扫码枪",

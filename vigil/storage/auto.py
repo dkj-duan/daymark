@@ -79,6 +79,7 @@ class AutoStorageMixin:
              _dump(schedule if schedule is not None else {}),
              _dump(deliver if deliver is not None else {}),
              1 if enabled else 0, t, t))
+        self._emit_change("auto")
         return cur.lastrowid
 
     def get_auto_task(self, task_id):
@@ -96,12 +97,15 @@ class AutoStorageMixin:
 
     def update_auto_task(self, task_id: int, **fields) -> bool:
         """白名单部分更新；graph/sources/schedule/deliver 以 JSON 序列化入库。"""
-        return self._patch_row(
+        ok = self._patch_row(
             "auto_tasks", task_id, fields,
             {"name": lambda v: str(v or "")[:120], "goal": lambda v: str(v or ""),
              "graph": _dump, "sources": _dump, "schedule": _dump, "deliver": _dump,
              "enabled": bool_int},
             touch="updated_at")
+        if ok:
+            self._emit_change("auto")
+        return ok
 
     def delete_auto_task(self, task_id: int, delete_runs: bool = True):
         """删除任务；delete_runs=True 时连同执行记录一并清掉（避免孤儿行）。"""
@@ -116,11 +120,13 @@ class AutoStorageMixin:
                              (task_id,))
             self._db.execute("DELETE FROM auto_tasks WHERE id = ?", (task_id,))
             self._commit()
+        self._emit_change("auto")
 
     def mark_auto_task_run(self, task_id: int, status: str):
         """回写最近一次执行的状态与时刻（任务列表据此显示「上次跑得怎么样」）。"""
         self._execute("UPDATE auto_tasks SET last_run = ?, last_status = ? WHERE id = ?",
                       (now_ms(), str(status or "")[:20], task_id))
+        self._emit_change("auto")
 
     # ---------- AI 编排会话（flow-chat 落库：一个任务一份「最近会话」） ----------
 

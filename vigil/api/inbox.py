@@ -16,6 +16,19 @@ class InboxApiMixin:
         item = self.storage.get_inbox_item(match.group(1))
         if item is None:
             raise ApiError(404, '收件记录不存在')
+        local_files = inbox.extract_local_files(item)
+        if local_files:
+            from urllib.parse import quote
+            from ..web_streams import FileStreamsMixin
+
+            enriched = []
+            for f in local_files:
+                entry = dict(f)
+                if entry.get('exists') and entry.get('path'):
+                    FileStreamsMixin.allow_user_path(entry['path'])
+                    entry['preview_url'] = '/api/files/raw?path=' + quote(entry['path'])
+                enriched.append(entry)
+            item = {**item, 'local_files': enriched}
         return 200, {'item': item}
 
     def inbox_create(self, match, query, body):

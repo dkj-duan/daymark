@@ -24,6 +24,7 @@ class MediaTaskStorageMixin:
         self._execute(
             'INSERT INTO media_tasks (id, kind, tool, request, path, created_at) VALUES (?, ?, ?, ?, ?, ?)',
             (task_id, kind, tool, json.dumps(request, ensure_ascii=False), path or '', now_ms()))
+        self._emit_change('dashboard')
 
     def get_media_task(self, task_id: str):
         return self._fetch_one('SELECT * FROM media_tasks WHERE id = ?', (task_id,), _task_row)
@@ -67,7 +68,10 @@ class MediaTaskStorageMixin:
     def claim_media_task(self, task_id: str) -> bool:
         row = self._execute("UPDATE media_tasks SET status = 'running', started_at = ?, percent = 5 "
                             "WHERE id = ? AND status = 'queued'", (now_ms(), task_id))
-        return row.rowcount == 1
+        ok = row.rowcount == 1
+        if ok:
+            self._emit_change('dashboard')
+        return ok
 
     def active_media_inputs(self):
         rows = self._fetch_all(
@@ -99,18 +103,25 @@ class MediaTaskStorageMixin:
             "finished_at = ?, percent = CASE WHEN ? = 'done' THEN 100 ELSE percent END "
             "WHERE id = ? AND (status = 'running' OR (status = 'queued' AND ? = 'error'))",
             (status, payload, error, path, now_ms(), status, task_id, status))
-        return row.rowcount == 1
+        ok = row.rowcount == 1
+        if ok:
+            self._emit_change('dashboard')
+        return ok
 
     def cancel_queued_media_task(self, task_id: str) -> bool:
         row = self._execute("UPDATE media_tasks SET status = 'cancelled', finished_at = ? "
                             "WHERE id = ? AND status = 'queued'", (now_ms(), task_id))
-        return row.rowcount == 1
+        ok = row.rowcount == 1
+        if ok:
+            self._emit_change('dashboard')
+        return ok
 
     def cancel_running_media_task(self, task_id: str, *, result=None):
         self._execute(
             "UPDATE media_tasks SET status = 'cancelled', finished_at = ?, result = ? "
             "WHERE id = ? AND status = 'running'",
             (now_ms(), json.dumps(result, ensure_ascii=False) if result is not None else None, task_id))
+        self._emit_change('dashboard')
 
     def interrupt_media_tasks(self) -> int:
         row = self._execute("UPDATE media_tasks SET status = 'interrupted', finished_at = ?, error = ? "

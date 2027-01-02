@@ -9,22 +9,30 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -85,6 +93,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -135,6 +144,23 @@ private val DESTINATIONS = listOf(
 
 class MainActivity : ComponentActivity() {
     private val deepLinkDest = MutableStateFlow<Pair<String, Long>?>(null)
+    private var resumedOnce = false
+
+    override fun onResume() {
+        super.onResume()
+        val repo = (application as? DaymarkApp)?.container?.repository
+        repo?.startRealtimeSync()
+        if (resumedOnce) {
+            repo?.bumpDataRevision()
+        } else {
+            resumedOnce = true
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        (application as? DaymarkApp)?.container?.repository?.stopRealtimeSync()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -229,6 +255,14 @@ private fun DaymarkRoot(
     var recordsSubTabNonce by remember { mutableIntStateOf(0) }
 
     val activePc = pcs.firstOrNull { it.pcId == activePcId } ?: pcs.firstOrNull()
+
+    LaunchedEffect(activePcId, pcs.size) {
+        if (activePc != null) {
+            container.repository.restartRealtimeSyncIfActive()
+        } else {
+            container.repository.stopRealtimeSync()
+        }
+    }
 
     LaunchedEffect(deepLinkDest) {
         val dest = deepLinkDest?.first ?: return@LaunchedEffect
@@ -400,10 +434,19 @@ private fun DaymarkRoot(
     BackHandler(enabled = openedNote == null && currentTab != 0) { currentTab = 0 }
 
     val reducedMotion = LocalReducedMotion.current
+    val unreadInboxBadge by container.repository.unreadInboxBadge.collectAsState()
+
+    // 进入「记录」页后立即清除当前待整理收件红点，有新收件进来时才会再提示
+    LaunchedEffect(currentTab, conn.inboxPending) {
+        if (currentTab == 3) {
+            container.repository.markInboxSeen(conn.inboxPending)
+        }
+    }
+
     val badgeFor: (Int) -> Int = { index ->
         when (index) {
-            2 -> conn.todoToday + conn.todoOverdue
-            3 -> conn.inboxPending
+            2 -> conn.todoToday
+            3 -> if (currentTab == 3) 0 else unreadInboxBadge
             else -> 0
         }
     }
@@ -427,13 +470,34 @@ private fun DaymarkRoot(
                 )
             },
         ) { inner ->
-            Crossfade(
+            AnimatedContent(
                 targetState = currentTab,
-                animationSpec = tween(durationMillis = if (reducedMotion) 0 else DaymarkMotion.STATE_MS),
+                transitionSpec = {
+                    if (reducedMotion) {
+                        fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                    } else {
+                        val forward = targetState >= initialState
+                        val enterOffset = { fullWidth: Int -> if (forward) fullWidth / 12 else -fullWidth / 12 }
+                        val exitOffset = { fullWidth: Int -> if (forward) -fullWidth / 16 else fullWidth / 16 }
+                        (slideInHorizontally(
+                            initialOffsetX = enterOffset,
+                            animationSpec = tween(220, easing = DaymarkMotion.EaseOut),
+                        ) + fadeIn(
+                            animationSpec = tween(200, easing = DaymarkMotion.EaseOut),
+                        )).togetherWith(
+                            slideOutHorizontally(
+                                targetOffsetX = exitOffset,
+                                animationSpec = tween(160, easing = DaymarkMotion.EaseOut),
+                            ) + fadeOut(
+                                animationSpec = tween(140),
+                            ),
+                        )
+                    }
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(bottom = inner.calculateBottomPadding()),
-                label = "minimalTabCrossfade",
+                label = "minimalTabDirectionalSlide",
             ) { tab ->
                 when (tab) {
                     0 -> HomeScreen(
@@ -805,7 +869,7 @@ private fun classifyNotifyMessage(msg: String): NotifyKind {
     }
 }
 
-/** 极简黑白单色底部 Tab 栏：0.5dp 顶部细线、精准描边角标、干净选中态。 */
+/** 极简黑白单色底部 Tab 栏：弹簧滑动选中胶囊 + 图标按压缩放/弹跳 + 0.5dp 顶部细线。 */
 @Composable
 private fun MinimalBottomTabBar(
     currentTab: Int,
@@ -815,76 +879,157 @@ private fun MinimalBottomTabBar(
 ) {
     val sem = LocalDaymarkSemantics.current
     val haptic = LocalHapticFeedback.current
+    val reduced = LocalReducedMotion.current
+    val activeSlot = if (moreSheetOpen) 4 else currentTab.coerceIn(0, DESTINATIONS.lastIndex)
+
     Surface(
         color = sem.tabBarBg,
         shadowElevation = 0.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             HorizontalDivider(thickness = 0.5.dp, color = sem.divider)
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .height(58.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .height(62.dp),
             ) {
-                DESTINATIONS.forEachIndexed { idx, dest ->
-                    val selected = if (idx == 4) moreSheetOpen else (!moreSheetOpen && idx == currentTab)
-                    val count = badgeFor(idx)
-                    val tint by animateColorAsState(
-                        targetValue = if (selected) sem.tabActive else sem.tabInactive,
-                        animationSpec = tween(DaymarkMotion.STATE_MS),
-                        label = "tabTint",
-                    )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(58.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelect(idx)
-                            },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Box(contentAlignment = Alignment.TopEnd) {
-                            Icon(
-                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                contentDescription = dest.label,
-                                tint = tint,
-                                modifier = Modifier.size(23.dp),
-                            )
-                            if (count > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = 9.dp, y = (-4).dp)
-                                        .border(1.5.dp, sem.tabBarBg, CircleShape)
-                                        .clip(CircleShape)
-                                        .background(sem.offlineRed)
-                                        .padding(horizontal = 4.5.dp, vertical = 1.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = if (count > 99) "99+" else "$count",
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        lineHeight = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
+                val countTabs = DESTINATIONS.size
+                val slotWidth = maxWidth / countTabs
+                val pillWidth = 54.dp
+                val pillHeight = 30.dp
+                val targetPillX = slotWidth * activeSlot + (slotWidth - pillWidth) / 2f
+                val animatedPillX by animateDpAsState(
+                    targetValue = targetPillX,
+                    animationSpec = if (reduced) {
+                        tween(0)
+                    } else {
+                        spring(
+                            dampingRatio = 0.76f,
+                            stiffness = 460f,
+                        )
+                    },
+                    label = "tabSlidingPillX",
+                )
+
+                // 底层弹簧滑动胶囊（跨 5 个 Tab 丝滑平移）
+                Box(
+                    modifier = Modifier
+                        .offset(x = animatedPillX, y = 7.dp)
+                        .width(pillWidth)
+                        .height(pillHeight)
+                        .clip(CircleShape)
+                        .background(sem.iconWell)
+                        .border(0.5.dp, sem.subtleStroke.copy(alpha = 0.65f), CircleShape),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DESTINATIONS.forEachIndexed { idx, dest ->
+                        val selected = idx == activeSlot
+                        val count = badgeFor(idx)
+                        val interaction = remember { MutableInteractionSource() }
+                        val pressed by interaction.collectIsPressedAsState()
+
+                        val tint by animateColorAsState(
+                            targetValue = if (selected) sem.tabActive else sem.tabInactive,
+                            animationSpec = tween(DaymarkMotion.STATE_MS),
+                            label = "tabTint$idx",
+                        )
+                        val pressScale by animateFloatAsState(
+                            targetValue = if (pressed && !reduced) 0.88f else 1f,
+                            animationSpec = tween(DaymarkMotion.PRESS_MS, easing = DaymarkMotion.EaseOut),
+                            label = "tabPress$idx",
+                        )
+                        val liftY by animateDpAsState(
+                            targetValue = if (selected && !reduced) (-1.5).dp else 0.dp,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium,
+                            ),
+                            label = "tabLift$idx",
+                        )
+                        val selectPop = remember { Animatable(1f) }
+                        LaunchedEffect(selected) {
+                            if (selected && !reduced) {
+                                selectPop.snapTo(0.86f)
+                                selectPop.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.48f,
+                                        stiffness = 520f,
+                                    ),
+                                )
+                            } else {
+                                selectPop.snapTo(1f)
                             }
                         }
-                        Text(
-                            text = dest.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = tint,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(62.dp)
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(idx)
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(pillWidth)
+                                    .height(pillHeight)
+                                    .offset(y = liftY)
+                                    .graphicsLayer {
+                                        val s = pressScale * selectPop.value
+                                        scaleX = s
+                                        scaleY = s
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(contentAlignment = Alignment.TopEnd) {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = dest.label,
+                                        tint = tint,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    if (count > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .offset(x = 9.dp, y = (-4).dp)
+                                                .border(1.5.dp, sem.tabBarBg, CircleShape)
+                                                .clip(CircleShape)
+                                                .background(sem.offlineRed)
+                                                .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = if (count > 99) "99+" else "$count",
+                                                color = Color.White,
+                                                fontSize = 9.sp,
+                                                lineHeight = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                text = dest.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = tint,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
                     }
                 }
             }

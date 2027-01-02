@@ -762,6 +762,452 @@ class TestMobileBridgeEndToEnd(unittest.TestCase):
         finally:
             resp_svc.stop()
 
+    def test_mobile_upload_local_only_no_email_and_inbox_files(self):
+        from vigil import inbox as inbox_mod
+        from vigil.notify import Notifier
+
+        notifier = Notifier(self.storage)
+        self.storage.set_setting(
+            "notify",
+            {
+                "desktop_popup": False,
+                "toast": False,
+                "email": {"enabled": True, "to": "u@example.com", "host": "smtp.example.com"},
+                "webhooks": [{"enabled": True, "type": "generic", "url": "https://example.com/hook"}],
+            },
+        )
+        with mock.patch.object(notifier, "_email", return_value="ok") as m_mail, \
+             mock.patch.object(notifier, "_webhook", return_value="ok") as m_wh:
+            notifier.send_local({"name": "手机传文件", "id": None}, "remind", "已收到：photo.png")
+            m_mail.assert_not_called()
+            m_wh.assert_not_called()
+
+        ctx_remind = notifier._build_context({"name": "提醒", "id": None}, "remind", "内容", None, "提醒", "内容")
+        self.assertNotIn("测试通知", ctx_remind["subject"])
+        ctx_test = notifier._build_context({"name": "测试", "id": None}, "test", "内容", None, "测试", "内容")
+        self.assertIn("测试通知", ctx_test["subject"])
+
+        img_dir = tempfile.mkdtemp(prefix=".tmp_mshare_inbox_", dir=os.getcwd())
+        self.addCleanup(shutil.rmtree, img_dir, True)
+        png_path = os.path.join(img_dir, "demo.png")
+        pdf_path = os.path.join(img_dir, "doc (1).pdf")
+        tiny_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00"
+            b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        with open(png_path, "wb") as f:
+            f.write(tiny_png)
+        with open(pdf_path, "wb") as f:
+            f.write(b"%PDF-1.4 demo")
+
+        item = inbox_mod.capture_files(
+            self.storage,
+            source="mshare",
+            title="手机传来：demo.png、doc (1).pdf",
+            files=[{"name": "demo.png", "path": png_path}, {"name": "doc (1).pdf", "path": pdf_path}],
+        )
+        detail = self.storage.get_inbox_item(item["id"])
+        self.assertEqual(len(detail["assets"]), 1)
+        extracted = inbox_mod.extract_local_files(detail)
+        self.assertEqual(len(extracted), 2)
+        self.assertEqual(extracted[0]["kind"], "image")
+        self.assertTrue(extracted[0]["exists"])
+        self.assertEqual(extracted[1]["kind"], "pdf")
+
+        # 含中文/空格/括号的子目录文件通过 browse/download 正常下载
+        dev_id, secret = self._pair_device()
+        self.storage.update_mobile_device_permissions(dev_id, {"browse": True})
+        sub = os.path.join(img_dir, "子目录")
+        os.makedirs(sub, exist_ok=True)
+        nested = os.path.join(sub, "报告 (1) 测试.txt")
+        with open(nested, "w", encoding="utf-8") as f:
+            f.write("daymark browse download ok")
+        self.storage.set_setting("mobile", {"browse_roots": [{"name": "测试目录", "path": img_dir}]})
+
+        from urllib.parse import quote
+        import uuid as _uuid
+        raw_path = f"/mobile/v1/browse/download?root=0&rel={quote('子目录/报告 (1) 测试.txt', safe='')}"
+        ts = str(int(time.time()))
+        nonce = _uuid.uuid4().hex[:16]
+        sign = sign_request(secret, "GET", raw_path, ts, nonce, sha256_hex(b""))
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.bridge.port}{raw_path}",
+            headers={
+                "X-Daymark-Device": dev_id,
+                "X-Daymark-Ts": ts,
+                "X-Daymark-Nonce": nonce,
+                "X-Daymark-Sign": sign,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.read().decode("utf-8"), "daymark browse download ok")
+
+    def _open_sse(self, dev_id: str, secret: str, raw_path: str):
+        import http.client
+        import uuid as _uuid
+
+        ts = str(int(time.time()))
+        nonce = _uuid.uuid4().hex[:16]
+        sign = sign_request(secret, "GET", raw_path, ts, nonce, sha256_hex(b""))
+        conn = http.client.HTTPConnection("127.0.0.1", self.bridge.port, timeout=5)
+        conn.request(
+            "GET",
+            raw_path,
+            headers={
+                "X-Daymark-Device": dev_id,
+                "X-Daymark-Ts": ts,
+                "X-Daymark-Nonce": nonce,
+                "X-Daymark-Sign": sign,
+                "Accept": "text/event-stream",
+            },
+        )
+        return conn, conn.getresponse()
+
+    @staticmethod
+    def _read_sse_event(resp):
+        event = ""
+        event_id = ""
+        data_lines = []
+        while True:
+            raw = resp.readline()
+            if not raw:
+                return None
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line == "":
+                if event or data_lines or event_id:
+                    return {
+                        "event": event or "message",
+                        "id": event_id,
+                        "data": "\n".join(data_lines),
+                    }
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("event:"):
+                event = line[6:].strip()
+            elif line.startswith("id:"):
+                event_id = line[3:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].lstrip(" "))
+
+    def test_sse_events_realtime_push_and_revoke(self):
+        # ping 声明支持 sse 与 ai_stream
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.bridge.port}/mobile/v1/ping", timeout=3) as r:
+            ping = json.loads(r.read().decode("utf-8"))
+        self.assertIn("sse", ping["capabilities"])
+        self.assertIn("ai_stream", ping["capabilities"])
+
+        dev_id, secret = self._pair_device()
+        conn, resp = self._open_sse(dev_id, secret, "/mobile/v1/events")
+        try:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("text/event-stream", resp.getheader("Content-Type", ""))
+
+            first = self._read_sse_event(resp)
+            self.assertIsNotNone(first)
+            self.assertEqual(first["event"], "connected")
+
+            # 电脑端写待办 / 剪贴板 / 收件箱 / 共享清单，SSE 应即时推送对应域
+            seen: set[str] = set()
+            self.storage.add_todo("实时 SSE 测试待办")
+            ev1 = self._read_sse_event(resp)
+            self.assertIsNotNone(ev1)
+            self.assertEqual(ev1["event"], "change")
+            seen.update(json.loads(ev1["data"])["domains"])
+            self.assertIn("todos", seen)
+
+            self.storage.add_clipboard_item("text", content="实时剪贴板", text_preview="实时剪贴板")
+            ev2 = self._read_sse_event(resp)
+            self.assertIn("clipboard", json.loads(ev2["data"])["domains"])
+
+            self.storage.add_inbox_item("mshare", "测试收件", "内容", "", [])
+            ev3 = self._read_sse_event(resp)
+            self.assertIn("inbox", json.loads(ev3["data"])["domains"])
+
+            self.bridge.publish_event("shared")
+            ev4 = self._read_sse_event(resp)
+            self.assertIn("shared", json.loads(ev4["data"])["domains"])
+
+            # 撤销设备时立即断开其 SSE 长连接
+            self.bridge.events.close_device(dev_id)
+            eof = self._read_sse_event(resp)
+            self.assertIsNone(eof)
+        finally:
+            conn.close()
+
+    def test_sse_ai_stream_incremental_delta_and_device_isolation(self):
+        dev1, sec1 = self._pair_device("手机A")
+        dev2, sec2 = self._pair_device("手机B")
+
+        def fake_stream(messages, cfg, temperature=0.25, max_tokens=None, on_delta=None, usage_scene=""):
+            acc_t = ""
+            acc_r = ""
+            for chunk_r in ("先分析", "问题"):
+                acc_r += chunk_r
+                if on_delta:
+                    on_delta(acc_t, acc_r)
+                time.sleep(0.03)
+            for chunk_t in ("你好", "，", "这是", "SSE 流式回答！"):
+                acc_t += chunk_t
+                if on_delta:
+                    on_delta(acc_t, acc_r)
+                time.sleep(0.03)
+            return acc_t, acc_r, None
+
+        with mock.patch("vigil.settings_contract.llm_config", return_value={"api_key": "sk-test", "model": "test-sse-model"}), \
+             mock.patch("vigil.reports.llm_call_stream", side_effect=fake_stream):
+            st, ask = self._call(
+                dev1,
+                sec1,
+                "POST",
+                "/mobile/v1/ai/ask",
+                {"question": "测试流式输出", "use_history": False, "enable_tools": False},
+            )
+            self.assertEqual(st, 200)
+            job_id = ask["job_id"]
+
+            # 其他设备不得订阅本设备的 AI 流
+            conn_other, resp_other = self._open_sse(dev2, sec2, f"/mobile/v1/ai/stream?job_id={job_id}")
+            try:
+                self.assertEqual(resp_other.status, 404)
+            finally:
+                conn_other.close()
+
+            conn, resp = self._open_sse(dev1, sec1, f"/mobile/v1/ai/stream?job_id={job_id}")
+            try:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/event-stream", resp.getheader("Content-Type", ""))
+                buf_text = ""
+                buf_reason = ""
+                got_done = False
+                events_seen = []
+                while True:
+                    ev = self._read_sse_event(resp)
+                    if ev is None:
+                        break
+                    events_seen.append(ev["event"])
+                    payload = json.loads(ev["data"])
+                    if ev["event"] == "snapshot":
+                        buf_text = payload.get("text", "")
+                        buf_reason = payload.get("reasoning", "")
+                    elif ev["event"] == "delta":
+                        buf_text += payload.get("text_delta", "")
+                        buf_reason += payload.get("reasoning_delta", "")
+                    elif ev["event"] == "done":
+                        buf_text = payload.get("text", buf_text)
+                        buf_reason = payload.get("reasoning", buf_reason)
+                        got_done = True
+                        break
+                self.assertTrue(got_done)
+                self.assertIn("done", events_seen)
+                self.assertEqual(buf_text, "你好，这是SSE 流式回答！")
+                self.assertEqual(buf_reason, "先分析问题")
+            finally:
+                conn.close()
+
+    def test_composite_home_gzip_countdowns_note_images_and_sse_alerts(self):
+        import gzip as _gzip
+        import uuid as _uuid
+        from vigil.notify import Notifier
+        from vigil import notes as notes_mod
+
+        dev_id, secret = self._pair_device()
+
+        # 1. 倒数日接口与排序
+        today = time.strftime("%Y-%m-%d")
+        self.storage.add_countdown(title="今天里程碑", day=today, kind="countdown")
+        self.storage.add_countdown(title="明年周年", day="2020-01-01", kind="anniversary")
+        st_cd, cd_res = self._call(dev_id, secret, "GET", "/mobile/v1/countdowns?limit=10")
+        self.assertEqual(st_cd, 200)
+        self.assertGreaterEqual(len(cd_res["items"]), 2)
+        self.assertEqual(cd_res["items"][0]["title"], "今天里程碑")
+        self.assertEqual(cd_res["items"][0]["days_until"], 0)
+
+        # 2. 单次聚合首页接口 + Gzip 压缩响应
+        self.storage.add_todo("首页聚合验证待办 " + "x" * 120)
+        self.storage.add_note(title="首页笔记", body="内容" * 300)
+        raw_path = "/mobile/v1/home"
+        ts = str(int(time.time()))
+        nonce = _uuid.uuid4().hex[:16]
+        sign = sign_request(secret, "GET", raw_path, ts, nonce, sha256_hex(b""))
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.bridge.port}{raw_path}",
+            headers={
+                "X-Daymark-Device": dev_id,
+                "X-Daymark-Ts": ts,
+                "X-Daymark-Nonce": nonce,
+                "X-Daymark-Sign": sign,
+                "Accept-Encoding": "gzip",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Encoding"), "gzip")
+            home = json.loads(_gzip.decompress(resp.read()).decode("utf-8"))
+        self.assertTrue(home["ok"])
+        self.assertIn("status", home)
+        self.assertIn("dashboard", home)
+        self.assertGreaterEqual(len(home["countdowns"]), 1)
+        self.assertGreaterEqual(len(home["recent_notes"]), 1)
+
+        # 3. 笔记图片附件受控只读接口（正常 PNG 200 + 304 ETag；拒绝 SVG；删除笔记后 404）
+        tiny_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00"
+            b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        note = self.storage.add_note(title="图文笔记", body="![图](/api/notes/file/placeholder)")
+        saved_blob, _ = notes_mod.ingest_bytes(self.storage, tiny_png, "pic.png", convert_images=False)
+        sha = saved_blob["sha256"]
+        notes_mod.attach_to_note(self.storage, note["uid"], saved_blob, "pic.png")
+
+        img_path = f"/mobile/v1/notes/file/{sha}"
+        ts2 = str(int(time.time()))
+        n2 = _uuid.uuid4().hex[:16]
+        s2 = sign_request(secret, "GET", img_path, ts2, n2, sha256_hex(b""))
+        req_img = urllib.request.Request(
+            f"http://127.0.0.1:{self.bridge.port}{img_path}",
+            headers={"X-Daymark-Device": dev_id, "X-Daymark-Ts": ts2, "X-Daymark-Nonce": n2, "X-Daymark-Sign": s2},
+        )
+        with urllib.request.urlopen(req_img, timeout=5) as resp_img:
+            self.assertEqual(resp_img.status, 200)
+            self.assertEqual(resp_img.headers.get("Content-Type"), "image/png")
+            self.assertEqual(resp_img.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(resp_img.read(), tiny_png)
+
+        # 删除笔记后附件不再允许访问
+        self.storage.delete_note(note["uid"])
+        ts3 = str(int(time.time()))
+        n3 = _uuid.uuid4().hex[:16]
+        s3 = sign_request(secret, "GET", img_path, ts3, n3, sha256_hex(b""))
+        req_del = urllib.request.Request(
+            f"http://127.0.0.1:{self.bridge.port}{img_path}",
+            headers={"X-Daymark-Device": dev_id, "X-Daymark-Ts": ts3, "X-Daymark-Nonce": n3, "X-Daymark-Sign": s3},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx_del:
+            urllib.request.urlopen(req_del, timeout=5)
+        self.assertEqual(ctx_del.exception.code, 404)
+
+        # 4. 实时 SSE 告警推送（Notifier.emit_alert → event: alert）
+        notifier = Notifier(self.storage, dashboard_url="http://127.0.0.1:8686")
+        notifier.add_alert_listener(self.bridge._on_notifier_alert)
+        self.addCleanup(notifier.remove_alert_listener, self.bridge._on_notifier_alert)
+        conn, resp = self._open_sse(dev_id, secret, "/mobile/v1/events")
+        try:
+            self.assertEqual(self._read_sse_event(resp)["event"], "connected")
+            notifier.emit_alert("media", "图片处理已完成：compress", "已产出 3 个文件", level="info", key="m1")
+            ev = self._read_sse_event(resp)
+            self.assertIsNotNone(ev)
+            self.assertEqual(ev["event"], "alert")
+            al = json.loads(ev["data"])
+            self.assertEqual(al["kind"], "media")
+            self.assertIn("图片处理已完成", al["title"])
+        finally:
+            conn.close()
+
+        # 5. M13 手机发往电脑工作台直通链接（含 ?in= 参数与 send_local 不发邮件）
+        captured_urls = []
+        notifier.desktop_popup = lambda title, body, url, event="": (captured_urls.append(url) or True)
+        self.bridge.notifier = notifier
+        wb_dir = tempfile.mkdtemp(prefix=".tmp_wb_", dir=os.getcwd())
+        self.addCleanup(shutil.rmtree, wb_dir, True)
+        wb_img = os.path.join(wb_dir, "shot.png")
+        with open(wb_img, "wb") as f:
+            f.write(tiny_png)
+        self.bridge.notify_uploaded([{"name": "shot.png", "path": wb_img}], next_action="image_work")
+        self.assertTrue(any("#/images?in=" in u for u in captured_urls))
+
+        # 6. 多图连续推送到图片工作台（带 batch_id + batch_total=3）应合并为 1 条通知与 3 个 ?in= 参数
+        captured_urls.clear()
+        p1 = os.path.join(wb_dir, "m1.png")
+        p2 = os.path.join(wb_dir, "m2.png")
+        p3 = os.path.join(wb_dir, "m3.png")
+        for p in (p1, p2, p3):
+            with open(p, "wb") as f:
+                f.write(tiny_png)
+        self.bridge.enqueue_uploaded(dev_id, [{"name": "m1.png", "path": p1}], next_action="image_work", batch_id="b1", batch_total=3)
+        self.bridge.enqueue_uploaded(dev_id, [{"name": "m2.png", "path": p2}], next_action="image_work", batch_id="b1", batch_total=3)
+        self.assertEqual(len(captured_urls), 0)  # 尚未凑齐 3 张，不提前拆弹
+        self.bridge.enqueue_uploaded(dev_id, [{"name": "m3.png", "path": p3}], next_action="image_work", batch_id="b1", batch_total=3)
+        self.assertEqual(len(captured_urls), 1)
+        self.assertEqual(captured_urls[0].count("in="), 3)
+
+    def test_shutdown_now_and_browse_thumb_and_text_preview(self):
+        import uuid as _uuid
+
+        dev_id, secret = self._pair_device()
+        self.storage.update_mobile_device_permissions(dev_id, {
+            "files": True, "clipboard": True, "ocr": True, "records": True,
+            "ai": True, "remote": True, "auto": False, "browse": True, "totp": False,
+        })
+
+        # 1. 立刻关机遥控动作（Mock subprocess.run，确保不触发真机关机且正确调用 shutdown /s /t 2）
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            return mock.Mock(returncode=0)
+
+        with mock.patch("vigil.mobile.remote.subprocess.run", side_effect=fake_run):
+            st, res = self._call(dev_id, secret, "POST", "/mobile/v1/remote", {"action": "shutdown_now"})
+        self.assertEqual(st, 200)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["action"], "shutdown_now")
+        if os.name == "nt":
+            self.assertTrue(any(c[:3] == ["shutdown", "/s", "/t"] for c in calls))
+
+        # 2. 授权目录缩略图与文本预览（含安全越界拦截）
+        root_dir = tempfile.mkdtemp(prefix=".tmp_browse_", dir=os.getcwd())
+        self.addCleanup(shutil.rmtree, root_dir, True)
+        tiny_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x02\x00\x00\x00\x02"
+            b"\x08\x02\x00\x00\x00\xfd\xd4\x9as\x00\x00\x00\x12IDATx\x9cc\xf8\xcf"
+            b"\xc0\x00\x02\x00\x00\x05\x00\x01\x0d\n\x2d\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        # 用 Pillow 生成真实 64x64 PNG 以便测试缩放
+        from PIL import Image
+        img_path = os.path.join(root_dir, "demo.png")
+        Image.new("RGB", (64, 64), (30, 120, 240)).save(img_path, "PNG")
+        txt_path = os.path.join(root_dir, "notes.md")
+        with open(txt_path, "w", encoding="utf-8") as f:
+            f.write("# 标题\n正文内容 123\n")
+        env_path = os.path.join(root_dir, ".env")
+        with open(env_path, "w", encoding="utf-8") as f:
+            f.write("SECRET=topsecret\n")
+
+        self.storage.set_setting("mobile", {"browse_roots": [{"name": "测试目录", "path": root_dir}]})
+
+        # 2a. 图片缩略图 200 + ETag + 304
+        thumb_path = "/mobile/v1/browse/thumb?root=0&rel=demo.png&size=240"
+        ts = str(int(time.time()))
+        nonce = _uuid.uuid4().hex[:16]
+        sign = sign_request(secret, "GET", thumb_path, ts, nonce, sha256_hex(b""))
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.bridge.port}{thumb_path}",
+            headers={"X-Daymark-Device": dev_id, "X-Daymark-Ts": ts, "X-Daymark-Nonce": nonce, "X-Daymark-Sign": sign},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Content-Type"), "image/jpeg")
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            etag = resp.headers.get("ETag")
+            self.assertTrue(etag)
+            self.assertGreater(len(resp.read()), 100)
+
+        # 2b. 文本预览 200
+        st_p, prev = self._call(dev_id, secret, "GET", "/mobile/v1/browse/preview?root=0&rel=notes.md")
+        self.assertEqual(st_p, 200)
+        self.assertIn("正文内容 123", prev["text"])
+        self.assertEqual(prev["lines"], 3)
+
+        # 2c. 敏感文件与路径穿越必须 403 拦截
+        st_env, _ = self._call(dev_id, secret, "GET", "/mobile/v1/browse/preview?root=0&rel=.env")
+        self.assertEqual(st_env, 403)
+        st_esc, _ = self._call(dev_id, secret, "GET", "/mobile/v1/browse/preview?root=0&rel=../vigil.py")
+        self.assertEqual(st_esc, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

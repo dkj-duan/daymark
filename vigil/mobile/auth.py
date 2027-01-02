@@ -174,6 +174,8 @@ class UploadTicket:
     next_action: str
     source: str
     expires_at: float
+    batch_id: str = ""
+    batch_total: int = 1
 
 
 class UploadTicketStore:
@@ -184,7 +186,15 @@ class UploadTicketStore:
         self._lock = threading.Lock()
         self._tickets: dict[str, UploadTicket] = {}
 
-    def issue(self, device_id: str, *, next_action: str = "inbox", source: str = "app") -> UploadTicket:
+    def issue(
+        self,
+        device_id: str,
+        *,
+        next_action: str = "inbox",
+        source: str = "app",
+        batch_id: str = "",
+        batch_total: int = 1,
+    ) -> UploadTicket:
         tok = secrets.token_urlsafe(24)
         item = UploadTicket(
             ticket=tok,
@@ -192,6 +202,8 @@ class UploadTicketStore:
             next_action=str(next_action or "inbox")[:32],
             source=str(source or "app")[:32],
             expires_at=time.time() + self._ttl,
+            batch_id=str(batch_id or "").strip()[:48],
+            batch_total=max(1, min(100, int(batch_total or 1))),
         )
         with self._lock:
             self._prune_locked()

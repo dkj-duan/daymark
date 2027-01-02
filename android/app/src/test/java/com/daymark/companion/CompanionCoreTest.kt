@@ -2,9 +2,12 @@ package com.daymark.companion
 
 import com.daymark.companion.data.crypto.Signer
 import com.daymark.companion.data.remote.LanDiscovery
+import com.daymark.companion.data.remote.SseLineParser
 import com.daymark.companion.data.remote.WolSender
 import com.daymark.companion.domain.model.PairedPc
 import com.daymark.companion.ui.components.Formatters
+import com.daymark.companion.ui.components.MdBlock
+import com.daymark.companion.ui.components.parseMarkdownBlocks
 import com.daymark.companion.ui.pair.PairingQrParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -88,6 +91,10 @@ class CompanionCoreTest {
         assertEquals("", Formatters.distinctBody("发士大夫", "发士大夫"))
         assertEquals("", Formatters.distinctBody("灵感记录…", "灵感记录"))
         assertEquals("正文补充信息", Formatters.distinctBody("标题", "正文补充信息"))
+        assertEquals(
+            "文件：photo.png",
+            Formatters.distinctBody("手机传来：photo.png", """D:\软件\Vigil\data\mobile-inbox\2027-01-02\photo.png"""),
+        )
     }
 
     @Test
@@ -114,5 +121,57 @@ class CompanionCoreTest {
         assertEquals(0x34.toByte(), pkt[96])
         assertEquals(0x19.toByte(), pkt[101])
         assertNull(WolSender.buildMagicPacket("invalid"))
+    }
+
+    @Test
+    fun sseLineParserHandlesCommentsMultilineAndEvents() {
+        val parser = SseLineParser()
+        assertNull(parser.feedLine(": ping"))
+        assertNull(parser.feedLine(""))
+
+        assertNull(parser.feedLine("id: 7"))
+        assertNull(parser.feedLine("event: change"))
+        assertNull(parser.feedLine("""data: {"domains":["clipboard"]}"""))
+        val ev1 = parser.feedLine("")
+        assertNotNull(ev1)
+        assertEquals("7", ev1!!.id)
+        assertEquals("change", ev1.event)
+        assertEquals("""{"domains":["clipboard"]}""", ev1.data)
+
+        // 支持 CRLF 与多行 data 拼接
+        assertNull(parser.feedLine("event: delta\r"))
+        assertNull(parser.feedLine("data: line1\r"))
+        assertNull(parser.feedLine("data: line2\r"))
+        val ev2 = parser.feedLine("\r")
+        assertNotNull(ev2)
+        assertEquals("delta", ev2!!.event)
+        assertEquals("line1\nline2", ev2.data)
+
+        // EOF 无尾空行时 flush 吐出残帧
+        assertNull(parser.feedLine("event: done"))
+        assertNull(parser.feedLine("""data: {"done":true}"""))
+        val ev3 = parser.flush()
+        assertNotNull(ev3)
+        assertEquals("done", ev3!!.event)
+        assertEquals("""{"done":true}""", ev3.data)
+    }
+
+    @Test
+    fun markdownParserRecognizesInlineImagesAndTables() {
+        val md = """
+            # 笔记标题
+            ![架构图](/api/notes/file/${"a".repeat(64)})
+            | 列A | 列B |
+            | --- | --- |
+            | 1 | 2 |
+        """.trimIndent()
+        val blocks = parseMarkdownBlocks(md)
+        assertEquals(3, blocks.size)
+        val img = blocks[1] as MdBlock.Image
+        assertEquals("架构图", img.alt)
+        assertEquals("/api/notes/file/${"a".repeat(64)}", img.url)
+        val tbl = blocks[2] as MdBlock.Table
+        assertEquals(listOf("列A", "列B"), tbl.headers)
+        assertEquals(1, tbl.rows.size)
     }
 }

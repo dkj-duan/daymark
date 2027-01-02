@@ -301,11 +301,20 @@ export default function PdfToolsPage({ initialIn, initialIns }) {
     const pdfCount = all.filter((p) => /\.pdf$/i.test(p)).length;
     if (pdfCount === 0) {
       setTool('images');
-      setPaths(all);
+      setPaths((prev) => {
+        const merged = [...prev];
+        all.forEach((p) => { if (!merged.includes(p)) merged.push(p); });
+        return merged;
+      });
     } else {
       const pdfs = all.filter((p) => /\.pdf$/i.test(p));
-      setTool(pdfs.length === 1 ? 'compress' : 'merge');
-      setPaths(pdfs);
+      setPaths((prev) => {
+        const existingPdfs = prev.filter((p) => /\.pdf$/i.test(p));
+        const merged = [...existingPdfs];
+        pdfs.forEach((p) => { if (!merged.includes(p)) merged.push(p); });
+        setTool(merged.length === 1 ? 'compress' : 'merge');
+        return merged;
+      });
     }
     setResult(null);
     if (inbox.length) clearPdfInbox();

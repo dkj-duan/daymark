@@ -7,12 +7,14 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
 import com.daymark.companion.DaymarkApp
 import com.daymark.companion.MainActivity
 import com.daymark.companion.R
@@ -48,6 +50,12 @@ class TransferCoordinator(private val context: Context) {
         val pc = app.container.deviceStore.activePc() ?: return
 
         startForegroundSafely()
+        val batchId = if (uris.size > 1) UUID.randomUUID().toString().take(12) else ""
+        val batchTotal = uris.size
+        val batchDone = AtomicInteger(0)
+        val batchOk = AtomicInteger(0)
+        val batchFail = AtomicInteger(0)
+
         uris.forEach { uri ->
             val id = UUID.randomUUID().toString().take(12)
             val name = queryDisplayName(uri)
@@ -67,6 +75,8 @@ class TransferCoordinator(private val context: Context) {
                     uri = uri,
                     nextAction = nextAction,
                     source = source,
+                    batchId = batchId,
+                    batchTotal = batchTotal,
                     onCallReady = { call -> runningCalls[id] = call },
                     onProgress = { sent, total, bps ->
                         updateTask(id) {
@@ -82,13 +92,14 @@ class TransferCoordinator(private val context: Context) {
                 runningCalls.remove(id)
                 when (res) {
                     is AppResult.Success -> {
+                        batchOk.incrementAndGet()
                         updateTask(id) {
                             it.copy(
                                 status = TransferStatus.DONE,
                                 transferredBytes = it.totalBytes.coerceAtLeast(1L),
                             )
                         }
-                        if (app.container.deviceStore.notifyOnTransferDone.value) {
+                        if (batchTotal == 1 && app.container.deviceStore.notifyOnTransferDone.value) {
                             TransferService.notifyResult(
                                 context = context,
                                 title = "已发送到电脑",
@@ -99,13 +110,14 @@ class TransferCoordinator(private val context: Context) {
                     }
                     is AppResult.Failure -> {
                         val cancelled = res.code == "CANCELLED"
+                        if (!cancelled) batchFail.incrementAndGet()
                         updateTask(id) {
                             it.copy(
                                 status = if (cancelled) TransferStatus.CANCELLED else TransferStatus.FAILED,
                                 error = res.message,
                             )
                         }
-                        if (!cancelled && app.container.deviceStore.notifyOnTransferDone.value) {
+                        if (batchTotal == 1 && !cancelled && app.container.deviceStore.notifyOnTransferDone.value) {
                             TransferService.notifyResult(
                                 context = context,
                                 title = "发送失败：$name",
@@ -113,6 +125,22 @@ class TransferCoordinator(private val context: Context) {
                                 success = false,
                             )
                         }
+                    }
+                }
+                if (batchTotal > 1 && batchDone.incrementAndGet() >= batchTotal && app.container.deviceStore.notifyOnTransferDone.value) {
+                    val okCnt = batchOk.get()
+                    val failCnt = batchFail.get()
+                    if (okCnt > 0 || failCnt > 0) {
+                        TransferService.notifyResult(
+                            context = context,
+                            title = if (failCnt == 0) "已发送 $okCnt 个文件到电脑" else "发送完成：成功 $okCnt，失败 $failCnt",
+                            message = if (nextAction in listOf("image_work", "pdf_work", "media_work")) {
+                                "已在电脑端合并加入对应工作台"
+                            } else {
+                                "已在电脑端合并收件"
+                            },
+                            success = failCnt == 0,
+                        )
                     }
                 }
                 stopForegroundIfIdle()
@@ -293,10 +321,17 @@ class TransferService : Service() {
             }
             return START_NOT_STICKY
         }
-        startForeground(
-            NOTIF_PROGRESS_ID,
-            buildProgressNotification(this, "", "正在与日迹电脑传输文件…", 0, 0, true),
-        )
+        val notif = buildProgressNotification(this, "", "正在与日迹电脑传输文件…", 0, 0, true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_PROGRESS_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } else {
+            startForeground(NOTIF_PROGRESS_ID, notif)
+        }
         return START_NOT_STICKY
     }
 

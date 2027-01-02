@@ -15,6 +15,7 @@ class InboxStorageMixin:
             for position, (sha, name) in enumerate(assets):
                 self._execute('INSERT INTO inbox_assets (item_id, position, sha256, name) VALUES (?, ?, ?, ?)',
                               (item_id, position, sha, name))
+            self._emit_change('inbox')
         return self.get_inbox_item(item_id)
 
     def get_inbox_item(self, item_id: str) -> dict | None:
@@ -34,6 +35,7 @@ class InboxStorageMixin:
         with self.transaction():
             self._execute('DELETE FROM inbox_assets WHERE item_id = ?', (item_id,))
             self._execute('DELETE FROM inbox_items WHERE id = ?', (item_id,))
+            self._emit_change('inbox')
 
     def list_inbox_items(self, state: str, query: str, limit: int, offset: int, *, created_between=None) -> dict:
         where = ' WHERE state = ?'
@@ -58,4 +60,7 @@ class InboxStorageMixin:
         result = self._execute(
             "UPDATE inbox_items SET state = ?, target_kind = ?, target_id = ?, updated_at = ? "
             "WHERE id = ? AND state = 'pending'", (state, kind, target_id, now_ms(), item_id))
-        return result.rowcount == 1
+        ok = result.rowcount == 1
+        if ok:
+            self._emit_change('inbox')
+        return ok
