@@ -190,11 +190,11 @@
 .trend-radar-feed.card { min-width: 0; padding: 0; container-type: inline-size; }
 .trend-radar-feed-head { min-height: 46px; padding-block: 10px; border-bottom: 1px solid var(--soft-border); }
 .trend-radar-feed-title h3 { margin: 0 4px 0 0; font-size: 14px; font-weight: 650; color: var(--text); }
-.trend-radar-feed-controls { justify-content: flex-end; margin-inline-start: auto; }
-.trend-radar-search { width: min(100%, 226px); }
+.trend-radar-feed-controls { justify-content: flex-end; margin-inline-start: auto; flex: 0 1 auto; }
+.trend-radar-search { width: 220px; max-width: 100%; flex: 0 1 220px; }
 .trend-radar-search .ant-input-prefix { color: var(--text3); }
-.trend-radar-select { width: 108px; max-width: 100%; }
-.trend-radar-sort { min-width: 108px; }
+.trend-radar-select { width: 112px; max-width: 100%; flex: none; }
+.trend-radar-sort { min-width: 108px; flex: none; }
 
 .trend-radar-hit {
   display: grid;
