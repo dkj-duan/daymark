@@ -31,17 +31,20 @@ class TrendingStorageMixin:
             "fetched_at = excluded.fetched_at",
             (str(key), json.dumps(payload, ensure_ascii=False), now_ms()))
 
-    def gh_trending_latest_before(self, date: str, scope: str, lang: str = ""):
+    def gh_trending_latest_before(self, date: str, scope: str, lang: str = "",
+                                  *, namespace: str = ""):
         """同一榜（可选语言）在 date 之前最近一天的成功缓存，没有返回 None。
 
         key 形如 `<日期>|<scope>[|<语言>]`，主键天然按日期有序：`key < date` 倒序
         取第一条就是上一期的快照。给「今天还没抓到时先回旧榜」用。"""
         suffix = "|" + str(scope) + (("|" + str(lang)) if lang else "")
         esc = suffix.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        prefix = f"{namespace}|" if namespace else ""
         row = self._fetch_one(
             "SELECT key, payload, fetched_at FROM gh_trending "
-            "WHERE key < ? AND key LIKE ? ESCAPE '!' ORDER BY key DESC LIMIT 1",
-            (str(date), "%" + esc))
+            "WHERE key >= ? AND key < ? AND key LIKE ? ESCAPE '!' "
+            "ORDER BY key DESC LIMIT 1",
+            (prefix, prefix + str(date), "%" + esc))
         if not row:
             return None
         try:
@@ -51,7 +54,8 @@ class TrendingStorageMixin:
         if not isinstance(data, dict):
             return None
         data.setdefault("fetched_at", row["fetched_at"])
-        return {"key": row["key"], "date": str(row["key"]).split("|", 1)[0], "payload": data}
+        key = row["key"]
+        return {"key": key, "date": key.removeprefix(prefix).split("|", 1)[0], "payload": data}
 
     def gh_trending_recent(self, limit: int = 60) -> list[dict]:
         """按抓取时间倒序取缓存行 [{key, payload}]；搜索与启动器共用。
@@ -63,6 +67,7 @@ class TrendingStorageMixin:
         「同一 repo 留最近一天」的语义。"""
         cur = self._execute(
             "SELECT key, payload FROM gh_trending "
+            "WHERE key NOT GLOB 'comm|*' AND key NOT GLOB 'comm_ai|*' "
             "ORDER BY fetched_at DESC, key DESC LIMIT ?", (max(1, int(limit)),))
         out = []
         for r in cur.fetchall():
@@ -234,7 +239,9 @@ class TrendingStorageMixin:
     def gh_trending_history_rows(self, limit_rows: int = 400) -> list[dict]:
         """按日期升序取全部缓存行 [{key, payload}]，供 sparkline 与多项目历史对比使用。"""
         rows = self._fetch_all(
-            "SELECT key, payload FROM gh_trending ORDER BY key DESC LIMIT ?",
+            "SELECT key, payload FROM gh_trending "
+            "WHERE key NOT GLOB 'comm|*' AND key NOT GLOB 'comm_ai|*' "
+            "ORDER BY key DESC LIMIT ?",
             (max(1, int(limit_rows)),))
         out = []
         for r in reversed(rows):
