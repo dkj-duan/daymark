@@ -28,6 +28,7 @@ from .monitor import MonitorStorageMixin
 from .notes import NotesStorageMixin
 from .passwords import PasswordsStorageMixin
 from .project_workspace import ProjectWorkspaceStorageMixin
+from .repo_eval import RepoEvalStorageMixin
 from .proxy import ProxyStorageMixin
 from .report import ReportStorageMixin
 from .stats import StatsStorageMixin
@@ -55,6 +56,7 @@ class Storage(
     MonitorStorageMixin,
     ReportStorageMixin,
     ProjectWorkspaceStorageMixin,
+    RepoEvalStorageMixin,
     ClipboardStorageMixin,
     TodoStorageMixin,
     StatsStorageMixin,

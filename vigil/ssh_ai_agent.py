@@ -58,7 +58,7 @@ _REDACT_RULES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S),
      "[已脱敏:私钥内容]"),
     (re.compile(r"(?i)(authorization\s*:\s*bearer\s+)[^\s\"']+"), r"\1[已脱敏]"),
-    (re.compile(r"(?i)([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|secret[_-]?key|auth[_-]?token|"
+    (re.compile(r"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|secret[_-]?key|auth[_-]?token|"
                 r"password|passwd|pwd|pass|secret|token)\s*[:=]\s*)"
                 r"([\"']?)([^\s\"'#,;]{3,})(\2)"),
      r"\1\2[已脱敏]\4"),

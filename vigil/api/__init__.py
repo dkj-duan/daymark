@@ -56,6 +56,7 @@ from .project_workspace import ProjectWorkspaceApiMixin
 from .qr import QrApiMixin
 from .record import RecordApiMixin
 from .report import ReportApiMixin
+from .repo_eval import RepoEvalApiMixin
 from .settings import SettingsApiMixin
 from .sync import SyncApiMixin
 from .todo import TodoApiMixin
@@ -118,6 +119,7 @@ class Api(
     SshApiMixin,
     SshExtApiMixin,
     TrendingApiMixin,
+    RepoEvalApiMixin,
     IpApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
@@ -313,6 +315,14 @@ class Api(
             ("GET", re.compile(r"^/api/calendar/month$"), self.calendar_month),
             ("GET", re.compile(r"^/api/calendar/day$"), self.calendar_day),
             ("GET", re.compile(r"^/api/trending$"), self.trending_get),
+            ("GET", re.compile(r"^/api/trending/eval/config$"), self.repo_eval_config_get),
+            ("POST", re.compile(r"^/api/trending/eval/config$"), self.repo_eval_config_save),
+            ("POST", re.compile(r"^/api/trending/eval/start$"), self.repo_eval_start),
+            ("GET", re.compile(r"^/api/trending/eval/runs$"), self.repo_eval_runs),
+            ("GET", re.compile(r"^/api/trending/eval/runs/([a-f0-9]{32})$"), self.repo_eval_run_get),
+            ("POST", re.compile(r"^/api/trending/eval/runs/([a-f0-9]{32})/cancel$"), self.repo_eval_run_cancel),
+            ("POST", re.compile(r"^/api/trending/eval/runs/([a-f0-9]{32})/save-note$"), self.repo_eval_run_save_note),
+            ("DELETE", re.compile(r"^/api/trending/eval/runs/([a-f0-9]{32})$"), self.repo_eval_run_delete),
             ("POST", re.compile(r"^/api/trending/item-summarize$"),
              self.trending_item_summarize),
             ("POST", re.compile(r"^/api/trending/ai-search$"), self.trending_ai_search),
