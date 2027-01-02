@@ -29,6 +29,7 @@ from .notes import NotesStorageMixin
 from .passwords import PasswordsStorageMixin
 from .project_workspace import ProjectWorkspaceStorageMixin
 from .proxy import ProxyStorageMixin
+from .radar import RadarStorageMixin
 from .report import ReportStorageMixin
 from .stats import StatsStorageMixin
 from .ssh import SshStorageMixin
@@ -72,6 +73,7 @@ class Storage(
     CalStorageMixin,
     LauncherStorageMixin,
     TrendingStorageMixin,
+    RadarStorageMixin,
     FilesStorageMixin,
     LanStorageMixin,
     ProxyStorageMixin,

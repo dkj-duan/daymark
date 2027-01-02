@@ -932,6 +932,9 @@ def ai_search(storage: object, query: str, limit: int = 20, *,
     }
 
 
+search_repos = ai_search
+
+
 # ---------- 搜索结果的 AI 解读 ----------
 
 def summarize_search_item(storage: object, repo: str, regen: bool = False) -> dict:

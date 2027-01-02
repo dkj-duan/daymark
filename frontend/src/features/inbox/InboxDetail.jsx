@@ -24,6 +24,7 @@ const SOURCES = {
   proxy: { label: '网络抓包', tone: 'blue', icon: <RadarChartOutlined /> },
   ssh: { label: 'SSH 终端', tone: 'indigo', icon: <CodeOutlined /> },
   trending: { label: 'GitHub 热榜', tone: 'purple', icon: <FireOutlined /> },
+  github_radar: { label: '寻宝雷达', tone: 'purple', icon: <RadarChartOutlined /> },
   lan: { label: '局域网接收', tone: 'cyan', icon: <ShareAltOutlined /> },
   mshare: { label: '手机传文件', tone: 'indigo', icon: <MobileOutlined /> },
   site: { label: '站点监控', tone: 'orange', icon: <GlobalOutlined /> },
@@ -334,6 +335,11 @@ export default function InboxDetail({ item, working, onOrganize, onDelete, go })
       />
 
       <div className="rw-detail-body ib-detail-body">
+        {item.source === 'github_radar' && item.source_ref === '#/trending?tab=radar' && (
+          <div>
+            <Button icon={<RadarChartOutlined />} onClick={() => go(item.source_ref)}>打开寻宝雷达</Button>
+          </div>
+        )}
         {bodyText && (
           <section className="ib-copy-card">
             <InboxContentView text={bodyText} itemId={item.id} onCopy={copyText} />

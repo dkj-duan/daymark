@@ -1,0 +1,89 @@
+.trend-radar {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.trend-radar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+
+.trend-radar h2,
+.trend-radar h3,
+.trend-radar p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.trend-radar h2 { font-size: 18px; }
+.trend-radar h2 .anticon { color: var(--primary); }
+.trend-radar h3 { font-size: 15px; }
+
+.trend-radar-tasks,
+.trend-radar-fields {
+  display: grid;
+  gap: 0 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 146px), 1fr));
+}
+
+.trend-radar-tasks {
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+}
+
+.trend-radar-card {
+  display: grid;
+  align-content: start;
+  gap: 9px;
+  min-width: 0;
+  padding: 14px;
+}
+
+.trend-radar-goal,
+.trend-radar-hit p {
+  color: var(--text2);
+  white-space: pre-line;
+}
+
+.trend-radar-hit-main { min-width: 0; }
+.trend-radar-meta,
+.trend-radar-hit-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.trend-radar-meta { color: var(--text3); font-size: 12px; }
+.trend-radar-hit p { margin-top: 4px; }
+.trend-radar-feed { padding: 0; }
+.trend-radar-feed-head { padding: 14px 16px; }
+.trend-radar-feed-head .ant-select { min-width: 118px; }
+
+.trend-radar-hit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  border-top: 1px solid var(--border);
+  padding: 12px 16px;
+}
+
+.trend-radar-repo {
+  cursor: pointer;
+  text-align: start;
+  overflow-wrap: anywhere;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+.trend-radar-pages { padding: 12px 16px; }
+.trend-radar-presets { margin-bottom: 12px; }
+.trend-radar-fields .ant-input-number,
+.trend-radar-fields .ant-picker { width: 100%; }
