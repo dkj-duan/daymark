@@ -39,13 +39,15 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Configure release signing (optional secrets)
-        if: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -z "$ANDROID_KEYSTORE_B64" ]; then
+            exit 0
+          fi
           echo "$ANDROID_KEYSTORE_B64" | base64 --decode > release.jks
           cat <<EOF > signing.properties
           storeFile=../release.jks

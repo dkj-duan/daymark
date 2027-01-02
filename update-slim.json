@@ -1,10 +1,10 @@
 {
-  "version": "2.7.2-beta.1",
+  "version": "2.7.2-beta.2",
   "channel": "slim",
-  "notes": "原生 Android「日迹伴侣」全能升级 · 媒体草稿工作台与批量导出 · 文件管理/AI 批量重命名 · 开发日志批量补写 · 小窗失焦自动收起",
-  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.2-beta.1/DaymarkSetup-slim-2.7.2-beta.1.exe",
+  "notes": "GitHub 热榜与寻宝雷达升级 · 手机传文件骨架修复 · Android 首启开屏",
+  "url": "https://github.com/dkj-duan/daymark/releases/download/v2.7.2-beta.2/DaymarkSetup-slim-2.7.2-beta.2.exe",
   "fallback_urls": [],
-  "size": 183347408,
-  "published_at": "2027-01-02",
-  "sha256": "771b2053c64ee4136155a0cc6180466b566b3ad6dd330fba10f49011fcd7604c"
+  "size": 183503780,
+  "published_at": "2027-01-03",
+  "sha256": "4f6106f0efa30419ebc560abcbc393ffe887f3cbada87df8047b583ed1ffec0e"
 }
