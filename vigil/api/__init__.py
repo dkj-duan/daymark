@@ -26,6 +26,7 @@ from .app import AppApiMixin
 from .audio import AudioApiMixin
 from .calendar import CalendarApiMixin
 from .clipboard import ClipboardApiMixin
+from .community import CommunityApiMixin
 from .countdowns import CountdownApiMixin
 from .compare import CompareApiMixin
 from .devlog import DevlogApiMixin
@@ -91,6 +92,7 @@ class Api(
     AppApiMixin,
     ClipboardApiMixin,
     InboxApiMixin,
+    CommunityApiMixin,
     CompareApiMixin,
     FilesApiMixin,
     JsonToolsApiMixin,
@@ -313,6 +315,9 @@ class Api(
             ("GET", re.compile(r"^/api/calendar/month$"), self.calendar_month),
             ("GET", re.compile(r"^/api/calendar/day$"), self.calendar_day),
             ("GET", re.compile(r"^/api/trending$"), self.trending_get),
+            ("GET", re.compile(r"^/api/community/boards$"), self.community_boards_get),
+            ("POST", re.compile(r"^/api/community/discuss-summary$"), self.community_discuss_summary),
+            ("POST", re.compile(r"^/api/community/to-inbox$"), self.community_to_inbox),
             ("POST", re.compile(r"^/api/trending/item-summarize$"),
              self.trending_item_summarize),
             ("POST", re.compile(r"^/api/trending/ai-search$"), self.trending_ai_search),

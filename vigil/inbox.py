@@ -6,7 +6,7 @@ from pathlib import Path
 from . import clipboard_merge, notes, ocr_notes
 
 MAX_BODY_CHARS = 100_000
-CAPTURE_SOURCES = frozenset({'quick', 'clipboard', 'proxy', 'ssh', 'trending', 'lan', 'site', 'mshare'})
+CAPTURE_SOURCES = frozenset({'quick', 'clipboard', 'proxy', 'ssh', 'trending', 'community', 'lan', 'site', 'mshare'})
 DESTINATIONS = frozenset({'note', 'todo', 'report', 'countdown'})
 _DAY_RE = re.compile(r'\b(20\d{2})-(\d{2})-(\d{2})\b')
 

@@ -1,0 +1,73 @@
+.community-boards {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: 10px;
+}
+
+.community-toolbar,
+.community-controls,
+.community-actions,
+.community-digest-heading,
+.community-digest-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.community-toolbar {
+  flex-direction: row;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.community-controls { flex-wrap: wrap; }
+.community-controls .ant-input-affix-wrapper { width: min(205px, 100%); }
+.community-controls .ant-select { width: 94px; }
+
+.community-board-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1px 2px 26px;
+}
+
+.community-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+.community-card .community-title { white-space: normal; overflow-wrap: anywhere; }
+.community-title:hover { color: var(--primary); }
+.community-card .community-repo { margin: 0; height: auto; padding: 0 4px; font-size: 11px; }
+.community-side { display: grid; justify-items: end; gap: 6px; }
+.community-actions { flex-wrap: wrap; gap: 4px; }
+
+.community-digest { display: grid; gap: 12px; max-height: 68vh; overflow-y: auto; }
+.community-digest-heading { justify-content: space-between; color: var(--text2); }
+.community-digest-heading a { flex: none; }
+.community-digest-loading { padding: 14px 0; color: var(--text2); }
+.community-preview { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.community-preview summary { cursor: pointer; font-size: 12px; font-weight: 600; }
+.community-preview p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.community-comments { display: grid; gap: 10px; margin: 10px 0 0; padding: 0; list-style: none; }
+.community-comments li { padding-top: 8px; border-top: 1px solid var(--border); }
+.community-comments li.is-reply { margin-inline-start: 16px; padding-inline-start: 10px; border-inline-start: 2px solid var(--border); }
+.community-comment-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--text3); }
+
+@media (max-width: 800px) {
+  .community-card { grid-template-columns: auto minmax(0, 1fr); }
+  .community-side {
+    display: flex;
+    grid-column: 2;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+}

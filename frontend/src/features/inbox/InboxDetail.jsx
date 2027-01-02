@@ -24,6 +24,7 @@ const SOURCES = {
   proxy: { label: '网络抓包', tone: 'blue', icon: <RadarChartOutlined /> },
   ssh: { label: 'SSH 终端', tone: 'indigo', icon: <CodeOutlined /> },
   trending: { label: 'GitHub 热榜', tone: 'purple', icon: <FireOutlined /> },
+  community: { label: '社区热榜', tone: 'purple', icon: <GlobalOutlined /> },
   lan: { label: '局域网接收', tone: 'cyan', icon: <ShareAltOutlined /> },
   mshare: { label: '手机传文件', tone: 'indigo', icon: <MobileOutlined /> },
   site: { label: '站点监控', tone: 'orange', icon: <GlobalOutlined /> },
