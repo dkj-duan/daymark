@@ -119,6 +119,7 @@ import com.daymark.companion.ui.records.NoteDetailScreen
 import com.daymark.companion.ui.records.RecordsScreen
 import com.daymark.companion.ui.remote.RemoteScreen
 import com.daymark.companion.ui.settings.SettingsScreen
+import com.daymark.companion.ui.startup.FirstLaunchIntro
 import com.daymark.companion.ui.theme.DaymarkMotion
 import com.daymark.companion.ui.theme.DaymarkTheme
 import com.daymark.companion.ui.theme.LocalDaymarkSemantics
@@ -167,6 +168,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         consumeIntent(intent)
         val container = (application as DaymarkApp).container
+        val launchPreferences = getPreferences(MODE_PRIVATE)
 
         setContent {
             val themeMode by container.deviceStore.themeMode.collectAsState()
@@ -194,11 +196,13 @@ class MainActivity : ComponentActivity() {
             }
 
             DaymarkTheme(themeMode = themeMode, useDynamicColor = dynamicColor) {
-                DaymarkRoot(
-                    container = container,
-                    deepLinkDest = pendingDest,
-                    onConsumeDeepLink = { deepLinkDest.value = null },
-                )
+                FirstLaunchIntro(launchPreferences) {
+                    DaymarkRoot(
+                        container = container,
+                        deepLinkDest = pendingDest,
+                        onConsumeDeepLink = { deepLinkDest.value = null },
+                    )
+                }
             }
         }
     }

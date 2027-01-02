@@ -698,7 +698,7 @@
 @media (max-width: 960px) {
   .ms-workbench {
     grid-template-columns: 1fr;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(260px, 1fr);
     overflow-y: auto;
   }
 }

@@ -1,9 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="daymark_launch_background">#F2F3F7</color>
+    <bool name="daymark_launch_light_bars">true</bool>
+
     <style name="Theme.DaymarkCompanion" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/daymark_launch_background</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">@bool/daymark_launch_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/daymark_launch_light_bars</item>
     </style>
 
     <style name="Theme.DaymarkCompanion.Translucent" parent="android:Theme.Material.Light.NoActionBar">

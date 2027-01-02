@@ -2,6 +2,7 @@ __pycache__/
 .tmp-*/
 *.pyc
 data/
+!android/app/src/main/java/com/daymark/companion/data/
 .vigil/
 frontend/node_modules/
 .zcode/

@@ -289,36 +289,67 @@ export function MShareRouteSkeleton() {
   return (
     <div className="page ms-screen">
       <PageHead
-        icon={<MobileOutlined />} title="手机传文件" sub="扫码在同一局域网互传文件，不经云端"
-        stats={<Bar width={76} height={24} radius={999} />}
-        acts={<Bar width={154} height={32} radius={8} />}
+        icon={<MobileOutlined />} title="手机传文件" sub="局域网扫码直连 · 文件与剪贴板双向同步，不经云端"
+        stats={<Bar width={73} height={28} radius={999} />}
+        acts={<Bar width={128} height={32} radius={8} />}
       />
-      <div className="ms-body">
-        <div className="card ms-conn">
-          <div className="ms-card-label"><Bar width={40} height={13} /></div>
-          <div className="ms-idle">
-            <IconTile size={64} radius={16} />
-            <Bar width={170} height={16} />
-            <Bar width={260} height={12} />
-            <Bar width={150} height={36} radius={8} style={{ marginTop: 8 }} />
+      <div className="ms-workbench">
+        <aside className="ms-rail">
+          <div className="ms-rail-mode">
+            {bars(['100%', '100%'], 30, 7)}
           </div>
-        </div>
-        <div className="card ms-share">
-          <div className="ms-card-head">
-            <Row gap={8}><Bar width={96} height={14} /><Bar width={24} height={12} /></Row>
-            <Bar width={68} height={24} radius={6} />
+          <div className="ms-app-rail ms-scroll">
+            <div className="ms-app-svc">
+              <Col gap={6}>
+                <Bar width={104} height={13} />
+                <Bar width={178} height={11} />
+              </Col>
+              <Bar width={28} height={16} radius={999} />
+            </div>
+            <div className="ms-app-cta">
+              <Bar height={32} radius={8} />
+              <Col gap={4} style={{ alignItems: 'center' }}>
+                <Bar width="94%" height={12} />
+                <Bar width="38%" height={12} />
+              </Col>
+            </div>
+            <div className="ms-dev-section">
+              <div className="ms-dev-head">
+                <Bar width={94} height={13} />
+                <Bar width={24} height={24} radius={6} />
+              </div>
+              <div className="ms-dev-empty"><Bar width="83%" height={12} /></div>
+            </div>
+            <div className="ms-dev-section" style={{ marginTop: 12 }}>
+              <Bar width={142} height={14} />
+              <Row gap={6}>
+                <Bar height={24} radius={6} />
+                <Bar width={50} height={24} radius={6} />
+              </Row>
+            </div>
           </div>
-          <div className="ms-empty"><Bar width={140} height={12} /></div>
-        </div>
-        <div className="card ms-recv">
-          <div className="ms-card-head">
-            <Bar width={96} height={14} />
-            <Row gap={6}>{bars([28, 28], 24, 6)}</Row>
+          <div className="ms-net-box">
+            <div className="ms-net-row">{bars([48, 144], 14)}</div>
+            <div className="ms-fw-row">
+              <Bar width={138} height={12} />
+              <Bar width={100} height={24} radius={6} />
+            </div>
           </div>
-          <div className="ms-empty"><Bar width={140} height={12} /></div>
-        </div>
+        </aside>
+        <section className="ms-stage">
+          <div className="ms-stage-head">
+            <div className="ms-tabs">{bars([98, 98, 74], 30, 7)}</div>
+            <div className="ms-stage-acts">{bars([24, 24, 84], 24, 6)}</div>
+          </div>
+          <div className="ms-pane">
+            <div className="ms-empty">
+              <IconTile size={28} radius={6} />
+              <Bar width={112} height={16} />
+              <Bar width={320} height={13} style={{ maxWidth: '100%' }} />
+            </div>
+          </div>
+        </section>
       </div>
-      <div className="ms-dock"><Bar width={340} height={11} style={{ margin: '0 auto' }} /></div>
     </div>
   );
 }

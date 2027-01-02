@@ -6,6 +6,7 @@ import {
   PlusOutlined, QrcodeOutlined, ReloadOutlined, RobotOutlined, ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
+import { usePageInitialLoads } from '../../components/PagePreparation.jsx';
 
 const fmtShortTime = (ts) => {
   if (!ts) return '尚未连接';
@@ -37,9 +38,7 @@ export default function MobileCompanionRail({ activeIp }) {
     } catch { /* 服务未就绪 */ }
   }, []);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  usePageInitialLoads(load);
 
   useEffect(() => {
     if (!st?.pairing) return undefined;
