@@ -224,6 +224,8 @@ class _MobileHandler(BaseHTTPRequestHandler):
             res = bridge.router.dispatch(method, raw_path, payload, device)
             self._send_json(res, 200)
         except MobileError as exc:
+            if path == "/mobile/v1/pair":
+                log.warning("手机配对请求被拒绝（%s）：%s", exc.code, exc.message)
             self._send_error(exc.status, exc.code, exc.message)
         except Exception as exc:  # noqa: BLE001
             log.exception("手机伴侣接口异常 %s %s", method, path)

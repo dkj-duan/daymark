@@ -168,53 +168,58 @@ class MobileRouter:
 
     def handle_pair(self, body: dict, remote_ip: str) -> dict:
         code = str((body or {}).get("code") or (body or {}).get("pair_code") or "").strip()
+        sess = self.bridge.pairing.current()
         ok, err_code, err_msg = self.bridge.pairing.consume(code)
         if not ok:
             status = 429 if err_code == "PAIR_LOCKED" else 400
             raise MobileError(status, err_code, err_msg)
 
-        name = str((body or {}).get("device_name") or "Android 手机").strip()[:80] or "Android 手机"
-        model = str((body or {}).get("device_model") or "").strip()[:80]
-        app_ver = str((body or {}).get("app_version") or "1.0.0").strip()[:32]
+        try:
+            name = str((body or {}).get("device_name") or "Android 手机").strip()[:80] or "Android 手机"
+            model = str((body or {}).get("device_model") or "").strip()[:80]
+            app_ver = str((body or {}).get("app_version") or "1.0.0").strip()[:32]
 
-        cfg = mobile_settings(self.storage)
-        device_id = "m_" + pysecrets.token_hex(8)
-        device_secret = pysecrets.token_hex(32)
-        perms = {
-            "files": True,
-            "clipboard": True,
-            "ocr": True,
-            "records": True,
-            "ai": True,
-            "remote": bool(cfg.get("allow_remote")),
-            "auto": False,
-            "browse": False,
-            "totp": False,
-        }
-        device = self.storage.save_mobile_device(
-            device_id,
-            name,
-            device_secret,
-            model=model,
-            app_version=app_ver,
-            permissions=perms,
-            ip=remote_ip,
-        )
-        log.info("手机伴侣配对成功：%s (%s) from %s", name, device_id, remote_ip)
-        active_ip = self.bridge.active_ip()
-        return {
-            "ok": True,
-            "v": PROTOCOL_VERSION,
-            "device_id": device["device_id"],
-            "device_secret": device_secret,
-            "pc_id": cfg["pc_id"],
-            "pc_name": cfg["device_name"],
-            "host": active_ip,
-            "port": self.bridge.port,
-            "wol_mac": detect_primary_mac(active_ip),
-            "permissions": device["permissions"],
-            "capabilities": CAPABILITIES,
-        }
+            cfg = mobile_settings(self.storage)
+            device_id = "m_" + pysecrets.token_hex(8)
+            device_secret = pysecrets.token_hex(32)
+            perms = {
+                "files": True,
+                "clipboard": True,
+                "ocr": True,
+                "records": True,
+                "ai": True,
+                "remote": bool(cfg.get("allow_remote")),
+                "auto": False,
+                "browse": False,
+                "totp": False,
+            }
+            device = self.storage.save_mobile_device(
+                device_id,
+                name,
+                device_secret,
+                model=model,
+                app_version=app_ver,
+                permissions=perms,
+                ip=remote_ip,
+            )
+            log.info("手机伴侣配对成功：%s (%s) from %s", name, device_id, remote_ip)
+            active_ip = self.bridge.active_ip()
+            return {
+                "ok": True,
+                "v": PROTOCOL_VERSION,
+                "device_id": device["device_id"],
+                "device_secret": device_secret,
+                "pc_id": cfg["pc_id"],
+                "pc_name": cfg["device_name"],
+                "host": active_ip,
+                "port": self.bridge.port,
+                "wol_mac": detect_primary_mac(active_ip),
+                "permissions": device["permissions"],
+                "capabilities": CAPABILITIES,
+            }
+        except Exception:
+            self.bridge.pairing.restore(sess)
+            raise
 
     # ---------- 已鉴权分发 ----------
 

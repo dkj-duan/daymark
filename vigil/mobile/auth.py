@@ -153,7 +153,7 @@ class PairingManager:
         with self._lock:
             sess = self._active
             if sess is None:
-                return False, "PAIR_NOT_ACTIVE", "电脑端未开启配对，请先在电脑端点击「添加手机设备」"
+                return False, "PAIR_NOT_ACTIVE", "电脑端当前未开启配对，请在电脑端「手机传文件 → App 永久配对」点击「添加手机设备」或「刷新配对码」"
             if time.time() > sess.expires_at:
                 self._active = None
                 return False, "PAIR_EXPIRED", "配对码已过期，请在电脑端重新生成"
@@ -165,6 +165,19 @@ class PairingManager:
                 return False, "PAIR_INVALID", "配对码不正确，请核对电脑端显示的 6 位数字"
             self._active = None
             return True, "", ""
+
+    def restore(self, session: PairSession | None) -> None:
+        """配对码消费后入库失败时归还未过期会话，避免设备没建上码却先作废。"""
+        if session is None:
+            return
+        with self._lock:
+            if self._active is None and session.expires_at > time.time():
+                self._active = PairSession(
+                    code=session.code,
+                    expires_at=session.expires_at,
+                    host_ip=session.host_ip,
+                    fails=session.fails,
+                )
 
 
 @dataclass

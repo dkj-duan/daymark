@@ -1134,6 +1134,21 @@ class TestMobileBridgeEndToEnd(unittest.TestCase):
         self.assertEqual(len(captured_urls), 1)
         self.assertEqual(captured_urls[0].count("in="), 3)
 
+    def test_pair_code_restored_when_device_save_fails(self):
+        sess = self.bridge.pairing.start(host_ip="127.0.0.1", ttl_sec=120)
+        body = {"code": sess.code, "device_name": "RetryPhone", "device_model": "Pixel", "app_version": "1.1.0"}
+        with mock.patch.object(self.bridge.storage, "save_mobile_device", side_effect=RuntimeError("db busy")):
+            st, res = _http_json(self.base, "POST", "/mobile/v1/pair", body)
+        self.assertEqual(st, 500)
+        self.assertIsNotNone(self.bridge.pairing.current())
+        self.assertEqual(self.bridge.pairing.current().code, sess.code)
+
+        st2, res2 = _http_json(self.base, "POST", "/mobile/v1/pair", body)
+        self.assertEqual(st2, 200)
+        self.assertEqual(res2["ok"], True)
+        self.assertTrue(res2["device_id"])
+        self.assertIsNone(self.bridge.pairing.current())
+
     def test_screenshot_upload_writes_image_to_clipboard_with_path_fallback(self):
         from PIL import Image
 

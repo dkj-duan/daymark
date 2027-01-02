@@ -247,6 +247,7 @@ fun PairingScreen(
                                     .clickable {
                                         host = pc.ip
                                         port = pc.port.toString()
+                                        errorMsg = ""
                                     }
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -283,7 +284,10 @@ fun PairingScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedTextField(
                                 value = host,
-                                onValueChange = { host = it },
+                                onValueChange = {
+                                    host = it
+                                    errorMsg = ""
+                                },
                                 placeholder = { Text("192.168.1.84") },
                                 label = { Text("电脑 IP") },
                                 singleLine = true,
@@ -293,7 +297,10 @@ fun PairingScreen(
                             )
                             OutlinedTextField(
                                 value = port,
-                                onValueChange = { port = it.filter { ch -> ch.isDigit() }.take(5) },
+                                onValueChange = {
+                                    port = it.filter { ch -> ch.isDigit() }.take(5)
+                                    errorMsg = ""
+                                },
                                 label = { Text("端口") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
@@ -305,7 +312,10 @@ fun PairingScreen(
 
                         OutlinedTextField(
                             value = code,
-                            onValueChange = { code = it.filter { ch -> ch.isDigit() }.take(6) },
+                            onValueChange = {
+                                code = it.filter { ch -> ch.isDigit() }.take(6)
+                                errorMsg = ""
+                            },
                             label = { Text("6 位配对码") },
                             placeholder = { Text("输入电脑端显示的 6 位数字") },
                             singleLine = true,

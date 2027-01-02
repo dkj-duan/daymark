@@ -693,7 +693,7 @@ class CompanionRepository(
     val offlineOps: Flow<List<OfflineOpEntity>> = db.offlineOpDao().observeAll()
     val offlineCount: Flow<Int> = db.offlineOpDao().observeCount()
 
-    suspend fun discoverPcs(): List<DiscoveredPc> = LanDiscovery.discover()
+    suspend fun discoverPcs(): List<DiscoveredPc> = LanDiscovery.discover(context)
 
     suspend fun pairAndSave(
         host: String,
@@ -731,7 +731,7 @@ class CompanionRepository(
             is AppResult.Failure -> {
                 // 路由器 DHCP 更换电脑 IP 时，自动走一次 UDP 发现刷新主地址再重试
                 if (res.isNetworkError && autoRediscover) {
-                    val discovered = LanDiscovery.discover(timeoutMs = 900)
+                    val discovered = LanDiscovery.discover(context, timeoutMs = 1200)
                     val matched = discovered.firstOrNull { it.pcId == pc.pcId }
                     if (matched != null && (matched.ip != pc.lanHost || matched.port != pc.lanPort)) {
                         store.updateLanEndpoint(pc.pcId, matched.ip, matched.port)

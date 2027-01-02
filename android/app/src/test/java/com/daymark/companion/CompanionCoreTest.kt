@@ -87,6 +87,14 @@ class CompanionCoreTest {
     }
 
     @Test
+    fun subnetBroadcastComputesIpv4Masks() {
+        assertEquals("192.168.1.255", LanDiscovery.subnetBroadcastIp("192.168.1.185", 24))
+        assertEquals("192.168.1.127", LanDiscovery.subnetBroadcastIp("192.168.1.5", 25))
+        assertEquals("10.0.255.255", LanDiscovery.subnetBroadcastIp("10.0.0.3", 16))
+        assertEquals(null, LanDiscovery.subnetBroadcastIp("bad-ip", 24))
+    }
+
+    @Test
     fun distinctBodyDeduplicatesDuplicateTitleAndBody() {
         assertEquals("", Formatters.distinctBody("发士大夫", "发士大夫"))
         assertEquals("", Formatters.distinctBody("灵感记录…", "灵感记录"))
