@@ -153,6 +153,7 @@ class Scheduler(SchedulerAutoMixin):
     CAL_WARM_EVERY = 6 * 3600   # 日历节假日预热周期：库里没有的年份后台拉取
                                 # （已缓存年份零网络；失败走 cal_tools 的 30 分钟退避）
     TRENDING_CHECK_EVERY = 600   # 热榜自动落库的检查周期（每天一轮，失败按退避再来）
+    RADAR_CHECK_EVERY = 300     # 寻宝雷达到点检查周期（秒）
     TRENDING_RETRY_AFTER = 1800  # 抓取失败后的退避（秒）——别每 10 分钟重打一次 API
     GH_WATCH_EVERY = 1800        # 个人仓库新 Issue/PR/Star 巡检周期（30 分钟）
     SSH_INSPECT_CHECK_EVERY = 60  # SSH 定时自动批量巡检到点检查周期（秒）
@@ -200,6 +201,8 @@ class Scheduler(SchedulerAutoMixin):
         self._last_ssh_inspect_check = time.time()
         self._last_cal_warm = 0.0    # 0 = 启动第一拍就预热一次日历节假日
         self._last_trending_check = time.time()
+        self._last_radar_check = 0.0
+        self._radar_check_job = None
         self._last_gh_watch_check = time.time()
         self._files_index_retry_at = 0.0   # 增量扫描失败后的退避截止（秒）
         self._files_index_err_sig = None   # 上轮「目录读取失败」的签名：同一批不再重复告警
@@ -357,6 +360,10 @@ class Scheduler(SchedulerAutoMixin):
                 if now - self._last_trending_check >= self.TRENDING_CHECK_EVERY:
                     self._last_trending_check = now
                     self._pool.submit(self._trending_daily_fetch)
+                if now - self._last_radar_check >= self.RADAR_CHECK_EVERY:
+                    self._last_radar_check = now
+                    if self._radar_check_job is None or self._radar_check_job.done():
+                        self._radar_check_job = self._pool.submit(self._radar_due_check)
                 if now - self._last_gh_watch_check >= self.GH_WATCH_EVERY:
                     self._last_gh_watch_check = now
                     self._pool.submit(self._github_own_repos_watch)
@@ -629,6 +636,27 @@ class Scheduler(SchedulerAutoMixin):
             self.storage.set_sync_state("ssh_inspect_last_ts", str(now_ts))
         except Exception:
             log.warning("SSH 定时自动巡检执行失败", exc_info=True)
+
+    def _radar_due_check(self):
+        from .trending_radar import is_radar_due, run_radar_task
+
+        try:
+            tasks = self.storage.radar_task_list()
+        except Exception:
+            log.warning("读取寻宝雷达配置失败", exc_info=True)
+            return
+        for task in tasks:
+            if self.stop_event.is_set():
+                return
+            task_id = task["id"]
+            try:
+                if not is_radar_due(task):
+                    continue
+                result = run_radar_task(self.storage, task_id, notifier=self.notifier, due_only=True)
+                if not result["ok"] and "code" not in result:
+                    log.warning("定时寻宝雷达 %s 搜索失败：%s", task_id, result["error"])
+            except Exception:
+                log.warning("定时寻宝雷达 %s 执行失败", task_id, exc_info=True)
 
     def _trending_due(self, now) -> bool:
         """到没到设定的落榜时刻（github.fetch_time，"HH:MM"；00:00 = 一起来就抓）。

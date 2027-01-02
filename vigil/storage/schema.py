@@ -667,6 +667,50 @@ CREATE TABLE IF NOT EXISTS gh_favs (
     deleted_at     INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS gh_radar_tasks (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    name             TEXT NOT NULL,
+    goal             TEXT NOT NULL,
+    mode             TEXT NOT NULL DEFAULT 'balanced',
+    language         TEXT NOT NULL DEFAULT '',
+    min_stars        INTEGER NOT NULL DEFAULT 50,
+    max_stale_months INTEGER NOT NULL DEFAULT 12,
+    exclude_keywords TEXT NOT NULL DEFAULT '[]',
+    schedule         TEXT NOT NULL DEFAULT 'daily',
+    run_time         TEXT NOT NULL DEFAULT '09:30',
+    run_weekday      INTEGER NOT NULL DEFAULT 1,
+    enabled          INTEGER NOT NULL DEFAULT 1,
+    notify_inbox     INTEGER NOT NULL DEFAULT 1,
+    notify_desktop   INTEGER NOT NULL DEFAULT 1,
+    last_run_at      INTEGER NOT NULL DEFAULT 0,
+    last_status      TEXT NOT NULL DEFAULT '',
+    last_error       TEXT NOT NULL DEFAULT '',
+    last_new_count   INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS gh_radar_hits (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id    INTEGER NOT NULL,
+    repo       TEXT NOT NULL COLLATE NOCASE,
+    name       TEXT NOT NULL DEFAULT '',
+    desc       TEXT NOT NULL DEFAULT '',
+    url        TEXT NOT NULL DEFAULT '',
+    stars      INTEGER NOT NULL DEFAULT 0,
+    lang       TEXT NOT NULL DEFAULT '',
+    pushed_at  TEXT NOT NULL DEFAULT '',
+    reason     TEXT NOT NULL DEFAULT '',
+    tag        TEXT NOT NULL DEFAULT '',
+    seen       INTEGER NOT NULL DEFAULT 0,
+    dismissed  INTEGER NOT NULL DEFAULT 0,
+    found_at   INTEGER NOT NULL,
+    UNIQUE(task_id, repo)
+);
+CREATE INDEX IF NOT EXISTS idx_gh_radar_hits_feed ON gh_radar_hits (dismissed, id DESC);
+CREATE INDEX IF NOT EXISTS idx_gh_radar_hits_unread ON gh_radar_hits (task_id)
+    WHERE seen = 0 AND dismissed = 0;
+
 -- GitHub 热榜描述译文缓存（跨重启 0ms 瞬开、不重复耗翻译额度）
 CREATE TABLE IF NOT EXISTS gh_desc_i18n (
     key        TEXT PRIMARY KEY,

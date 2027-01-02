@@ -56,6 +56,7 @@ from .project_workspace import ProjectWorkspaceApiMixin
 from .qr import QrApiMixin
 from .record import RecordApiMixin
 from .report import ReportApiMixin
+from .radar import RadarApiMixin
 from .settings import SettingsApiMixin
 from .sync import SyncApiMixin
 from .todo import TodoApiMixin
@@ -118,6 +119,7 @@ class Api(
     SshApiMixin,
     SshExtApiMixin,
     TrendingApiMixin,
+    RadarApiMixin,
     IpApiMixin,
 ):
     def __init__(self, storage, scheduler, notifier, self_port: int = 0):
@@ -316,6 +318,14 @@ class Api(
             ("POST", re.compile(r"^/api/trending/item-summarize$"),
              self.trending_item_summarize),
             ("POST", re.compile(r"^/api/trending/ai-search$"), self.trending_ai_search),
+            ("GET", re.compile(r"^/api/trending/radars$"), self.radar_tasks_list),
+            ("POST", re.compile(r"^/api/trending/radars$"), self.radar_task_create),
+            ("PUT", re.compile(r"^/api/trending/radars/([0-9]+)$"), self.radar_task_update),
+            ("DELETE", re.compile(r"^/api/trending/radars/([0-9]+)$"), self.radar_task_delete),
+            ("POST", re.compile(r"^/api/trending/radars/([0-9]+)/run$"), self.radar_task_run),
+            ("GET", re.compile(r"^/api/trending/radar-hits$"), self.radar_hits_list),
+            ("POST", re.compile(r"^/api/trending/radar-hits/([0-9]+)/state$"), self.radar_hit_state),
+            ("POST", re.compile(r"^/api/trending/radar-hits/mark-read$"), self.radar_hits_mark_read),
             ("POST", re.compile(r"^/api/trending/search-summarize$"),
              self.trending_search_summarize),
             ("POST", re.compile(r"^/api/trending/fav$"), self.trending_fav_add),
