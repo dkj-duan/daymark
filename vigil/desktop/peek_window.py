@@ -41,6 +41,9 @@ def _focus_control(win, hwnd):
 class PeekPopup:
     """HotkeyListener 的 popup 口子（show）；_JsApi 的 hide 口子（dismiss）。"""
 
+    BLUR_POLL_SEC = 0.03
+    BLUR_GRACE_SEC = 0.28
+
     def __init__(self, base_url, feature, js_api_factory, force_topmost):
         self._url = base_url.rstrip("/") + feature.path
         self._feature = feature
@@ -49,6 +52,8 @@ class PeekPopup:
         self._win = None
         self._expanded = False
         self._normal_rect = None
+        self._blur_stop = None
+        self._dismiss_on_blur = bool(getattr(feature, "dismiss_on_blur", True))
         self._lock = threading.Lock()
         # HTTP 关闭通道（api/peek_dismiss → peek.dismiss）：预览页 Esc 的
         # 独立保险，绕开 WebView 输入焦点与 pywebview 桥
@@ -149,11 +154,13 @@ class PeekPopup:
             wins.append(win)
 
             def _closed():
-                if win in wins:
-                    wins.remove(win)
-                if self._win is win:
-                    self._win = None
-                    peek_mod.set_own_hwnd(None)
+                with self._lock:
+                    if win in wins:
+                        wins.remove(win)
+                    if self._win is win:
+                        self._win = None
+                        self._cancel_blur_watch_locked()
+                        peek_mod.set_own_hwnd(None)
 
             def _loaded():
                 if self._win is not win or not self._feature.resizable:
@@ -168,8 +175,50 @@ class PeekPopup:
         self._force_topmost(win, focus_after_show=self._focus_preview,
                             is_current=lambda: self._win is win)
 
+    def _cancel_blur_watch_locked(self):
+        if self._blur_stop is not None:
+            self._blur_stop.set()
+            self._blur_stop = None
+
+    def _start_blur_watch(self, win, hwnd):
+        with self._lock:
+            self._cancel_blur_watch_locked()
+            if not self._dismiss_on_blur or self._win is not win:
+                return
+            stop = threading.Event()
+            self._blur_stop = stop
+
+        def _on_dismiss(reason: str):
+            label = "点击窗外" if reason == "outside_click" else "失去焦点"
+            log.info("%s：自动关闭预览窗", label)
+            self._dismiss_if_current(win)
+
+        win32.start_blur_watch(
+            name="vigil-blur-peek",
+            get_hwnd=lambda: hwnd or win32.window_hwnd(win),
+            on_dismiss=_on_dismiss,
+            stop_event=stop,
+            poll_sec=self.BLUR_POLL_SEC,
+            grace_sec=self.BLUR_GRACE_SEC,
+            get_foreground=lambda: win32._foreground_hwnd(),
+            is_owned=lambda fg, own: win32._is_same_or_owned_hwnd(fg, own),
+            is_mouse_down=lambda: win32._any_mouse_button_down(),
+            get_cursor=lambda: win32._cursor_pos(),
+            get_rect=lambda own: win32._window_rect(own),
+        )
+
+    def _dismiss_if_current(self, win) -> bool:
+        with self._lock:
+            if self._win is not win:
+                return False
+        return self.dismiss()
+
     def _focus_preview(self, win, hwnd):
         """显示和导航完成的顺序不固定。只在本窗仍处于前台时校验键盘焦点。"""
+        if self._win is not win:
+            return
+        self._start_blur_watch(win, hwnd)
+
         def active():
             return self._win is win and win32._foreground_hwnd() == hwnd
 
@@ -202,6 +251,7 @@ class PeekPopup:
     def _destroy_locked(self):
         win = self._win
         self._win = None
+        self._cancel_blur_watch_locked()
         peek_mod.set_own_hwnd(None)
         if win is not None:
             try:
@@ -210,10 +260,11 @@ class PeekPopup:
                 log.exception("销毁预览窗失败")
 
     def dismiss(self):
-        """真销毁：窗口与内嵌媒体一起终止（Esc 的唯一关闭语义）。"""
+        """真销毁：窗口与内嵌媒体一起终止（Esc 或点击外部自动关闭）。"""
         with self._lock:
             win = self._win
             self._win = None
+            self._cancel_blur_watch_locked()
             peek_mod.set_own_hwnd(None)
         if win is None:
             return False

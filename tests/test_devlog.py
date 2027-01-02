@@ -381,5 +381,145 @@ class ReminderTest(DevlogBase):
         self.assertIn("草稿", self.sent[0][2])
 
 
+class BackfillTest(DevlogBase):
+    def _day_ago(self, n: int) -> str:
+        return (datetime.date.today() - datetime.timedelta(days=n)).strftime("%Y-%m-%d")
+
+    def test_scan_missing_days_filters_existing_and_empty(self):
+        d1 = self._day_ago(1)
+        d2 = self._day_ago(2)
+        d3 = self._day_ago(3)
+        d4 = self._day_ago(4)
+
+        # d1 有手动记录 + Git 提交，但没写日志 -> 应出现在空缺列表
+        self.st.add_report_entry(day=d1, content="修了个大 bug", source="manual")
+        self.st.add_report_entry(day=d1, content="feat: 补写接口", source="git", title="vigil")
+        # d2 已写日志 -> 不应出现
+        self.st.save_devlog(d2, title="已有", content="已经写好了")
+        self.st.add_report_entry(day=d2, content="当天工作", source="manual")
+        # d3 有完成待办 + 故障，但没写日志 -> 应出现
+        tid = self.st.add_todo("历史完成项")
+        d3_start, _ = self.st.todo_day_bounds(d3)
+        with self.st._lock:
+            self.st._db.execute(
+                "UPDATE todos SET done = 1, completed_at = ? WHERE id = ?",
+                (d3_start + 3600_000, tid),
+            )
+            self.st._commit()
+        mid = self.st.add_monitor("线上接口", "http", "http://127.0.0.1:1/", {}, True, True)
+        self.st.open_incident(mid, d3_start + 60_000, "502")
+        self.st.close_incidents(mid, d3_start + 180_000)
+        # d4 无任何素材且没写日志 -> 默认跳过，include_empty=1 时出现
+
+        status, data = self.call(
+            "GET", "/api/devlog/missing",
+            {"start_day": [d4], "end_day": [d1]},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["existing_days"], 1)
+        self.assertEqual(data["empty_skipped"], 1)
+        self.assertEqual([x["day"] for x in data["days"]], [d1, d3])
+        self.assertEqual((data["days"][0]["manual"], data["days"][0]["git"]), (1, 1))
+        self.assertEqual((data["days"][1]["todos"], data["days"][1]["incidents"]), (1, 1))
+
+        _, with_empty = self.call(
+            "GET", "/api/devlog/missing",
+            {"start_day": [d4], "end_day": [d1], "include_empty": ["1"]},
+        )
+        self.assertEqual([x["day"] for x in with_empty["days"]], [d1, d3, d4])
+        self.assertEqual(with_empty["days"][-1]["total"], 0)
+
+    def test_past_day_facts_excludes_current_live_unfinished_todos(self):
+        d2 = self._day_ago(2)
+        self.st.add_report_entry(day=d2, content="前天完成的活", source="manual")
+        self.st.add_todo("今天还没做完的活", due_at=int(datetime.datetime.now().timestamp() * 1000))
+        data = devlog.facts(self.st, d2)
+        self.assertEqual(data["进行中"], [])
+        self.assertEqual(data["明日计划"], [])
+        self.assertTrue(any("前天完成的活" in line for line in data["今日完成"]))
+
+    def test_backfill_job_generates_missing_and_never_overwrites(self):
+        import time
+
+        d1 = self._day_ago(1)
+        d2 = self._day_ago(2)
+        d3 = self._day_ago(3)
+        self.st.add_report_entry(day=d1, content="第一天内容", source="manual")
+        self.st.add_report_entry(day=d3, content="第三天内容", source="manual")
+        self.st.save_devlog(d2, title="手动保留", content="手写正文不能覆盖")
+
+        status, started = self.call(
+            "POST", "/api/devlog/backfill/start",
+            body={"days": [d1, d2, d3], "use_llm": False},
+        )
+        self.assertEqual(status, 200)
+        jid = started["job_id"]
+        st = None
+        for _ in range(60):
+            _, st = self.call("GET", "/api/devlog/backfill/status", {"job": [jid]})
+            if st["status"] != "running":
+                break
+            time.sleep(0.02)
+        self.assertEqual(st["status"], "done")
+        self.assertEqual(st["created"], 2)
+        self.assertEqual(st["skipped"], 1)
+        self.assertEqual(st["failed"], 0)
+        self.assertEqual([x["day"] for x in st["items"]], [d3, d2, d1])
+        self.assertIn("第一天内容", self.st.get_devlog(d1)["content"])
+        self.assertIn("第三天内容", self.st.get_devlog(d3)["content"])
+        self.assertEqual(self.st.get_devlog(d2)["content"], "手写正文不能覆盖")
+
+    def test_backfill_job_cancel_stops_remaining_days(self):
+        import time
+
+        d1, d2, d3 = self._day_ago(1), self._day_ago(2), self._day_ago(3)
+        for d in (d1, d2, d3):
+            self.st.add_report_entry(day=d, content=f"工作 {d}", source="manual")
+
+        orig_gen = devlog.generate
+        first_started = threading.Event()
+        release_first = threading.Event()
+
+        def slow_gen(storage, day, **kw):
+            if day == d3:
+                first_started.set()
+                release_first.wait(2.0)
+            return orig_gen(storage, day, **kw)
+
+        devlog.generate = slow_gen
+        try:
+            _, started = self.call(
+                "POST", "/api/devlog/backfill/start",
+                body={"days": [d1, d2, d3], "use_llm": False},
+            )
+            jid = started["job_id"]
+            self.assertTrue(first_started.wait(2.0))
+            self.call("POST", "/api/devlog/backfill/cancel", body={"job_id": jid})
+            release_first.set()
+            st = None
+            for _ in range(60):
+                _, st = self.call("GET", "/api/devlog/backfill/status", {"job": [jid]})
+                if st["status"] != "running":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(st["status"], "cancelled")
+            self.assertEqual(st["created"], 1)
+            self.assertIsNotNone(self.st.get_devlog(d3))
+            self.assertIsNone(self.st.get_devlog(d1))
+        finally:
+            devlog.generate = orig_gen
+
+    def test_backfill_rejects_future_day_and_bad_range(self):
+        tomorrow = (datetime.date.today() + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+        with self.assertRaises(ApiError) as e1:
+            self.call("POST", "/api/devlog/backfill/start", body={"days": [tomorrow]})
+        self.assertEqual(e1.exception.status, 400)
+
+        d1, d2 = self._day_ago(1), self._day_ago(2)
+        with self.assertRaises(ApiError) as e2:
+            self.call("GET", "/api/devlog/missing", {"start_day": [d1], "end_day": [d2]})
+        self.assertEqual(e2.exception.status, 400)
+
+
 if __name__ == "__main__":
     unittest.main()

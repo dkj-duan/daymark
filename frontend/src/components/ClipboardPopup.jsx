@@ -279,23 +279,6 @@ export default function ClipboardPopup() {
   useInfiniteScroll(listRef, { onLoadMore: loadMore, hasMore, loading: loadingMore });
 
   useEffect(() => {
-    let timer;
-    const dismissWhenBlurred = () => {
-      if (multi || checked.length || busyRef.current || previewId != null || tplOpen || !!tplFill) return;
-      if (!window.pywebview?.api?.close_clipboard) return;
-      clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        if (!document.hasFocus() && !busyRef.current) closeWin();
-      }, 80);
-    };
-    window.addEventListener('blur', dismissWhenBlurred);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('blur', dismissWhenBlurred);
-    };
-  }, [checked.length, multi, previewId, tplOpen, tplFill]);
-
-  useEffect(() => {
     const focus = () => inputRef.current?.focus?.();
     const onReady = () => setTimeout(focus, 40);
     window.addEventListener('pywebviewready', onReady);

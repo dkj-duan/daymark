@@ -696,6 +696,152 @@ def _foreground_hwnd():
         return None
 
 
+def _is_same_or_owned_hwnd(fg_hwnd, own_hwnd) -> bool:
+    """判断前台窗口是否是本窗口或其自有弹窗/子窗口。"""
+    if not fg_hwnd or not own_hwnd:
+        return False
+    try:
+        fg = int(fg_hwnd)
+        own = int(own_hwnd)
+    except (TypeError, ValueError):
+        return False
+    if fg == own:
+        return True
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        # 使用私有 WinDLL 实例，避免污染 windll.user32 全局 argtypes
+        u32 = ctypes.WinDLL("user32", use_last_error=False)
+        u32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+        u32.GetAncestor.restype = ctypes.c_void_p
+        u32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+        u32.GetWindow.restype = ctypes.c_void_p
+        root_owner = u32.GetAncestor(wintypes.HWND(fg), 3)  # GA_ROOTOWNER
+        if root_owner and int(root_owner) == own:
+            return True
+        owner = u32.GetWindow(wintypes.HWND(fg), 4)         # GW_OWNER
+        return bool(owner and int(owner) == own)
+    except Exception:
+        log.debug("校验窗口归属失败 fg=%s own=%s", fg_hwnd, own_hwnd, exc_info=True)
+        return False
+
+
+def _any_mouse_button_down() -> bool:
+    """当前是否有鼠标左/右/中键处于按下状态（用于检测点击窗外）。"""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        u32 = ctypes.windll.user32
+        return any(bool(u32.GetAsyncKeyState(vk) & 0x8000) for vk in (0x01, 0x02, 0x04))
+    except Exception:
+        log.debug("读取鼠标按键状态失败", exc_info=True)
+        return False
+
+
+def _cursor_pos():
+    """当前光标物理屏幕坐标 (x, y)；失败返回 None。"""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        pt = wintypes.POINT()
+        if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+            return int(pt.x), int(pt.y)
+    except Exception:
+        log.debug("读取光标坐标失败", exc_info=True)
+    return None
+
+
+def _window_rect(hwnd):
+    """窗口物理屏幕矩形 (left, top, right, bottom)；失败返回 None。"""
+    if os.name != "nt" or not hwnd:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        rect = wintypes.RECT()
+        if ctypes.windll.user32.GetWindowRect(ctypes.c_void_p(int(hwnd)), ctypes.byref(rect)):
+            return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+    except Exception:
+        log.debug("读取窗口矩形失败 hwnd=%s", hwnd, exc_info=True)
+    return None
+
+
+def start_blur_watch(
+    *,
+    name: str,
+    get_hwnd,
+    on_dismiss,
+    stop_event: threading.Event,
+    poll_sec: float = 0.03,
+    grace_sec: float = 0.28,
+    shown_at: float | None = None,
+    get_foreground=None,
+    is_owned=None,
+    is_mouse_down=None,
+    get_cursor=None,
+    get_rect=None,
+) -> threading.Thread:
+    """监听窗口失焦或窗外鼠标点击，触发 on_dismiss(reason) 后退出。
+
+    使用 stop_event.wait(poll_sec) 便于关闭/隐藏时零延迟退出；同时覆盖
+    「获焦后切到外部窗口」与「未抢到前台时鼠标在窗外新按下」两类场景。
+    """
+    import time as _time
+
+    fg_fn = get_foreground or _foreground_hwnd
+    owned_fn = is_owned or _is_same_or_owned_hwnd
+    mouse_fn = is_mouse_down or _any_mouse_button_down
+    cursor_fn = get_cursor or _cursor_pos
+    rect_fn = get_rect or _window_rect
+    start_ts = _time.monotonic() if shown_at is None else shown_at
+
+    def _run():
+        had_focus = False
+        prev_down = mouse_fn()
+        own = None
+        while not stop_event.wait(poll_sec):
+            if not own:
+                own = get_hwnd()
+                if not own:
+                    if _time.monotonic() - start_ts > 3.0:
+                        return
+                    continue
+            fg = fg_fn()
+            active = owned_fn(fg, own)
+            if active:
+                had_focus = True
+
+            down_now = mouse_fn()
+            fresh_click = down_now and not prev_down
+            prev_down = down_now
+
+            if _time.monotonic() - start_ts < grace_sec:
+                continue
+
+            if fresh_click:
+                pt = cursor_fn()
+                rect = rect_fn(own)
+                if pt is not None and rect is not None:
+                    x, y = pt
+                    left, top, right, bottom = rect
+                    if not (left <= x < right and top <= y < bottom):
+                        on_dismiss("outside_click")
+                        return
+
+            if had_focus and not active:
+                on_dismiss("blur")
+                return
+
+    thread = threading.Thread(target=_run, name=name, daemon=True)
+    thread.start()
+    return thread
+
+
 def _send_ctrl_v(u32=None, sleep=None) -> bool:
     """向前台窗口发一次 Ctrl+V；u32/sleep 可注入假件单测。"""
     import time as _time

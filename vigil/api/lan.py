@@ -102,15 +102,22 @@ class LanApiMixin:
             return ""
 
     def lan_status(self, match, query, body):
-        from ..lan_share import lan_ip
+        import sys
+        from ..lan_share import lan_network_info
         share = self._lan()
         running = share.running
+        net = lan_network_info()
         return 200, {
             "running": running,
             "url": share.url() if running else "",
             "qr": share.qr_b64 if running else "",
             "port": share.port,
-            "lan_ip": lan_ip(),
+            "lan_ip": net["ip"],
+            "host_ip": share.active_ip(),
+            "lan_ips": net["candidates"],
+            "tun_detected": net["tun_detected"],
+            "tun_names": net["tun_names"],
+            "exe_path": sys.executable,
             "expires_at": share.expires_at,
             "remaining_sec": max(0, int(share.expires_at - time.time()))
                 if running else 0,
@@ -125,15 +132,90 @@ class LanApiMixin:
             minutes = int(body.get("minutes") or 120)
         except (TypeError, ValueError) as e:
             raise ApiError(400, "会话时长无效") from e
+        host_ip = str(body.get("ip") or "").strip()
         share = self._lan()
-        r = share.start(minutes=minutes)
+        try:
+            r = share.start(minutes=minutes, host_ip=host_ip)
+        except ValueError as e:
+            raise ApiError(400, str(e)) from e
         qr = self._lan_qr(r["url"])
         share.qr_b64 = qr
         return 200, {"ok": True, "url": r["url"], "port": share.port,
+                     "host_ip": share.active_ip(),
                      "expires_at": r["expires_at"], "qr": qr}
+
+    def lan_set_host(self, match, query, body):
+        """切换二维码使用的本机局域网 IP（多网卡时无需重建会话即可重绘二维码）。"""
+        body = body or {}
+        ip = str(body.get("ip") or "").strip()
+        share = self._lan()
+        try:
+            active = share.set_host_ip(ip)
+        except ValueError as e:
+            raise ApiError(400, str(e)) from e
+        url = share.url() if share.running else ""
+        qr = self._lan_qr(url) if url else ""
+        if share.running:
+            share.qr_b64 = qr
+        return 200, {"ok": True, "host_ip": active, "url": url, "qr": qr}
+
+    def lan_extend(self, match, query, body):
+        """延长当前手机传文件会话有效期（不改端口与 token，手机无需重扫）。"""
+        body = body or {}
+        try:
+            minutes = int(body.get("minutes") or 60)
+        except (TypeError, ValueError) as e:
+            raise ApiError(400, "续期时长无效") from e
+        share = self._lan()
+        try:
+            expires_at = share.extend(minutes=minutes)
+        except RuntimeError as e:
+            raise ApiError(400, str(e)) from e
+        return 200, {
+            "ok": True,
+            "expires_at": expires_at,
+            "remaining_sec": max(0, int(expires_at - time.time())),
+        }
 
     def lan_stop(self, match, query, body):
         self._lan().stop()
+        return 200, {"ok": True}
+
+    def lan_firewall_allow(self, match, query, body):
+        """通过 Windows 标准 UAC 提示为当前程序添加入站放行规则（保持公用网络不变）。"""
+        if os.name != "nt":
+            raise ApiError(400, "仅 Windows 支持自动添加防火墙规则")
+        import ctypes
+        import sys
+
+        exe = os.path.abspath(sys.executable)
+        rule_name = "日迹 Daymark LAN"
+        # 先删同名旧规则再添加，保持幂等且同时放行 Public/Private 入站 TCP
+        ps_cmd = (
+            f'Remove-NetFirewallRule -DisplayName "{rule_name}" -ErrorAction SilentlyContinue; '
+            f'New-NetFirewallRule -DisplayName "{rule_name}" -Direction Inbound '
+            f'-Action Allow -Protocol TCP -Program "{exe}" -Profile Any'
+        )
+        args = f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "{ps_cmd}"'
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", args, None, 0)
+        if int(ret) <= 32:
+            return 200, {"ok": False, "cancelled": True, "error": "未获得管理员授权，可手动在防火墙中放行"}
+        return 200, {"ok": True, "program": exe, "rule": rule_name}
+
+    def lan_clipboard_push(self, match, query, body):
+        """电脑端快发一段文本到系统剪贴板，手机端「电脑剪贴板」标签立刻可见。"""
+        text = str((body or {}).get("text") or "").strip()
+        if not text:
+            raise ApiError(400, "请输入要发给手机的文字或链接")
+        if len(text) > 64 * 1024:
+            raise ApiError(400, "文本过长（上限 64KB）")
+        from .. import clipboard as clip_mod
+        clip_mod.write_text(text)
+        # 顺手写一条历史记录，避免未开剪贴板监听线程时手机端读不到
+        try:
+            self.storage.add_clipboard_item("text", content=text[:20000], text_preview=text[:200])
+        except Exception as exc:
+            log.debug("写入剪贴板历史跳过：%s", exc)
         return 200, {"ok": True}
 
     def lan_received_delete(self, match, query, body):
@@ -170,6 +252,10 @@ class LanApiMixin:
         except (TypeError, ValueError) as e:
             raise ApiError(400, "索引无效") from e
         shared = self._lan().remove_shared(index)
+        return 200, {"ok": True, "shared": shared}
+
+    def lan_shared_clear(self, match, query, body):
+        shared = self._lan().clear_shared()
         return 200, {"ok": True, "shared": shared}
 
 

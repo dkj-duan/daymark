@@ -181,5 +181,128 @@ class IdleReclaimTest(unittest.TestCase):
             self.assertEqual(replacement.destroyed, 0)
 
 
+class BlurAutoDismissTest(unittest.TestCase):
+    def test_persistent_policy_matches_hotkey_features(self):
+        from vigil import hotkey
+        by_key = {f.key: f for f in hotkey.FEATURES}
+        self.assertFalse(by_key["ssh"].dismiss_on_blur, "ssh 小窗必须保持常驻")
+        for key in ("quick", "clipboard", "todo", "ip", "search", "peek"):
+            self.assertTrue(by_key[key].dismiss_on_blur, f"{key} 小窗点击外部应自动收起")
+
+    def _make_popup(self, key="quick", dismiss_on_blur=True):
+        feat = types.SimpleNamespace(
+            key=key, label=key, path=f"/{key}", title=key,
+            width=400, height=500, resizable=False, frameless=True,
+            dismiss_on_blur=dismiss_on_blur,
+        )
+        factory = _JsApiFactory()
+        factory.feature_windows = {}
+        popup = fw.WebviewFeaturePopup("http://127.0.0.1:1", feat, factory, lambda _w: None)
+        popup.HIDE_TTL = 60.0
+        popup.BLUR_POLL_SEC = 0.005
+        popup.BLUR_GRACE_SEC = 0.02
+        self.addCleanup(popup.destroy)
+        return popup
+
+    def test_persistent_feature_does_not_dismiss_on_blur_or_outside_click(self):
+        popup = self._make_popup(key="ssh", dismiss_on_blur=False)
+        win = _FakeWin()
+        popup._win = win
+        with mock.patch.object(fw, "window_hwnd", return_value=100), \
+                mock.patch.object(fw, "_foreground_hwnd", return_value=999), \
+                mock.patch.object(fw, "_any_mouse_button_down", side_effect=[False, True, True]), \
+                mock.patch.object(fw, "_cursor_pos", return_value=(10, 10)), \
+                mock.patch.object(fw, "_window_rect", return_value=(100, 100, 500, 500)):
+            popup.show()
+            time.sleep(0.06)
+        self.assertEqual(win.hidden, 0, "ssh 常驻小窗不应因点击外部关闭")
+        self.assertTrue(popup._onscreen)
+
+    def test_search_popup_dismisses_on_blur(self):
+        popup = self._make_popup(key="search", dismiss_on_blur=True)
+        win = _FakeWin()
+        popup._win = win
+        fg_state = {"hwnd": 100}
+        with mock.patch.object(fw, "window_hwnd", return_value=100), \
+                mock.patch.object(fw, "_foreground_hwnd", side_effect=lambda: fg_state["hwnd"]), \
+                mock.patch.object(fw, "_is_same_or_owned_hwnd", side_effect=lambda fg, own: fg == own), \
+                mock.patch.object(fw, "_any_mouse_button_down", return_value=False):
+            popup.show()
+            time.sleep(0.04)
+            fg_state["hwnd"] = 200
+            self.assertTrue(_wait(lambda: win.hidden == 1, timeout=1.0))
+        self.assertFalse(popup._onscreen)
+
+    def test_non_persistent_dismisses_when_focus_moves_to_other_window(self):
+        popup = self._make_popup(key="quick", dismiss_on_blur=True)
+        win = _FakeWin()
+        popup._win = win
+        # 先获得焦点（100），过保护期后焦点切到外部窗口（200）
+        fg_state = {"hwnd": 100}
+        with mock.patch.object(fw, "window_hwnd", return_value=100), \
+                mock.patch.object(fw, "_foreground_hwnd", side_effect=lambda: fg_state["hwnd"]), \
+                mock.patch.object(fw, "_is_same_or_owned_hwnd", side_effect=lambda fg, own: fg == own), \
+                mock.patch.object(fw, "_any_mouse_button_down", return_value=False):
+            popup.show()
+            time.sleep(0.04)
+            self.assertEqual(win.hidden, 0, "焦点还在本窗时不应隐藏")
+            fg_state["hwnd"] = 200
+            self.assertTrue(_wait(lambda: win.hidden == 1, timeout=1.0))
+        self.assertFalse(popup._onscreen)
+
+    def test_non_persistent_dismisses_on_outside_click_even_without_focus(self):
+        popup = self._make_popup(key="todo", dismiss_on_blur=True)
+        win = _FakeWin()
+        popup._win = win
+        click = {"down": False, "pos": (250, 250)}
+        with mock.patch.object(fw, "window_hwnd", return_value=100), \
+                mock.patch.object(fw, "_foreground_hwnd", return_value=999), \
+                mock.patch.object(fw, "_is_same_or_owned_hwnd", return_value=False), \
+                mock.patch.object(fw, "_any_mouse_button_down", side_effect=lambda: click["down"]), \
+                mock.patch.object(fw, "_cursor_pos", side_effect=lambda: click["pos"]), \
+                mock.patch.object(fw, "_window_rect", return_value=(100, 100, 500, 500)):
+            popup.show()
+            time.sleep(0.04)
+            # 先在窗内点击：不应关闭
+            click["down"] = True
+            time.sleep(0.03)
+            self.assertEqual(win.hidden, 0, "点击小窗内部不应关闭")
+            # 抬起后再在窗外点击：应自动隐藏
+            click["down"] = False
+            time.sleep(0.02)
+            click["pos"] = (20, 20)
+            click["down"] = True
+            self.assertTrue(_wait(lambda: win.hidden == 1 and not popup._onscreen, timeout=1.0))
+        self.assertFalse(popup._onscreen)
+
+    def test_clipboard_outside_click_hides_without_auto_paste(self):
+        popup = self._make_popup(key="clipboard", dismiss_on_blur=True)
+        win = _FakeWin()
+        popup._win = win
+        pasted = []
+        fg_state = {"hwnd": 100}
+        with mock.patch.object(fw, "window_hwnd", return_value=100), \
+                mock.patch.object(fw, "_foreground_hwnd", side_effect=lambda: fg_state["hwnd"]), \
+                mock.patch.object(fw, "_is_same_or_owned_hwnd", side_effect=lambda fg, own: fg == own), \
+                mock.patch.object(fw, "_any_mouse_button_down", return_value=False), \
+                mock.patch.object(fw, "_restore_focus_and_paste", side_effect=lambda h: pasted.append(h)):
+            popup.show()
+            time.sleep(0.04)
+            fg_state["hwnd"] = 300
+            self.assertTrue(_wait(lambda: win.hidden == 1, timeout=1.0))
+            time.sleep(0.03)
+        self.assertEqual(pasted, [], "点击外部收起剪贴板小窗绝不能触发自动粘贴")
+
+    def test_stale_session_hide_does_not_close_reopened_popup(self):
+        popup = self._make_popup(key="ip", dismiss_on_blur=True)
+        win = _FakeWin()
+        popup._win = win
+        popup._onscreen = True
+        popup._shown_at = 200.0
+        self.assertFalse(popup.hide(session=100.0))
+        self.assertEqual(win.hidden, 0)
+        self.assertTrue(popup._onscreen)
+
+
 if __name__ == "__main__":
     unittest.main()

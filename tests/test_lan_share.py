@@ -116,10 +116,25 @@ class LanShareTest(unittest.TestCase):
                                      f"/m/{self.share.token}/dl/0")
         self.assertEqual(status, 200)
         self.assertEqual(data, payload)
+        self.assertEqual(headers.get("accept-ranges"), "bytes")
         self.assertIn("filename*", headers["content-disposition"])
+        # Range 分段下载（206 Partial Content）
+        status_r, data_r, headers_r = _req(
+            self.port, "GET", f"/m/{self.share.token}/dl/0",
+            headers={"Range": "bytes=10-39"},
+        )
+        self.assertEqual(status_r, 206)
+        self.assertEqual(data_r, payload[10:40])
+        self.assertEqual(headers_r.get("content-range"), f"bytes 10-39/{len(payload)}")
         # 越界下标 → 404
         status, _, _ = _req(self.port, "GET", f"/m/{self.share.token}/dl/99")
         self.assertEqual(status, 404)
+
+    def test_quiet_server_suppresses_client_disconnect_stderr(self):
+        from vigil.lan_share import _is_client_disconnect
+        self.assertTrue(_is_client_disconnect(ConnectionResetError(10054, "reset")))
+        self.assertTrue(_is_client_disconnect(ConnectionAbortedError(10053, "aborted")))
+        self.assertFalse(_is_client_disconnect(ValueError("real bug")))
 
     def test_expired_session_is_410(self):
         self.share.expires_at = time.time() - 1
@@ -230,6 +245,65 @@ class LanApiTest(unittest.TestCase):
         self.assertEqual(d["shared"], [])
         with self.assertRaises(Exception):
             self._call("POST", "/api/lan/shared/add", {"paths": []})
+
+    def test_host_switch_extend_clear_and_clipboard_push(self):
+        from unittest.mock import patch
+        from vigil import clipboard as clip_mod
+
+        _, started = self._call("POST", "/api/lan/start", {"minutes": 10})
+        old_exp = started["expires_at"]
+        old_token = self.api._lan().token
+
+        # 切换 IP：URL 更新但 token 不变
+        status, sw = self._call("POST", "/api/lan/host", {"ip": "192.168.1.99"})
+        self.assertEqual(status, 200)
+        self.assertEqual(sw["host_ip"], "192.168.1.99")
+        self.assertIn("http://192.168.1.99:", sw["url"])
+        self.assertEqual(self.api._lan().token, old_token)
+
+        with self.assertRaises(Exception):
+            self._call("POST", "/api/lan/host", {"ip": "not-an-ip"})
+
+        # 续期 60 分钟
+        status, ext = self._call("POST", "/api/lan/extend", {"minutes": 60})
+        self.assertEqual(status, 200)
+        self.assertGreater(ext["expires_at"], old_exp + 3000)
+
+        # 清空共享清单
+        src = os.path.join(self.tmp.name, "b.txt")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("b")
+        self._call("POST", "/api/lan/shared/add", {"paths": [src]})
+        status, clr = self._call("POST", "/api/lan/shared/clear")
+        self.assertEqual(status, 200)
+        self.assertEqual(clr["shared"], [])
+
+        # 电脑快发文字给手机（写入剪贴板）
+        with patch.object(clip_mod, "write_text", return_value=True) as mock_write:
+            status, pushed = self._call("POST", "/api/lan/clipboard/push", {"text": "https://example.com"})
+        self.assertEqual(status, 200)
+        self.assertTrue(pushed["ok"])
+        mock_write.assert_called_once_with("https://example.com")
+
+
+class LanIpRankTest(unittest.TestCase):
+    def test_skips_clash_tun_and_virtual_adapters(self):
+        from vigil.lan_share import _rank_lan_adapters
+
+        adapters = [
+            {"ip": "198.18.0.1", "name": "Clash", "desc": "Clash Tunnel", "iftype": 53},
+            {"ip": "172.24.0.1", "name": "vEthernet (WSL)", "desc": "Hyper-V Virtual Ethernet", "iftype": 6},
+            {"ip": "169.254.10.2", "name": "WLAN", "desc": "Wi-Fi", "iftype": 71},
+            {"ip": "192.168.1.84", "name": "以太网", "desc": "Realtek PCIe 5GbE", "iftype": 6},
+            {"ip": "127.0.0.1", "name": "Loopback", "desc": "Loopback", "iftype": 24},
+        ]
+        info = _rank_lan_adapters(adapters, udp_ip="198.18.0.1")
+        self.assertEqual(info["ip"], "192.168.1.84")
+        self.assertTrue(info["tun_detected"])
+        self.assertEqual(info["tun_names"], ["Clash"])
+        self.assertEqual(info["candidates"][0]["ip"], "192.168.1.84")
+        self.assertTrue(info["candidates"][0]["recommended"])
+        self.assertFalse(any(c["ip"] == "198.18.0.1" for c in info["candidates"]))
 
 
 if __name__ == "__main__":

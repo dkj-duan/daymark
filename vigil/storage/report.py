@@ -476,3 +476,80 @@ class ReportStorageMixin:
             "SELECT day, word_count, title FROM devlogs"
             " WHERE day LIKE ? AND word_count > 0 ORDER BY day", (f"{month}%",))
 
+    def devlog_range_activity(self, start_day: str, end_day: str) -> dict:
+        """批量扫描 [start_day, end_day] 区间内已有日志日期与每日素材计数（4 条轻查询）。"""
+        import datetime as _dt
+
+        start_ms, _ = self.todo_day_bounds(start_day)
+        _, end_ms = self.todo_day_bounds(end_day)
+        with self._lock:
+            existing = {
+                r["day"] for r in self._db.execute(
+                    "SELECT day FROM devlogs WHERE day >= ? AND day <= ? AND word_count > 0",
+                    (start_day, end_day),
+                ).fetchall()
+            }
+            entry_rows = self._db.execute(
+                "SELECT day, source, COUNT(*) AS cnt FROM report_entries"
+                " WHERE day >= ? AND day <= ? GROUP BY day, source",
+                (start_day, end_day),
+            ).fetchall()
+            todo_rows = self._db.execute(
+                "SELECT completed_at FROM todos"
+                " WHERE done = 1 AND completed_at >= ? AND completed_at < ?",
+                (start_ms, end_ms),
+            ).fetchall()
+            inc_rows = self._db.execute(
+                "SELECT start_time, end_time FROM incidents"
+                " WHERE start_time < ? AND (end_time IS NULL OR end_time >= ?)",
+                (end_ms, start_ms),
+            ).fetchall()
+
+        manual: dict[str, int] = {}
+        git: dict[str, int] = {}
+        for r in entry_rows:
+            d = r["day"]
+            cnt = int(r["cnt"] or 0)
+            if r["source"] == "git":
+                git[d] = git.get(d, 0) + cnt
+            else:
+                manual[d] = manual.get(d, 0) + cnt
+
+        todos: dict[str, int] = {}
+        for r in todo_rows:
+            ts = r["completed_at"]
+            if ts:
+                d = _dt.datetime.fromtimestamp(ts / 1000.0).strftime("%Y-%m-%d")
+                todos[d] = todos.get(d, 0) + 1
+
+        incidents: dict[str, int] = {}
+        if inc_rows:
+            d0 = _dt.date.fromisoformat(start_day)
+            d1 = _dt.date.fromisoformat(end_day)
+            cur = d0
+            while cur <= d1:
+                ds = cur.strftime("%Y-%m-%d")
+                ds_start, ds_end = self.todo_day_bounds(ds)
+                cnt = 0
+                for r in inc_rows:
+                    st_t = r["start_time"]
+                    en_t = r["end_time"]
+                    if st_t >= ds_end:
+                        continue
+                    if en_t is None:
+                        if st_t >= ds_start:
+                            cnt += 1
+                    elif en_t >= ds_start:
+                        cnt += 1
+                if cnt:
+                    incidents[ds] = cnt
+                cur += _dt.timedelta(days=1)
+
+        return {
+            "existing": existing,
+            "manual": manual,
+            "git": git,
+            "todos": todos,
+            "incidents": incidents,
+        }
+

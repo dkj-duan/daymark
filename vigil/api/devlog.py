@@ -87,4 +87,52 @@ class DevlogApiMixin:
             raise ApiError(404, "日志不存在")
         return 200, {"ok": True}
 
+    def devlog_missing(self, match, query, body):
+        """扫描指定日期区间内缺少开发日志的日期及每日素材统计。"""
+        from .. import devlog as devlog_mod
+        start_day = (query.get("start_day") or [""])[0].strip() or None
+        end_day = (query.get("end_day") or [""])[0].strip() or None
+        for name, v in (("start_day", start_day), ("end_day", end_day)):
+            if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+                raise ApiError(400, f"{name} 格式应为 YYYY-MM-DD")
+        include_empty = (query.get("include_empty") or [""])[0] in ("1", "true", "yes")
+        try:
+            data = devlog_mod.scan_missing_days(
+                self.storage, start_day=start_day, end_day=end_day,
+                include_empty=include_empty,
+            )
+        except ValueError as e:
+            raise ApiError(400, str(e)) from e
+        return 200, data
+
+    def devlog_backfill_start(self, match, query, body):
+        """启动开发日志后台批量补写任务（不覆盖已有日志）。"""
+        from .. import devlog as devlog_mod
+        body = body or {}
+        days = body.get("days")
+        if not isinstance(days, list):
+            raise ApiError(400, "days 参数应为日期数组")
+        use_llm = body.get("use_llm")
+        try:
+            job_id = devlog_mod.start_backfill_job(
+                self.storage, days,
+                use_llm=None if use_llm is None else bool(use_llm),
+            )
+        except ValueError as e:
+            raise ApiError(400, str(e)) from e
+        return 200, {"ok": True, "job_id": job_id}
+
+    def devlog_backfill_status(self, match, query, body):
+        from .. import devlog as devlog_mod
+        job_id = str((query.get("job") or [""])[0] or "").strip()
+        job = devlog_mod.get_backfill_job(job_id)
+        if not job:
+            raise ApiError(404, "补写任务不存在或已过期")
+        return 200, {"ok": True, **job}
+
+    def devlog_backfill_cancel(self, match, query, body):
+        from .. import devlog as devlog_mod
+        job_id = str((body or {}).get("job_id") or "").strip()
+        return 200, {"ok": devlog_mod.cancel_backfill_job(job_id)}
+
     # ---------- 首页聚合 / 全局搜索 ----------

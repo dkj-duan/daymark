@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -34,24 +35,247 @@ DEFAULT_SESSION_MIN = 120          # 会话默认时长（分钟）
 _BAD_NAME_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
 _PAGE_RE = re.compile(r"^/m/([A-Za-z0-9_-]+)")
 
+_TUN_NET = ipaddress.IPv4Network("198.18.0.0/15")      # Clash / Mihomo / Sing-box TUN 常用假 IP 段
+_CGNAT_NET = ipaddress.IPv4Network("100.64.0.0/10")    # Tailscale / ZeroTier / 运营商 CGNAT
+_VIRTUAL_KEYWORDS = (
+    "clash", "mihomo", "sing-box", "singbox", "flclash", "verge", "meta",
+    "wintun", "utun", "tun", "tap-", "tap ", "tailscale", "zerotier",
+    "wireguard", "openvpn", "vethernet", "wsl", "hyper-v", "docker",
+    "vmware", "virtualbox", "vbox", "bluetooth", "蓝牙", "radmin",
+    "hamachi", "npcap", "loopback", "pseudo", "sangfor", "easyconnect",
+    "cisco anyconnect", "fortinet", "vpn",
+)
 
-def lan_ip() -> str:
-    """尽力取局域网 IP：UDP connect 不发包，只为让内核选出口网卡。"""
+
+def _is_tun_ip(ip: str) -> bool:
+    try:
+        return ipaddress.IPv4Address(ip) in _TUN_NET
+    except ValueError:
+        return False
+
+
+def _is_usable_ipv4(ip: str) -> bool:
+    try:
+        addr = ipaddress.IPv4Address(ip)
+    except ValueError:
+        return False
+    return not (addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast)
+
+
+def _is_virtual_adapter(name: str, desc: str, iftype: int, ip: str) -> bool:
+    if _is_tun_ip(ip):
+        return True
+    if iftype == 53:  # IF_TYPE_PROP_VIRTUAL（常见于 TUN/虚拟网卡）
+        return True
+    hay = f"{name} {desc}".lower()
+    return any(kw in hay for kw in _VIRTUAL_KEYWORDS)
+
+
+def _udp_probe_ip() -> str:
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             s.connect(("10.255.255.255", 1))
-            ip = s.getsockname()[0]
+            return s.getsockname()[0]
         finally:
             s.close()
-        if ip and not ip.startswith("127."):
-            return ip
     except OSError:
-        pass
+        return ""
+
+
+def _win32_ipv4_adapters() -> list[dict]:
+    """Windows 下零子进程枚举 UP 状态 IPv4 网卡（含名称、描述、类型与地址）。"""
+    if os.name != "nt":
+        return []
     try:
-        return socket.gethostbyname(socket.gethostname())
-    except OSError:
-        return "127.0.0.1"
+        import ctypes
+        from ctypes import wintypes
+
+        class _SOCKADDR(ctypes.Structure):
+            _fields_ = [("sa_family", ctypes.c_ushort), ("sa_data", ctypes.c_byte * 14)]
+
+        class _SOCKET_ADDRESS(ctypes.Structure):
+            _fields_ = [("lpSockaddr", ctypes.POINTER(_SOCKADDR)), ("iSockaddrLength", ctypes.c_int)]
+
+        class _UNICAST(ctypes.Structure):
+            pass
+
+        _UNICAST._fields_ = [
+            ("Length", wintypes.ULONG),
+            ("Flags", wintypes.DWORD),
+            ("Next", ctypes.POINTER(_UNICAST)),
+            ("Address", _SOCKET_ADDRESS),
+        ]
+
+        class _ADAPTER(ctypes.Structure):
+            pass
+
+        _ADAPTER._fields_ = [
+            ("Length", wintypes.ULONG),
+            ("IfIndex", wintypes.DWORD),
+            ("Next", ctypes.POINTER(_ADAPTER)),
+            ("AdapterName", ctypes.c_char_p),
+            ("FirstUnicastAddress", ctypes.POINTER(_UNICAST)),
+            ("FirstAnycastAddress", ctypes.c_void_p),
+            ("FirstMulticastAddress", ctypes.c_void_p),
+            ("FirstDnsServerAddress", ctypes.c_void_p),
+            ("DnsSuffix", ctypes.c_wchar_p),
+            ("Description", ctypes.c_wchar_p),
+            ("FriendlyName", ctypes.c_wchar_p),
+            ("PhysicalAddress", ctypes.c_ubyte * 8),
+            ("PhysicalAddressLength", wintypes.DWORD),
+            ("Flags", wintypes.DWORD),
+            ("Mtu", wintypes.DWORD),
+            ("IfType", wintypes.DWORD),
+            ("OperStatus", ctypes.c_int),
+        ]
+
+        iphlpapi = ctypes.WinDLL("iphlpapi")
+        iphlpapi.GetAdaptersAddresses.argtypes = [
+            wintypes.ULONG, wintypes.ULONG, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.POINTER(wintypes.ULONG),
+        ]
+        iphlpapi.GetAdaptersAddresses.restype = wintypes.ULONG
+
+        size = wintypes.ULONG(32768)
+        buf = ctypes.create_string_buffer(size.value)
+        res = iphlpapi.GetAdaptersAddresses(socket.AF_INET, 0x0010, None, buf, ctypes.byref(size))
+        if res == 111:  # ERROR_BUFFER_OVERFLOW
+            buf = ctypes.create_string_buffer(size.value)
+            res = iphlpapi.GetAdaptersAddresses(socket.AF_INET, 0x0010, None, buf, ctypes.byref(size))
+        if res != 0:
+            return []
+
+        rows: list[dict] = []
+        ptr = ctypes.cast(buf, ctypes.POINTER(_ADAPTER))
+        while ptr:
+            a = ptr.contents
+            if a.OperStatus == 1:  # IfOperStatusUp
+                u = a.FirstUnicastAddress
+                while u:
+                    sa_ptr = u.contents.Address.lpSockaddr
+                    if sa_ptr and sa_ptr.contents.sa_family == socket.AF_INET:
+                        ip = socket.inet_ntoa(bytes(b & 0xFF for b in sa_ptr.contents.sa_data[2:6]))
+                        rows.append({
+                            "ip": ip,
+                            "name": str(a.FriendlyName or ""),
+                            "desc": str(a.Description or ""),
+                            "iftype": int(a.IfType or 0),
+                        })
+                    u = u.contents.Next
+            ptr = a.Next
+        return rows
+    except Exception as exc:
+        log.debug("枚举 Windows 网卡失败，回退通用探测：%s", exc)
+        return []
+
+
+def _rank_lan_adapters(adapters: list[dict], udp_ip: str = "") -> dict:
+    """对网卡候选集打分排序：自动避开 Clash TUN / 虚拟网卡，优先真实物理局域网 IP。"""
+    tun_names: list[str] = []
+    seen: set[str] = set()
+    scored: list[tuple[int, dict]] = []
+
+    for a in adapters:
+        ip = str(a.get("ip") or "").strip()
+        if not ip or ip in seen or not _is_usable_ipv4(ip):
+            continue
+        name = str(a.get("name") or "").strip()
+        desc = str(a.get("desc") or "").strip()
+        iftype = int(a.get("iftype") or 0)
+        if _is_tun_ip(ip):
+            if name and name not in tun_names:
+                tun_names.append(name)
+            elif not name and "TUN" not in tun_names:
+                tun_names.append("TUN")
+            continue
+        seen.add(ip)
+        virtual = _is_virtual_adapter(name, desc, iftype, ip)
+        addr = ipaddress.IPv4Address(ip)
+
+        if virtual:
+            score = 20
+        elif ip.startswith("192.168."):
+            score = 300
+        elif ip.startswith("10."):
+            score = 260
+        elif addr.is_private:
+            score = 240
+        elif addr in _CGNAT_NET:
+            score = 110
+        else:
+            score = 160
+
+        if not virtual:
+            if iftype == 71:      # Wi-Fi
+                score += 12
+            elif iftype == 6:     # 有线以太网
+                score += 10
+            if udp_ip and ip == udp_ip:
+                score += 15
+
+        kind = "virtual" if virtual else ("wifi" if iftype == 71 else ("ethernet" if iftype == 6 else "lan"))
+        scored.append((score, {
+            "ip": ip,
+            "name": name or ("局域网" if not virtual else "虚拟网卡"),
+            "desc": desc,
+            "kind": kind,
+            "virtual": virtual,
+            "recommended": False,
+        }))
+
+    # 补充兜底：非 Windows 或枚举为空时纳入 UDP 探测 / 主机名地址
+    if not scored:
+        fallbacks = []
+        if udp_ip and _is_usable_ipv4(udp_ip) and not _is_tun_ip(udp_ip):
+            fallbacks.append(udp_ip)
+        elif udp_ip and _is_tun_ip(udp_ip) and "TUN" not in tun_names:
+            tun_names.append("TUN")
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                cand_ip = info[4][0]
+                if cand_ip not in fallbacks and _is_usable_ipv4(cand_ip) and not _is_tun_ip(cand_ip):
+                    fallbacks.append(cand_ip)
+        except OSError as exc:
+            log.debug("getaddrinfo 枚举本机地址失败：%s", exc)
+        for cand_ip in fallbacks:
+            score = 280 if cand_ip.startswith("192.168.") else (240 if cand_ip.startswith("10.") else 150)
+            scored.append((score, {
+                "ip": cand_ip,
+                "name": "本机局域网",
+                "desc": "",
+                "kind": "lan",
+                "virtual": False,
+                "recommended": False,
+            }))
+
+    scored.sort(key=lambda pair: (-pair[0], pair[1]["ip"]))
+    candidates = [item for _, item in scored]
+    if candidates:
+        candidates[0]["recommended"] = True
+    best_ip = candidates[0]["ip"] if candidates else "127.0.0.1"
+    return {
+        "ip": best_ip,
+        "candidates": candidates,
+        "tun_detected": bool(tun_names),
+        "tun_names": tun_names,
+    }
+
+
+def lan_network_info() -> dict:
+    """返回推荐局域网 IP、候选网卡列表及是否检测到 Clash/TUN 虚拟网卡。"""
+    udp_ip = _udp_probe_ip()
+    adapters = _win32_ipv4_adapters()
+    return _rank_lan_adapters(adapters, udp_ip=udp_ip)
+
+
+def lan_candidates() -> list[dict]:
+    return lan_network_info()["candidates"]
+
+
+def lan_ip() -> str:
+    """取最适合局域网手机/电脑直连的本机 IP（自动跳过 Clash TUN 与虚拟网卡）。"""
+    return lan_network_info()["ip"]
 
 
 def _safe_name(name: str) -> str:
@@ -91,8 +315,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError) as exc:
+            if not _is_client_disconnect(exc):
+                raise
+            log.debug("手机端提前断开响应连接：%s", exc)
 
     def _json(self, obj, status: int = 200) -> None:
         import json
@@ -196,24 +422,59 @@ class _Handler(BaseHTTPRequestHandler):
             return
         size = os.path.getsize(path)
         name = items[index]["name"]
+        # 支持 Range 断点续传/分段探测（手机浏览器下载大文件常发 Range 请求）
+        start, end = 0, max(0, size - 1)
+        partial = False
+        rng = (self.headers.get("Range") or "").strip()
+        if rng.startswith("bytes=") and size > 0:
+            spec = rng[6:].split(",", 1)[0].strip()
+            m_rng = re.fullmatch(r"(\d*)-(\d*)", spec)
+            if m_rng and (m_rng.group(1) or m_rng.group(2)):
+                if m_rng.group(1):
+                    start = int(m_rng.group(1))
+                    end = int(m_rng.group(2)) if m_rng.group(2) else size - 1
+                else:
+                    suffix = int(m_rng.group(2))
+                    start = max(0, size - suffix)
+                    end = size - 1
+                if start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                end = min(end, size - 1)
+                partial = True
+        length = (end - start + 1) if size > 0 else 0
         # filename* 按 RFC 5987 编码，兼容中文
         from urllib.parse import quote
-        self.send_response(200)
+        self.send_response(206 if partial else 200)
         self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(size))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.send_header("Content-Disposition",
                          f"attachment; filename*=UTF-8''{quote(name)}")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
+        if length <= 0:
+            return
         try:
             with open(path, "rb") as f:
-                while True:
-                    chunk = f.read(256 * 1024)
+                if start:
+                    f.seek(start)
+                left = length
+                while left > 0:
+                    chunk = f.read(min(256 * 1024, left))
                     if not chunk:
                         break
                     self.wfile.write(chunk)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError) as exc:
+            if not _is_client_disconnect(exc):
+                raise
+            log.debug("手机端中断文件下载（%s）：%s", name, exc)
 
     # ---- 上传：流式 multipart ----
 
@@ -394,219 +655,704 @@ _PAGE = """<!DOCTYPE html>
 <title>日迹 · 手机传文件</title>
 <style>
 :root {
-  --bg:#f2f3f7; --card:#ffffff; --line:#e8ecf4; --sub:#86909c; --txt:#1d2129;
-  --txt2:#4e5969; --pri:#2563eb; --pri-weak:#eef4ff; --ok:#16a34a; --red:#e5484d;
-  --brand:linear-gradient(135deg,#60a5fa,#7c5cfc);
+  --bg:#f4f5f8; --surface:#ffffff; --surface-2:#eef1f6; --line:#e3e7ef; --line-strong:#cfd6e4;
+  --txt:#141821; --txt2:#4d5668; --sub:#7a8499;
+  --pri:#2563eb; --pri-hover:#1d4ed8; --pri-weak:#eaf1ff; --pri-ring:rgba(37,99,235,.18);
+  --ok:#15803d; --ok-bg:#e9f8ef; --warn:#b45309; --warn-bg:#fef3c7;
+  --red:#dc2626; --red-bg:#fee2e2;
+  --ease-out:cubic-bezier(0.23, 1, 0.32, 1);
+  --shadow-sm:0 1px 2px rgba(15,23,42,.05);
+  --shadow-float:0 10px 28px rgba(15,23,42,.16);
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#181818; --card:#1f1f1f; --line:#2e2e2e; --sub:#8a8a8a; --txt:#e8e8e8;
-    --txt2:#b3b3b3; --pri:#3b82f6; --pri-weak:#1a2740; }
+  :root {
+    --bg:#121316; --surface:#1a1c21; --surface-2:#23262e; --line:#2c303a; --line-strong:#3b4150;
+    --txt:#edf0f5; --txt2:#b4bccb; --sub:#848d9e;
+    --pri:#3b82f6; --pri-hover:#60a5fa; --pri-weak:rgba(59,130,246,.16); --pri-ring:rgba(59,130,246,.28);
+    --ok:#4ade80; --ok-bg:rgba(74,222,128,.14); --warn:#fbbf24; --warn-bg:rgba(251,191,36,.14);
+    --red:#f87171; --red-bg:rgba(248,113,113,.14);
+    --shadow-sm:0 1px 2px rgba(0,0,0,.3);
+    --shadow-float:0 12px 32px rgba(0,0,0,.5);
+  }
 }
 * { box-sizing:border-box; margin:0; -webkit-tap-highlight-color:transparent; }
-body { background:var(--bg); color:var(--txt);
-  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
-  min-height:100vh; padding:max(16px, env(safe-area-inset-top)) 16px 44px; }
-/* ---- 头部：品牌块 + 标题 + 状态 ---- */
-.head { display:flex; align-items:center; gap:12px; margin-bottom:4px; }
-.brand { width:44px; height:44px; border-radius:13px; background:var(--brand);
-  display:flex; align-items:center; justify-content:center;
-  color:#fff; font-size:20px; font-weight:700;
-  box-shadow:0 4px 14px rgba(96,165,250,.35); }
-.head .t { flex:1; min-width:0; }
-.head h1 { font-size:18px; font-weight:700; letter-spacing:-0.02em; }
-.status { display:flex; align-items:center; gap:6px;
-  font-size:12px; color:var(--sub); margin-top:2px; }
-.status .dot { width:7px; height:7px; border-radius:50%; background:var(--ok);
-  animation:breath 2s ease-in-out infinite; }
-@keyframes breath {
-  0%,100% { box-shadow:0 0 0 0 rgba(22,163,115,.4); }
-  50% { box-shadow:0 0 0 4px rgba(22,163,115,.15); }
+::selection { background:var(--pri-weak); color:var(--pri); }
+body {
+  background:var(--bg); color:var(--txt);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",system-ui,sans-serif;
+  min-height:100dvh; display:flex; flex-direction:column;
+  -webkit-font-smoothing:antialiased;
 }
-/* ---- 卡片 ---- */
-.card { background:var(--card); border:1px solid var(--line); border-radius:16px;
-  padding:14px; margin-top:14px; box-shadow:0 1px 2px rgba(16,24,40,.04); }
-.card h2 { font-size:13px; font-weight:600; color:var(--txt2);
-  display:flex; align-items:center; gap:8px; margin-bottom:12px; }
-.card h2 .cnt { min-width:20px; height:18px; padding:0 6px; border-radius:999px;
-  background:var(--pri-weak); color:var(--pri); font-size:11px;
-  display:inline-flex; align-items:center; justify-content:center; }
-/* ---- 上传热区 ---- */
-#pick { display:block; width:100%; padding:24px 10px; border:1.5px dashed var(--line);
-  border-radius:14px; text-align:center; color:var(--sub); font-size:14px;
-  background:transparent; cursor:pointer; transition:border-color .15s, background .15s; }
-#pick:active { border-color:var(--pri); color:var(--pri);
-  background:rgba(37,99,235,.05); }
-#pick .plus { display:inline-flex; align-items:center; justify-content:center;
-  width:44px; height:44px; border-radius:14px; margin-bottom:8px;
-  background:var(--pri-weak); color:var(--pri); font-size:24px; font-weight:600; }
-#pick .hint2 { display:block; font-size:12px; opacity:.7; margin-top:3px; }
-/* ---- 文件行 ---- */
-.item { display:flex; align-items:center; gap:10px; padding:10px 2px;
-  border-bottom:1px solid var(--line); }
-.item:last-child { border-bottom:none; }
-.item .tile { flex:none; width:36px; height:36px; border-radius:10px;
-  display:flex; align-items:center; justify-content:center; font-size:18px;
-  background:var(--pri-weak); }
-.item .main { flex:1; min-width:0; }
-.item .nm { font-size:13.5px; font-weight:600; overflow:hidden;
-  text-overflow:ellipsis; white-space:nowrap; }
-.item .sz { color:var(--sub); font-size:11.5px; margin-top:2px;
-  font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; }
-.item .sz.err { color:var(--red); }
-.bar { height:4px; border-radius:2px; background:var(--line);
-  margin-top:6px; overflow:hidden; }
-.bar i { display:block; height:100%; width:0; background:var(--pri);
-  border-radius:2px; transition:width .2s; }
-.done { color:var(--ok); font-size:12px; font-weight:600; flex:none; }
-a.dl { flex:none; color:var(--pri); font-size:13px; font-weight:600;
-  text-decoration:none; padding:6px 14px; border:1px solid var(--line);
-  border-radius:999px; background:var(--card); }
-a.dl:active { background:var(--pri-weak); }
-.empty { color:var(--sub); font-size:13px; text-align:center; padding:16px 0; }
-.foot { text-align:center; color:var(--sub); font-size:11.5px;
-  margin-top:20px; opacity:.7; line-height:1.8; }
-@media (prefers-color-scheme: dark) {
-  .item .tile { background:rgba(255,255,255,.08); }
+.shell {
+  width:100%; max-width:560px; margin:0 auto; flex:1;
+  display:flex; flex-direction:column;
+  padding:max(12px, env(safe-area-inset-top)) 16px calc(86px + env(safe-area-inset-bottom));
+}
+
+/* ---- 顶栏 ---- */
+.topbar {
+  position:sticky; top:0; z-index:20;
+  margin:0 -16px 14px; padding:10px 16px 12px;
+  background:color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--line);
+  display:flex; align-items:center; gap:12px;
+}
+.mark {
+  width:38px; height:38px; border-radius:11px; flex:none;
+  background:var(--pri); color:#fff;
+  display:grid; place-items:center;
+}
+.mark svg { width:20px; height:20px; }
+.title-col { flex:1; min-width:0; }
+.title-col h1 { font-size:16px; font-weight:700; letter-spacing:-0.02em; line-height:1.25; }
+.conn {
+  display:inline-flex; align-items:center; gap:6px;
+  margin-top:2px; font-size:12px; color:var(--sub);
+}
+.conn i {
+  width:7px; height:7px; border-radius:50%; background:var(--ok); flex:none;
+  transition:background-color 180ms var(--ease-out);
+}
+.conn.offline { color:var(--red); }
+.conn.offline i { background:var(--red); }
+.icon-btn {
+  width:34px; height:34px; border-radius:10px; flex:none;
+  border:1px solid var(--line); background:var(--surface); color:var(--txt2);
+  display:grid; place-items:center; cursor:pointer;
+  transition:transform 140ms var(--ease-out), border-color 150ms ease, color 150ms ease;
+}
+.icon-btn svg { width:16px; height:16px; }
+.icon-btn:active { transform:scale(0.95); }
+.icon-btn.spin svg { animation:spin 650ms linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+
+/* ---- 视图面板 ---- */
+.pane { display:none; flex-direction:column; gap:14px; }
+.pane.on { display:flex; animation:paneIn 200ms var(--ease-out) both; }
+@keyframes paneIn {
+  from { opacity:0; transform:translateY(5px); }
+  to { opacity:1; transform:none; }
+}
+
+/* ---- 卡片（单一层级，绝不嵌套） ---- */
+.panel {
+  background:var(--surface); border:1px solid var(--line);
+  border-radius:16px; padding:16px;
+}
+.panel-head {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  margin-bottom:12px;
+}
+.panel-title {
+  font-size:13.5px; font-weight:700; color:var(--txt);
+  display:inline-flex; align-items:center; gap:7px;
+}
+.pill-num {
+  min-width:20px; height:18px; padding:0 6px; border-radius:999px;
+  background:var(--pri-weak); color:var(--pri);
+  font-size:11px; font-weight:700; font-variant-numeric:tabular-nums;
+  display:inline-flex; align-items:center; justify-content:center;
+}
+.sub-link {
+  border:none; background:none; color:var(--pri); font-size:12.5px; font-weight:600;
+  cursor:pointer; padding:4px 6px; border-radius:8px;
+  transition:background-color 150ms ease, transform 140ms var(--ease-out);
+}
+.sub-link:active { transform:scale(0.97); background:var(--pri-weak); }
+
+/* ---- 上传主区 ---- */
+.dropzone {
+  border:1.5px dashed var(--line-strong); border-radius:14px;
+  padding:22px 14px 18px; text-align:center;
+  background:var(--surface-2);
+  transition:border-color 160ms ease, background-color 160ms ease;
+}
+.dropzone.drag { border-color:var(--pri); background:var(--pri-weak); }
+.dz-ico {
+  width:46px; height:46px; margin:0 auto 10px; border-radius:13px;
+  background:var(--surface); border:1px solid var(--line); color:var(--pri);
+  display:grid; place-items:center;
+}
+.dz-ico svg { width:22px; height:22px; }
+.dz-title { font-size:15px; font-weight:700; color:var(--txt); }
+.dz-sub { font-size:12.5px; color:var(--sub); margin-top:4px; }
+.dz-acts {
+  display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:16px;
+}
+.btn {
+  height:42px; padding:0 14px; border-radius:11px; border:1px solid var(--line);
+  background:var(--surface); color:var(--txt); font:600 13.5px/1 inherit;
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  cursor:pointer; user-select:none;
+  transition:transform 140ms var(--ease-out), background-color 150ms ease, border-color 150ms ease;
+}
+.btn svg { width:16px; height:16px; flex:none; }
+.btn:active { transform:scale(0.97); }
+.btn.pri { background:var(--pri); border-color:var(--pri); color:#fff; }
+.btn.pri:disabled { opacity:.55; cursor:default; }
+.btn.sm { height:32px; padding:0 12px; font-size:12.5px; border-radius:999px; }
+
+/* ---- 列表行 ---- */
+.list { display:flex; flex-direction:column; }
+.row {
+  display:flex; align-items:center; gap:11px;
+  padding:11px 0; border-bottom:1px solid var(--line);
+}
+.row:last-child { border-bottom:none; padding-bottom:2px; }
+.row:first-child { padding-top:2px; }
+.ftile {
+  width:38px; height:38px; border-radius:10px; flex:none;
+  background:var(--surface-2); color:var(--txt2);
+  display:grid; place-items:center;
+}
+.ftile svg { width:18px; height:18px; }
+.ftile.img { background:var(--pri-weak); color:var(--pri); }
+.ftile.vid { background:rgba(124,92,252,.13); color:#7c5cfc; }
+.ftile.aud { background:var(--ok-bg); color:var(--ok); }
+.rmain { flex:1; min-width:0; }
+.rname {
+  font-size:13.5px; font-weight:600; color:var(--txt);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.rmeta {
+  margin-top:2px; font-size:12px; color:var(--sub);
+  font-variant-numeric:tabular-nums;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.rmeta.ok { color:var(--ok); font-weight:600; }
+.rmeta.err { color:var(--red); }
+.pbar {
+  height:4px; border-radius:99px; background:var(--surface-2);
+  margin-top:6px; overflow:hidden;
+}
+.pbar i {
+  display:block; height:100%; width:0; background:var(--pri);
+  border-radius:99px; transition:width 140ms linear;
+}
+.act-pill {
+  flex:none; height:32px; padding:0 13px; border-radius:999px;
+  border:1px solid var(--line); background:var(--surface); color:var(--pri);
+  font:600 12.5px/30px inherit; text-decoration:none; cursor:pointer;
+  display:inline-flex; align-items:center; gap:5px;
+  transition:transform 140ms var(--ease-out), background-color 150ms ease, border-color 150ms ease;
+}
+.act-pill:active { transform:scale(0.96); background:var(--pri-weak); }
+.act-pill.danger { color:var(--red); border-color:transparent; background:var(--red-bg); }
+.act-pill.done { color:var(--ok); border-color:transparent; background:var(--ok-bg); }
+
+/* ---- 文字快发 ---- */
+.seg {
+  display:grid; grid-template-columns:repeat(3,1fr); gap:4px;
+  padding:4px; border-radius:11px; background:var(--surface-2);
+  margin-bottom:10px;
+}
+.seg button {
+  height:32px; border:none; border-radius:8px; background:transparent;
+  color:var(--txt2); font:600 12.5px/1 inherit; cursor:pointer;
+  transition:background-color 160ms var(--ease-out), color 160ms ease, box-shadow 160ms ease;
+}
+.seg button.on {
+  background:var(--surface); color:var(--pri); box-shadow:var(--shadow-sm);
+}
+.txtarea {
+  width:100%; min-height:104px; padding:12px; border-radius:12px;
+  border:1px solid var(--line); background:var(--surface-2); color:var(--txt);
+  font:400 14px/1.6 inherit; resize:vertical; outline:none;
+  caret-color:var(--pri);
+  transition:border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+.txtarea:focus {
+  border-color:var(--pri); background:var(--surface);
+  box-shadow:0 0 0 3px var(--pri-ring);
+}
+.txtarea::placeholder { color:var(--sub); }
+.compose-foot {
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  margin-top:10px;
+}
+.char-cnt { font-size:12px; color:var(--sub); font-variant-numeric:tabular-nums; }
+.clip-txt {
+  font-size:13.5px; line-height:1.5; color:var(--txt);
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+  overflow:hidden; word-break:break-word;
+}
+
+/* ---- 空态 ---- */
+.empty {
+  text-align:center; padding:26px 12px; color:var(--sub); font-size:13px; line-height:1.6;
+}
+.empty svg { width:28px; height:28px; opacity:.45; margin-bottom:8px; }
+
+/* ---- 底部导航栏 ---- */
+.tabbar {
+  position:fixed; left:0; right:0; bottom:0; z-index:30;
+  background:color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+  border-top:1px solid var(--line);
+  padding:6px 12px calc(6px + env(safe-area-inset-bottom));
+}
+.tabbar-in {
+  max-width:560px; margin:0 auto;
+  display:grid; grid-template-columns:repeat(3,1fr); gap:6px;
+}
+.tab {
+  position:relative; height:48px; border:none; border-radius:12px;
+  background:transparent; color:var(--sub); cursor:pointer;
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
+  font:600 11.5px/1 inherit;
+  transition:color 150ms ease, background-color 150ms ease, transform 140ms var(--ease-out);
+}
+.tab svg { width:19px; height:19px; }
+.tab:active { transform:scale(0.96); }
+.tab.on { color:var(--pri); background:var(--pri-weak); }
+.tab .badge {
+  position:absolute; top:4px; right:calc(50% - 22px);
+  min-width:17px; height:17px; padding:0 5px; border-radius:999px;
+  background:var(--pri); color:#fff; font-size:10.5px; font-weight:700;
+  font-variant-numeric:tabular-nums;
+  display:inline-flex; align-items:center; justify-content:center;
+}
+.tab .badge[hidden] { display:none; }
+
+/* ---- 底部轻提示（transition 而非 keyframe，连点可平滑重目标） ---- */
+.toast {
+  position:fixed; left:50%; bottom:calc(74px + env(safe-area-inset-bottom)); z-index:40;
+  transform:translate(-50%, 10px) scale(0.96); opacity:0; visibility:hidden;
+  max-width:calc(100vw - 32px); padding:9px 16px; border-radius:999px;
+  background:var(--txt); color:var(--surface); font-size:13px; font-weight:600;
+  box-shadow:var(--shadow-float); pointer-events:none;
+  transition:transform 220ms var(--ease-out), opacity 180ms ease, visibility 0s linear 220ms;
+}
+.toast.show {
+  transform:translate(-50%, 0) scale(1); opacity:1; visibility:visible;
+  transition:transform 220ms var(--ease-out), opacity 180ms ease, visibility 0s;
+}
+.toast.err { background:var(--red); color:#fff; }
+
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not(:disabled) { border-color:var(--pri); }
+  .btn.pri:hover:not(:disabled) { background:var(--pri-hover); border-color:var(--pri-hover); }
+  .icon-btn:hover { border-color:var(--pri); color:var(--pri); }
+  .act-pill:hover { background:var(--pri-weak); border-color:var(--pri); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pane.on, .icon-btn.spin svg { animation:none; }
+  .toast { transform:translate(-50%, 0); }
 }
 </style></head><body>
-<div class="head">
-  <div class="brand">日</div>
-  <div class="t">
-    <h1>手机传文件</h1>
-    <div class="status"><span class="dot"></span>已连接 · 局域网直传 · 不经云端</div>
+<div class="shell">
+  <header class="topbar">
+    <div class="mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="6" y="3" width="12" height="18" rx="2.5"></rect>
+        <path d="M10 17h4"></path>
+      </svg>
+    </div>
+    <div class="title-col">
+      <h1>日迹 · 手机传文件</h1>
+      <div class="conn" id="conn"><i></i><span id="connTxt">局域网直连 · 不经云端</span></div>
+    </div>
+    <button type="button" class="icon-btn" id="refBtn" title="立即刷新" aria-label="刷新" onclick="manualRefresh()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+        <path d="M21 3v6h-6"></path>
+      </svg>
+    </button>
+  </header>
+
+  <!-- Tab 1: 发给电脑 -->
+  <section class="pane on" id="pane-send" role="tabpanel">
+    <div class="panel">
+      <div class="dropzone" id="dz">
+        <div class="dz-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 16V4"></path><path d="m7 9 5-5 5 5"></path>
+            <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path>
+          </svg>
+        </div>
+        <div class="dz-title">发送文件到电脑</div>
+        <div class="dz-sub">直落电脑收件目录 · 不限单文件大小 · 支持多选</div>
+        <div class="dz-acts">
+          <button type="button" class="btn pri" onclick="pickFiles('f')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <path d="M14 2v6h6"></path><path d="M12 18v-6"></path><path d="M9 15h6"></path>
+            </svg>
+            选择文件
+          </button>
+          <button type="button" class="btn" onclick="pickFiles('fm')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="5" width="18" height="14" rx="2"></rect>
+              <circle cx="9" cy="10" r="1.5"></circle>
+              <path d="m21 15-4.5-4.5a1.5 1.5 0 0 0-2.1 0L7 18"></path>
+            </svg>
+            相册 / 拍摄
+          </button>
+        </div>
+        <input id="f" type="file" multiple hidden>
+        <input id="fm" type="file" accept="image/*,video/*" multiple hidden>
+      </div>
+    </div>
+
+    <div class="panel" id="upPanel" hidden>
+      <div class="panel-head">
+        <span class="panel-title">传输队列 <span class="pill-num" id="upCnt">0</span></span>
+        <button type="button" class="sub-link" onclick="clearDone()">清除已完成</button>
+      </div>
+      <div class="list" id="ups"></div>
+    </div>
+  </section>
+
+  <!-- Tab 2: 文字与剪贴板 -->
+  <section class="pane" id="pane-text" role="tabpanel">
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">快发文字 / 链接到电脑</span>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="发送目标">
+        <button type="button" class="on" data-target="clipboard" onclick="setTarget('clipboard',this)">电脑剪贴板</button>
+        <button type="button" data-target="inbox" onclick="setTarget('inbox',this)">存入收件箱</button>
+        <button type="button" data-target="todo" onclick="setTarget('todo',this)">新建待办</button>
+      </div>
+      <textarea id="txt" class="txtarea" placeholder="粘贴链接、验证码、灵感或待办，一键直达电脑…" oninput="updateCount()"></textarea>
+      <div class="compose-foot">
+        <span class="char-cnt" id="charCnt">0 字</span>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="btn sm" onclick="clearText()">清空</button>
+          <button type="button" class="btn sm pri" id="sendTxtBtn" onclick="sendText()">立即发送</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">电脑最近剪贴板 <span class="pill-num" id="clipcnt" hidden>0</span></span>
+        <button type="button" class="sub-link" onclick="refreshClips(true)">刷新</button>
+      </div>
+      <div class="list" id="clips"><div class="empty">暂无可复制文本</div></div>
+    </div>
+  </section>
+
+  <!-- Tab 3: 从电脑接收 -->
+  <section class="pane" id="pane-recv" role="tabpanel">
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">电脑共享文件 <span class="pill-num" id="dlcnt" hidden>0</span></span>
+        <button type="button" class="sub-link" onclick="refresh(true)">刷新</button>
+      </div>
+      <div class="list" id="dls">
+        <div class="empty">电脑端还没有添加共享文件<br>在电脑「发给手机」区域拖入或添加文件后即可下载</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<nav class="tabbar" role="tablist" aria-label="功能切换">
+  <div class="tabbar-in">
+    <button type="button" class="tab on" data-tab="send" role="tab" aria-selected="true" onclick="switchTab('send')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 16V4"></path><path d="m7 9 5-5 5 5"></path>
+        <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path>
+      </svg>
+      <span>传文件</span>
+      <span class="badge" id="bdg-send" hidden>0</span>
+    </button>
+    <button type="button" class="tab" data-tab="text" role="tab" aria-selected="false" onclick="switchTab('text')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="8" y="2" width="8" height="4" rx="1"></rect>
+        <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
+        <path d="M9 12h6"></path><path d="M9 16h4"></path>
+      </svg>
+      <span>文字剪贴板</span>
+      <span class="badge" id="bdg-text" hidden>0</span>
+    </button>
+    <button type="button" class="tab" data-tab="recv" role="tab" aria-selected="false" onclick="switchTab('recv')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 4v12"></path><path d="m7 11 5 5 5-5"></path>
+        <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path>
+      </svg>
+      <span>收文件</span>
+      <span class="badge" id="bdg-recv" hidden>0</span>
+    </button>
   </div>
-</div>
+</nav>
 
-<div class="card">
-  <h2>发送到电脑</h2>
-  <button id="pick" onclick="document.getElementById('f').click()">
-    <span class="plus">＋</span><br>
-    点这里选择文件
-    <span class="hint2">可多选 · 直传电脑，不限大小</span>
-  </button>
-  <input id="f" type="file" multiple hidden>
-  <div id="ups" style="margin-top:8px"></div>
-</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<div class="card">
-  <h2>快发文字 / 链接到电脑</h2>
-  <textarea id="txt" rows="3" placeholder="粘贴链接、灵感、验证码或待办，一键直达电脑…" style="width:100%;box-sizing:border-box;border:1px solid var(--bd);border-radius:10px;padding:10px;background:var(--bg);color:var(--fg);font:inherit;resize:vertical"></textarea>
-  <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-    <button type="button" class="dl" style="border:none;cursor:pointer;flex:1" onclick="sendText('clipboard')">发到电脑剪贴板</button>
-    <button type="button" class="dl" style="border:none;cursor:pointer;flex:1;opacity:.92" onclick="sendText('inbox')">存入收件箱</button>
-    <button type="button" class="dl" style="border:none;cursor:pointer;flex:1;opacity:.85" onclick="sendText('todo')">新建待办</button>
-  </div>
-  <div id="txtmsg" class="sz" style="margin-top:6px"></div>
-</div>
-
-<div class="card">
-  <h2>电脑最近剪贴板 <span class="cnt" id="clipcnt" hidden>0</span></h2>
-  <div id="clips"><div class="empty">暂无可复制文本</div></div>
-</div>
-
-<div class="card">
-  <h2>从电脑接收 <span class="cnt" id="dlcnt" hidden>0</span></h2>
-  <div id="dls"><div class="empty">电脑端还没有共享文件</div></div>
-</div>
-
-<div class="foot">日迹 Daymark · 局域网伴侣<br>传输不经任何云端 · 关闭电脑端会话即失效</div>
 <script>
+var textTarget='clipboard', toastTimer=null, activeUploads=0;
+var SVG_FILE='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
+var SVG_IMG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-4.5-4.5a1.5 1.5 0 0 0-2.1 0L6 19"/></svg>';
+var SVG_VID='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="15" height="14" rx="2"/><path d="m17 10 5-3v10l-5-3z"/></svg>';
+var SVG_AUD='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
+
 function fmt(n){ if(n<1024)return n+' B'; if(n<1048576)return (n/1024).toFixed(1)+' KB';
   if(n<1073741824)return (n/1048576).toFixed(1)+' MB'; return (n/1073741824).toFixed(2)+' GB'; }
-function tile(name){ var e=name.toLowerCase().replace(/^.*(?=\\.[^.]+$)/,'');
-  if(['.png','.jpg','.jpeg','.webp','.gif','.bmp','.heic'].indexOf(e)>=0) return '🖼️';
-  if(['.mp4','.mov','.m4v','.webm','.mkv','.avi'].indexOf(e)>=0) return '🎬';
-  if(['.mp3','.wav','.m4a','.flac','.aac','.ogg'].indexOf(e)>=0) return '🎵';
-  return '📄'; }
-function sendText(target){
-  var el=document.getElementById('txt'), msg=document.getElementById('txtmsg');
+function kindOf(name){
+  var e=(name||'').toLowerCase().replace(/^.*(?=\\.[^.]+$)/,'');
+  if(['.png','.jpg','.jpeg','.webp','.gif','.bmp','.heic','.avif'].indexOf(e)>=0) return {cls:'img',svg:SVG_IMG};
+  if(['.mp4','.mov','.m4v','.webm','.mkv','.avi'].indexOf(e)>=0) return {cls:'vid',svg:SVG_VID};
+  if(['.mp3','.wav','.m4a','.flac','.aac','.ogg','.opus'].indexOf(e)>=0) return {cls:'aud',svg:SVG_AUD};
+  return {cls:'',svg:SVG_FILE};
+}
+function toast(msg, isErr){
+  var el=document.getElementById('toast');
+  el.textContent=msg;
+  el.className='toast show'+(isErr?' err':'');
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(function(){ el.className='toast'+(isErr?' err':''); }, 2200);
+}
+function setOnline(ok, expired){
+  var el=document.getElementById('conn'), txt=document.getElementById('connTxt');
+  if(ok){ el.className='conn'; txt.textContent='局域网直连 · 不经云端'; }
+  else { el.className='conn offline'; txt.textContent=expired?'会话已过期，请在电脑端重新开启':'连接断开 · 请检查电脑端会话'; }
+}
+function switchTab(id){
+  document.querySelectorAll('.pane').forEach(function(p){ p.classList.toggle('on', p.id==='pane-'+id); });
+  document.querySelectorAll('.tab').forEach(function(t){
+    var on=t.getAttribute('data-tab')===id;
+    t.classList.toggle('on', on); t.setAttribute('aria-selected', on?'true':'false');
+  });
+}
+function pickFiles(id){ document.getElementById(id).click(); }
+function setTarget(t, btn){
+  textTarget=t;
+  document.querySelectorAll('.seg button').forEach(function(b){ b.classList.toggle('on', b===btn); });
+}
+function updateCount(){
+  var v=document.getElementById('txt').value||'';
+  document.getElementById('charCnt').textContent=v.length+' 字';
+}
+function clearText(){
+  document.getElementById('txt').value=''; updateCount();
+}
+function sendText(){
+  var el=document.getElementById('txt'), btn=document.getElementById('sendTxtBtn');
   var val=(el.value||'').trim();
-  if(!val){ msg.textContent='请先输入文字或链接'; msg.className='sz err'; return; }
-  msg.textContent='发送中…'; msg.className='sz';
-  fetch('text',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:val,target:target})})
-    .then(function(r){return r.json()}).then(function(d){
-      if(d&&d.ok){ el.value=''; msg.textContent='✓ '+(d.message||'已送达电脑'); msg.className='sz done'; refreshClips(); }
-      else{ msg.textContent=(d&&d.error)||'发送失败'; msg.className='sz err'; }
-    }).catch(function(){ msg.textContent='网络错误'; msg.className='sz err'; });
+  if(!val){ toast('请先输入文字或链接', true); return; }
+  btn.disabled=true; btn.textContent='发送中…';
+  fetch('text',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:val,target:textTarget})})
+    .then(function(r){ if(r.status===410) setOnline(false,true); return r.json(); })
+    .then(function(d){
+      if(d&&d.ok){ el.value=''; updateCount(); toast(d.message||'已送达电脑'); refreshClips(); }
+      else{ toast((d&&d.error)||'发送失败', true); }
+    })
+    .catch(function(){ setOnline(false,false); toast('网络连接失败', true); })
+    .finally(function(){ btn.disabled=false; btn.textContent='立即发送'; });
 }
 function copyClip(text, btn){
-  function done(){ var old=btn.textContent; btn.textContent='已复制'; setTimeout(function(){btn.textContent=old;},1400); }
-  if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(text).then(done).catch(fallback); }
-  else fallback();
-  function fallback(){ var ta=document.createElement('textarea'); ta.value=text; document.body.appendChild(ta); ta.select();
-    try{ document.execCommand('copy'); done(); }catch(e){} ta.remove(); }
+  function done(){
+    btn.textContent='已复制'; btn.className='act-pill done'; toast('已复制到手机剪贴板');
+    setTimeout(function(){ btn.textContent='复制'; btn.className='act-pill'; }, 1500);
+  }
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done).catch(fallback);
+  } else fallback();
+  function fallback(){
+    var ta=document.createElement('textarea'); ta.value=text; ta.style.position='fixed'; ta.style.opacity='0';
+    document.body.appendChild(ta); ta.select();
+    try{ document.execCommand('copy'); done(); }catch(e){ toast('复制失败', true); }
+    ta.remove();
+  }
 }
-function refreshClips(){
-  fetch('clips').then(function(r){return r.json()}).then(function(d){
-    var box=document.getElementById('clips'); box.innerHTML='';
-    var cnt=document.getElementById('clipcnt');
-    if(!d.items||!d.items.length){ if(cnt) cnt.hidden=true; box.innerHTML='<div class="empty">暂无可复制文本</div>'; return; }
-    if(cnt){ cnt.textContent=d.items.length; cnt.hidden=false; }
-    d.items.forEach(function(x){
-      var row=document.createElement('div'); row.className='item';
-      var main=document.createElement('div'); main.className='main';
-      var nm=document.createElement('div'); nm.className='nm'; nm.textContent=x.preview||x.text;
+function refreshClips(notify){
+  return fetch('clips').then(function(r){
+    if(r.status===410){ setOnline(false,true); return null; }
+    setOnline(true); return r.json();
+  }).then(function(d){
+    if(!d) return;
+    var box=document.getElementById('clips'), cnt=document.getElementById('clipcnt'), bdg=document.getElementById('bdg-text');
+    box.innerHTML='';
+    var items=d.items||[];
+    if(!items.length){
+      cnt.hidden=true; bdg.hidden=true;
+      box.innerHTML='<div class="empty">电脑剪贴板暂无可复制文本</div>';
+      if(notify) toast('已刷新');
+      return;
+    }
+    cnt.textContent=items.length; cnt.hidden=false;
+    bdg.textContent=items.length; bdg.hidden=false;
+    items.forEach(function(x){
+      var row=document.createElement('div'); row.className='row';
+      var main=document.createElement('div'); main.className='rmain';
+      var nm=document.createElement('div'); nm.className='clip-txt'; nm.textContent=x.preview||x.text;
       main.appendChild(nm);
-      var btn=document.createElement('button'); btn.type='button'; btn.className='dl'; btn.style.border='none'; btn.style.cursor='pointer';
+      var btn=document.createElement('button'); btn.type='button'; btn.className='act-pill';
       btn.textContent='复制'; btn.onclick=function(){ copyClip(x.text, btn); };
       row.appendChild(main); row.appendChild(btn); box.appendChild(row);
     });
-  }).catch(function(){});
+    if(notify) toast('已刷新剪贴板');
+  }).catch(function(){ setOnline(false,false); });
 }
-var f=document.getElementById('f');
-f.onchange=function(){ for (var i=0;i<f.files.length;i++) up(f.files[i]); f.value=''; };
+function syncUploadBadge(){
+  var list=document.getElementById('ups'), panel=document.getElementById('upPanel');
+  var total=list.children.length;
+  panel.hidden=total===0;
+  document.getElementById('upCnt').textContent=total;
+  var bdg=document.getElementById('bdg-send');
+  if(activeUploads>0){ bdg.textContent=activeUploads; bdg.hidden=false; }
+  else { bdg.hidden=true; }
+}
+function clearDone(){
+  var list=document.getElementById('ups');
+  [].slice.call(list.children).forEach(function(row){
+    if(row.getAttribute('data-state')==='done') row.remove();
+  });
+  syncUploadBadge();
+}
 function up(file){
-  var row=document.createElement('div'); row.className='item';
-  var t=document.createElement('span'); t.className='tile'; t.textContent=tile(file.name);
-  var main=document.createElement('div'); main.className='main';
-  var nm=document.createElement('div'); nm.className='nm'; nm.textContent=file.name;
-  var sz=document.createElement('div'); sz.className='sz';
-  sz.textContent=fmt(file.size)+' \u00b7 等待上传';
-  main.appendChild(nm); main.appendChild(sz);
-  var bar=document.createElement('div'); bar.className='bar'; bar.innerHTML='<i></i>';
-  row.appendChild(t); row.appendChild(main); row.appendChild(bar);
-  document.getElementById('ups').appendChild(row);
-  var p=bar.querySelector('i');
-  var xhr=new XMLHttpRequest(); xhr.open('POST','up');
-  xhr.upload.onprogress=function(e){ if(e.lengthComputable){
-    p.style.width=(e.loaded/e.total*100).toFixed(1)+'%';
-    sz.textContent=fmt(e.loaded)+' / '+fmt(e.total); } };
-  xhr.onload=function(){ bar.remove();
+  var k=kindOf(file.name);
+  var row=document.createElement('div'); row.className='row'; row.setAttribute('data-state','sending');
+  var tile=document.createElement('span'); tile.className='ftile'+(k.cls?' '+k.cls:''); tile.innerHTML=k.svg;
+  var main=document.createElement('div'); main.className='rmain';
+  var nm=document.createElement('div'); nm.className='rname'; nm.textContent=file.name;
+  var sz=document.createElement('div'); sz.className='rmeta'; sz.textContent=fmt(file.size)+' · 准备上传';
+  var bar=document.createElement('div'); bar.className='pbar'; bar.innerHTML='<i></i>';
+  main.appendChild(nm); main.appendChild(sz); main.appendChild(bar);
+  var act=document.createElement('button'); act.type='button'; act.className='act-pill danger'; act.textContent='取消';
+  row.appendChild(tile); row.appendChild(main); row.appendChild(act);
+  var list=document.getElementById('ups');
+  list.insertBefore(row, list.firstChild);
+  activeUploads++; syncUploadBadge();
+
+  var p=bar.querySelector('i'), started=Date.now(), xhr=new XMLHttpRequest();
+  function finishState(st){
+    if(row.getAttribute('data-state')==='sending'){ activeUploads=Math.max(0,activeUploads-1); }
+    row.setAttribute('data-state', st);
+    syncUploadBadge();
+  }
+  act.onclick=function(){
+    if(row.getAttribute('data-state')==='sending'){
+      xhr.abort(); bar.remove();
+      sz.textContent='已取消上传'; sz.className='rmeta';
+      act.textContent='重试'; act.className='act-pill';
+      finishState('cancelled');
+    } else {
+      row.remove(); syncUploadBadge(); up(file);
+    }
+  };
+  xhr.open('POST','up');
+  xhr.upload.onprogress=function(e){
+    if(!e.lengthComputable) return;
+    var pct=(e.loaded/e.total*100);
+    p.style.width=pct.toFixed(1)+'%';
+    var sec=Math.max(0.2,(Date.now()-started)/1000);
+    var spd=e.loaded/sec;
+    sz.textContent=fmt(e.loaded)+' / '+fmt(e.total)+' · '+fmt(spd)+'/s';
+  };
+  xhr.onload=function(){
+    bar.remove();
     var d=null; try{ d=JSON.parse(xhr.responseText); }catch(e){}
     if(xhr.status===200 && d && d.ok){
-      sz.textContent=fmt(file.size)+' \u00b7 完成';
-      var ok=document.createElement('span'); ok.className='done';
-      ok.textContent='\u2713 已到达电脑'; row.appendChild(ok); refresh(); }
-    else { var msg=(d&&d.error)?d.error:('失败(HTTP '+xhr.status+')');
-      sz.textContent=msg; sz.title=msg; sz.className='sz err'; } };
-  xhr.onerror=function(){ bar.remove();
-    sz.textContent='网络错误'; sz.className='sz err'; };
+      sz.textContent=fmt(file.size)+' · 已到达电脑'; sz.className='rmeta ok';
+      act.textContent='已送达'; act.className='act-pill done'; act.disabled=true;
+      finishState('done');
+      toast('已发送：'+file.name);
+      refresh();
+    } else {
+      if(xhr.status===410) setOnline(false,true);
+      var msg=(d&&d.error)?d.error:('失败 (HTTP '+xhr.status+')');
+      sz.textContent=msg; sz.className='rmeta err';
+      act.textContent='重试'; act.className='act-pill';
+      finishState('err');
+      toast(msg, true);
+    }
+  };
+  xhr.onerror=function(){
+    bar.remove(); setOnline(false,false);
+    sz.textContent='网络连接中断'; sz.className='rmeta err';
+    act.textContent='重试'; act.className='act-pill';
+    finishState('err');
+    toast('上传中断，请重试', true);
+  };
   var fd=new FormData(); fd.append('file',file,file.name); xhr.send(fd);
 }
-function refresh(){
-  fetch('list').then(function(r){return r.json()}).then(function(d){
-    var box=document.getElementById('dls'); box.innerHTML='';
-    var cnt=document.getElementById('dlcnt');
-    if(!d.files||!d.files.length){
-      if(cnt) cnt.hidden=true;
-      box.innerHTML='<div class="empty">电脑端还没有共享文件</div>'; return; }
-    if(cnt){ cnt.textContent=d.files.length; cnt.hidden=false; }
-    d.files.forEach(function(x){
-      var row=document.createElement('div'); row.className='item';
-      var t=document.createElement('span'); t.className='tile'; t.textContent=tile(x.n);
-      var main=document.createElement('div'); main.className='main';
-      var nm=document.createElement('div'); nm.className='nm'; nm.textContent=x.n;
-      var sz=document.createElement('div'); sz.className='sz'; sz.textContent=fmt(x.s);
+function bindInput(id){
+  var inp=document.getElementById(id);
+  inp.onchange=function(){
+    for(var i=0;i<inp.files.length;i++) up(inp.files[i]);
+    inp.value='';
+  };
+}
+bindInput('f'); bindInput('fm');
+
+var dz=document.getElementById('dz');
+dz.addEventListener('dragover',function(e){ e.preventDefault(); dz.classList.add('drag'); });
+dz.addEventListener('dragleave',function(){ dz.classList.remove('drag'); });
+dz.addEventListener('drop',function(e){
+  e.preventDefault(); dz.classList.remove('drag');
+  if(e.dataTransfer&&e.dataTransfer.files){
+    for(var i=0;i<e.dataTransfer.files.length;i++) up(e.dataTransfer.files[i]);
+  }
+});
+
+function refresh(notify){
+  return fetch('list').then(function(r){
+    if(r.status===410){ setOnline(false,true); return null; }
+    setOnline(true); return r.json();
+  }).then(function(d){
+    if(!d) return;
+    var box=document.getElementById('dls'), cnt=document.getElementById('dlcnt'), bdg=document.getElementById('bdg-recv');
+    box.innerHTML='';
+    var files=d.files||[];
+    if(!files.length){
+      cnt.hidden=true; bdg.hidden=true;
+      box.innerHTML='<div class="empty">电脑端还没有添加共享文件<br>在电脑「发给手机」区域拖入或添加文件后即可下载</div>';
+      if(notify) toast('已刷新');
+      return;
+    }
+    cnt.textContent=files.length; cnt.hidden=false;
+    bdg.textContent=files.length; bdg.hidden=false;
+    files.forEach(function(x){
+      var k=kindOf(x.n);
+      var row=document.createElement('div'); row.className='row';
+      var t=document.createElement('span'); t.className='ftile'+(k.cls?' '+k.cls:''); t.innerHTML=k.svg;
+      var main=document.createElement('div'); main.className='rmain';
+      var nm=document.createElement('div'); nm.className='rname'; nm.textContent=x.n;
+      var sz=document.createElement('div'); sz.className='rmeta'; sz.textContent=fmt(x.s);
       main.appendChild(nm); main.appendChild(sz);
-      var a=document.createElement('a'); a.className='dl'; a.href='dl/'+x.i; a.textContent='下载';
+      var a=document.createElement('a'); a.className='act-pill'; a.href='dl/'+x.i; a.textContent='下载';
       row.appendChild(t); row.appendChild(main); row.appendChild(a); box.appendChild(row);
     });
-  }).catch(function(){});
+    if(notify) toast('已刷新共享列表');
+  }).catch(function(){ setOnline(false,false); });
 }
-refresh(); refreshClips(); setInterval(function(){ refresh(); refreshClips(); }, 5000);
+function manualRefresh(){
+  var btn=document.getElementById('refBtn');
+  btn.classList.add('spin');
+  Promise.all([refresh(), refreshClips()]).finally(function(){
+    setTimeout(function(){ btn.classList.remove('spin'); }, 350);
+  });
+}
+refresh(); refreshClips();
+setInterval(function(){ if(!document.hidden){ refresh(); refreshClips(); } }, 5000);
 </script>
 </body></html>
 """
+
+
+def _is_client_disconnect(exc: BaseException | None) -> bool:
+    """手机/浏览器主动断开空闲 keep-alive 或取消下载（WinError 10053/10054）属常态，不刷红栈。"""
+    if exc is None:
+        return False
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ConnectionError, TimeoutError)):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (10053, 10054, 10058, 10038):
+        return True
+    return False
+
+
+class _QuietLanServer(ThreadingHTTPServer):
+    """局域网 HTTP 服务：屏蔽客户端常规断连（10053/10054）造成的 stderr 刷屏，异常仍走日志。"""
+
+    def handle_error(self, request, client_address):
+        import sys
+        _, exc, _ = sys.exc_info()
+        if _is_client_disconnect(exc):
+            log.debug("局域网客户端断开连接 %s：%s", client_address, exc)
+            return
+        log.warning("局域网请求处理异常 %s", client_address, exc_info=True)
 
 
 class LanShare:
@@ -616,6 +1362,7 @@ class LanShare:
         self.inbox_root = inbox_root            # 收件根目录（数据目录/mobile-inbox）
         self.token = ""
         self.port = 0
+        self.host_ip = ""                       # 用户手动切换的局域网 IP（空则自动推荐）
         self.expires_at = 0.0
         self.qr_b64 = ""                        # 会话二维码（start 时生成并缓存）
         self._server: ThreadingHTTPServer | None = None
@@ -647,13 +1394,29 @@ class LanShare:
 
     # -- 生命周期 --
 
-    def start(self, minutes: int = DEFAULT_SESSION_MIN) -> dict:
+    def active_ip(self) -> str:
         with self._lock:
+            if self.host_ip and _is_usable_ipv4(self.host_ip):
+                return self.host_ip
+        return lan_ip()
+
+    def set_host_ip(self, ip: str) -> str:
+        clean = str(ip or "").strip()
+        if clean and not _is_usable_ipv4(clean):
+            raise ValueError(f"无效的局域网 IP：{clean}")
+        with self._lock:
+            self.host_ip = clean
+            return self.active_ip()
+
+    def start(self, minutes: int = DEFAULT_SESSION_MIN, host_ip: str = "") -> dict:
+        with self._lock:
+            if host_ip:
+                self.set_host_ip(host_ip)
             if self._server is not None:
                 return {"ok": True, "url": self.url(), "expires_at": self.expires_at}
             self.token = secrets.token_urlsafe(12)
             self.expires_at = time.time() + max(5, int(minutes)) * 60
-            server = ThreadingHTTPServer(("0.0.0.0", 0), _Handler)
+            server = _QuietLanServer(("0.0.0.0", 0), _Handler)
             server.daemon_threads = True
             server.share = self
             thread = threading.Thread(target=server.serve_forever,
@@ -662,6 +1425,14 @@ class LanShare:
             self._server = server
             self.port = server.server_address[1]
             return {"ok": True, "url": self.url(), "expires_at": self.expires_at}
+
+    def extend(self, minutes: int = 60) -> float:
+        with self._lock:
+            if self._server is None:
+                raise RuntimeError("会话未开启")
+            base = max(time.time(), self.expires_at)
+            self.expires_at = base + max(5, min(720, int(minutes))) * 60
+            return self.expires_at
 
     def stop(self) -> None:
         with self._lock:
@@ -679,7 +1450,7 @@ class LanShare:
         return self._server is not None
 
     def url(self) -> str:
-        return f"http://{lan_ip()}:{self.port}/m/{self.token}/"
+        return f"http://{self.active_ip()}:{self.port}/m/{self.token}/"
 
     # -- 共享清单（电脑 → 手机） --
 
@@ -701,6 +1472,11 @@ class LanShare:
             if 0 <= int(index) < len(self._shared):
                 self._shared.pop(int(index))
             return self.shared_public()
+
+    def clear_shared(self) -> list[dict]:
+        with self._lock:
+            self._shared.clear()
+            return []
 
     def shared_snapshot(self) -> list[dict]:
         with self._lock:

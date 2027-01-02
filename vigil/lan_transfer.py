@@ -214,7 +214,8 @@ class LanTransfer:
             self.code = self._pair_code()
             port = int(self._cfg().get("port") or DEFAULT_PORT)
             try:
-                server = ThreadingHTTPServer((self.bind_host, port), _Handler)
+                from .lan_share import _QuietLanServer
+                server = _QuietLanServer((self.bind_host, port), _Handler)
             except OSError as e:
                 # 端口被占：明确报出来，**不静默回退随机端口**——
                 # 回退就等于又回到「每次重启都失效」的老问题
@@ -513,8 +514,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
+            log.debug("局域网对端断开响应连接：%s", exc)
 
     def _error(self, status: int, message: str) -> None:
         self._json({"ok": False, "error": message}, status)

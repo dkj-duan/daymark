@@ -9,9 +9,14 @@ import threading
 import time
 
 from .win32 import (
+    _any_mouse_button_down,
+    _cursor_pos,
     _foreground_hwnd,
+    _is_same_or_owned_hwnd,
     _restore_focus_and_paste,
     _steal_foreground,
+    _window_rect,
+    start_blur_watch,
     window_hwnd,
 )
 
@@ -39,6 +44,11 @@ class WebviewFeaturePopup:
     # 的 Quake 切换（人类连按不会这么快），按重复信号丢弃。
     # 只去抖同方向的「再次呼出」——hide→show（想立刻唤回）不受影响。
     DUP_SHOW_MS = 260
+    # 非常驻小窗点击外部/失焦自动收起的轮询周期与呼出保护期（秒）
+    BLUR_POLL_SEC = 0.03
+    BLUR_GRACE_SEC = 0.28
+    # 常驻白名单：未显式声明 dismiss_on_blur 时按 key 兜底（仅 SSH 终端常驻）
+    PERSISTENT_KEYS = frozenset(("ssh",))
 
     def __init__(self, base_url, feature, js_api_factory, force_topmost):
         self._url = base_url.rstrip("/") + feature.path
@@ -51,6 +61,10 @@ class WebviewFeaturePopup:
         self._idle = None
         self._load_timer = None
         self._shown_at = 0.0     # 上次「呼出」的单调时刻（同方向去抖用）
+        self._blur_stop = None   # 当前在屏会话的失焦监听停止信号
+        self._dismiss_on_blur = bool(
+            getattr(feature, "dismiss_on_blur", feature.key not in self.PERSISTENT_KEYS)
+        )
         # 剪贴板小窗：呼出前记下用户所在窗口；点条目复制后关窗时粘回去
         self._prev_hwnd = None
         self._pending_paste = False
@@ -98,8 +112,10 @@ class WebviewFeaturePopup:
                 if self._feature.key == "clipboard" and own and cur_fg and cur_fg != own:
                     self._force_topmost(win)
                     self._shown_at = time.monotonic()
+                    self._start_blur_watch_locked(win)
                     return
                 self._onscreen = False
+                self._cancel_blur_watch_locked()
                 try:
                     win.hide()
                 except Exception:
@@ -115,6 +131,7 @@ class WebviewFeaturePopup:
             self._force_topmost(win)
             self._onscreen = True
             self._shown_at = time.monotonic()
+            self._start_blur_watch_locked(win)
             self._notify_reshow(win)
             log.info("呼出 %s 小窗（复用已存在的窗口）", self.key)
 
@@ -183,30 +200,66 @@ class WebviewFeaturePopup:
                 install_frameless_resize(hwnd)
         self._onscreen = True
         self._shown_at = time.monotonic()
+        self._start_blur_watch_locked(win)
         log.info("呼出 %s 小窗（新建窗口，页面已就绪）", self.key)
 
-    def hide(self, *, paste_session=None) -> bool:
+    def _cancel_blur_watch_locked(self):
+        if self._blur_stop is not None:
+            self._blur_stop.set()
+            self._blur_stop = None
+
+    def _start_blur_watch_locked(self, win):
+        self._cancel_blur_watch_locked()
+        if not self._dismiss_on_blur:
+            return
+        stop = threading.Event()
+        self._blur_stop = stop
+        shown_at = self._shown_at
+
+        def _on_dismiss(reason: str):
+            label = "点击窗外" if reason == "outside_click" else "失去焦点"
+            log.info("%s：自动隐藏 %s 小窗", label, self.key)
+            self.hide(session=shown_at)
+
+        start_blur_watch(
+            name=f"vigil-blur-{self.key}",
+            get_hwnd=lambda: window_hwnd(win),
+            on_dismiss=_on_dismiss,
+            stop_event=stop,
+            poll_sec=self.BLUR_POLL_SEC,
+            grace_sec=self.BLUR_GRACE_SEC,
+            shown_at=shown_at,
+            get_foreground=lambda: _foreground_hwnd(),
+            is_owned=lambda fg, own: _is_same_or_owned_hwnd(fg, own),
+            is_mouse_down=lambda: _any_mouse_button_down(),
+            get_cursor=lambda: _cursor_pos(),
+            get_rect=lambda own: _window_rect(own),
+        )
+
+    def hide(self, *, paste_session=None, session=None) -> bool:
         """隐藏当前窗口并起超时销毁；没有窗口可隐藏时返回 False。
 
         剪贴板小窗若刚复制过，隐藏成功后在后台线程把焦点还给原窗口并
-        发一次 Ctrl+V。合并结束时校验呼出代号，避免关闭更新一轮的小窗。
+        发一次 Ctrl+V。合并结束或失焦自动隐藏时校验呼出代号，避免误关新一轮小窗。
         """
         with self._lock:
             win = self._win
             if win is None or self._load_timer is not None:
                 return False
-            if paste_session is not None and (not self._onscreen or self._shown_at != paste_session):
+            expected = paste_session if paste_session is not None else session
+            if expected is not None and (not self._onscreen or self._shown_at != expected):
                 return False
             do_paste = self._feature.key == "clipboard" and (self._pending_paste or paste_session is not None)
             prev = self._prev_hwnd
             self._pending_paste = False
+            self._cancel_blur_watch_locked()
             try:
                 win.hide()
             except Exception:
                 log.exception("隐藏 %s 小窗失败", self.key)
                 return False
-            self._arm_idle_locked(win)
             self._onscreen = False
+            self._arm_idle_locked(win)
         if do_paste:
             threading.Thread(
                 target=_restore_focus_and_paste, args=(prev,),
@@ -226,6 +279,7 @@ class WebviewFeaturePopup:
         self._win = None
         self._onscreen = False
         self._pending_paste = False
+        self._cancel_blur_watch_locked()
         self._cancel_idle_locked()
         self._cancel_load_locked()
 

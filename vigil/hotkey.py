@@ -112,10 +112,12 @@ class HotkeyFeature:
     """
 
     __slots__ = ("key", "label", "config_fn", "default_hotkey",
-                 "path", "title", "width", "height", "resizable", "frameless")
+                 "path", "title", "width", "height", "resizable", "frameless",
+                 "dismiss_on_blur")
 
     def __init__(self, key, label, config_fn, default_hotkey,
-                 path, title, width, height, resizable=False, frameless=True):
+                 path, title, width, height, resizable=False, frameless=True,
+                 dismiss_on_blur=True):
         self.key = key
         self.label = label
         self.config_fn = config_fn
@@ -127,6 +129,8 @@ class HotkeyFeature:
         self.resizable = resizable
         # 功能小窗统一去掉原生标题栏；页面负责关闭，窗口尺寸仍由各功能配置。
         self.frameless = frameless
+        # 点击小窗外部或切走焦点时是否自动隐藏（仅 SSH 终端小窗常驻）。
+        self.dismiss_on_blur = bool(dismiss_on_blur)
 
     @property
     def is_main_panel(self) -> bool:
@@ -164,7 +168,7 @@ FEATURE_SSH = HotkeyFeature(
     # 终端是宽度敏感的东西（一行命令 + 日志），给到 1060×660。
     # 并且**无边框**：原生标题栏那条（含窗口按钮）在纯终端窗口里只是浪费一行高度，
     # 拖动交给页面里标了 .pywebview-drag-region 的空档区。
-    "/ssh-quick", "日迹 · SSH 终端", 1060, 660, True, True)
+    "/ssh-quick", "日迹 · SSH 终端", 1060, 660, True, True, dismiss_on_blur=False)
 
 FEATURE_IP = HotkeyFeature(
     "ip", "IP 工具", _ip_hotkey_config, "ctrl+alt+i",

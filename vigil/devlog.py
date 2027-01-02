@@ -16,10 +16,19 @@
 import datetime
 import logging
 import re
+import threading
+import time
+import uuid
 
 from .report_llm import normalize_llm_overlay
 
 log = logging.getLogger("vigil.devlog")
+
+MAX_SCAN_DAYS = 366
+MAX_BACKFILL_DAYS = 120
+_BACKFILL_JOBS: dict[str, dict] = {}
+_BACKFILL_LOCK = threading.Lock()
+_MAX_BACKFILL_JOBS = 12
 
 WEEKDAYS = "一二三四五六日"
 REMIND_DEFAULT_TIME = "18:00:00"
@@ -171,14 +180,20 @@ def _todo_line(t: str, notes: str = "") -> list:
 
 
 def facts(storage, day: str) -> dict:
-    """{章节: [条目]} —— 当天可汇总进日志的事实。"""
+    """{章节: [条目]} —— 当天可汇总进日志的事实。
+
+    历史日期（早于今天）只汇总该日真实记录、完成待办与故障事件，不把当前
+    未完成待办误填入过去的「进行中 / 明日计划」。
+    """
     from . import reports
+    today_str = datetime.date.today().strftime("%Y-%m-%d")
+    is_past = day < today_str
     day_start, day_end = storage.todo_day_bounds(day)
     entries = storage.report_entries(day=day, order="asc")
     done = storage.completed_todos_between(day_start, day_end)
     # 进行中 = 今天到期或已逾期但没做完；明日计划 = 明天及以后到期（含未定时间）
-    overdue = storage.todos(view="today", day_end=day_end, limit=20)
-    upcoming = storage.todos(view="upcoming", day_end=day_end, limit=20)
+    overdue = [] if is_past else storage.todos(view="today", day_end=day_end, limit=20)
+    upcoming = [] if is_past else storage.todos(view="upcoming", day_end=day_end, limit=20)
     done_lines: list = []
     for t in done:
         done_lines += _todo_line(f"完成待办：{t['title']}", t.get("notes"))
@@ -278,3 +293,225 @@ def generate(storage, day: str, use_llm=None, save: bool = True) -> dict:
         storage.save_devlog(day, title=day_title(day), content=md, source="auto")
     return {"md": md, "template_md": template_md, "source": source,
             "title": day_title(day), "llm_error": err}
+
+
+# ---------- 批量扫描与补写空缺 ----------
+
+def scan_missing_days(storage, start_day: str | None = None,
+                      end_day: str | None = None,
+                      include_empty: bool = False) -> dict:
+    """扫描 [start_day, end_day] 区间内缺少开发日志的日期（默认仅返回有素材的日期）。"""
+    today = datetime.date.today()
+    d_end = datetime.date.fromisoformat(end_day) if end_day else today
+    if d_end > today:
+        d_end = today
+    d_start = (datetime.date.fromisoformat(start_day)
+               if start_day else (d_end - datetime.timedelta(days=29)))
+    if d_start > d_end:
+        raise ValueError("开始日期不能晚于结束日期")
+    total_range_days = (d_end - d_start).days + 1
+    if total_range_days > MAX_SCAN_DAYS:
+        raise ValueError(f"单次扫描范围最多 {MAX_SCAN_DAYS} 天")
+
+    start_s = d_start.strftime("%Y-%m-%d")
+    end_s = d_end.strftime("%Y-%m-%d")
+    activity = storage.devlog_range_activity(start_s, end_s)
+    existing = activity["existing"]
+    manual_map = activity["manual"]
+    git_map = activity["git"]
+    todo_map = activity["todos"]
+    inc_map = activity["incidents"]
+
+    days = []
+    empty_skipped = 0
+    cur = d_end
+    while cur >= d_start:
+        ds = cur.strftime("%Y-%m-%d")
+        if ds not in existing:
+            m_cnt = manual_map.get(ds, 0)
+            g_cnt = git_map.get(ds, 0)
+            t_cnt = todo_map.get(ds, 0)
+            i_cnt = inc_map.get(ds, 0)
+            total = m_cnt + g_cnt + t_cnt + i_cnt
+            if total > 0 or include_empty:
+                days.append({
+                    "day": ds,
+                    "title": day_title(ds),
+                    "manual": m_cnt,
+                    "git": g_cnt,
+                    "todos": t_cnt,
+                    "incidents": i_cnt,
+                    "total": total,
+                })
+            else:
+                empty_skipped += 1
+        cur -= datetime.timedelta(days=1)
+
+    return {
+        "start_day": start_s,
+        "end_day": end_s,
+        "today": today.strftime("%Y-%m-%d"),
+        "total_range_days": total_range_days,
+        "existing_days": len(existing),
+        "empty_skipped": empty_skipped,
+        "days": days,
+    }
+
+
+def _prune_backfill_jobs_locked():
+    if len(_BACKFILL_JOBS) <= _MAX_BACKFILL_JOBS:
+        return
+    ordered = sorted(_BACKFILL_JOBS.items(), key=lambda kv: kv[1].get("created_at", 0))
+    for jid, job in ordered[:-_MAX_BACKFILL_JOBS]:
+        if job.get("status") != "running":
+            _BACKFILL_JOBS.pop(jid, None)
+
+
+def start_backfill_job(storage, days: list[str], use_llm=None) -> str:
+    """启动后台批量补写任务：按日期升序逐日补写空缺（绝不覆盖已有日志），支持进度与取消。"""
+    today_s = datetime.date.today().strftime("%Y-%m-%d")
+    clean: list[str] = []
+    seen: set[str] = set()
+    for raw in days or []:
+        ds = str(raw or "").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", ds):
+            raise ValueError(f"日期格式无效：{ds}")
+        datetime.date.fromisoformat(ds)
+        if ds > today_s:
+            raise ValueError(f"不能补写未来日期：{ds}")
+        if ds not in seen:
+            seen.add(ds)
+            clean.append(ds)
+    if not clean:
+        raise ValueError("请先勾选要补写的日期")
+    if len(clean) > MAX_BACKFILL_DAYS:
+        raise ValueError(f"单次最多批量补写 {MAX_BACKFILL_DAYS} 天")
+    clean.sort()
+
+    job_id = uuid.uuid4().hex[:12]
+    cancel_ev = threading.Event()
+    job = {
+        "id": job_id,
+        "status": "running",
+        "percent": 2,
+        "done": 0,
+        "total": len(clean),
+        "current_day": clean[0],
+        "created": 0,
+        "skipped": 0,
+        "failed": 0,
+        "llm_fallback": 0,
+        "items": [],
+        "error": "",
+        "cancel_event": cancel_ev,
+        "created_at": time.time(),
+    }
+    with _BACKFILL_LOCK:
+        _prune_backfill_jobs_locked()
+        _BACKFILL_JOBS[job_id] = job
+
+    def _worker():
+        try:
+            total = len(clean)
+            for idx, day in enumerate(clean):
+                if cancel_ev.is_set():
+                    with _BACKFILL_LOCK:
+                        j = _BACKFILL_JOBS.get(job_id)
+                        if j:
+                            j["status"] = "cancelled"
+                            j["current_day"] = ""
+                    return
+                with _BACKFILL_LOCK:
+                    j = _BACKFILL_JOBS.get(job_id)
+                    if j:
+                        j["current_day"] = day
+                item: dict
+                try:
+                    if not is_empty(storage, day):
+                        item = {
+                            "day": day, "title": day_title(day),
+                            "status": "skipped", "reason": "已有日志内容",
+                        }
+                        with _BACKFILL_LOCK:
+                            j = _BACKFILL_JOBS.get(job_id)
+                            if j:
+                                j["skipped"] += 1
+                    else:
+                        res = generate(storage, day, use_llm=use_llm, save=True)
+                        md = (res.get("md") or "").strip()
+                        if md:
+                            storage.save_report("daily", day, md)
+                        wc = len(re.sub(r"\s", "", md))
+                        item = {
+                            "day": day,
+                            "title": res.get("title") or day_title(day),
+                            "status": "ok",
+                            "source": res.get("source") or "template",
+                            "word_count": wc,
+                            "llm_error": res.get("llm_error") or "",
+                        }
+                        with _BACKFILL_LOCK:
+                            j = _BACKFILL_JOBS.get(job_id)
+                            if j:
+                                j["created"] += 1
+                                if res.get("llm_error"):
+                                    j["llm_fallback"] += 1
+                except Exception as exc:
+                    log.exception("批量补写开发日志失败 day=%s", day)
+                    item = {
+                        "day": day, "title": day_title(day),
+                        "status": "error", "error": str(exc) or "生成失败",
+                    }
+                    with _BACKFILL_LOCK:
+                        j = _BACKFILL_JOBS.get(job_id)
+                        if j:
+                            j["failed"] += 1
+
+                done_n = idx + 1
+                with _BACKFILL_LOCK:
+                    j = _BACKFILL_JOBS.get(job_id)
+                    if not j:
+                        return
+                    j["items"].append(item)
+                    j["done"] = done_n
+                    j["percent"] = min(99, max(5, int(round(done_n / total * 100))))
+
+            with _BACKFILL_LOCK:
+                j = _BACKFILL_JOBS.get(job_id)
+                if j:
+                    j["percent"] = 100
+                    j["current_day"] = ""
+                    j["status"] = "cancelled" if cancel_ev.is_set() else "done"
+        except Exception as exc:
+            log.exception("批量补写开发日志后台任务异常")
+            with _BACKFILL_LOCK:
+                j = _BACKFILL_JOBS.get(job_id)
+                if j:
+                    j["status"] = "error"
+                    j["current_day"] = ""
+                    j["error"] = str(exc) or "批量补写失败"
+
+    threading.Thread(
+        target=_worker, name=f"vigil-devlog-backfill-{job_id}", daemon=True,
+    ).start()
+    return job_id
+
+
+def get_backfill_job(job_id: str) -> dict | None:
+    with _BACKFILL_LOCK:
+        j = _BACKFILL_JOBS.get(str(job_id or ""))
+        if not j:
+            return None
+        return {
+            **{k: v for k, v in j.items() if k != "cancel_event"},
+            "items": list(j["items"]),
+        }
+
+
+def cancel_backfill_job(job_id: str) -> bool:
+    with _BACKFILL_LOCK:
+        j = _BACKFILL_JOBS.get(str(job_id or ""))
+        if not j:
+            return False
+        j["cancel_event"].set()
+        return True

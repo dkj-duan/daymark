@@ -4,7 +4,7 @@ import { usePagePending } from '../components/PagePreparation.jsx';
 import { App as AntApp, Button, Tooltip } from 'antd';
 import {
   BranchesOutlined, CheckSquareOutlined, ClockCircleOutlined, CopyOutlined,
-  DeleteOutlined, FileTextOutlined, LayoutOutlined, PlusOutlined,
+  DeleteOutlined, FileTextOutlined, HistoryOutlined, LayoutOutlined, PlusOutlined,
   RobotOutlined, SaveOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -16,6 +16,7 @@ import ReportDiffConfirm from '../components/ReportDiffConfirm.jsx';
 import AiProgress from '../components/AiProgress.jsx';
 import AiModelControl from '../components/AiModelControl.jsx';
 import ProjectTagPicker from '../components/ProjectTagPicker.jsx';
+import DevlogBackfillModal from '../features/records/DevlogBackfillModal.jsx';
 
 const AUTOSAVE_MS = 1500;
 const MAT_OPEN_KEY = 'daymark_devlog_mat_open';
@@ -46,6 +47,7 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
   const [llmSaving, setLlmSaving] = useState(false);
   const [diffConfirm, setDiffConfirm] = useState(null);
   const [generating, setGenerating] = useState(false);
+  const [backfillOpen, setBackfillOpen] = useState(false);
 
   // 右侧「当日素材」辅助栏
   const [matOpen, setMatOpen] = useState(loadMatOpen);
@@ -363,6 +365,11 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
                   一键总结
                 </Button>
               </Tooltip>
+              <Tooltip title="扫描近期缺少开发日志的日期并一键批量补写">
+                <Button size="small" icon={<HistoryOutlined />} disabled={busy} onClick={() => setBackfillOpen(true)}>
+                  补写空缺
+                </Button>
+              </Tooltip>
               <Tooltip title="复制整篇 Markdown">
                 <Button size="small" icon={<CopyOutlined />} disabled={!content.trim()} onClick={copyMarkdown} />
               </Tooltip>
@@ -572,6 +579,20 @@ export default function DevlogPage({ day, setGuard, onProceed, focus = null }) {
         onSavePolished={() => confirmDiff(true)}
         onSaveTemplate={() => confirmDiff(false)}
         onCancel={() => { setDiffConfirm(null); message.info('已取消，未保存'); }}
+      />
+
+      <DevlogBackfillModal
+        open={backfillOpen}
+        llmCfg={llmCfg}
+        defaultUseLlm={useLlm}
+        onClose={() => setBackfillOpen(false)}
+        onFinished={(createdDays) => {
+          if (createdDays.includes(dayKey)) load(dayRef.current);
+        }}
+        onJumpDay={(targetDay) => {
+          if (targetDay === dayKey) load(dayRef.current);
+          else onProceed?.({ day: dayjs(targetDay) });
+        }}
       />
     </div>
   );
