@@ -28,6 +28,8 @@ import DigestModal from '../features/trending/DigestModal.jsx';
 import GithubAuthDrawer from '../features/trending/GithubAuthDrawer.jsx';
 import MyReposPanel from '../features/trending/MyReposPanel.jsx';
 import AiSearchPanel from '../features/trending/AiSearchPanel.jsx';
+import RadarPanel from '../features/trending/RadarPanel.jsx';
+import CommunityBoardsPanel from '../features/trending/CommunityBoardsPanel.jsx';
 import {
   cloneCmd, FAV_STATUS_OPTIONS, favStatusMeta, fmtDelta, fmtStars,
   langColor, matchBlockedReason, matchSubKeywords,
@@ -51,21 +53,30 @@ function fmtRelativePush(dateStr) {
   return `${d.format('YYYY-MM')} 推送`;
 }
 
+function resolveInitialTab(initialTab, initialRepo) {
+  if (initialTab === 'my-repos' || initialRepo) return '__repos__';
+  if (initialTab === 'radar') return '__radar__';
+  if (initialTab === 'community') return '__community__';
+  if (initialTab === 'ai') return '__ai__';
+  if (initialTab === 'favs') return '__favs__';
+  return 'board';
+}
+
 export default function TrendingPage({ initialTab = null, initialRepo = null, initialRepoSection = null, go }) {
   const { message } = AntApp.useApp();
   const today = useMemo(() => dayjs().format('YYYY-MM-DD'), []);
 
-  // 我的仓库独立加载，和榜单、收藏的数据分开。
-  const [mainTab, setMainTab] = useState(() => (initialTab === 'my-repos' || initialRepo ? '__repos__' : 'board'));
+  // 我的仓库 / 社区热榜 / 寻宝雷达各自独立加载，和榜单、收藏的数据分开。
+  const [mainTab, setMainTab] = useState(() => resolveInitialTab(initialTab, initialRepo));
   useEffect(() => {
-    if (initialTab === 'my-repos' || initialRepo) setMainTab('__repos__');
+    if (initialTab || initialRepo) setMainTab(resolveInitialTab(initialTab, initialRepo));
   }, [initialTab, initialRepo]);
   const [meta, setMeta] = useState(metaCache);
   const [scope, setScope] = useState('hot');
   const [lang, setLang] = useState('');
   const [date, setDate] = useState(today);
   const [data, setData] = useState(null);
-  usePagePending(mainTab !== '__repos__' && !data);
+  usePagePending(mainTab === 'board' && !data);
   const [boardKey, setBoardKey] = useState('');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -128,6 +139,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
 
   // 抽屉与弹窗
   const [drawerRepo, setDrawerRepo] = useState('');
+  const [drawerExtraItem, setDrawerExtraItem] = useState(null);
   const [compareRepos, setCompareRepos] = useState([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
@@ -388,8 +400,19 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
       ...(aiRes?.items || []),
       ...favItems,
     ];
-    return pool.find((x) => (x.full_name || x.repo) === drawerRepo) || null;
-  }, [drawerRepo, data?.items, aiRes?.items, favItems]);
+    const found = pool.find((x) => (x.full_name || x.repo) === drawerRepo);
+    if (found) return found;
+    if (drawerExtraItem && (drawerExtraItem.full_name || drawerExtraItem.repo) === drawerRepo) {
+      return drawerExtraItem;
+    }
+    return null;
+  }, [drawerRepo, data?.items, aiRes?.items, favItems, drawerExtraItem]);
+
+  const openRepoDetail = useCallback((repo, item = null) => {
+    if (!repo) return;
+    setDrawerExtraItem(item);
+    setDrawerRepo(repo);
+  }, []);
 
   // ---------- 操作动作 ----------
   const toggleFav = async (it) => {
@@ -901,11 +924,18 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
     + (prefs?.sub_keywords?.length || 0);
 
   const managingRepos = mainTab === '__repos__';
-  const subText = managingRepos ? '管理 GitHub 个人仓库' : mainTab === '__ai__'
-    ? '自然语言检索 GitHub 项目'
-    : mainTab === '__favs__'
-      ? `我的收藏 · ${favItems.length} 个项目`
-      : `${scopeMeta?.sub || 'GitHub 热门项目'} · ${date}${lang ? ` · ${lang}` : ''}`;
+  const showTransControl = mainTab === 'board' || mainTab === '__ai__' || mainTab === '__favs__';
+  const subText = managingRepos
+    ? '管理 GitHub 个人仓库'
+    : mainTab === '__community__'
+      ? 'Hacker News / Show HN / Hugging Face 热门榜单与 AI 口碑提炼'
+      : mainTab === '__ai__'
+        ? '自然语言检索 GitHub 项目'
+        : mainTab === '__radar__'
+          ? '定时按目标寻宝，新发现自动推送收件箱与桌面通知'
+          : mainTab === '__favs__'
+            ? `我的收藏 · ${favItems.length} 个项目`
+            : `${scopeMeta?.sub || 'GitHub 热门项目'} · ${date}${lang ? ` · ${lang}` : ''}`;
 
   const moreSyncMenu = {
     items: [
@@ -953,7 +983,9 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
             <SegTabs
               items={[
                 { value: 'board', label: '热门榜单' },
+                { value: '__community__', label: '社区热榜' },
                 { value: '__ai__', label: 'AI 找项目' },
+                { value: '__radar__', label: '寻宝雷达' },
                 { value: '__favs__', label: `我的收藏 (${favItems.length})` },
                 { value: '__repos__', label: '我的仓库' },
               ]}
@@ -967,16 +999,18 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
                   趋势对比 ({compareRepos.length})
                 </Button>
               )}
-              <Segmented
-                size="small"
-                value={transMode}
-                onChange={changeTransMode}
-                options={[
-                  { value: 'orig', label: '原文' },
-                  { value: 'both', label: translating ? '译中…' : '双语' },
-                  { value: 'zh', label: '中文' },
-                ]}
-              />
+              {showTransControl && (
+                <Segmented
+                  size="small"
+                  value={transMode}
+                  onChange={changeTransMode}
+                  options={[
+                    { value: 'orig', label: '原文' },
+                    { value: 'both', label: translating ? '译中…' : '双语' },
+                    { value: 'zh', label: '中文' },
+                  ]}
+                />
+              )}
               {mainTab === 'board' && (
                 <Segmented
                   size="small"
@@ -1001,6 +1035,30 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
           initialRepoSection={initialRepoSection}
           go={go}
         />
+      )}
+
+      {/* 热门社区榜单（HN / Show HN / Hugging Face Papers & Spaces） */}
+      {mainTab === '__community__' && (
+        <CommunityBoardsPanel
+          onOpenRepoDetail={(repo) => openRepoDetail(repo)}
+          onNotify={(type, text) => {
+            if (message[type]) message[type](text);
+            else message.info(text);
+          }}
+        />
+      )}
+
+      {/* AI 定时寻宝雷达 */}
+      {mainTab === '__radar__' && (
+        <div className="trend-body switch-enter" ref={bodyRef}>
+          <RadarPanel
+            favs={favs}
+            onToggleFav={toggleFav}
+            onOpenDetail={openRepoDetail}
+            onCreateTodo={sendToTodo}
+            onRefreshFavs={loadFavs}
+          />
+        </div>
       )}
 
       {/* 榜单独立筛选条（告别拥挤折行） */}
@@ -1323,7 +1381,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
         isFav={favs.has(drawerRepo)}
         isStarred={starredSet.has(drawerRepo)}
         inCompare={compareRepos.includes(drawerRepo)}
-        onClose={() => setDrawerRepo('')}
+        onClose={() => { setDrawerRepo(''); setDrawerExtraItem(null); }}
         hasPrev={drawerIdx > 0}
         hasNext={drawerIdx >= 0 && drawerIdx < activeNavList.length - 1}
         onPrev={() => { if (drawerIdx > 0) setDrawerRepo(activeNavList[drawerIdx - 1]); }}
