@@ -1127,8 +1127,8 @@ class PolicyWiringContractTest(unittest.TestCase):
     def test_filespage_payload_carries_content_gate(self):
         """设置保存是前端手写 payload：漏字段 = 后端全绿也保存不上（同
         test_settings_payload 的坑）。saveIndexCfg 必须带新字段、不带旧开关。"""
-        src = self._read(os.path.join("frontend", "src", "pages", "FilesPage.jsx"))
-        body = src.split("const saveIndexCfg", 1)[1].split("\n  };", 1)[0]
+        src = self._read(os.path.join("frontend", "src", "pages", "files", "useFmIndex.js"))
+        body = src.split("const saveIndexCfg", 1)[1].split("\n  },", 1)[0]
         self.assertIn("content_roots:", body)
         self.assertIn("content_budget_mb:", body)
         self.assertNotIn("index_content:", body)

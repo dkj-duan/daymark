@@ -193,7 +193,7 @@ export default function WaveEditor({ path, selection, onSelection, cutMode, spee
     const fitWaveform = () => {
       const width = ws.getWidth();
       const guide = frame.querySelector('.aud-wave-overview');
-      const guideSpace = guide ? guide.offsetHeight + parseFloat(getComputedStyle(frame).rowGap) : 0;
+      const guideSpace = guide ? guide.offsetHeight + (parseFloat(getComputedStyle(frame).rowGap) || 0) : 0;
       const height = Math.min(WAVE_HEIGHT, Math.max(48, Math.floor(frame.clientHeight - guideSpace - TIMELINE_HEIGHT)));
       if (!width || (width === previousWidth && height === previousHeight)) return;
       previousWidth = width;

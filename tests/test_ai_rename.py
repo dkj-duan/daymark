@@ -184,6 +184,183 @@ class AiRenameTest(unittest.TestCase):
         self.assertEqual(job["percent"], 100)
         self.assertEqual(len(job["rows"]), 3)
 
+    def test_vision_dynamic_chunking_splits_over_8_images(self):
+        from unittest.mock import patch
+        paths = [self._write(f"img_{i:02d}.png", "fake") for i in range(11)]
+        seen_image_counts = []
+
+        def fake_llm(messages, cfg, **kw):
+            content = messages[1]["content"]
+            self.assertIsInstance(content, list)
+            img_parts = [p for p in content if p.get("type") == "image_url"]
+            seen_image_counts.append(len(img_parts))
+            text_part = content[0]["text"]
+            payload = json.loads(text_part.split("清单（JSON）：\n", 1)[1])
+            return json.dumps({
+                "items": [{"id": x["id"], "name": f"图_{x['old_name'].split('.')[0]}", "reason": "视觉"}
+                          for x in payload]
+            }, ensure_ascii=False), None
+
+        with patch.object(ai_rename, "_encode_vision_thumb", return_value="data:image/jpeg;base64,AA=="):
+            res = ai_rename.plan_ai_renames(
+                paths, "看图命名", {"use_vision": True},
+                {"model": "gpt-4o", "api_key": "k"}, llm_fn=fake_llm,
+            )
+        self.assertEqual(seen_image_counts, [8, 3])
+        self.assertEqual(sum(seen_image_counts), 11)
+        self.assertEqual(len(res["rows"]), 11)
+        self.assertTrue(all(r["source"] == "vision" for r in res["rows"]))
+
+    def test_exif_taken_date_overrides_mtime_for_template(self):
+        jpg = os.path.join(self.dir, "IMG_9999.jpg")
+        # 构造最小 JPEG 头 + EXIF 拍摄日期，mtime 设为 2026 年
+        with open(jpg, "wb") as f:
+            f.write(b"\xff\xd8\xff\xe1\x00\x30Exif\x00\x002023:07:19 14:30:00\x00\xff\xd9")
+        ts_2026 = 1767225600  # 2026-01-01
+        os.utime(jpg, (ts_2026, ts_2026))
+
+        ctx = ai_rename._gather_context(jpg, read_content=True, read_image_ocr=False)
+        self.assertEqual(ctx["date"], "2023-07-19")
+        self.assertEqual(ctx["source"], "exif")
+
+        def fake_llm(messages, cfg, **kw):
+            return json.dumps({"items": [{"id": 0, "name": "海边日落", "reason": "EXIF日期"}]}), None
+
+        res = ai_rename.plan_ai_renames(
+            [jpg], "按日期命名", {"template": "{date}_{ai}", "read_content": True},
+            {"model": "m", "api_key": "k"}, llm_fn=fake_llm,
+        )
+        self.assertEqual(res["rows"][0]["new"], "2023-07-19_海边日落.jpg")
+
+    def test_chained_and_swap_renames_no_false_dedup(self):
+        a = self._write("a.txt", "alpha")
+        b = self._write("b.txt", "beta")
+
+        # 互换 A ↔ B：不应误加 (2)
+        def fake_swap(messages, cfg, **kw):
+            return json.dumps({
+                "items": [
+                    {"id": 0, "name": "b", "reason": "互换"},
+                    {"id": 1, "name": "a", "reason": "互换"},
+                ]
+            }, ensure_ascii=False), None
+
+        swap_res = ai_rename.plan_ai_renames(
+            [a, b], "互换", {"read_content": False},
+            {"model": "m", "api_key": "k"}, llm_fn=fake_swap,
+        )
+        self.assertEqual([r["new"] for r in swap_res["rows"]], ["b.txt", "a.txt"])
+        self.assertFalse(any(r["adjusted"] for r in swap_res["rows"]))
+
+        # 链式 A → B, B → C：不应误加 (2)
+        def fake_chain(messages, cfg, **kw):
+            return json.dumps({
+                "items": [
+                    {"id": 0, "name": "b", "reason": "顺移"},
+                    {"id": 1, "name": "c", "reason": "顺移"},
+                ]
+            }, ensure_ascii=False), None
+
+        chain_res = ai_rename.plan_ai_renames(
+            [a, b], "顺移", {"read_content": False},
+            {"model": "m", "api_key": "k"}, llm_fn=fake_chain,
+        )
+        self.assertEqual([r["new"] for r in chain_res["rows"]], ["b.txt", "c.txt"])
+        self.assertFalse(any(r["adjusted"] for r in chain_res["rows"]))
+
+        # 若 B 保持不动（b→b），则 A→b 必须正确去重为 b (2).txt
+        def fake_stay(messages, cfg, **kw):
+            return json.dumps({
+                "items": [
+                    {"id": 0, "name": "b", "reason": "冲突"},
+                    {"id": 1, "name": "b", "reason": "不变"},
+                ]
+            }, ensure_ascii=False), None
+
+        stay_res = ai_rename.plan_ai_renames(
+            [a, b], "冲突", {"read_content": False},
+            {"model": "m", "api_key": "k"}, llm_fn=fake_stay,
+        )
+        self.assertEqual(stay_res["rows"][0]["new"], "b (2).txt")
+        self.assertTrue(stay_res["rows"][0]["adjusted"])
+        self.assertEqual(stay_res["rows"][1]["new"], "b.txt")
+
+    def test_json_parse_failure_auto_retries_once(self):
+        p = self._write("doc.txt", "项目周报")
+        calls = []
+
+        def flaky_llm(messages, cfg, **kw):
+            calls.append(len(messages))
+            if len(calls) == 1:
+                return "好的，建议改为 项目周报（这里故意不是JSON）", None
+            return json.dumps({"items": [{"id": 0, "name": "项目周报", "reason": "正文"}]}), None
+
+        res = ai_rename.plan_ai_renames(
+            [p], "整理", {}, {"model": "m", "api_key": "k"}, llm_fn=flaky_llm,
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1], 4)  # 原 2 条 + assistant + 纠错 user
+        self.assertEqual(res["rows"][0]["new"], "项目周报.txt")
+        self.assertEqual(res["warnings"], [])
+
+    def test_seq_map_and_existing_names_for_partial_regen(self):
+        p = self._write("item.txt", "测试内容")
+        other = os.path.join(self.dir, "other.txt")
+
+        def fake_llm(messages, cfg, **kw):
+            return json.dumps({"items": [{"id": 0, "name": "报告", "reason": "单行"}]}), None
+
+        res1 = ai_rename.plan_ai_renames(
+            [p], "整理",
+            {"template": "{ai}_{n:02d}", "seq_map": {p: 5}},
+            {"model": "m", "api_key": "k"}, llm_fn=fake_llm,
+        )
+        self.assertEqual(res1["rows"][0]["new"], "报告_05.txt")
+
+        # 若兄弟行已经占用了 报告_05.txt，则自动避让为 报告_05 (2).txt
+        res2 = ai_rename.plan_ai_renames(
+            [p], "整理",
+            {
+                "template": "{ai}_{n:02d}",
+                "seq_map": {p: 5},
+                "existing_names": [{"path": other, "name": "报告_05.txt"}],
+            },
+            {"model": "m", "api_key": "k"}, llm_fn=fake_llm,
+        )
+        self.assertEqual(res2["rows"][0]["new"], "报告_05 (2).txt")
+        self.assertTrue(res2["rows"][0]["adjusted"])
+
+    def test_parallel_gather_order_and_cancel(self):
+        import threading
+        paths = [self._write(f"f_{i:02d}.vue", f"<template>页面{i}</template>") for i in range(10)]
+        ctxs = ai_rename._gather_contexts_parallel(paths, read_content=True, read_image_ocr=False)
+        self.assertEqual([c["path"] for c in ctxs], paths)
+        self.assertTrue(all(c["source"] == "content" for c in ctxs))
+
+        ev = threading.Event()
+        ev.set()
+        called = []
+        res = ai_rename.plan_ai_renames(
+            paths, "整理", {}, {"model": "m", "api_key": "k"},
+            llm_fn=lambda *a, **k: (called.append(1), None),
+            cancel_event=ev,
+        )
+        self.assertTrue(res["cancelled"])
+        self.assertEqual(called, [])
+
+    def test_ffprobe_lookup_prefers_app_ffmpeg_sibling(self):
+        from unittest.mock import patch
+        from vigil.tools import video_tools
+        bin_dir = os.path.join(self.dir, "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        fake_ffmpeg = os.path.join(bin_dir, "ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+        fake_ffprobe = os.path.join(bin_dir, "ffprobe.exe" if os.name == "nt" else "ffprobe")
+        for fp in (fake_ffmpeg, fake_ffprobe):
+            with open(fp, "wb") as f:
+                f.write(b"stub")
+        with patch.object(video_tools, "find_ffmpeg", return_value=fake_ffmpeg):
+            self.assertEqual(ai_rename._find_ffprobe(), fake_ffprobe)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -53,6 +53,8 @@ class MediaTaskLabelTest(unittest.TestCase):
         labels = json.loads(raw)
         for kind, tools in (('audio', audio_tools.TOOLS), ('pdf', pdf_tools.TOOLS), ('video', video_tools.MVP_TOOLS)):
             self.assertTrue(set(tools).issubset(labels[kind]), kind)
+        self.assertTrue({'export', 'merge_image', 'merge_pdf', 'merge_gif',
+                         'nowm', 'object', 'restore', 'cutout', 'perler', 'pixelate'}.issubset(labels['image']))
         self.assertEqual(labels['video']['format'], '格式转换')
 
 
@@ -187,3 +189,71 @@ class MediaTaskApiTest(unittest.TestCase):
             self.assertEqual(self.storage.get_media_task('b')['status'], 'cancelled')
         finally:
             release.set()
+
+    def test_list_filters_by_kind_and_rejects_invalid_kind(self):
+        self.api._media_tasks.ensure_ready()
+        for idx, kind in enumerate(('image', 'audio', 'video', 'pdf')):
+            uid = f'{idx:032x}'
+            self.storage.add_media_task(uid, kind, 'export', {}, str(self.root))
+            self.storage.claim_media_task(uid)
+            self.storage.finish_media_task(uid, result={'results': []})
+        _, only_images = self.api.handle('GET', '/api/media-tasks', {'kind': ['image']}, {})
+        self.assertEqual(only_images['total'], 1)
+        self.assertEqual(only_images['items'][0]['kind'], 'image')
+        with self.assertRaises(ApiError) as err:
+            self.api.handle('GET', '/api/media-tasks', {'kind': ['unknown']}, {})
+        self.assertEqual(err.exception.status, 400)
+
+    def test_image_draft_effect_and_zip_and_folder_details(self):
+        self.api._media_tasks.ensure_ready()
+        session_dir = self.root / 'tmp' / 'image-work' / ('1' * 32)
+        session_dir.mkdir(parents=True)
+        ref = '2' * 32
+        (session_dir / f'{ref}.source').write_bytes(b'png-bytes')
+        effect_id = '3' * 32
+        self.storage.add_media_task(effect_id, 'image', 'cutout', {}, str(session_dir))
+        self.storage.claim_media_task(effect_id)
+        self.storage.finish_media_task(effect_id, result={'results': [{'ref': ref, 'name': 'portrait.png'}]})
+
+        _, detail = self.api.handle('GET', f'/api/media-tasks/{effect_id}', {}, {})
+        self.assertEqual(detail['output_dir'], '')
+        self.assertTrue(detail['can_save_all'])
+        self.assertEqual(len(detail['files']), 1)
+        self.assertTrue(detail['files'][0]['available'])
+        self.assertFalse(detail['files'][0]['openable'])
+        self.assertEqual(detail['files'][0]['name'], 'portrait.png')
+
+        out_dir = self.root / 'saved-images'
+        self.storage.set_setting('images', {'output_dir': str(out_dir)})
+        _, saved_one = self.api.handle('POST', f'/api/media-tasks/{effect_id}/files/0/save', {}, {})
+        self.assertEqual(Path(saved_one['path']).name, 'portrait.png')
+        self.assertEqual(Path(saved_one['path']).read_bytes(), b'png-bytes')
+
+        bulk_dir = self.root / 'bulk-save'
+        _, saved_all = self.api.handle('POST', f'/api/media-tasks/{effect_id}/save', {}, {'target_dir': str(bulk_dir)})
+        self.assertEqual(saved_all['saved'][0]['name'], 'portrait.png')
+        self.assertEqual((bulk_dir / 'portrait.png').read_bytes(), b'png-bytes')
+
+        # ZIP export inside tmp uses friendly download name
+        zip_id = '4' * 32
+        zip_file = session_dir / f'{zip_id}.zip'
+        zip_file.write_bytes(b'PK-zip-bytes')
+        self.storage.add_media_task(zip_id, 'image', 'export', {}, str(session_dir))
+        self.storage.claim_media_task(zip_id)
+        self.storage.finish_media_task(zip_id, result={'results': [{'name': 'daymark-images-2027-01-02.zip', 'path': str(zip_file)}]})
+        _, saved_zip = self.api.handle('POST', f'/api/media-tasks/{zip_id}/files/0/save', {}, {})
+        self.assertEqual(Path(saved_zip['path']).name, 'daymark-images-2027-01-02.zip')
+
+        # Folder export outside tmp exposes output_dir and disables redundant save-all
+        folder_id = '5' * 32
+        export_dir = self.root / 'exported-folder'
+        export_dir.mkdir()
+        img_out = export_dir / 'photo.jpg'
+        img_out.write_bytes(b'jpg-bytes')
+        self.storage.add_media_task(folder_id, 'image', 'export', {}, str(export_dir))
+        self.storage.claim_media_task(folder_id)
+        self.storage.finish_media_task(folder_id, result={'results': [{'name': 'photo.jpg', 'path': str(img_out)}]})
+        _, folder_detail = self.api.handle('GET', f'/api/media-tasks/{folder_id}', {}, {})
+        self.assertEqual(Path(folder_detail['output_dir']), export_dir.resolve())
+        self.assertFalse(folder_detail['can_save_all'])
+        self.assertTrue(folder_detail['files'][0]['openable'])

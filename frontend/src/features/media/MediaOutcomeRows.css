@@ -1,4 +1,5 @@
 .media-outcomes {
+  flex: none;
   max-height: 360px;
   overflow: auto;
   border: 1px solid var(--border);

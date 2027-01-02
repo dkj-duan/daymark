@@ -1,8 +1,10 @@
 """Image workbench endpoints. The original inline image API remains available."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import date
 import os
 from pathlib import Path
+import threading
 import uuid
 import zipfile
 
@@ -234,22 +236,126 @@ class ImageWorkspaceApiMixin:
                                          "inputBytes": sum(draft.original_size(folder, ref) for ref, _ in inputs),
                                          "outputBytes": merged.stat().st_size})
                 return
-            for i, (ref, node) in enumerate(inputs):
+            def render_one(ref, node):
                 name = node["name"]
                 record = {"inputRef": ref, "name": name}
+                record["inputBytes"] = draft.original_size(folder, ref)
+                if extra:
+                    fmt = im._target_format(None, extra.get("format") or "keep", node["format"])
+                    name = im.safe_output_name(name, fmt)
+                return name, record
+
+            if len(inputs) <= 1:
+                for i, (ref, node) in enumerate(inputs):
+                    name = node["name"]
+                    record = {"inputRef": ref, "name": name}
+                    try:
+                        name, record = render_one(ref, node)
+                        with draft.full_source(folder, ref, extra) as source:
+                            output_bytes = source.stat().st_size
+                            output = deliver(name, source, archive, reserve)
+                            output_items.append({**record, "outputName": output["name"], "outputBytes": output_bytes})
+                            exported.append(ref)
+                    except (im.ImageToolsError, OSError) as exc:
+                        failed.append({**record, "error": getattr(exc, "message", str(exc))})
+                    progress(round((i + 1) / len(inputs) * 99))
+                return
+
+            workers = min(3, max(2, (os.cpu_count() or 2) // 2), len(inputs))
+            pixel_budget = 40_000_000
+            active_pixels = 0
+            pixel_cond = threading.Condition()
+            deliver_cond = threading.Condition()
+            next_deliver = 0
+            cancel_event = threading.Event()
+            cancel_holder = [None]
+            fatal_holder = [None]
+
+            def export_item(index, ref, node):
+                nonlocal active_pixels, next_deliver
+                name = node["name"]
+                record = {"inputRef": ref, "name": name}
+                pixels = max(1, int(node.get("width") or 1) * int(node.get("height") or 1))
+                with pixel_cond:
+                    while not cancel_event.is_set() and active_pixels > 0 and active_pixels + pixels > pixel_budget:
+                        pixel_cond.wait()
+                    if cancel_event.is_set():
+                        return
+                    active_pixels += pixels
+
+                ctx = None
+                source = None
+                err = None
+                fatal = False
                 try:
-                    record["inputBytes"] = draft.original_size(folder, ref)
-                    if extra:
-                        fmt = im._target_format(None, extra.get("format") or "keep", node["format"])
-                        name = im.safe_output_name(name, fmt)
-                    with draft.full_source(folder, ref, extra) as source:
-                        output_bytes = source.stat().st_size
-                        output = deliver(name, source, archive, reserve)
-                        output_items.append({**record, "outputName": output["name"], "outputBytes": output_bytes})
-                        exported.append(ref)
+                    name, record = render_one(ref, node)
+                    ctx = draft.full_source(folder, ref, extra)
+                    source = ctx.__enter__()
                 except (im.ImageToolsError, OSError) as exc:
-                    failed.append({**record, "error": getattr(exc, "message", str(exc))})
-                progress(round((i + 1) / len(inputs) * 99))
+                    err = exc
+                    ctx = None
+                except BaseException as exc:
+                    fatal = True
+                    with deliver_cond:
+                        if fatal_holder[0] is None:
+                            fatal_holder[0] = exc
+                        cancel_event.set()
+                        deliver_cond.notify_all()
+                finally:
+                    # full_source closes decoded Pillow pixels before yielding the disk path,
+                    # so releasing pixel budget here avoids holding it while waiting to deliver.
+                    with pixel_cond:
+                        active_pixels -= pixels
+                        pixel_cond.notify_all()
+                if fatal:
+                    return
+
+                try:
+                    with deliver_cond:
+                        while not cancel_event.is_set() and next_deliver != index:
+                            deliver_cond.wait()
+                        if cancel_event.is_set():
+                            return
+                        try:
+                            if err is not None:
+                                failed.append({**record, "error": getattr(err, "message", str(err))})
+                            else:
+                                try:
+                                    output_bytes = source.stat().st_size
+                                    output = deliver(name, source, archive, reserve)
+                                    output_items.append({**record, "outputName": output["name"],
+                                                         "outputBytes": output_bytes})
+                                    exported.append(ref)
+                                except (im.ImageToolsError, OSError) as exc:
+                                    failed.append({**record, "error": getattr(exc, "message", str(exc))})
+                            try:
+                                progress(round((index + 1) / len(inputs) * 99))
+                            except MediaTaskCancelled as exc:
+                                cancel_holder[0] = exc
+                                cancel_event.set()
+                                with pixel_cond:
+                                    pixel_cond.notify_all()
+                        except BaseException as exc:
+                            if fatal_holder[0] is None:
+                                fatal_holder[0] = exc
+                            cancel_event.set()
+                            with pixel_cond:
+                                pixel_cond.notify_all()
+                        finally:
+                            next_deliver = index + 1
+                            deliver_cond.notify_all()
+                finally:
+                    if ctx is not None:
+                        ctx.__exit__(None, None, None)
+
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="vigil-img-exp") as pool:
+                futures = [pool.submit(export_item, i, ref, node) for i, (ref, node) in enumerate(inputs)]
+                for future in futures:
+                    future.result()
+            if fatal_holder[0] is not None:
+                raise fatal_holder[0]
+            if cancel_holder[0] is not None:
+                raise cancel_holder[0]
 
         result = {"filename": filename, "results": entries, "failed": failed, "path": target,
                   "exported": exported, "items": output_items}

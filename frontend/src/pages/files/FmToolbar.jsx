@@ -7,6 +7,7 @@ import {
   TableOutlined, UnorderedListOutlined,
 } from '@ant-design/icons';
 import { SORT_LABELS, sortArrow, TYPE_FILTERS } from './fmPrefs.js';
+import { fmtBytes } from '../upload/constants.jsx';
 
 /**
  * 文件管理操作工具栏（新建 / 重命名 / 删除 / 更多 / 分析 / 类型筛选 / 隐藏项 / 视图切换）。
@@ -97,6 +98,9 @@ export function FmToolbar({
 export function FmStatusBar({
   visibleCount,
   selSize,
+  selBytes = 0,
+  selFiles = 0,
+  selDirs = 0,
   sortKey,
   sortDir,
   onSort,
@@ -105,7 +109,14 @@ export function FmStatusBar({
   return (
     <div className="fm-status">
       <span>共 {visibleCount} 项</span>
-      {selSize ? <span> · 已选 {selSize} 项</span> : null}
+      {selSize ? (
+        <span>
+          {' · 已选 '}
+          {selSize}
+          {' 项'}
+          {selFiles > 0 ? `（${fmtBytes(selBytes)}${selDirs ? `，含 ${selDirs} 文件夹` : ''}）` : ''}
+        </span>
+      ) : null}
       <Dropdown
         trigger={['click']}
         menu={{

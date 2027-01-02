@@ -1,5 +1,7 @@
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { LeftOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
+import { App as AntApp } from 'antd';
+import { EditOutlined, LeftOutlined, RightOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons';
+import { api } from '../../lib/api.js';
 import { useLanguageExtension } from '../../lib/codeLang.js';
 import { Markdown } from '../../lib/markdown.jsx';
 import { usePreviewRequest } from './usePreviewRequest.js';
@@ -57,14 +59,54 @@ function DiffView({ text }) {
 }
 
 function Reader({ file, data, tail, setTail }) {
+  const { message } = AntApp.useApp();
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const [manualPage, setManualPage] = useState(tail ? Infinity : 0);
   const [raw, setRaw] = useState(false);
   const [wrap, setWrap] = useState(() => !/\.(py|js|jsx|ts|tsx|java|c|cpp|h|hpp|cs|go|rs|sh|ps1|sql|css|html|htm|xml|yml|yaml|toml|ini|json|har|diff|patch)$/i.test(file.name));
+  const [editing, setEditing] = useState(false);
+  const [savedText, setSavedText] = useState(null);
+  const [savedMtime, setSavedMtime] = useState(file.mtime ?? null);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
   const search = useRef(null);
   const body = useRef(null);
-  const source = data.text || '';
+  const source = savedText !== null ? savedText : (data.text || '');
+  const canEdit = !data.truncated && file.kind !== 'office' && !file.entry
+    && (file.size == null || file.size <= 512 * 1024);
+
+  useEffect(() => {
+    setEditing(false);
+    setSavedText(null);
+    setSavedMtime(file.mtime ?? null);
+    setDraft('');
+  }, [file.path, file.mtime]);
+
+  const beginEdit = () => {
+    setDraft(source);
+    setEditing(true);
+  };
+
+  const saveEdit = async () => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const res = await api('POST', '/api/files/write', {
+        path: file.path,
+        content: draft,
+        expected_mtime: savedMtime,
+      });
+      setSavedText(draft);
+      setSavedMtime(res.mtime ?? savedMtime);
+      setEditing(false);
+      message.success(`已保存 ${file.name}`);
+    } catch (e) {
+      message.error(e.message || '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
   const isHtml = /\.(html?|xhtml)$/i.test(file.name) && !data.truncated && source.length <= 400000;
   const isDiff = /\.(diff|patch)$/i.test(file.name) && !data.truncated && source.length <= 160000;
   const formatted = useMemo(() => /\.(json|har)$/i.test(file.name) && !data.truncated
@@ -87,13 +129,18 @@ function Reader({ file, data, tail, setTail }) {
   };
   useEffect(() => {
     const key = e => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      if (editing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void saveEdit();
+        return;
+      }
+      if (!editing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault(); search.current?.select();
       }
     };
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
-  }, []);
+  }, [editing, draft, savedMtime, saving]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!body.current) return;
     const mark = body.current.querySelector('mark');
@@ -115,14 +162,41 @@ function Reader({ file, data, tail, setTail }) {
         <button title="下一处" onClick={() => move(1)}><RightOutlined /></button></>}
       <span className="fm-spacer" />
       {data.encoding && <small>{data.encoding.replace('utf-8-sig', 'UTF-8').toUpperCase()}</small>}
-      {!(rich && (markdown || isHtml || isDiff)) && <button aria-pressed={wrap} title="切换自动换行" onClick={() => setWrap(v => !v)}>换行</button>}
-      {hasRichMode && <button aria-pressed={raw} onClick={() => {
-        setRaw(!raw); setIndex(0); setManualPage(0);
-      }}>{richToggleLabel}</button>}
-      {data.truncated && file.kind !== 'office' && <button onClick={() => setTail(!tail)}>{tail ? '读开头' : '读末尾'}</button>}
+      {editing ? (
+        <>
+          {draft !== source && <small className="pv-edit-dirty">未保存</small>}
+          <button type="button" disabled={saving} onClick={saveEdit}><SaveOutlined /> {saving ? '保存中…' : '保存'}</button>
+          <button type="button" disabled={saving} onClick={() => setEditing(false)}>取消</button>
+        </>
+      ) : (
+        <>
+          {canEdit && <button type="button" title="快速编辑文本并保存" onClick={beginEdit}><EditOutlined /> 编辑</button>}
+          {!(rich && (markdown || isHtml || isDiff)) && <button aria-pressed={wrap} title="切换自动换行" onClick={() => setWrap(v => !v)}>换行</button>}
+          {hasRichMode && <button aria-pressed={raw} onClick={() => {
+            setRaw(!raw); setIndex(0); setManualPage(0);
+          }}>{richToggleLabel}</button>}
+          {data.truncated && file.kind !== 'office' && <button onClick={() => setTail(!tail)}>{tail ? '读开头' : '读末尾'}</button>}
+        </>
+      )}
     </div>
-    {data.note && <div className="fm-prev-note">{data.note}</div>}
-    {!text ? <div className="pv-empty">文件内容为空</div>
+    {data.note && !editing && <div className="fm-prev-note">{data.note}</div>}
+    {editing ? (
+      <textarea
+        className="fm-text-editor fm-scroll"
+        aria-label={`编辑 ${file.name}`}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            setEditing(false);
+          }
+        }}
+        spellCheck={false}
+        autoFocus
+      />
+    ) : !text ? <div className="pv-empty">文件内容为空</div>
       : rich && markdown ? <div className="fm-md fm-scroll"><Markdown text={text} /></div>
       : rich && isHtml ? <iframe className="pv-html-frame" sandbox="" title={file.name} srcDoc={source} />
       : rich && isDiff ? <DiffView text={source} />

@@ -46,11 +46,16 @@ _TPL_SEQ_RE = re.compile(r"\{n(?::0?(\d+)d?)?\}")
 
 _TEXT_EXTS = frozenset((
     ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml",
-    ".toml", ".ini", ".cfg", ".conf", ".log", ".xml", ".html", ".htm",
-    ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".go", ".rs", ".c", ".cpp", ".h",
-    ".sql", ".sh", ".bat", ".ps1",
+    ".toml", ".ini", ".cfg", ".conf", ".properties", ".log", ".xml", ".html", ".htm",
+    ".css", ".scss", ".less", ".sass", ".vue", ".svelte",
+    ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".kt", ".gradle", ".go", ".rs",
+    ".c", ".cpp", ".h", ".hpp", ".swift", ".dart", ".rb", ".php", ".lua", ".r",
+    ".sql", ".sh", ".bat", ".ps1", ".diff", ".patch", ".proto", ".graphql",
 ))
-_IMG_EXTS = frozenset((".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"))
+_IMG_EXTS = frozenset((
+    ".jpg", ".jpeg", ".jfif", ".png", ".webp", ".gif", ".bmp",
+    ".tif", ".tiff", ".heic", ".heif", ".avif",
+))
 _MEDIA_EXTS = frozenset((".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v",
                          ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus"))
 
@@ -96,7 +101,8 @@ def _extract_pdf_snippet(path: str, limit: int = SNIPPET_CHARS) -> str:
                 if total >= limit:
                     break
             return _MULTI_SPACE_RE.sub(" ", " ".join(parts)).strip()[:limit]
-    except Exception:
+    except Exception as exc:
+        log.debug("PDF 摘要提取跳过 %s：%s", path, exc)
         return ""
 
 
@@ -123,7 +129,8 @@ def _extract_pptx_snippet(path: str, limit: int = SNIPPET_CHARS) -> str:
                 if total >= limit:
                     break
             return _MULTI_SPACE_RE.sub(" ", " | ".join(parts)).strip()[:limit]
-    except Exception:
+    except Exception as exc:
+        log.debug("PPTX 摘要提取跳过 %s：%s", path, exc)
         return ""
 
 
@@ -151,7 +158,8 @@ def _extract_xlsx_snippet(path: str, limit: int = SNIPPET_CHARS) -> str:
             return _MULTI_SPACE_RE.sub(" ", " | ".join(parts)).strip()[:limit]
         finally:
             wb.close()
-    except Exception:
+    except Exception as exc:
+        log.debug("XLSX 摘要提取跳过 %s：%s", path, exc)
         return ""
 
 
@@ -196,11 +204,12 @@ def _encode_vision_thumb(path: str, max_side: int = 512) -> str:
 
 
 def _extract_image_meta(path: str, use_ocr: bool = False,
-                        use_vision: bool = False) -> tuple[str, str, str]:
-    """返回 (摘要文本, 来源标签 'vision'|'ocr'|'exif'|'filename', vision_data_url)。"""
+                        use_vision: bool = False) -> tuple[str, str, str, str]:
+    """返回 (摘要文本, 来源标签 'vision'|'ocr'|'exif'|'filename', vision_data_url, taken_date)。"""
     parts = []
     source = "filename"
     vision_url = ""
+    taken_date = ""
 
     # 微秒级纯字节头读尺寸，彻底避免 Pillow 扫描整张 PNG
     dims = peek_mod._probe_image_size(path)
@@ -208,9 +217,10 @@ def _extract_image_meta(path: str, use_ocr: bool = False,
         parts.append(f"尺寸 {dims[0]}x{dims[1]}")
 
     ext_l = os.path.splitext(path)[1].lower()
-    if ext_l in (".jpg", ".jpeg"):
+    if ext_l in (".jpg", ".jpeg", ".jfif"):
         dt = _extract_jpeg_exif_date(path)
         if dt:
+            taken_date = dt
             parts.append(f"拍摄日期 {dt}")
             source = "exif"
 
@@ -233,14 +243,29 @@ def _extract_image_meta(path: str, use_ocr: bool = False,
         if vision_url:
             source = "vision"
 
-    return "；".join(parts), source, vision_url
+    return "；".join(parts), source, vision_url, taken_date
+
+
+def _find_ffprobe() -> str:
+    """优先复用应用内已发现的 ffmpeg 同目录 ffprobe，再回退系统 PATH。"""
+    import shutil
+    try:
+        from . import video_tools
+        ffmpeg = video_tools.find_ffmpeg()
+        if ffmpeg:
+            probe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+            cand = os.path.join(os.path.dirname(ffmpeg), probe_name)
+            if os.path.isfile(cand):
+                return cand
+    except Exception as exc:
+        log.debug("定位内置 ffprobe 失败：%s", exc)
+    return shutil.which("ffprobe") or ""
 
 
 def _extract_media_meta(path: str) -> str:
     """尝试快速用 ffprobe 提取音视频标题/时长/分辨率（失败静默回退）。"""
-    import shutil
     import subprocess
-    ffprobe = shutil.which("ffprobe")
+    ffprobe = _find_ffprobe()
     if not ffprobe:
         return ""
     try:
@@ -268,7 +293,8 @@ def _extract_media_meta(path: str) -> str:
                 parts.append(f"分辨率 {s['width']}x{s['height']}")
                 break
         return "；".join(parts)
-    except Exception:
+    except Exception as exc:
+        log.debug("ffprobe 元数据提取跳过 %s：%s", path, exc)
         return ""
 
 
@@ -289,6 +315,7 @@ def _gather_context(path: str, read_content: bool, read_image_ocr: bool,
     snippet = ""
     source = "filename"
     vision_url = ""
+    taken_date = ""
     if not is_dir and (read_content or read_image_ocr or use_vision):
         if path_is_sensitive(path):
             source = "sensitive"
@@ -320,13 +347,14 @@ def _gather_context(path: str, read_content: bool, read_image_ocr: bool,
                 if snippet:
                     source = "content"
             elif ext_l in _IMG_EXTS:
-                snippet, source, vision_url = _extract_image_meta(
+                snippet, source, vision_url, taken_date = _extract_image_meta(
                     path, use_ocr=read_image_ocr, use_vision=use_vision)
             elif read_content and ext_l in _MEDIA_EXTS:
                 snippet = _extract_media_meta(path)
                 if snippet:
                     source = "media"
 
+    mtime_date = _fmt_mtime(mtime)
     return {
         "path": path,
         "old": name,
@@ -335,11 +363,81 @@ def _gather_context(path: str, read_content: bool, read_image_ocr: bool,
         "is_dir": is_dir,
         "parent": parent,
         "size": size,
-        "date": _fmt_mtime(mtime),
+        "date": taken_date or mtime_date,
+        "mtime_date": mtime_date,
         "snippet": snippet,
         "source": source,
         "vision_url": vision_url,
     }
+
+
+def _gather_contexts_parallel(paths: list[str], read_content: bool,
+                              read_image_ocr: bool, use_vision: bool = False,
+                              on_progress=None,
+                              cancel_event: threading.Event | None = None) -> list[dict] | None:
+    """有界并发采集文件上下文，严格保持原顺序并及时响应取消信号。"""
+    total = len(paths)
+    if total == 0:
+        return []
+    if total == 1:
+        if cancel_event and cancel_event.is_set():
+            return None
+        ctx = _gather_context(
+            paths[0], read_content=read_content,
+            read_image_ocr=read_image_ocr, use_vision=use_vision,
+        )
+        if on_progress:
+            on_progress(25, "正在分析文件上下文 1/1", 0, 1, None)
+        return [ctx]
+
+    contexts: list[dict | None] = [None] * total
+    workers = min(4, total)
+
+    def _job(idx: int, p: str):
+        if cancel_event and cancel_event.is_set():
+            return idx, None
+        return idx, _gather_context(
+            p, read_content=read_content,
+            read_image_ocr=read_image_ocr, use_vision=use_vision,
+        )
+
+    done = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_job, i, p) for i, p in enumerate(paths)]
+        for fut in as_completed(futs):
+            if cancel_event and cancel_event.is_set():
+                return None
+            idx, ctx = fut.result()
+            if ctx is None:
+                return None
+            contexts[idx] = ctx
+            done += 1
+            if on_progress and (done == 1 or done % 5 == 0 or done == total):
+                pct = int(round(done / total * 25))
+                on_progress(pct, f"正在分析文件上下文 {done}/{total}", 0, total, None)
+    return contexts  # type: ignore[return-value]
+
+
+def _make_chunks(contexts: list[dict], chunk_size: int = CHUNK_SIZE,
+                 max_vision: int = MAX_VISION_PER_BATCH) -> list[tuple[int, list[dict]]]:
+    """动态分批：单批不超过 chunk_size，且带视觉缩略图的图片不超过 max_vision 张。"""
+    chunks: list[tuple[int, list[dict]]] = []
+    cur: list[dict] = []
+    cur_start = 0
+    cur_vision = 0
+    for i, ctx in enumerate(contexts):
+        has_v = bool(ctx.get("vision_url"))
+        if cur and (len(cur) >= chunk_size or (has_v and cur_vision >= max_vision)):
+            chunks.append((cur_start, cur))
+            cur = []
+            cur_start = i
+            cur_vision = 0
+        cur.append(ctx)
+        if has_v:
+            cur_vision += 1
+    if cur:
+        chunks.append((cur_start, cur))
+    return chunks
 
 
 def _apply_template_slot(template: str, ai_value: str, ctx: dict, seq: int) -> str:
@@ -502,16 +600,18 @@ def _sanitize_stem(raw_stem: str, orig_ext: str, case: str, max_len: int) -> str
     return s
 
 
-def _dedup_name(parent: str, candidate: str, src_path: str, reserved: set[str]) -> tuple[str, bool]:
-    """批内 + 磁盘双重去重（模拟 rename 应用端的 (2) 命名规则）。"""
+def _dedup_name(parent: str, candidate: str, src_path: str, reserved: set[str],
+                vacated_sources: set[str] | None = None) -> tuple[str, bool]:
+    """批内 + 磁盘双重去重（与两阶段 rename_batch 对齐：同批将移走的源路径不视作冲突）。"""
     stem, ext = os.path.splitext(candidate)
     src_norm = os.path.normcase(os.path.abspath(src_path))
+    vacated = vacated_sources or set()
 
     def _taken(name: str) -> bool:
         target = os.path.normcase(os.path.abspath(os.path.join(parent, name)))
         if target in reserved:
             return True
-        if target != src_norm and os.path.lexists(os.path.join(parent, name)):
+        if target != src_norm and target not in vacated and os.path.lexists(os.path.join(parent, name)):
             return True
         return False
 
@@ -535,12 +635,69 @@ def _build_rows(contexts: list[dict], suggested: dict[int, tuple[str, str]],
     template = str(options.get("template") or "").strip()
     start_n = int(options.get("start") if options.get("start") is not None else 1)
     step_n = max(1, int(options.get("step") if options.get("step") is not None else 1))
+    seq_map = options.get("seq_map") if isinstance(options.get("seq_map"), dict) else {}
 
     reserved: set[str] = set()
-    rows = []
+    # 局部重生成 / 局部微调时把未改动的同批目标名预占，避免与兄弟行重名
+    existing_names = options.get("existing_names")
+    if isinstance(existing_names, list):
+        for ex in existing_names:
+            if isinstance(ex, dict) and ex.get("path") and ex.get("name"):
+                ex_parent = os.path.dirname(str(ex["path"]))
+                reserved.add(os.path.normcase(os.path.abspath(os.path.join(ex_parent, str(ex["name"])))))
+
+    # Pass 1：清洗与校验候选名，区分「原位不动」与「将移走（vacated）」项
+    prelim: list[dict] = []
+    vacated_sources: set[str] = set()
     for idx, ctx in enumerate(contexts):
+        src_norm = os.path.normcase(os.path.abspath(ctx["path"]))
         pair = suggested.get(idx)
         if not pair:
+            reserved.add(src_norm)
+            prelim.append({"kind": "pending", "ctx": ctx})
+            continue
+        raw_stem, reason = pair
+        clean_ai = _sanitize_stem(raw_stem, ctx["ext"], case=case, max_len=max_len)
+        if template and "{ai}" in template:
+            seq_val = int(seq_map[ctx["path"]]) if ctx["path"] in seq_map else (start_n + idx * step_n)
+            clean_stem = _sanitize_stem(
+                _apply_template_slot(template, clean_ai, ctx, seq_val),
+                ctx["ext"], case="keep", max_len=max_len,
+            )
+        else:
+            clean_stem = clean_ai
+        if not clean_stem:
+            reserved.add(src_norm)
+            prelim.append({"kind": "error", "ctx": ctx, "reason": reason, "error": "建议名称清洗后为空"})
+            continue
+        candidate = clean_stem + ctx["ext"]
+        try:
+            fm.validate_name(candidate)
+        except fm.FileManagerError as e:
+            reserved.add(src_norm)
+            prelim.append({"kind": "error", "ctx": ctx, "reason": reason, "error": e.message})
+            continue
+        parent = os.path.dirname(ctx["path"])
+        tgt_norm = os.path.normcase(os.path.abspath(os.path.join(parent, candidate)))
+        if tgt_norm == src_norm:
+            reserved.add(src_norm)
+            prelim.append({
+                "kind": "same_slot", "ctx": ctx, "reason": reason,
+                "candidate": candidate, "parent": parent,
+            })
+        else:
+            vacated_sources.add(src_norm)
+            prelim.append({
+                "kind": "move", "ctx": ctx, "reason": reason,
+                "candidate": candidate, "parent": parent,
+            })
+
+    # Pass 2：按 vacated_sources + reserved 去重，链式 A→B, B→C 与互换 A↔B 不再误加 (2)
+    rows = []
+    for item in prelim:
+        ctx = item["ctx"]
+        kind = item["kind"]
+        if kind == "pending":
             rows.append({
                 "path": ctx["path"], "old": ctx["old"], "new": ctx["old"],
                 "new_stem": ctx["stem"], "ext": ctx["ext"],
@@ -549,37 +706,22 @@ def _build_rows(contexts: list[dict], suggested: dict[int, tuple[str, str]],
                 "pending": True,
             })
             continue
-        raw_stem, reason = pair
-        clean_ai = _sanitize_stem(raw_stem, ctx["ext"], case=case, max_len=max_len)
-        if template and "{ai}" in template:
-            seq_val = start_n + idx * step_n
-            clean_stem = _sanitize_stem(
-                _apply_template_slot(template, clean_ai, ctx, seq_val),
-                ctx["ext"], case="keep", max_len=max_len,
-            )
+        if kind == "error":
+            rows.append({
+                "path": ctx["path"], "old": ctx["old"], "new": ctx["old"],
+                "new_stem": ctx["stem"], "ext": ctx["ext"],
+                "unchanged": True, "adjusted": False, "source": ctx["source"],
+                "reason": item["reason"], "error": item["error"],
+            })
+            continue
+        if kind == "same_slot":
+            final_name = item["candidate"]
+            adjusted = False
         else:
-            clean_stem = clean_ai
-        if not clean_stem:
-            rows.append({
-                "path": ctx["path"], "old": ctx["old"], "new": ctx["old"],
-                "new_stem": ctx["stem"], "ext": ctx["ext"],
-                "unchanged": True, "adjusted": False, "source": ctx["source"],
-                "reason": reason, "error": "建议名称清洗后为空",
-            })
-            continue
-        candidate = clean_stem + ctx["ext"]
-        try:
-            fm.validate_name(candidate)
-        except fm.FileManagerError as e:
-            rows.append({
-                "path": ctx["path"], "old": ctx["old"], "new": ctx["old"],
-                "new_stem": ctx["stem"], "ext": ctx["ext"],
-                "unchanged": True, "adjusted": False, "source": ctx["source"],
-                "reason": reason, "error": e.message,
-            })
-            continue
-        parent = os.path.dirname(ctx["path"])
-        final_name, adjusted = _dedup_name(parent, candidate, ctx["path"], reserved)
+            final_name, adjusted = _dedup_name(
+                item["parent"], item["candidate"], ctx["path"], reserved,
+                vacated_sources=vacated_sources,
+            )
         final_stem = final_name[:-len(ctx["ext"])] if ctx["ext"] and final_name.endswith(ctx["ext"]) else final_name
         rows.append({
             "path": ctx["path"],
@@ -590,7 +732,7 @@ def _build_rows(contexts: list[dict], suggested: dict[int, tuple[str, str]],
             "unchanged": (final_name == ctx["old"]),
             "adjusted": adjusted,
             "source": ctx["source"],
-            "reason": reason,
+            "reason": item["reason"],
             "error": "",
         })
     return rows
@@ -606,11 +748,14 @@ def preview_contexts(paths: list[str], options: dict | None = None) -> dict:
     read_content = options.get("read_content", True) is not False
     read_image_ocr = bool(options.get("read_image_ocr", False))
     use_vision = bool(options.get("use_vision", False))
+    contexts = _gather_contexts_parallel(
+        paths, read_content=read_content,
+        read_image_ocr=read_image_ocr, use_vision=False,
+    ) or []
     items = []
     total_tokens = 260  # system prompt 固定底数
-    for p in paths:
-        ctx = _gather_context(p, read_content=read_content,
-                              read_image_ocr=read_image_ocr, use_vision=False)
+    for ctx in contexts:
+        p = ctx["path"]
         if use_vision and ctx["source"] != "sensitive" and os.path.splitext(p)[1].lower() in _IMG_EXTS:
             # 仅预览阶段不真的转码 base64，只标注将附加缩略图并按低分辨率图估算 token
             ctx["source"] = "vision"
@@ -633,7 +778,7 @@ def plan_ai_renames(paths: list[str], instruction: str, options: dict,
                     llm_cfg: dict, system_extra: str = "",
                     llm_fn=None, on_progress=None,
                     cancel_event: threading.Event | None = None) -> dict:
-    """入口：采集上下文 → 首批定风格 → 剩余批次有界并发 → 安全清洗 & 去重模拟。"""
+    """入口：并发采集上下文 → 动态分批（视觉≤8/批）→ 首批定风格 → 剩余批次有界并发 → 安全清洗 & 去重模拟。"""
     if not paths:
         raise fm.FileManagerError(400, "请先选择要重命名的文件")
     if len(paths) > MAX_FILES:
@@ -661,22 +806,15 @@ def plan_ai_renames(paths: list[str], instruction: str, options: dict,
         llm_fn = llm_call
 
     total = len(paths)
-    contexts: list[dict] = []
-    for i, p in enumerate(paths):
-        if cancel_event and cancel_event.is_set():
-            return {"ok": True, "cancelled": True, "rows": [], "warnings": [], "model": ""}
-        contexts.append(_gather_context(
-            p, read_content=read_content,
-            read_image_ocr=read_image_ocr, use_vision=use_vision,
-        ))
-        if on_progress and (i == 0 or (i + 1) % 5 == 0 or i + 1 == total):
-            pct = int(round((i + 1) / total * 25))
-            on_progress(pct, f"正在分析文件上下文 {i + 1}/{total}", 0, total, None)
+    contexts = _gather_contexts_parallel(
+        paths, read_content=read_content,
+        read_image_ocr=read_image_ocr, use_vision=use_vision,
+        on_progress=on_progress, cancel_event=cancel_event,
+    )
+    if contexts is None:
+        return {"ok": True, "cancelled": True, "rows": [], "warnings": [], "model": ""}
 
-    chunks = [
-        (start, contexts[start:start + CHUNK_SIZE])
-        for start in range(0, total, CHUNK_SIZE)
-    ]
+    chunks = _make_chunks(contexts, chunk_size=CHUNK_SIZE, max_vision=MAX_VISION_PER_BATCH)
     suggested: dict[int, tuple[str, str]] = {}
     errors: list[str] = []
     completed_items = 0
@@ -695,11 +833,40 @@ def plan_ai_renames(paths: list[str], instruction: str, options: dict,
         text, err = llm_fn(msgs, llm_cfg, temperature=0.2, json_mode=True)
         if err or not text:
             return start, chunk, {}, f"第 {start + 1}-{start + len(chunk)} 项调用失败：{err or '模型未返回内容'}"
+        parse_err: Exception | None = None
         try:
             parsed = _parse_ai_json(text)
-            return start, chunk, parsed, None
+            if parsed or not chunk:
+                return start, chunk, parsed, None
         except Exception as e:
-            return start, chunk, {}, f"第 {start + 1}-{start + len(chunk)} 项解析失败：{e}"
+            parse_err = e
+
+        # JSON 解析失败或返回空 items 时自动纠错重试一次
+        if cancel_event and cancel_event.is_set():
+            return start, chunk, {}, None
+        log.warning("AI 重命名第 %d-%d 项 JSON 解析异常（%s），自动重试一次",
+                    start + 1, start + len(chunk), parse_err or "items 为空")
+        retry_msgs = list(msgs) + [
+            {"role": "assistant", "content": str(text)[:800]},
+            {
+                "role": "user",
+                "content": (
+                    '上一次输出无法解析为有效 JSON 或缺少 items。请严格仅返回一个合法 JSON 对象，'
+                    '不要附带任何解释或 Markdown 代码块，格式如下：'
+                    '{"items": [{"id": 0, "name": "新文本", "reason": "简短理由"}]}'
+                ),
+            },
+        ]
+        text2, err2 = llm_fn(retry_msgs, llm_cfg, temperature=0.1, json_mode=True)
+        if err2 or not text2:
+            return start, chunk, {}, f"第 {start + 1}-{start + len(chunk)} 项解析失败（重试未果）：{err2 or parse_err or '空返回'}"
+        try:
+            parsed2 = _parse_ai_json(text2)
+            if parsed2 or not chunk:
+                return start, chunk, parsed2, None
+            return start, chunk, {}, f"第 {start + 1}-{start + len(chunk)} 项解析失败：模型未返回有效 items"
+        except Exception as e2:
+            return start, chunk, {}, f"第 {start + 1}-{start + len(chunk)} 项解析失败：{e2}"
 
     def _emit_batch(start: int, chunk: list[dict], parsed: dict, err: str | None):
         nonlocal completed_items

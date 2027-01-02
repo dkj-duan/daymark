@@ -166,7 +166,14 @@ def scan_duplicates(directory, excludes=(), min_size: int = DUPE_MIN_SIZE,
                 break
             for digest, dup_paths in by_full.items():
                 if len(dup_paths) >= 2:
-                    groups.append({"size": size, "hash": digest, "paths": dup_paths})
+                    items = []
+                    for dp in dup_paths:
+                        try:
+                            mt = int(os.path.getmtime(dp) * 1000)
+                        except OSError:
+                            mt = 0
+                        items.append({"path": dp, "mtime": mt})
+                    groups.append({"size": size, "hash": digest, "paths": dup_paths, "items": items})
         if stats["stopped"]:
             break
     groups.sort(key=lambda g: -(g["size"] * (len(g["paths"]) - 1)))

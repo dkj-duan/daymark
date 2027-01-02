@@ -895,6 +895,44 @@ class BatchRenameApiTest(unittest.TestCase):
         self.assertTrue(os.path.exists(a))
         self.assertFalse(os.path.exists(os.path.join(self.root, "改过.txt")))
 
+    def test_apply_swap_and_chain_renames_two_phase(self):
+        """两阶段批量改名：互换 A↔B 与链式 1→2→3 均不误加 (2) 且不丢数据、不留暂存文件。"""
+        a = _write(os.path.join(self.root, "a.txt"), "ALPHA")
+        b = _write(os.path.join(self.root, "b.txt"), "BETA")
+        status, out = self.api.handle("POST", "/api/files/rename-apply", {}, {"items": [
+            {"path": a, "name": "b.txt"},
+            {"path": b, "name": "a.txt"},
+        ]})
+        self.assertEqual(status, 200)
+        self.assertEqual(out["failed"], [])
+        self.assertEqual(out["renamed"], 2)
+        with open(os.path.join(self.root, "a.txt"), "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "BETA")
+        with open(os.path.join(self.root, "b.txt"), "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "ALPHA")
+
+        p1 = _write(os.path.join(self.root, "1.txt"), "ONE")
+        p2 = _write(os.path.join(self.root, "2.txt"), "TWO")
+        plan = FM.plan_renames(
+            [{"path": p1, "name": "1.txt", "mtime": 0}, {"path": p2, "name": "2.txt", "mtime": 0}],
+            {"mode": "template", "template": "{n}", "start": 2, "step": 1, "pad": 0},
+        )
+        self.assertEqual([r["new"] for r in plan["rows"]], ["2.txt", "3.txt"])
+        self.assertFalse(any(r.get("adjusted") for r in plan["rows"]))
+        status2, out2 = self.api.handle("POST", "/api/files/rename-apply", {}, {"items": [
+            {"path": p1, "name": "2.txt"},
+            {"path": p2, "name": "3.txt"},
+        ]})
+        self.assertEqual(status2, 200)
+        self.assertEqual(out2["failed"], [])
+        self.assertFalse(os.path.exists(p1))
+        with open(os.path.join(self.root, "2.txt"), "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "ONE")
+        with open(os.path.join(self.root, "3.txt"), "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "TWO")
+        leftovers = [n for n in os.listdir(self.root) if n.startswith(".vigil-rn-")]
+        self.assertEqual(leftovers, [])
+
     def test_removed_rename_ai_endpoint_is_unavailable(self):
         f = _write(os.path.join(self.root, "x.txt"), "x")
         with self.assertRaises(ApiError) as ctx:
@@ -1020,6 +1058,181 @@ class ClipboardPackTest(unittest.TestCase):
             self.assertEqual(FM.get_file_clipboard(), {"files": [], "effect": "copy"})
             with self.assertRaises(FM.FileManagerError):
                 FM.set_file_clipboard([r"D:\x"])
+
+
+class FileManagerEnhancementsTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        self.work = os.path.join(self.root, "work")
+        os.makedirs(self.work)
+        self.storage = Storage(os.path.join(self.root, "vigil.db"))
+        self.api = Api(self.storage, None, None)
+        FileStreamsMixin.allow_fm_dir(self.work)
+
+    def tearDown(self):
+        with FileStreamsMixin._fm_dirs_lock:
+            FileStreamsMixin._fm_dirs.clear()
+        self.api._media_tasks.shutdown()
+        self.storage.close()
+        self._tmp.cleanup()
+
+    def test_dirsize_supports_path_alias_and_direct_fallback(self):
+        _write(os.path.join(self.work, "a.txt"), "hello")
+        _write(os.path.join(self.work, "sub", "b.txt"), "world!")
+        status, res = self.api.handle("POST", "/api/files/dirsize", {},
+                                      {"path": self.work, "fallback": True})
+        self.assertEqual(status, 200)
+        self.assertTrue(res["direct"])
+        self.assertEqual(res["bytes"], 11)
+        self.assertEqual(res["files"], 2)
+
+    def test_compress_items_and_no_overwrite(self):
+        import zipfile
+        f1 = _write(os.path.join(self.work, "doc.txt"), "abc")
+        f2 = _write(os.path.join(self.work, "folder", "nested.txt"), "12345")
+        status, r1 = self.api.handle("POST", "/api/files/compress", {},
+                                     {"paths": [f1, os.path.dirname(f2)], "dst": self.work, "name": "bundle"})
+        self.assertEqual(status, 200)
+        self.assertEqual(r1["name"], "bundle.zip")
+        self.assertEqual(r1["count"], 2)
+        with zipfile.ZipFile(r1["path"], "r") as zf:
+            names = sorted(zf.namelist())
+        self.assertEqual(names, ["doc.txt", "folder/nested.txt"])
+        # Second compress with same name auto-suffixes instead of overwriting
+        status2, r2 = self.api.handle("POST", "/api/files/compress", {},
+                                      {"paths": [f1], "dst": self.work, "name": "bundle"})
+        self.assertEqual(status2, 200)
+        self.assertEqual(r2["name"], "bundle (2).zip")
+
+    def test_write_text_file_atomic_bom_conflict_and_binary_rejection(self):
+        p = os.path.join(self.work, "cfg.txt")
+        with open(p, "wb") as f:
+            f.write(b"\xef\xbb\xbfold line")
+        mtime0 = int(os.path.getmtime(p) * 1000)
+        # Wrong expected_mtime -> 409 conflict
+        with self.assertRaises(ApiError) as conflict:
+            self.api.handle("POST", "/api/files/write", {},
+                            {"path": p, "content": "new", "expected_mtime": mtime0 - 10_000})
+        self.assertEqual(conflict.exception.status, 409)
+        # Matching mtime succeeds and preserves BOM
+        status, saved = self.api.handle("POST", "/api/files/write", {},
+                                        {"path": p, "content": "new content", "expected_mtime": mtime0})
+        self.assertEqual(status, 200)
+        self.assertTrue(saved["ok"])
+        with open(p, "rb") as f:
+            self.assertEqual(f.read(), b"\xef\xbb\xbfnew content")
+        # Binary file rejected
+        bin_p = os.path.join(self.work, "bin.dat")
+        with open(bin_p, "wb") as f:
+            f.write(b"\x00\x01\x02\x03")
+        with self.assertRaises(ApiError) as bin_err:
+            self.api.handle("POST", "/api/files/write", {}, {"path": bin_p, "content": "hi"})
+        self.assertEqual(bin_err.exception.status, 400)
+
+    def test_async_file_ops_copy_move_compress_and_extract(self):
+        import time as _time
+        dst = os.path.join(self.work, "dest")
+        os.makedirs(dst)
+        src = _write(os.path.join(self.work, "sample.txt"), "payload")
+
+        def wait_op(job_id):
+            deadline = _time.monotonic() + 5
+            while _time.monotonic() < deadline:
+                _, st = self.api.handle("GET", "/api/files/op/status", {"job": [job_id]}, {})
+                if st["status"] not in ("queued", "running"):
+                    return st
+                _time.sleep(0.02)
+            self.fail("async file op timed out")
+
+        _, started = self.api.handle("POST", "/api/files/op/start", {},
+                                     {"op": "copy", "paths": [src], "dst": dst})
+        done = wait_op(started["job_id"])
+        self.assertEqual(done["status"], "done")
+        self.assertTrue(os.path.isfile(os.path.join(dst, "sample.txt")))
+
+        _, cstart = self.api.handle("POST", "/api/files/op/start", {},
+                                    {"op": "compress", "paths": [src], "dst": dst, "name": "async_pack"})
+        cdone = wait_op(cstart["job_id"])
+        self.assertEqual(cdone["status"], "done")
+        zip_path = cdone["result"]["path"]
+        self.assertTrue(os.path.isfile(zip_path))
+
+        _, estart = self.api.handle("POST", "/api/files/op/start", {},
+                                    {"op": "extract", "path": zip_path, "mode": "subfolder"})
+        edone = wait_op(estart["job_id"])
+        self.assertEqual(edone["status"], "done")
+        self.assertEqual(edone["result"]["count"], 1)
+
+    def test_dupes_returns_mtime_items_and_file_thumb_caches_webp(self):
+        from pathlib import Path
+        from PIL import Image
+        from vigil.tools import media_scratch
+
+        # Dupes items include mtime
+        p1 = os.path.join(self.work, "d1.bin")
+        p2 = os.path.join(self.work, "d2.bin")
+        payload = b"x" * (20 * 1024)
+        for p in (p1, p2):
+            with open(p, "wb") as f:
+                f.write(payload)
+        res = FM.scan_duplicates(self.work, min_size=16 * 1024)
+        self.assertEqual(len(res["groups"]), 1)
+        self.assertEqual(len(res["groups"][0]["items"]), 2)
+        self.assertTrue(all(it["mtime"] > 0 for it in res["groups"][0]["items"]))
+
+        # File thumb creates cached WebP thumbnail
+        img_path = os.path.join(self.work, "big.png")
+        Image.new("RGB", (1600, 1200), "#3b82f6").save(img_path, "PNG")
+        thumb_root = Path(self.root) / "tmp" / "file-thumbs"
+        t_path, mime = media_scratch.file_thumb(thumb_root, img_path, size=256)
+        self.assertEqual(mime, "image/webp")
+        self.assertTrue(t_path.is_file())
+        with Image.open(t_path) as im:
+            self.assertEqual(im.size, (256, 192))
+
+    def test_http_thumb_and_upload_endpoints(self):
+        import http.client
+        import json
+        import threading
+        from urllib.parse import quote
+        from PIL import Image
+        from vigil.app import VigilApp, VigilServer
+        from vigil.notify import Notifier
+        from vigil.scheduler import Scheduler
+
+        notifier = Notifier(self.storage)
+        scheduler = Scheduler(self.storage, notifier, threading.Event())
+        self.addCleanup(scheduler.stop)
+        app = VigilApp(self.storage, scheduler, notifier)
+        self.addCleanup(app.api._media_tasks.shutdown)
+        server = VigilServer(("127.0.0.1", 0), app)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        img_path = os.path.join(self.work, "photo.png")
+        Image.new("RGB", (1200, 800), "#10b981").save(img_path, "PNG")
+
+        conn = http.client.HTTPConnection(*server.server_address, timeout=10)
+        try:
+            conn.request("GET", f"/api/files/thumb?path={quote(img_path)}&size=200")
+            resp = conn.getresponse()
+            body = resp.read()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.getheader("Content-Type"), "image/webp")
+            self.assertTrue(len(body) > 20)
+
+            conn.request("POST", f"/api/files/upload?dir={quote(self.work)}&name=dropped.txt",
+                         b"hello drop", {"Content-Type": "application/octet-stream"})
+            up = conn.getresponse()
+            data = json.loads(up.read())
+            self.assertEqual(up.status, 200, data)
+            self.assertEqual(data["name"], "dropped.txt")
+            with open(data["path"], "rb") as uploaded:
+                self.assertEqual(uploaded.read(), b"hello drop")
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

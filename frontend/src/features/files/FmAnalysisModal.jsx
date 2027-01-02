@@ -2,12 +2,28 @@
 
    查重结果里的「保留 1 个，其余回收站」走既有删除接口（进回收站可还原），
    删完就地修剪结果列表，不用重扫。 */
-import React, { useEffect, useRef, useState } from 'react';
-import { App as AntApp, Button, Input, InputNumber, Modal, Radio } from 'antd';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { App as AntApp, Button, Input, InputNumber, Modal, Radio, Select, Tag } from 'antd';
 import { FolderOpenOutlined } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
 import { fmtBytes } from '../../pages/upload/constants.jsx';
 import { baseName, joinPath } from './fmShared.jsx';
+
+function pickKeptPath(group, policy, overrides) {
+  const manual = overrides?.[group.hash];
+  if (manual && group.paths.includes(manual)) return manual;
+  const items = Array.isArray(group.items) && group.items.length === group.paths.length
+    ? group.items
+    : group.paths.map((p) => ({ path: p, mtime: 0 }));
+  if (policy === 'shortest') {
+    return [...items].sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path))[0].path;
+  }
+  if (policy === 'oldest') {
+    return [...items].sort((a, b) => (a.mtime || 0) - (b.mtime || 0) || a.path.localeCompare(b.path))[0].path;
+  }
+  // newest (default)
+  return [...items].sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.path.length - b.path.length)[0].path;
+}
 
 export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate }) {
   const { message, modal } = AntApp.useApp();
@@ -21,6 +37,8 @@ export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate 
   const [stopping, setStopping] = useState(false);  // 停止请求已发出、线程还没退
   const stopNoticeRef = useRef(false);
   const [barsIn, setBarsIn] = useState(false);
+  const [keepPolicy, setKeepPolicy] = useState('newest');
+  const [keepOverrides, setKeepOverrides] = useState({});
 
   /* 占比条入场：先 0 宽、挂载后再放到目标宽，过渡才能真正播出来
      （切到目录占用页签时重放一次；减动效偏好由 base.css 全局兜底） */
@@ -136,9 +154,28 @@ export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate 
   const revealPath = (p) => api('POST', '/api/files/reveal', { path: p })
     .catch((e) => message.error(e.message || '定位失败'));
 
+  const applyDeleted = (deletedPaths) => {
+    const gone = new Set(deletedPaths || []);
+    setDupes((s) => {
+      if (!s) return s;
+      const groups = s.groups
+        .map((g) => ({
+          ...g,
+          paths: g.paths.filter((p) => !gone.has(p)),
+          items: g.items ? g.items.filter((it) => !gone.has(it.path)) : undefined,
+        }))
+        .filter((g) => g.paths.length > 1);
+      return {
+        ...s, groups, group_total: groups.length,
+        wasted: groups.reduce((acc, g) => acc + g.size * (g.paths.length - 1), 0),
+      };
+    });
+  };
+
   const purgeGroup = (group) => {
-    const keep = group.paths[0];
-    const drop = group.paths.slice(1);
+    const keep = pickKeptPath(group, keepPolicy, keepOverrides);
+    const drop = group.paths.filter((p) => p !== keep);
+    if (!drop.length) return;
     modal.confirm({
       title: `保留「${baseName(keep)}」，其余 ${drop.length} 个删入回收站？`,
       content: (
@@ -163,22 +200,59 @@ export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate 
           return;
         }
         message.success(`已移入回收站 ${d.deleted?.length || 0} 项`);
-        const gone = new Set(d.deleted || []);
-        setDupes((s) => {
-          if (!s) return s;
-          const groups = s.groups
-            .map((g) => ({ ...g, paths: g.paths.filter((p) => !gone.has(p)) }))
-            .filter((g) => g.paths.length > 1);
-          return {
-            ...s, groups, group_total: groups.length,
-            wasted: groups.reduce((acc, g) => acc + g.size * (g.paths.length - 1), 0),
-          };
-        });
+        applyDeleted(d.deleted);
+      },
+    });
+  };
+
+  const purgeAllGroups = () => {
+    const groups = dupes?.groups || [];
+    if (!groups.length) return;
+    const allDrop = [];
+    let reclaim = 0;
+    for (const g of groups) {
+      const keep = pickKeptPath(g, keepPolicy, keepOverrides);
+      const drop = g.paths.filter((p) => p !== keep);
+      allDrop.push(...drop);
+      reclaim += g.size * drop.length;
+    }
+    if (!allDrop.length) return;
+    modal.confirm({
+      title: `清理全部 ${groups.length} 组重复文件？`,
+      content: (
+        <div className="fm-confirm">
+          <div className="fm-confirm-row">将把 {allDrop.length} 个重复副本移入回收站，预计可回收 {fmtBytes(reclaim)}</div>
+          <div className="fm-confirm-note">每组按当前保留策略保留 1 份原件，其余移入回收站可随时还原</div>
+        </div>
+      ),
+      okText: `移入回收站 (${allDrop.length})`,
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        const deleted = [];
+        for (let i = 0; i < allDrop.length; i += 400) {
+          const chunk = allDrop.slice(i, i + 400);
+          try {
+            const d = await api('POST', '/api/files/delete', { paths: chunk });
+            if (d.deleted?.length) deleted.push(...d.deleted);
+            if (d.blocked?.length) message.warning(`有 ${d.blocked.length} 项不支持回收站，已跳过`);
+          } catch (e) {
+            message.error(e.message || '批量清理部分失败');
+            break;
+          }
+        }
+        if (deleted.length) {
+          message.success(`已移入回收站 ${deleted.length} 项`);
+          applyDeleted(deleted);
+        }
       },
     });
   };
 
   const dupGroups = dupes?.groups || [];
+  const totalDropCount = useMemo(
+    () => dupGroups.reduce((acc, g) => acc + Math.max(0, g.paths.length - 1), 0),
+    [dupGroups],
+  );
   const sizeItems = sizes?.items || [];
   const maxSize = Math.max(1, ...sizeItems.map((x) => x.size || 0));
 
@@ -249,33 +323,70 @@ export default function FmAnalysisModal({ open, initialDir, onClose, onNavigate 
             )}
             {dupes?.error ? <span className="fm-warn"> · {dupes.error}</span> : null}
           </div>
+          {dupGroups.length > 0 && !dupes?.running && (
+            <div className="fm-batch-line fm-dupe-policy-bar">
+              <span className="fm-muted">保留策略</span>
+              <Select
+                size="small"
+                value={keepPolicy}
+                onChange={(v) => { setKeepPolicy(v); setKeepOverrides({}); }}
+                style={{ width: 150 }}
+                options={[
+                  { value: 'newest', label: '保留最新修改' },
+                  { value: 'oldest', label: '保留最早修改' },
+                  { value: 'shortest', label: '保留路径最短' },
+                ]}
+              />
+              <span className="fm-spacer" />
+              <Button size="small" danger onClick={purgeAllGroups}>
+                一键清理全部 ({totalDropCount} 个副本)
+              </Button>
+            </div>
+          )}
           <div className="fm-an-list fm-scroll switch-enter"
             key={`dz-${dupes?.group_total ?? 0}-${dupes?.wasted ?? 0}`}>
-            {dupGroups.map((g, gi) => (
-              <div className="fm-an-group" key={`${g.hash}-${gi}`}>
-                <div className="fm-an-head">
-                  <span className="fm-an-size">{fmtBytes(g.size)}</span>
-                  <span className="fm-muted">{g.paths.length} 个内容相同</span>
-                  <span className="fm-spacer" />
-                  <Button size="small" danger onClick={() => purgeGroup(g)}>
-                    保留 1 个，其余回收站
-                  </Button>
+            {dupGroups.map((g, gi) => {
+              const kept = pickKeptPath(g, keepPolicy, keepOverrides);
+              return (
+                <div className="fm-an-group" key={`${g.hash}-${gi}`}>
+                  <div className="fm-an-head">
+                    <span className="fm-an-size">{fmtBytes(g.size)}</span>
+                    <span className="fm-muted">{g.paths.length} 个内容相同</span>
+                    <span className="fm-spacer" />
+                    <Button size="small" danger onClick={() => purgeGroup(g)}>
+                      保留所选，其余回收站
+                    </Button>
+                  </div>
+                  {g.paths.slice(0, 20).map((p) => {
+                    const isKeep = p === kept;
+                    return (
+                      <div className={`fm-an-row${isKeep ? ' is-keep' : ''}`} key={p}>
+                        {isKeep ? (
+                          <Tag color="green" style={{ marginInlineEnd: 0 }}>保留</Tag>
+                        ) : (
+                          <button
+                            type="button"
+                            className="fm-locate"
+                            onClick={() => setKeepOverrides((prev) => ({ ...prev, [g.hash]: p }))}
+                          >
+                            保留此项
+                          </button>
+                        )}
+                        <span className="fm-an-path" title={p}>{p}</span>
+                        <button type="button" className="fm-locate"
+                          onClick={() => revealPath(p)}>定位</button>
+                      </div>
+                    );
+                  })}
+                  {g.paths.length > 20 ? (
+                    <div className="fm-an-more">
+                      …还有 {g.paths.length - 20} 个同类未列出
+                      （「保留所选，其余回收站」仍会处理全部）
+                    </div>
+                  ) : null}
                 </div>
-                {g.paths.slice(0, 20).map((p) => (
-                  <div className="fm-an-row" key={p}>
-                    <span className="fm-an-path" title={p}>{p}</span>
-                    <button type="button" className="fm-locate"
-                      onClick={() => revealPath(p)}>定位</button>
-                  </div>
-                ))}
-                {g.paths.length > 20 ? (
-                  <div className="fm-an-more">
-                    …还有 {g.paths.length - 20} 个同类未列出
-                    （「保留 1 个，其余回收站」仍会处理全部）
-                  </div>
-                ) : null}
-              </div>
-            ))}
+              );
+            })}
             {dupes && !dupGroups.length && !dupes.running ? (
               <div className="fm-empty">
                 {dupes.phase === 'done' ? '没有发现重复文件'

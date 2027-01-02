@@ -2,7 +2,7 @@
    拖拽投放 / 单一共享右键菜单 / 撤销重做 / 新建文件 / 压缩包解压 / 索引秒搜）。 */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePagePending } from '../components/PagePreparation.jsx';
-import { App as AntApp, Button, Tooltip } from 'antd';
+import { App as AntApp, Button, Progress, Tooltip } from 'antd';
 import {
   DatabaseOutlined, FileAddOutlined, FolderAddOutlined, FolderOutlined,
   InfoCircleOutlined, ReloadOutlined, UndoOutlined,
@@ -34,6 +34,8 @@ import FmInspector from './files/FmInspector.jsx';
 import FmFileView from './files/FmFileView.jsx';
 import FmSearchView from './files/FmSearchView.jsx';
 import FmIndexModal from './files/FmIndexModal.jsx';
+import useFmIndex from './files/useFmIndex.js';
+import useFmOps from './files/useFmOps.js';
 import '../styles/files.css';
 
 const makeTab = (path = '') => ({
@@ -97,23 +99,13 @@ export default function FilesPage({ go }) {
   const [ctxMenu, setCtxMenu] = useState(null);
   const closeCtx = useCallback(() => setCtxMenu(null), []);
 
-  // 搜索与索引
+  // 搜索与剪贴板
   const [searchQ, setSearchQ] = useState('');
   const [searchRes, setSearchRes] = useState(null);
   const [searching, setSearching] = useState(false);
   const [sActive, setSActive] = useState(-1);
   const [sSel, setSSel] = useState(() => new Set());
   const [clip, setClip] = useState(null);
-  const [idx, setIdx] = useState(null);
-  const [stopping, setStopping] = useState(false);
-  const stopNoticeRef = useRef(false);
-  const [rootsOpen, setRootsOpen] = useState(false);
-  const [rootDraft, setRootDraft] = useState([]);
-  const [rootInput, setRootInput] = useState('');
-  const [intervalMin, setIntervalMin] = useState(60);
-  const [excludesText, setExcludesText] = useState('');
-  const [contentRoots, setContentRoots] = useState([]);
-  const [budgetMb, setBudgetMb] = useState(1024);
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchMode, setBatchMode] = useState('template');
   const [batchItems, setBatchItems] = useState([]);
@@ -240,56 +232,17 @@ export default function FilesPage({ go }) {
 
   /* ---------- 索引与搜索 ---------- */
 
-  const refreshIndex = useCallback(async () => {
-    try {
-      const d = await api('GET', '/api/files/index/status');
-      setIdx(d);
-      return d;
-    } catch { return null; }
-  }, []);
+  const fixedDrives = useMemo(
+    () => (home.drives || []).filter((d) => d.type === '本地磁盘').map((d) => d.path),
+    [home.drives],
+  );
 
-  useEffect(() => { refreshIndex(); }, [refreshIndex]);
-
-  useEffect(() => {
-    if (!idx?.running) return undefined;
-    let fails = 0;
-    const t = setInterval(async () => {
-      try {
-        const d = await api('GET', '/api/files/index/status');
-        fails = 0;
-        setIdx(d);
-        if (!d.running) clearInterval(t);
-      } catch {
-        fails += 1;
-        if (fails >= 3) {
-          clearInterval(t);
-          setIdx((cur) => ({ ...(cur || {}), running: false, phase: 'error', error: '状态查询失败' }));
-        }
-      }
-    }, 1200);
-    return () => clearInterval(t);
-  }, [idx?.running]);
-
-  const optNoticeRef = useRef(false);
-
-  useEffect(() => {
-    if (idx?.running) return;
-    if (stopping) setStopping(false);
-    if (stopNoticeRef.current) {
-      stopNoticeRef.current = false;
-      if (idx?.phase === 'stopped') message.success('索引已停止，已扫描的部分会保留');
-    }
-    if (optNoticeRef.current) {
-      optNoticeRef.current = false;
-      if (idx?.error) {
-        message.error(idx.error);
-      } else if (idx?.last_optimize) {
-        const opt = idx.last_optimize;
-        const mb = (n) => `${((n || 0) / 1048576).toFixed(1)} MB`;
-        message.success(`索引优化完成：${mb(opt.before)} → ${mb(opt.after)}（耗时 ${opt.elapsed_sec || 1}s）`);
-      }
-    }
-  }, [idx?.running, idx?.phase, idx?.error, idx?.last_optimize, stopping, message]);
+  const {
+    idx, stopping, rootsOpen, setRootsOpen, rootDraft, setRootDraft,
+    rootInput, setRootInput, intervalMin, setIntervalMin, excludesText, setExcludesText,
+    contentRoots, setContentRoots, budgetMb, setBudgetMb,
+    openRoots, saveIndexCfg, stopIndex, optimizeIndex, clearIndex,
+  } = useFmIndex({ fixedDrives, message, modal, setBusy });
 
   const runSearch = useCallback(async (text) => {
     const qText = String(text || '').trim();
@@ -382,6 +335,19 @@ export default function FilesPage({ go }) {
   useEffect(() => { setSel(new Set()); setActiveName(null); }, [q, showHidden, typeFilter]);
 
   const selectedEntries = useMemo(() => visible.filter((e) => sel.has(e.name)), [visible, sel]);
+  const selectedStats = useMemo(() => {
+    let bytes = 0;
+    let files = 0;
+    let dirs = 0;
+    for (const it of selectedEntries) {
+      if (it.is_dir) dirs += 1;
+      else {
+        files += 1;
+        bytes += Number(it.size || 0);
+      }
+    }
+    return { bytes, files, dirs };
+  }, [selectedEntries]);
   const selectedSearch = useMemo(
     () => (searchRes?.results || []).filter((h) => sSel.has(h.path)), [searchRes, sSel]);
   const activeEntry = useMemo(
@@ -532,55 +498,9 @@ export default function FilesPage({ go }) {
     });
   }, [modal, message, refreshAfterWrite]);
 
-  const runTransfer = useCallback(async (op, items, dst) => {
-    setBusy(true);
-    try {
-      const d = await api('POST', `/api/files/${op}`, {
-        paths: items.map((e) => e.path),
-        dst,
-      });
-      const ok = (d.results || []).filter((r) => r.ok);
-      const bad = (d.results || []).filter((r) => !r.ok);
-      if (ok.length) {
-        message.success(`${op === 'copy' ? '已复制' : '已移动'} ${ok.length} 项`);
-        if (op === 'move') {
-          const pairs = ok.map((r) => ({ src: r.src, dest: r.dest, srcDir: r.src.replace(/[\\/][^\\/]*$/, '') }));
-          pushUndo({
-            label: `移动 ${pairs.length} 项`,
-            run: async () => {
-              for (const p of pairs) {
-                await api('POST', '/api/files/move', { paths: [p.dest], dst: p.srcDir });
-              }
-            },
-          });
-        }
-      }
-      if (bad.length) {
-        modal.warning({
-          title: `有 ${bad.length} 项未完成`,
-          content: bad.slice(0, 8).map((r) => `${baseName(r.src)}：${r.error}`).join('；'),
-        });
-      }
-      await refreshAfterWrite();
-      return bad.length === 0;
-    } catch (e) {
-      message.error(e.message || '操作失败');
-      return false;
-    } finally { setBusy(false); }
-  }, [message, modal, pushUndo, refreshAfterWrite]);
-
-  const doExtract = useCallback(async (entry, mode) => {
-    const hide = message.loading(`正在解压 ${entry.name}…`, 0);
-    try {
-      const d = await api('POST', '/api/files/extract', { path: entry.path, mode });
-      hide();
-      message.success(`已解压 ${d.count} 项 → ${baseName(d.dest)}`);
-      await refreshAfterWrite();
-    } catch (e) {
-      hide();
-      message.error(e.message || '解压失败');
-    }
-  }, [message, refreshAfterWrite]);
+  const {
+    activeOp, cancelOp, runTransfer, doExtract, doCompress, doExternalImport,
+  } = useFmOps({ message, modal, setBusy, pushUndo, refreshAfterWrite });
 
   const doCreate = async () => {
     if (!createDlg || !loc?.path) return;
@@ -827,7 +747,7 @@ export default function FilesPage({ go }) {
     } catch (e) { message.error(e.message || '无法刷新文件信息'); }
   };
 
-  /* 全局快捷键（Alt+←/→/↑、Ctrl+L/F/K/T/W/Z、Alt+P） */
+  /* 全局快捷键（Alt+←/→/↑、Ctrl+L/F/Shift+F/T/W/Z、Alt+P；保留 Ctrl+K 给全局命令面板） */
   useEffect(() => {
     const onGlobal = (e) => {
       const tag = String(e.target?.tagName || '').toLowerCase();
@@ -838,7 +758,6 @@ export default function FilesPage({ go }) {
       else if (e.altKey && e.key === 'ArrowUp' && loc?.parent) { e.preventDefault(); navigate(loc.parent); }
       else if (e.altKey && e.key.toLowerCase() === 'p') { e.preventDefault(); setInspectorOpen((v) => !v); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); setAddrEditSig((n) => n + 1); }
-      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); searchRef.current?.focus(); }
       else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); searchRef.current?.focus(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && loc) { e.preventDefault(); filterRef.current?.focus(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') { e.preventDefault(); addTab(loc?.path || ''); }
@@ -968,6 +887,8 @@ export default function FilesPage({ go }) {
           { key: 'extract-here', label: '解压到当前目录' },
         ] : []),
         { type: 'divider' },
+        { key: 'compress-zip', label: single ? '压缩为 ZIP' : `打包为 ZIP（${multiList.length} 项）` },
+        { type: 'divider' },
         { key: 'clip-cut', label: '剪切', extra: 'Ctrl+X' },
         { key: 'clip-copy', label: '复制', extra: 'Ctrl+C' },
         ...(!isSearch ? [{ key: 'paste', label: '粘贴', extra: 'Ctrl+V' }] : []),
@@ -993,6 +914,7 @@ export default function FilesPage({ go }) {
         } else if (key === 'mark-dir') (isMarkedPath(entry.path) ? removeMarkAt(entry.path) : addMarkAt(entry.path));
         else if (key === 'extract-sub') doExtract(entry, 'subfolder');
         else if (key === 'extract-here') doExtract(entry, 'here');
+        else if (key === 'compress-zip') doCompress(multiList, isSearch ? entry?.dir : loc?.path);
         else if (key === 'clip-cut') copySelection('cut');
         else if (key === 'clip-copy') copySelection('copy');
         else if (key === 'paste') pasteClip();
@@ -1003,7 +925,7 @@ export default function FilesPage({ go }) {
         else if (key.startsWith('to-')) sendByKind(key, multiList);
       },
     };
-  }, [sendMenuItems, countBy, isMarkedPath, openViewer, visibleFiles, openSearchHit, enterOrOpen, revealSearchHit, renameFromSearch, startRename, removeMarkAt, addMarkAt, doExtract, copySelection, pasteClip, doReveal, doCopyPath, doDelete, sendByKind]);
+  }, [sendMenuItems, countBy, isMarkedPath, openViewer, visibleFiles, openSearchHit, enterOrOpen, revealSearchHit, renameFromSearch, startRename, removeMarkAt, addMarkAt, doExtract, doCompress, loc?.path, copySelection, pasteClip, doReveal, doCopyPath, doDelete, sendByKind]);
 
   const onRowContextMenu = useCallback((ev, entry) => {
     ev.preventDefault();
@@ -1030,87 +952,6 @@ export default function FilesPage({ go }) {
     }
     setCtxMenu({ x: ev.clientX, y: ev.clientY, menu: buildRowMenu(hit, multi, true, list) });
   }, [sSel, selectedSearch, buildRowMenu]);
-
-  /* ---------- 索引配置弹窗操作 ---------- */
-
-  const fixedDrives = useMemo(
-    () => (home.drives || []).filter((d) => d.type === '本地磁盘').map((d) => d.path),
-    [home.drives]);
-
-  const openRoots = useCallback((prefillWhole) => {
-    setRootDraft(prefillWhole === true ? fixedDrives.slice() : (idx?.roots || []).slice());
-    setIntervalMin(idx?.auto_interval_min ?? 60);
-    setExcludesText((idx?.custom_excludes || []).join(', '));
-    setContentRoots((idx?.content_roots || []).slice());
-    setBudgetMb(idx?.content_budget_mb ?? 1024);
-    setRootInput('');
-    setRootsOpen(true);
-  }, [idx, fixedDrives]);
-
-  const saveIndexCfg = async (start) => {
-    if (start && !rootDraft.length) { message.warning('请先添加要索引的目录'); return; }
-    setBusy(true);
-    try {
-      await api('POST', '/api/files/index/cfg', {
-        roots: rootDraft,
-        auto_interval_min: intervalMin,
-        custom_excludes: excludesText.split(/[,，]/).map((x) => x.trim()).filter(Boolean),
-        content_roots: contentRoots.filter((c) => rootDraft.some((r) => r.toLowerCase() === c.toLowerCase())),
-        content_budget_mb: budgetMb,
-      });
-      if (start) {
-        await api('POST', '/api/files/index/start', { roots: rootDraft });
-        const d = await refreshIndex();
-        if (d?.running) message.success('索引已开始，可继续浏览');
-        else if (d?.count) message.success(`索引已就绪，共 ${d.count} 项`);
-      } else {
-        message.success('索引设置已保存');
-        await refreshIndex();
-      }
-      setRootsOpen(false);
-    } catch (e) { message.error(e.message || '保存失败'); }
-    finally { setBusy(false); }
-  };
-
-  const stopIndex = () => {
-    if (stopping) return;
-    setStopping(true);
-    stopNoticeRef.current = true;
-    api('POST', '/api/files/index/stop', {}).catch(() => { setStopping(false); stopNoticeRef.current = false; });
-  };
-
-  const optimizeIndex = async () => {
-    try {
-      await api('POST', '/api/files/index/optimize', {});
-      optNoticeRef.current = true;
-      setIdx((cur) => ({
-        ...(cur || {}),
-        running: true,
-        phase: 'optimizing',
-        percent: 8,
-        elapsed_sec: 0,
-        current: '准备优化索引库…',
-        error: '',
-      }));
-      message.info('已开始优化压缩，进度会在弹窗顶部实时显示');
-      await refreshIndex();
-    } catch (e) {
-      optNoticeRef.current = false;
-      message.error(e.message || '优化请求失败');
-    }
-  };
-
-  const clearIndex = () => modal.confirm({
-    title: '删除整个搜索索引？',
-    content: `将清空 ${Number(idx?.count || 0).toLocaleString()} 项索引数据并压缩数据库。`,
-    okText: '删除索引',
-    okButtonProps: { danger: true },
-    onOk: async () => {
-      await api('POST', '/api/files/index/clear', {});
-      message.success('已开始删除索引');
-      await refreshIndex();
-    },
-  });
 
   const handleSort = (key) => {
     if (sortKey === key) setSortDir((d) => -d);
@@ -1167,7 +1008,7 @@ export default function FilesPage({ go }) {
             <SearchInput
               ref={searchRef}
               className="fm-search"
-              placeholder="全盘搜索：名称 / 拼音 / ext:pdf size:>10M（Ctrl+K）"
+              placeholder="全盘搜索：名称 / 拼音 / ext:pdf size:>10M（Ctrl+Shift+F）"
               value={searchQ}
               onChange={(e) => setSearchQ(e.target.value)}
               onKeyDown={(ev) => {
@@ -1235,6 +1076,19 @@ export default function FilesPage({ go }) {
               onClose={closeTab}
               onDropOnTab={(items, dst, op) => runTransfer(op, items, dst)}
             />
+          )}
+
+          {activeOp && (
+            <div className="fm-op-bar" role="status">
+              <span>
+                {activeOp.cancelling ? '正在取消…' : activeOp.label}
+                {activeOp.total > 0 ? ` ${activeOp.done}/${activeOp.total}` : ''}
+                {` (${activeOp.percent}%)`}
+              </span>
+              <Progress percent={activeOp.percent} size="small" showInfo={false} />
+              <span className="fm-op-cur" title={activeOp.current}>{activeOp.current}</span>
+              <Button size="small" disabled={activeOp.cancelling} onClick={cancelOp}>取消</Button>
+            </div>
           )}
 
           {searchRes ? (
@@ -1324,6 +1178,7 @@ export default function FilesPage({ go }) {
                     onCommitRename={commitRename}
                     onCancelRename={() => { setRenaming(null); listRef.current?.focus({ preventScroll: true }); }}
                     onDropToFolder={(items, dst, op) => runTransfer(op, items, dst)}
+                    onExternalDrop={(files) => doExternalImport(files, loc.path)}
                     selectedEntries={selectedEntries}
                     onBoxSelect={(hits) => setSel(hits)}
                   />
@@ -1333,6 +1188,9 @@ export default function FilesPage({ go }) {
               <FmStatusBar
                 visibleCount={visible.length}
                 selSize={sel.size}
+                selBytes={selectedStats.bytes}
+                selFiles={selectedStats.files}
+                selDirs={selectedStats.dirs}
                 sortKey={sortKey}
                 sortDir={sortDir}
                 onSort={handleSort}
@@ -1356,6 +1214,7 @@ export default function FilesPage({ go }) {
           <FmInspector
             entry={activeEntry || one}
             selectedCount={sel.size}
+            selectedEntries={selectedEntries}
             onClose={() => setInspectorOpen(false)}
             onPreview={(e) => openViewer(e)}
             onOpen={enterOrOpen}
@@ -1438,8 +1297,11 @@ export default function FilesPage({ go }) {
         onDone={(undoPairs) => {
           if (Array.isArray(undoPairs) && undoPairs.length) {
             const runUndo = async () => {
-              for (const p of undoPairs) {
-                await api('POST', '/api/files/rename', { path: p.newPath, name: p.oldName });
+              const res = await api('POST', '/api/files/rename-apply', {
+                items: undoPairs.map((p) => ({ path: p.newPath, name: p.oldName })),
+              });
+              if (res?.failed?.length) {
+                throw new Error(res.failed.slice(0, 3).map((f) => f.error).join('；'));
               }
             };
             pushUndo({

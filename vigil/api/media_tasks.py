@@ -1,13 +1,17 @@
 """HTTP facade for media jobs and the task center."""
 import os
 from pathlib import Path
+import re
 
 from .common import ApiError, _clamp_int
 from ..media_tasks import MediaQueueUnavailable, MediaTaskMissing, RETRYABLE
 from ..storage import now_ms
+from ..tools.output_files import save_output_file
 
 
 _FILTERS = frozenset({'all', 'active', 'queued', 'running', 'done', *RETRYABLE})
+_KINDS = frozenset({'all', 'image', 'audio', 'video', 'pdf'})
+_HEX_REF = re.compile(r'[0-9a-f]{32,64}')
 _PDF_SECRETS = {'protect': ('user_pwd', 'owner_pwd'), 'unlock': ('password',)}
 _HISTORY_DAYS = frozenset({7, 30, 90})
 
@@ -31,19 +35,39 @@ def _results(task):
     return result.get('files' if task['kind'] == 'pdf' else 'results') or []
 
 
-def media_result_path(task, index):
+def media_result_entry(task, index):
     root = task.get('path')
     items = _results(task)
     if task['status'] not in ('done', 'cancelled') or not root or not 0 <= index < len(items):
         return None
-    raw = items[index].get('path')
-    if not raw or not os.path.isabs(raw):
-        return None
+    record = items[index]
     try:
-        path = Path(raw).resolve()
-        return path if path.is_relative_to(Path(root).resolve()) and path.exists() else None
+        base = Path(root).resolve()
     except OSError:
         return None
+    raw = record.get('path')
+    if raw and os.path.isabs(raw):
+        try:
+            path = Path(raw).resolve()
+            if path.is_relative_to(base) and path.exists():
+                return path, record.get('name') or path.name, False
+        except OSError:
+            return None
+        return None
+    ref = record.get('ref')
+    if task['kind'] == 'image' and isinstance(ref, str) and _HEX_REF.fullmatch(ref):
+        try:
+            candidate = (base / f'{ref}.source').resolve()
+            if candidate.is_relative_to(base) and candidate.is_file():
+                return candidate, record.get('name') or f'image-{index + 1}.png', True
+        except OSError:
+            return None
+    return None
+
+
+def media_result_path(task, index):
+    entry = media_result_entry(task, index)
+    return entry[0] if entry is not None else None
 
 
 class MediaTasksApiMixin:
@@ -82,25 +106,52 @@ class MediaTasksApiMixin:
         state = (query.get('status') or ['all'])[0]
         if state not in _FILTERS:
             raise ApiError(400, '无效的任务状态')
+        kind = (query.get('kind') or ['all'])[0]
+        if kind not in _KINDS:
+            raise ApiError(400, '无效的任务类型')
         page = _clamp_int((query.get('page') or [1])[0], 1, 10000, 1)
         self._media_tasks.ensure_ready()
-        result = self.storage.list_media_tasks(None if state == 'all' else state, 30, (page - 1) * 30)
+        result = self.storage.list_media_tasks(
+            None if state == 'all' else state, 30, (page - 1) * 30,
+            kind=None if kind == 'all' else kind)
         return 200, {**result, 'items': [public_media_task(task) for task in result['items']]}
+
+    def _task_output_dir(self, task) -> str:
+        raw = task.get('path')
+        if not raw or not os.path.isdir(raw):
+            return ''
+        try:
+            resolved = Path(raw).resolve()
+            tmp_root = (Path(self.images_data_base_dir()) / 'tmp').resolve()
+            if resolved.is_relative_to(tmp_root):
+                return ''
+            return os.fspath(resolved)
+        except OSError:
+            return ''
 
     def media_task_detail(self, match, query, body):
         task = self._require_media_task(match.group(1))
         files = []
         for index, record in enumerate(_results(task)):
-            path = media_result_path(task, index)
-            files.append({'index': index, 'name': record.get('name') or f'文件 {index + 1}',
+            entry = media_result_entry(task, index)
+            path, name, is_draft = entry if entry is not None else (None, record.get('name') or f'文件 {index + 1}', False)
+            files.append({'index': index, 'name': name,
                           'available': path is not None, 'directory': path is not None and path.is_dir(),
-                          'path': os.fspath(path) if path is not None else ''})
+                          'path': os.fspath(path) if path is not None else '',
+                          'openable': path is not None and not is_draft})
         result = task.get('result') or {}
         extracted = None
         if task['kind'] == 'pdf' and task['tool'] == 'text' and task['status'] == 'done':
             extracted = '\n\n'.join(page['text'] for page in result.get('pages') or [])
+        output_dir = self._task_output_dir(task)
+        can_save_all = (
+            bool(files)
+            and all(item['available'] and not item['directory'] for item in files)
+            and (task['kind'] in ('audio', 'pdf') or (task['kind'] == 'image' and not output_dir))
+        )
         return 200, {'task': public_media_task(task), 'files': files, 'text': extracted,
                      'failed': result.get('failed') or [], 'items': result.get('items') or [],
+                     'output_dir': output_dir, 'can_save_all': can_save_all,
                      'can_retry_failed': bool(self._failed_media_request(task))}
 
     def media_task_cancel(self, match, query, body):
@@ -189,23 +240,35 @@ class MediaTasksApiMixin:
 
     def media_task_save(self, match, query, body):
         task = self._require_media_task(match.group(1))
-        saver = {'audio': self.audio_save, 'pdf': self.pdfs_save}.get(task['kind'])
-        if saver is None or task['status'] not in ('done', 'cancelled'):
+        if task['status'] not in ('done', 'cancelled') or task['kind'] not in ('audio', 'pdf', 'image'):
             raise ApiError(409, '该任务没有可另存的结果')
+        if task['kind'] == 'image':
+            target_dir = str((body or {}).get('target_dir') or '').strip().strip('"') or self.configured_output_dir('images')
+            saved = []
+            for index in range(len(_results(task))):
+                entry = media_result_entry(task, index)
+                if entry is None or not entry[0].is_file():
+                    raise ApiError(404, '任务结果已过期或不存在')
+                dest = save_output_file(entry[0], target_dir, entry[1])
+                saved.append({'name': dest.name, 'path': os.fspath(dest)})
+            if not saved:
+                raise ApiError(409, '该任务没有可另存的结果')
+            return 200, {'ok': True, 'path': os.fspath(Path(target_dir).resolve()), 'saved': saved}
+        saver = {'audio': self.audio_save, 'pdf': self.pdfs_save}[task['kind']]
         items = []
-        for index, record in enumerate(_results(task)):
-            path = media_result_path(task, index)
-            if path is None or not path.is_file():
+        for index in range(len(_results(task))):
+            entry = media_result_entry(task, index)
+            if entry is None or not entry[0].is_file():
                 raise ApiError(404, '任务结果已过期或不存在')
-            items.append({'path': os.fspath(path), 'name': record.get('name') or path.name})
-        return saver(None, {}, {'items': items, 'target_dir': body.get('target_dir')})
+            items.append({'path': os.fspath(entry[0]), 'name': entry[1]})
+        return saver(None, {}, {'items': items, 'target_dir': (body or {}).get('target_dir')})
 
     def media_task_file_save(self, match, query, body):
         task = self._require_media_task(match.group(1))
-        path = media_result_path(task, int(match.group(2)))
-        if path is None or not path.is_file():
+        entry = media_result_entry(task, int(match.group(2)))
+        if entry is None or not entry[0].is_file():
             raise ApiError(404, '任务文件已过期或不存在')
         domain = {'audio': 'audio', 'video': 'videos', 'pdf': 'pdfs', 'image': 'images'}.get(task['kind'])
         if domain is None:
             raise ApiError(400, '不支持的任务类型')
-        return self.save_download_output(domain, path, path.name)
+        return self.save_download_output(domain, entry[0], entry[1])

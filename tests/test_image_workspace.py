@@ -247,3 +247,81 @@ class ImageWorkspaceHttpTest(unittest.TestCase):
             image.save(source)
         status, error = self.request("GET", original["url"])
         self.assertEqual(status, 409, error)
+
+    def test_resize_preview_keeps_target_resolution_instead_of_double_scaling(self):
+        original = self.upload((3200, 2400))
+        status, edit = self.draft("edit", files=[original],
+                                  options={"resize": {"mode": "longest", "value": 1200, "no_upscale": True}})
+        self.assertEqual(status, 200, edit)
+        version = edit["results"][0]
+        self.assertEqual((version["width"], version["height"]), (1200, 900))
+        status, preview_bytes = self.request("GET", version["url"])
+        self.assertEqual(status, 200)
+        with Image.open(io.BytesIO(preview_bytes)) as image:
+            self.assertEqual(image.size, (1200, 900))
+        status, thumb_bytes = self.request("GET", version["thumbUrl"])
+        self.assertEqual(status, 200)
+        with Image.open(io.BytesIO(thumb_bytes)) as image:
+            self.assertEqual(image.size, (224, 168))
+
+    def test_cleanup_removes_orphaned_part_files_without_touching_active_workspace(self):
+        self.upload((120, 80))
+        folder = self.app.api.image_workspace_root() / self.session
+        orphan = folder / "abandoned.part"
+        orphan.write_bytes(b"stale partial data")
+        old = time.time() - image_workspace.ORPHAN_PART_TTL - 10
+        os.utime(orphan, (old, old))
+        with image_workspace.workspace(folder.parent, self.session):
+            image_workspace.cleanup(folder.parent)
+            self.assertTrue(orphan.exists())
+        image_workspace.cleanup(folder.parent)
+        self.assertFalse(orphan.exists())
+
+    def test_parallel_batch_export_preserves_input_order_and_supports_cancel(self):
+        from vigil.api import image_workspace as facade
+
+        uploaded = [self.upload((600 + i * 100, 400)) for i in range(4)]
+        status, task = self.draft("export", files=uploaded, tool="compress",
+                                  options={"tool": "compress", "format": "jpeg", "quality": 80},
+                                  apply_options=True)
+        self.assertEqual(status, 200, task)
+        result = self.wait_job(task)
+        self.assertEqual(result["exported"], [item["ref"] for item in uploaded])
+        self.assertEqual([item["inputRef"] for item in result["items"]], [item["ref"] for item in uploaded])
+
+        # Verify cooperative cancellation mid-batch returns partial results cleanly.
+        publish = facade.save_output_file
+        first_saving = threading.Event()
+        release_first = threading.Event()
+        seen = 0
+
+        def slow_save(source, target, name):
+            nonlocal seen
+            seen += 1
+            if seen == 1:
+                first_saving.set()
+                release_first.wait(timeout=5)
+            return publish(source, target, name)
+
+        with patch.object(facade, "save_output_file", side_effect=slow_save):
+            status, cancel_task = self.draft("export", files=uploaded, tool="compress",
+                                             options={"tool": "compress", "format": "webp", "quality": 75},
+                                             apply_options=True)
+            self.assertEqual(status, 200, cancel_task)
+            try:
+                self.assertTrue(first_saving.wait(timeout=5))
+                cancel_status, _ = self.request("POST", f"/api/media-tasks/{cancel_task['job_id']}/cancel", {})
+                self.assertEqual(cancel_status, 200)
+            finally:
+                release_first.set()
+            deadline = time.monotonic() + 10
+            state = None
+            while time.monotonic() < deadline:
+                _, state = self.request("GET", f"/api/images/draft/progress?job_id={cancel_task['job_id']}")
+                if state["status"] not in ("queued", "running"):
+                    break
+                time.sleep(0.03)
+            self.assertIsNotNone(state)
+            self.assertEqual(state["status"], "cancelled")
+            self.assertLess(state["result"]["count"], len(uploaded))
+            self.assertGreaterEqual(state["result"]["count"], 1)

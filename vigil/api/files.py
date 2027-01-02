@@ -387,6 +387,139 @@ class FilesApiMixin:
         self._index_touch("解压", added=[out["dest"]] + (out.get("paths") or [])[:50])
         return 200, out
 
+    def files_compress(self, match, query, body):
+        """将选中文件/文件夹打包为 ZIP（同步入口，读源+写目标均过安全闸）。"""
+        fm = self._fm()
+        body = body or {}
+        paths = self._clean_list(body)
+        for p in paths:
+            self._reject_read(p)
+        dst_raw = body.get("dst")
+        dst_dir = self._clean_or_error(dst_raw) if dst_raw else os.path.dirname(paths[0])
+        name = str(body.get("name") or "").strip() or None
+        is_drive_root = not os.path.splitdrive(dst_dir)[1].strip("\\/")
+        if not is_drive_root:
+            self._reject_write(dst_dir)
+        else:
+            probe_name = name or (os.path.splitext(os.path.basename(paths[0]))[0] or "archive") + ".zip"
+            self._reject_write(os.path.join(dst_dir, probe_name))
+        try:
+            out = fm.compress_items(paths, dst_dir, name=name)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+        if out.get("path"):
+            self._index_touch("压缩打包", added=[out["path"]])
+        return 200, out
+
+    def files_write(self, match, query, body):
+        """快速编辑并原子保存轻文本文件（过读闸 + 三层写闸 + 乐观锁）。"""
+        fm = self._fm()
+        body = body or {}
+        full = self._clean_or_error(body.get("path"))
+        self._reject_read(full)
+        self._reject_write(full)
+        content = body.get("content")
+        expected_mtime = body.get("expected_mtime")
+        try:
+            out = fm.write_text_file(full, content, expected_mtime=expected_mtime)
+        except fm.FileManagerError as e:
+            raise ApiError(e.status, e.message) from e
+        self._index_touch("快速编辑", added=[out["path"]])
+        return 200, out
+
+    def files_op_start(self, match, query, body):
+        """启动后台异步文件任务（copy / move / extract / compress），支持进度与取消。"""
+        from ..tools import fm_jobs
+        fm = self._fm()
+        body = body or {}
+        op = str(body.get("op") or "").strip()
+        if op not in ("copy", "move", "extract", "compress"):
+            raise ApiError(400, "不支持的文件操作类型")
+        conflict = str(body.get("conflict") or "rename")
+        if conflict not in ("rename", "skip"):
+            conflict = "rename"
+
+        if op in ("copy", "move"):
+            paths = self._clean_list(body)
+            dst = self._clean_or_error(body.get("dst"))
+            self._reject_write(dst)
+            for p in paths:
+                self._reject_read(p)
+                if op == "move":
+                    self._reject_write(p)
+
+            def runner(report, should_stop):
+                fn = fm.copy_items if op == "copy" else fm.move_items
+                out = fn(paths, dst, conflict=conflict, on_progress=report, should_stop=should_stop)
+                done = [r for r in out.get("results") or [] if r.get("ok") and not r.get("skipped")]
+                if done:
+                    self._index_touch(
+                        "复制" if op == "copy" else "移动",
+                        added=[r["dest"] for r in done],
+                        removed=[r["src"] for r in done] if op == "move" else (),
+                    )
+                return out
+
+            job_id = fm_jobs.start_job(op, runner)
+            return 200, {"ok": True, "job_id": job_id}
+
+        if op == "extract":
+            src = self._clean_or_error(body.get("path"))
+            mode = "here" if str(body.get("mode") or "subfolder") == "here" else "subfolder"
+            dst_raw = body.get("dst")
+            dst_dir = self._clean_or_error(dst_raw) if dst_raw else os.path.dirname(src)
+            self._reject_read(src)
+            is_drive_root = not os.path.splitdrive(dst_dir)[1].strip("\\/")
+            if not is_drive_root:
+                self._reject_write(dst_dir)
+
+            def runner(report, should_stop):
+                out = fm.extract_archive(src, mode=mode, dst_dir=dst_dir,
+                                         check_dest=self._reject_extract_member,
+                                         on_progress=report, should_stop=should_stop)
+                if out.get("dest"):
+                    self._index_touch("解压", added=[out["dest"]] + (out.get("paths") or [])[:50])
+                return out
+
+            job_id = fm_jobs.start_job(op, runner)
+            return 200, {"ok": True, "job_id": job_id}
+
+        # compress
+        paths = self._clean_list(body)
+        for p in paths:
+            self._reject_read(p)
+        dst_raw = body.get("dst")
+        dst_dir = self._clean_or_error(dst_raw) if dst_raw else os.path.dirname(paths[0])
+        name = str(body.get("name") or "").strip() or None
+        is_drive_root = not os.path.splitdrive(dst_dir)[1].strip("\\/")
+        if not is_drive_root:
+            self._reject_write(dst_dir)
+        else:
+            probe_name = name or (os.path.splitext(os.path.basename(paths[0]))[0] or "archive") + ".zip"
+            self._reject_write(os.path.join(dst_dir, probe_name))
+
+        def runner(report, should_stop):
+            out = fm.compress_items(paths, dst_dir, name=name, on_progress=report, should_stop=should_stop)
+            if out.get("path"):
+                self._index_touch("压缩打包", added=[out["path"]])
+            return out
+
+        job_id = fm_jobs.start_job(op, runner)
+        return 200, {"ok": True, "job_id": job_id}
+
+    def files_op_status(self, match, query, body):
+        from ..tools import fm_jobs
+        job_id = str((query.get("job") or [""])[0] or "").strip()
+        job = fm_jobs.get_job(job_id)
+        if not job:
+            raise ApiError(404, "文件任务不存在或已过期")
+        return 200, {"ok": True, **job}
+
+    def files_op_cancel(self, match, query, body):
+        from ..tools import fm_jobs
+        job_id = str((body or {}).get("job_id") or "").strip()
+        return 200, {"ok": fm_jobs.cancel_job(job_id)}
+
     def files_rename(self, match, query, body):
         fm = self._fm()
         src = self._clean_or_error((body or {}).get("path"))
@@ -514,16 +647,8 @@ class FilesApiMixin:
             plan.append((src, str((item or {}).get("name") or "")))
         for src, _name in plan:
             self._reject_write(src)    # 预检全过才动手；任一不过整单不动
-        results, touched = [], []
-        for src, name in plan:
-            try:
-                out = fm.rename(src, name)
-                results.append({"src": src, "ok": True, "name": out["name"],
-                                "path": out["path"], "renamed": out["renamed"]})
-                if out["renamed"]:
-                    touched.append((src, out["path"]))
-            except fm.FileManagerError as e:
-                results.append({"src": src, "ok": False, "error": e.message})
+        results = fm.rename_batch(plan)
+        touched = [(r["src"], r["path"]) for r in results if r.get("ok") and r.get("renamed")]
         if touched:
             self._index_touch("批量重命名", added=[dst for _, dst in touched],
                               removed=[src for src, _ in touched])
@@ -1096,13 +1221,38 @@ class FilesApiMixin:
                      "count": self.storage.file_index_count()}
 
     def files_dirsize(self, match, query, body):
-        """目录占用一级汇总（含直接子文件与递归并入的子目录大小）。"""
+        """目录占用一级汇总（优先索引聚合；未建索引且显式 fallback=true 时实时扫描兜底）。"""
         from .. import file_index
-        directory = self._clean_or_error((body or {}).get("dir"))
+        fm = self._fm()
+        body = body or {}
+        directory = self._clean_or_error(body.get("dir") or body.get("path"))
+        self._reject_read(directory)
         rows = self.storage.file_index_subtree_rows(directory)
         breakdown = file_index.dir_size_breakdown(rows, directory)
-        return 200, {"ok": True, "dir": directory, **breakdown,
-                     "indexed": self.storage.file_index_count()}
+        indexed = self.storage.file_index_count()
+        files_total = sum(int(it.get("files") or 0) for it in breakdown["items"])
+        if body.get("fallback") and (not rows or breakdown["total"] == 0):
+            try:
+                direct = fm.dir_size_direct(directory)
+            except fm.FileManagerError as e:
+                raise ApiError(e.status, e.message) from e
+            return 200, {
+                "ok": True,
+                "dir": directory,
+                **breakdown,
+                **direct,
+                "indexed": indexed,
+            }
+        return 200, {
+            "ok": True,
+            "dir": directory,
+            **breakdown,
+            "bytes": breakdown["total"],
+            "files": files_total,
+            "direct": False,
+            "truncated": False,
+            "indexed": indexed,
+        }
 
     # ---------- Quick Look 全局文件预览 ----------
 

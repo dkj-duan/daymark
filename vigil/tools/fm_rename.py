@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import datetime
+import logging
 import os
 import re
 import time
+import uuid
+
+log = logging.getLogger("vigil.fm_rename")
 
 
 def _fm():
@@ -88,23 +92,44 @@ def plan_renames(entries, rule) -> dict:
 
 
 def _dedupe_plan(rows) -> dict:
-    """预览侧的顺序去重：与应用端一致——磁盘已有的目标名、批内已占用的目标名
-    都自动加「 (2)」；仅大小写变化不算冲突（rename 会直接改）。"""
-    taken = set()
+    """预览侧的去重：与应用端 rename_batch 同口径——同批将移走的源路径不视作
+    冲突（支持 A→B, B→C 链式与 A↔B 互换），其余磁盘重名和批内重名自动加「 (2)」；
+    仅大小写变化不算冲突。"""
+    taken: set[str] = set()
+    vacated: set[str] = set()
+    for row in rows:
+        own_key = os.path.normcase(os.path.abspath(row["path"]))
+        if row["error"] or not row["new"]:
+            taken.add(own_key)
+            continue
+        folder = os.path.dirname(row["path"])
+        tgt_key = os.path.normcase(os.path.abspath(os.path.join(folder, row["new"])))
+        if tgt_key == own_key:
+            taken.add(own_key)
+        else:
+            vacated.add(own_key)
+
     for row in rows:
         if row["error"] or not row["new"]:
             continue
         folder = os.path.dirname(row["path"])
         own_key = os.path.normcase(os.path.abspath(row["path"]))
         base = row["new"]
+        tgt_key = os.path.normcase(os.path.abspath(os.path.join(folder, base)))
+        if tgt_key == own_key:
+            if row["new"] == row["old"]:
+                row["unchanged"] = True
+            continue
         stem, ext = os.path.splitext(base)
 
         def _conflict(cand: str) -> bool:
             full = os.path.abspath(os.path.join(folder, cand))
             key = os.path.normcase(full)
-            if key == own_key:
-                return key in taken    # 仅大小写变化：只防批内占用
-            return os.path.lexists(full) or key in taken
+            if key in taken:
+                return True
+            if key != own_key and key not in vacated and os.path.lexists(full):
+                return True
+            return False
 
         cand, k = base, 2
         while _conflict(cand):
@@ -117,5 +142,90 @@ def _dedupe_plan(rows) -> dict:
             row["unchanged"] = True
         taken.add(os.path.normcase(os.path.abspath(os.path.join(folder, row["new"]))))
     return {"rows": rows}
+
+
+def rename_batch(plan: list[tuple[str, str]]) -> list[dict]:
+    """两阶段批量重命名：先将目标与批内其他源路径重叠的项暂存到临时名，再统一落位，
+    保证 A→B, B→C 链式改名与 A↔B 互换不产生误重名，失败时尽量回滚暂存项。"""
+    fm = _fm()
+    results: list[dict | None] = [None] * len(plan)
+    active: list[dict] = []
+    seen_src: set[str] = set()
+
+    for idx, (orig_src, raw_name) in enumerate(plan):
+        try:
+            src = fm.clean_path(orig_src)
+            if not os.path.lexists(src):
+                raise fm.FileManagerError(404, f"路径不存在：{src}")
+            name = fm.validate_name(raw_name)
+            name = fm.validate_name(fm._ensure_orig_ext(name, src))
+            parent = os.path.dirname(src)
+            if not parent or parent == src:
+                raise fm.FileManagerError(400, "不允许修改盘符根目录")
+            src_norm = os.path.normcase(src)
+            if src_norm in seen_src:
+                raise fm.FileManagerError(400, "批次内存在重复源文件")
+            seen_src.add(src_norm)
+            target = os.path.join(parent, name)
+            if target == src:
+                results[idx] = {
+                    "src": orig_src, "ok": True,
+                    "name": os.path.basename(src), "path": src, "renamed": False,
+                }
+                continue
+            active.append({
+                "idx": idx,
+                "orig_src": orig_src,
+                "src": src,
+                "parent": parent,
+                "target": target,
+                "src_norm": src_norm,
+                "tgt_norm": os.path.normcase(target),
+                "staged": "",
+                "failed": False,
+            })
+        except fm.FileManagerError as e:
+            results[idx] = {"src": orig_src, "ok": False, "error": e.message}
+
+    # Phase 1：若某项源路径被同批另一项选作目标，先暂存到临时名释放原槽位
+    active_tgt_norms = {it["tgt_norm"] for it in active}
+    for it in active:
+        if it["src_norm"] not in active_tgt_norms or it["src_norm"] == it["tgt_norm"]:
+            continue
+        tmp = os.path.join(it["parent"], f".vigil-rn-{uuid.uuid4().hex[:10]}")
+        while os.path.lexists(tmp):
+            tmp = os.path.join(it["parent"], f".vigil-rn-{uuid.uuid4().hex[:10]}")
+        try:
+            os.rename(it["src"], tmp)
+            it["staged"] = tmp
+        except OSError as e:
+            it["failed"] = True
+            results[it["idx"]] = {"src": it["orig_src"], "ok": False, "error": f"重命名失败：{e}"}
+
+    # Phase 2：落位到最终目标（仅大小写变化直接改名，其余走 _unique_dest 兜底防覆盖）
+    for it in active:
+        if it["failed"]:
+            continue
+        cur_src = it["staged"] or it["src"]
+        if it["src_norm"] == it["tgt_norm"]:
+            dest = it["target"]
+        else:
+            dest = fm._unique_dest(it["target"])
+        try:
+            os.rename(cur_src, dest)
+            results[it["idx"]] = {
+                "src": it["orig_src"], "ok": True,
+                "name": os.path.basename(dest), "path": dest,
+                "renamed": dest != it["src"],
+            }
+        except OSError as e:
+            if it["staged"] and not os.path.lexists(it["src"]):
+                try:
+                    os.rename(it["staged"], it["src"])
+                except OSError as rb_err:
+                    log.warning("批量重命名暂存回滚失败 %s → %s：%s", it["staged"], it["src"], rb_err)
+            results[it["idx"]] = {"src": it["orig_src"], "ok": False, "error": f"重命名失败：{e}"}
+
+    return [r for r in results if r is not None]
 
 

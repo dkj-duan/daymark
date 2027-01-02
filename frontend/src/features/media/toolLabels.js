@@ -1,7 +1,7 @@
 // Keep tool names consistent between their editors and the persisted task history.
 export const MEDIA_TOOL_LABELS = {
   image: {
-    export: '图片导出', merge_image: '图片拼接', merge_gif: '合成 GIF',
+    export: '图片导出', merge_image: '图片拼接', merge_pdf: '合并为 PDF', merge_gif: '合成 GIF',
     nowm: '去水印', object: '物体消除', restore: '旧照修复', cutout: '人像抠图',
     perler: '拼豆效果', pixelate: '像素图',
   },

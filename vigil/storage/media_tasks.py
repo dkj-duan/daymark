@@ -47,15 +47,21 @@ class MediaTaskStorageMixin:
                           f'(SELECT id FROM media_tasks WHERE {where})', args)
             return self._execute(f'DELETE FROM media_tasks WHERE {where}', args).rowcount
 
-    def list_media_tasks(self, status: str | None, limit: int, offset: int) -> dict:
+    def list_media_tasks(self, status: str | None, limit: int, offset: int, *, kind: str | None = None) -> dict:
+        clauses, args = [], []
         if status == 'active':
-            where, args = " WHERE status IN ('queued', 'running')", ()
-        else:
-            where, args = (' WHERE status = ?', (status,)) if status else ('', ())
+            clauses.append("status IN ('queued', 'running')")
+        elif status:
+            clauses.append('status = ?')
+            args.append(status)
+        if kind:
+            clauses.append('kind = ?')
+            args.append(kind)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ''
         projection = 'id, kind, tool, status, percent, path, error, created_at, started_at, finished_at, retry_id'
         items = self._fetch_all(f'SELECT {projection} FROM media_tasks{where} '
                                 'ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?', (*args, limit, offset))
-        total = self._fetch_one(f'SELECT COUNT(*) FROM media_tasks{where}', args, lambda row: row[0])
+        total = self._fetch_one(f'SELECT COUNT(*) FROM media_tasks{where}', tuple(args), lambda row: row[0])
         return {'items': items, 'total': total}
 
     def claim_media_task(self, task_id: str) -> bool:

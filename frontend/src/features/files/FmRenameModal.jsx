@@ -6,7 +6,7 @@ import {
 } from 'antd';
 import {
   CloseOutlined, EyeOutlined, LockOutlined, PlusOutlined, ReloadOutlined,
-  RobotOutlined, SendOutlined, StopOutlined, ThunderboltOutlined, UnlockOutlined,
+  RobotOutlined, SendOutlined, StopOutlined, ThunderboltOutlined, UndoOutlined, UnlockOutlined,
 } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
 import AiModelControl from '../../components/AiModelControl.jsx';
@@ -66,7 +66,7 @@ function saveJson(key, val) {
   try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* 存不上不致命 */ }
 }
 
-/* 客户端实时校验：空名 / 非法字符 / 保留名 / 结尾点空格 / 批内同目录冲突 */
+/* 客户端实时校验：空名 / 非法字符 / 保留名 / 结尾点空格 / 批内同目录冲突（保留未手动改过的服务端错） */
 function validateRowsClient(list) {
   const counts = new Map();
   list.forEach((r) => {
@@ -88,6 +88,7 @@ function validateRowsClient(list) {
       const key = `${parentOf(r.path)}|${trimmed.toLowerCase()}`;
       if ((counts.get(key) || 0) > 1) error = '与批次内其他文件重名冲突';
     }
+    if (!error && r.serverError) error = r.serverError;
     const unchanged = trimmed === r.old;
     return { ...r, error, unchanged };
   });
@@ -125,18 +126,22 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
 
-  // 任务进度 & 多轮润色 & 上下文预览
+  // 任务进度 & 多轮润色 & 初稿快照 & 上下文预览
   const [jobId, setJobId] = useState('');
   const [progress, setProgress] = useState(null); // { percent, stage, done, total }
   const [aiWarn, setAiWarn] = useState([]);
   const [aiModelUsed, setAiModelUsed] = useState('');
   const [tokensEst, setTokensEst] = useState(0);
   const [refineText, setRefineText] = useState('');
+  const [refineScope, setRefineScope] = useState('all'); // 'all' | 'selected'
+  const [initialDraft, setInitialDraft] = useState([]);
   const [regenPath, setRegenPath] = useState('');
   const [ctxOpen, setCtxOpen] = useState(false);
   const [ctxLoading, setCtxLoading] = useState(false);
   const [ctxData, setCtxData] = useState(null);
   const pollRef = useRef(null);
+  const jobIdRef = useRef('');
+  const runSeqRef = useRef(0);
 
   const paths = useMemo(() => (entries || []).map((e) => e.path), [entries]);
   const entryMap = useMemo(() => {
@@ -152,7 +157,28 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
     }
   }, []);
 
-  useEffect(() => () => stopPolling(), [stopPolling]);
+  const cancelRunningJobSilent = useCallback(() => {
+    const jid = jobIdRef.current;
+    if (!jid) return;
+    jobIdRef.current = '';
+    setJobId('');
+    api('POST', '/api/files/rename-ai-cancel', { job_id: jid }).catch(() => {});
+  }, []);
+
+  const handleClose = useCallback(() => {
+    runSeqRef.current += 1;
+    stopPolling();
+    cancelRunningJobSilent();
+    setPreviewing(false);
+    setProgress(null);
+    onClose?.();
+  }, [stopPolling, cancelRunningJobSilent, onClose]);
+
+  useEffect(() => () => {
+    runSeqRef.current += 1;
+    stopPolling();
+    cancelRunningJobSilent();
+  }, [stopPolling, cancelRunningJobSilent]);
 
   useEffect(() => {
     saveJson(PREFS_KEY, { aiInst, aiOpts });
@@ -160,9 +186,12 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
 
   useEffect(() => {
     if (open) {
+      runSeqRef.current += 1;
       stopPolling();
+      cancelRunningJobSilent();
       setRule({ ...DEFAULT_RULE, mode: initialMode || 'template' });
       setRows([]);
+      setInitialDraft([]);
       setCheckedMap({});
       setAiWarn([]);
       setAiModelUsed('');
@@ -170,12 +199,13 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
       setProgress(null);
       setJobId('');
       setRefineText('');
+      setRefineScope('all');
       setCtxOpen(false);
       setCtxData(null);
       setFilter('all');
       setSavingPreset(false);
     }
-  }, [open, initialMode, stopPolling]);
+  }, [open, initialMode, stopPolling, cancelRunningJobSilent]);
 
   const normalizeRows = useCallback((list) => (list || []).map((r) => {
     const isDir = !!entryMap.get(r.path)?.is_dir;
@@ -184,6 +214,7 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
       ...r,
       ext: r.ext !== undefined ? r.ext : sp.ext,
       new_stem: r.new_stem !== undefined ? r.new_stem : sp.stem,
+      serverError: r.error || '',
     };
   }), [entryMap]);
 
@@ -213,10 +244,21 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
     return () => clearTimeout(t);
   }, [open, paths, rule, message, normalizeRows]);
 
-  /* 启动 AI 任务并轮询实时进度（边出边显、可中途取消） */
-  const runAiJob = async ({ targetPaths = paths, refineNote = '', extraOpts = {} } = {}) => {
+  /* 启动 AI 任务并轮询实时进度（边出边显、可中途取消、支持局部合并） */
+  const runAiJob = async ({
+    targetPaths = paths,
+    refineNote = '',
+    extraOpts = {},
+    mergeIntoExisting = false,
+    isInitialGen = false,
+    patchInitialDraft = false,
+    successPrefix = '',
+  } = {}) => {
     if (!targetPaths.length) return;
+    runSeqRef.current += 1;
+    const seq = runSeqRef.current;
     stopPolling();
+    cancelRunningJobSilent();
     setPreviewing(true);
     setAiWarn([]);
     setProgress({ percent: 4, stage: '正在启动分析任务…', done: 0, total: targetPaths.length });
@@ -230,12 +272,61 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
           ...extraOpts,
         },
       });
+      if (runSeqRef.current !== seq) {
+        api('POST', '/api/files/rename-ai-cancel', { job_id: d.job_id }).catch(() => {});
+        return;
+      }
       const jid = d.job_id;
+      jobIdRef.current = jid;
       setJobId(jid);
 
+      let finished = false;
+      let inflight = false;
+      const targetSet = new Set(targetPaths);
+
+      const applyIncomingRows = (incomingList, isDone) => {
+        if (mergeIntoExisting) {
+          const map = new Map(incomingList.map((r) => [r.path, r]));
+          setRows((prev) => validateRowsClient(prev.map((oldRow) => map.get(oldRow.path) || oldRow)));
+          if (patchInitialDraft && isDone) {
+            setInitialDraft((prev) => prev.map((dRow) => {
+              const inc = map.get(dRow.path);
+              return inc && !inc.error ? { ...inc } : dRow;
+            }));
+          }
+          setCheckedMap((prev) => {
+            const next = { ...prev };
+            incomingList.forEach((r) => {
+              if (targetSet.has(r.path) && (next[r.path] === undefined || isDone)) {
+                next[r.path] = !!(r.new && !r.error && !r.unchanged && !r.pending);
+              }
+            });
+            return next;
+          });
+        } else {
+          const validated = validateRowsClient(incomingList);
+          setRows(validated);
+          if (isInitialGen && isDone) {
+            setInitialDraft(validated.map((r) => ({ ...r })));
+          }
+          setCheckedMap((prev) => {
+            const next = { ...prev };
+            validated.forEach((r) => {
+              if (next[r.path] === undefined || isDone) {
+                next[r.path] = !!(r.new && !r.error && !r.unchanged && !r.pending);
+              }
+            });
+            return next;
+          });
+        }
+      };
+
       const tick = async () => {
+        if (finished || inflight || runSeqRef.current !== seq) return;
+        inflight = true;
         try {
           const st = await api('GET', `/api/files/rename-ai-status?job=${encodeURIComponent(jid)}`);
+          if (runSeqRef.current !== seq) return;
           setProgress({
             percent: st.percent ?? 10,
             stage: st.stage || '处理中…',
@@ -243,22 +334,16 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
             total: st.total ?? targetPaths.length,
           });
           if (st.model) setAiModelUsed(st.model);
-          if (st.tokens_est) setTokensEst(st.tokens_est);
+          if (st.tokens_est && !mergeIntoExisting) setTokensEst(st.tokens_est);
+          const isDone = st.status !== 'running';
           if (Array.isArray(st.rows) && st.rows.length > 0) {
             const list = normalizeRows(st.rows);
-            setRows(list);
-            setCheckedMap((prev) => {
-              const next = { ...prev };
-              list.forEach((r) => {
-                if (next[r.path] === undefined || st.status !== 'running') {
-                  next[r.path] = !!(r.new && !r.error && !r.unchanged && !r.pending);
-                }
-              });
-              return next;
-            });
+            applyIncomingRows(list, isDone);
           }
-          if (st.status !== 'running') {
+          if (isDone) {
+            finished = true;
             stopPolling();
+            jobIdRef.current = '';
             setPreviewing(false);
             setJobId('');
             setAiWarn(st.warnings || []);
@@ -268,52 +353,72 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
               message.info('已取消生成，保留已返回的结果');
             } else {
               const valid = (st.rows || []).filter((r) => r.new && !r.error && !r.unchanged).length;
-              message.success(refineNote ? `已完成润色（${valid} 项待改）` : `AI 已生成 ${valid} 条建议`);
+              if (successPrefix) {
+                message.success(`${successPrefix}（${valid} 项有效）`);
+              } else {
+                message.success(refineNote ? `已完成润色（${valid} 项待改）` : `AI 已生成 ${valid} 条建议`);
+              }
               if (refineNote) setRefineText('');
             }
           }
         } catch (err) {
+          if (runSeqRef.current !== seq) return;
+          finished = true;
           stopPolling();
+          jobIdRef.current = '';
           setPreviewing(false);
           setJobId('');
           message.error(err.message || '获取任务进度失败');
+        } finally {
+          inflight = false;
         }
       };
 
       await tick();
-      if (pollRef.current === null) {
+      if (!finished && runSeqRef.current === seq && pollRef.current === null) {
         pollRef.current = setInterval(tick, 450);
       }
     } catch (e) {
+      if (runSeqRef.current !== seq) return;
       setPreviewing(false);
       setProgress(null);
+      jobIdRef.current = '';
       setJobId('');
       message.error(e.message || 'AI 启动失败');
     }
   };
 
   const cancelAiJob = async () => {
-    if (!jobId) return;
+    const jid = jobIdRef.current || jobId;
+    if (!jid) return;
     try {
-      await api('POST', '/api/files/rename-ai-cancel', { job_id: jobId });
+      await api('POST', '/api/files/rename-ai-cancel', { job_id: jid });
       setProgress((p) => (p ? { ...p, stage: '正在取消…' } : p));
     } catch { /* ignore */ }
   };
 
-  /* 单行重生成：带 2 条邻居已生成样例，保持风格一致 */
+  /* 单行重生成：保留原始序号、防与兄弟行重名，并带 2 条邻居样例保持风格一致 */
   const regenerateOne = async (row) => {
     if (previewing || regenPath) return;
     setRegenPath(row.path);
     try {
+      const rowIdx = rows.findIndex((x) => x.path === row.path);
+      const seqNum = rowIdx >= 0 ? rowIdx + 1 : 1;
       const examples = rows
         .filter((x) => x.path !== row.path && x.new && !x.unchanged && !x.error)
         .slice(0, 2)
         .map((x) => [x.old, splitName(x.new, !!entryMap.get(x.path)?.is_dir).stem]);
+      const existingNames = rows
+        .filter((x) => x.path !== row.path && x.new)
+        .map((x) => ({ path: x.path, name: x.new }));
       const d = await api('POST', '/api/files/rename-ai-plan', {
         paths: [row.path],
         instruction: aiInst,
         options: {
           ...aiOpts,
+          start: seqNum,
+          seq_map: { [row.path]: seqNum },
+          existing_names: existingNames,
           style_examples: examples,
           current_names: { [row.path]: row.new },
           refine_note: '请换一种更简洁准确的命名方案，不要与 current_draft 完全相同',
@@ -379,7 +484,7 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
         if (r.path !== path) return r;
         const nextFull = lockExt && r.ext ? `${val}${r.ext}` : val;
         const sp = splitName(nextFull, !!entryMap.get(path)?.is_dir);
-        return { ...r, new: nextFull, new_stem: lockExt ? val : sp.stem, adjusted: false };
+        return { ...r, new: nextFull, new_stem: lockExt ? val : sp.stem, adjusted: false, serverError: '' };
       });
       return validateRowsClient(updated);
     });
@@ -387,6 +492,16 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
   };
 
   const activeItems = rows.filter((r) => checkedMap[r.path] && r.new?.trim() && !r.error && !r.unchanged);
+  const checkedRows = useMemo(() => rows.filter((r) => !!checkedMap[r.path]), [rows, checkedMap]);
+  const failedRows = useMemo(() => rows.filter((r) => !!r.error && !r.pending), [rows]);
+  const draftMap = useMemo(() => {
+    const m = new Map();
+    initialDraft.forEach((r) => m.set(r.path, r.new));
+    return m;
+  }, [initialDraft]);
+  const isModifiedFromDraft = useMemo(() => (
+    initialDraft.length > 0 && rows.some((r) => draftMap.has(r.path) && draftMap.get(r.path) !== r.new)
+  ), [initialDraft, rows, draftMap]);
 
   const counts = useMemo(() => ({
     all: rows.length,
@@ -423,7 +538,7 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
         return { newPath: r.path, oldName: oldRow?.old || '' };
       }).filter((x) => x.oldName);
       onDone?.(undoPairs);
-      onClose?.();
+      handleClose();
     } catch (e) {
       message.error(e.message || '应用失败');
     } finally {
@@ -437,12 +552,65 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
     setCheckedMap(next);
   };
 
+  const restoreInitialDraft = () => {
+    if (!initialDraft.length) return;
+    const restored = validateRowsClient(initialDraft.map((r) => ({ ...r })));
+    setRows(restored);
+    const ck = {};
+    restored.forEach((r) => { ck[r.path] = !!(r.new && !r.error && !r.unchanged && !r.pending); });
+    setCheckedMap(ck);
+    message.info('已恢复初始 AI 草稿');
+  };
+
+  const buildSubsetMeta = (subsetPaths) => {
+    const subsetSet = new Set(subsetPaths);
+    const seqMap = {};
+    const existingNames = [];
+    const styleExamples = [];
+    rows.forEach((r, idx) => {
+      if (subsetSet.has(r.path)) {
+        seqMap[r.path] = idx + 1;
+      } else {
+        if (r.new) existingNames.push({ path: r.path, name: r.new });
+        if (styleExamples.length < 3 && r.new && !r.unchanged && !r.error) {
+          styleExamples.push([r.old, splitName(r.new, !!entryMap.get(r.path)?.is_dir).stem]);
+        }
+      }
+    });
+    return { seq_map: seqMap, existing_names: existingNames, style_examples: styleExamples };
+  };
+
   const runRefine = () => {
     const note = refineText.trim();
     if (!note || !rows.length) return;
+    const useSelected = refineScope === 'selected' && checkedRows.length > 0 && checkedRows.length < rows.length;
+    const targets = useSelected ? checkedRows : rows;
+    const targetPaths = targets.map((r) => r.path);
     const currentNames = {};
-    rows.forEach((r) => { if (r.new) currentNames[r.path] = splitName(r.new, !!entryMap.get(r.path)?.is_dir).stem; });
-    runAiJob({ targetPaths: paths, refineNote: note, extraOpts: { current_names: currentNames } });
+    targets.forEach((r) => {
+      if (r.new) currentNames[r.path] = splitName(r.new, !!entryMap.get(r.path)?.is_dir).stem;
+    });
+    const extraOpts = useSelected
+      ? { current_names: currentNames, ...buildSubsetMeta(targetPaths) }
+      : { current_names: currentNames };
+    runAiJob({
+      targetPaths,
+      refineNote: note,
+      extraOpts,
+      mergeIntoExisting: useSelected,
+    });
+  };
+
+  const retryFailedRows = () => {
+    if (!failedRows.length || previewing) return;
+    const targetPaths = failedRows.map((r) => r.path);
+    runAiJob({
+      targetPaths,
+      extraOpts: buildSubsetMeta(targetPaths),
+      mergeIntoExisting: true,
+      patchInitialDraft: true,
+      successPrefix: `已重试 ${targetPaths.length} 个失败项`,
+    });
   };
 
   const isHybrid = !!(aiOpts.template && aiOpts.template.includes('{ai}'));
@@ -462,7 +630,7 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
       width={920}
       style={{ maxWidth: '94vw', top: 36 }}
       className="fm-batch-modal"
-      onCancel={onClose}
+      onCancel={handleClose}
       footer={(
         <div className="fm-batch-footer">
           <div className="fm-batch-footer-l">
@@ -483,7 +651,7 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
             )}
           </div>
           <Space>
-            <Button onClick={onClose}>取消</Button>
+            <Button onClick={handleClose}>取消</Button>
             <Button
               type="primary"
               loading={applying}
@@ -508,11 +676,14 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
               { value: 'replace', label: '查找替换' },
             ]}
             onChange={(e) => {
+              runSeqRef.current += 1;
               stopPolling();
+              cancelRunningJobSilent();
               setPreviewing(false);
               setProgress(null);
               setRule((r) => ({ ...r, mode: e.target.value }));
               setRows([]);
+              setInitialDraft([]);
               setCheckedMap({});
               setFilter('all');
             }}
@@ -531,7 +702,7 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
                 icon={<ThunderboltOutlined />}
                 loading={previewing}
                 disabled={!paths.length}
-                onClick={() => runAiJob({ targetPaths: paths })}
+                onClick={() => runAiJob({ targetPaths: paths, isInitialGen: true })}
               >
                 {rows.length ? '重新生成' : '生成 AI 建议'}
               </Button>
@@ -628,6 +799,15 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
                     { value: 'kebab', label: '短横线 -' }, { value: 'lower', label: '全小写' },
                   ]}
                 />
+                <span className="fm-muted">上限</span>
+                <Select
+                  size="small" style={{ width: 76 }} value={aiOpts.max_len || 50}
+                  onChange={(v) => setAiOpts((o) => ({ ...o, max_len: v }))}
+                  options={[
+                    { value: 30, label: '30 字' }, { value: 50, label: '50 字' },
+                    { value: 80, label: '80 字' }, { value: 120, label: '120 字' },
+                  ]}
+                />
                 {!isHybrid && (
                   <Checkbox checked={aiOpts.include_date} onChange={(e) => setAiOpts((o) => ({ ...o, include_date: e.target.checked }))}>
                     体现日期
@@ -661,6 +841,20 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
 
             {rows.length > 0 && !previewing && (
               <div className="fm-ai-refine">
+                <Select
+                  size="small"
+                  style={{ width: 118, flex: 'none' }}
+                  value={refineScope}
+                  onChange={setRefineScope}
+                  options={[
+                    { value: 'all', label: `微调全部 (${rows.length})` },
+                    {
+                      value: 'selected',
+                      label: `仅已勾选 (${checkedRows.length})`,
+                      disabled: checkedRows.length === 0,
+                    },
+                  ]}
+                />
                 <Input
                   size="small"
                   value={refineText}
@@ -761,15 +955,38 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className={`fm-batch-lock${lockExt ? ' on' : ''}`}
-              title="开启后仅编辑主干名，防止误删扩展名"
-              onClick={() => setLockExt((v) => !v)}
-            >
-              {lockExt ? <LockOutlined /> : <UnlockOutlined />}
-              <span>{lockExt ? '锁定扩展名' : '允许改扩展名'}</span>
-            </button>
+            <div className="fm-batch-subbar-r">
+              {rule.mode === 'ai' && failedRows.length > 0 && !previewing && (
+                <button
+                  type="button"
+                  className="fm-batch-action danger"
+                  onClick={retryFailedRows}
+                >
+                  <ReloadOutlined />
+                  <span>重试失败项 ({failedRows.length})</span>
+                </button>
+              )}
+              {rule.mode === 'ai' && isModifiedFromDraft && !previewing && (
+                <button
+                  type="button"
+                  className="fm-batch-action"
+                  title="还原为本轮首次 AI 生成的草稿"
+                  onClick={restoreInitialDraft}
+                >
+                  <UndoOutlined />
+                  <span>恢复初稿</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className={`fm-batch-lock${lockExt ? ' on' : ''}`}
+                title="开启后仅编辑主干名，防止误删扩展名"
+                onClick={() => setLockExt((v) => !v)}
+              >
+                {lockExt ? <LockOutlined /> : <UnlockOutlined />}
+                <span>{lockExt ? '锁定扩展名' : '允许改扩展名'}</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -779,9 +996,11 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
             const isDir = !!entryMap.get(r.path)?.is_dir;
             const sp = splitName(r.new || '', isDir);
             const displayVal = lockExt ? (r.ext ? sp.stem : (r.new || '')) : (r.new || '');
+            const isEdited = rule.mode === 'ai' && draftMap.has(r.path) && draftMap.get(r.path) !== r.new;
+            const isChanged = !r.unchanged && !r.error && !r.pending;
             return (
               <div
-                className={`fm-batch-row fm-batch-row-ed${r.error ? ' err' : ''}${r.pending ? ' pending' : ''}`}
+                className={`fm-batch-row fm-batch-row-ed${r.error ? ' err' : ''}${r.pending ? ' pending' : ''}${isChanged ? ' changed' : ''}`}
                 key={r.path}
                 style={{ animationDelay: `${Math.min(idx, 18) * 18}ms` }}
               >
@@ -792,37 +1011,43 @@ export default function FmRenameModal({ open, entries, initialMode = 'template',
                 />
                 <span className="fm-batch-old" title={r.old}>{r.old}</span>
                 <span className="fm-batch-arrow">→</span>
-                <div className="fm-batch-new-wrap">
-                  <div className="fm-batch-input-group">
-                    <Input
-                      size="small"
-                      value={displayVal}
-                      status={r.error ? 'error' : undefined}
-                      disabled={!!r.pending}
-                      onChange={(e) => updateRowValue(r.path, e.target.value)}
-                    />
-                    {lockExt && r.ext && <span className="fm-batch-ext">{r.ext}</span>}
+                <div className="fm-batch-new-col">
+                  <div className="fm-batch-new-wrap">
+                    <div className="fm-batch-input-group">
+                      <Input
+                        size="small"
+                        value={displayVal}
+                        status={r.error ? 'error' : undefined}
+                        disabled={!!r.pending}
+                        onChange={(e) => updateRowValue(r.path, e.target.value)}
+                      />
+                      {lockExt && r.ext && <span className="fm-batch-ext">{r.ext}</span>}
+                    </div>
+                    {badge && (
+                      <Tooltip title={r.reason ? `${badge.tip} · ${r.reason}` : badge.tip}>
+                        <Tag color={badge.color} className="fm-batch-tag">{badge.label}</Tag>
+                      </Tooltip>
+                    )}
+                    {r.pending && <Tag className="fm-batch-tag">等待中</Tag>}
+                    {isEdited && !r.error && !r.pending && <Tag color="processing" className="fm-batch-tag">已调</Tag>}
+                    {!r.error && !r.pending && r.adjusted && <Tag color="gold" className="fm-batch-tag">去重</Tag>}
+                    {!r.error && !r.pending && r.unchanged && !r.adjusted && <Tag className="fm-batch-tag">未变</Tag>}
+                    {r.error && <Tooltip title={r.error}><Tag color="red" className="fm-batch-tag">错</Tag></Tooltip>}
+                    {rule.mode === 'ai' && (
+                      <Tooltip title="单独重新生成这一行">
+                        <button
+                          type="button"
+                          className="fm-batch-regen"
+                          disabled={previewing || !!regenPath}
+                          onClick={() => regenerateOne(r)}
+                        >
+                          <ReloadOutlined spin={regenPath === r.path} />
+                        </button>
+                      </Tooltip>
+                    )}
                   </div>
-                  {badge && (
-                    <Tooltip title={r.reason ? `${badge.tip} · ${r.reason}` : badge.tip}>
-                      <Tag color={badge.color} className="fm-batch-tag">{badge.label}</Tag>
-                    </Tooltip>
-                  )}
-                  {r.pending && <Tag className="fm-batch-tag">等待中</Tag>}
-                  {!r.error && !r.pending && r.adjusted && <Tag color="gold" className="fm-batch-tag">去重</Tag>}
-                  {!r.error && !r.pending && r.unchanged && !r.adjusted && <Tag className="fm-batch-tag">未变</Tag>}
-                  {r.error && <Tooltip title={r.error}><Tag color="red" className="fm-batch-tag">错</Tag></Tooltip>}
-                  {rule.mode === 'ai' && (
-                    <Tooltip title="单独重新生成这一行">
-                      <button
-                        type="button"
-                        className="fm-batch-regen"
-                        disabled={previewing || !!regenPath}
-                        onClick={() => regenerateOne(r)}
-                      >
-                        <ReloadOutlined spin={regenPath === r.path} />
-                      </button>
-                    </Tooltip>
+                  {rule.mode === 'ai' && r.reason && !r.pending && (
+                    <div className="fm-batch-reason" title={r.reason}>理由：{r.reason}</div>
                   )}
                 </div>
               </div>

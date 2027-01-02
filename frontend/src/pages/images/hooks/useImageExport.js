@@ -19,7 +19,7 @@ export default function useImageExport(message, onExported) {
       const cancelled = finished.status === 'cancelled';
       setOutcome({ ...result, operation, direct, cancelled, jobId: start.job_id,
         error: finished.error || result.error });
-      if (!direct && result.exported?.length) onExported(result.exported);
+      if (result.exported?.length) onExported(result.exported);
       if (result.url) {
         const link = document.createElement('a');
         link.href = result.url;

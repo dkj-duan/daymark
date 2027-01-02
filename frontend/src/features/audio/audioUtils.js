@@ -49,12 +49,28 @@ export const LOUDNORM_OPTIONS = [
 ];
 export const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2];
 
+const MAX_WAVEFORM_CACHE = 32;
 const pendingWaveforms = new Map();
+const waveformCache = new Map();
 
 export function loadWaveform(path) {
+  if (waveformCache.has(path)) {
+    const hit = waveformCache.get(path);
+    waveformCache.delete(path);
+    waveformCache.set(path, hit);
+    return Promise.resolve(hit);
+  }
   const cached = pendingWaveforms.get(path);
   if (cached) return cached;
-  const task = allowUserPath(path).then(() => api('POST', '/api/audio/waveform', { path }));
+  const task = allowUserPath(path)
+    .then(() => api('POST', '/api/audio/waveform', { path }))
+    .then((data) => {
+      waveformCache.set(path, data);
+      if (waveformCache.size > MAX_WAVEFORM_CACHE) {
+        waveformCache.delete(waveformCache.keys().next().value);
+      }
+      return data;
+    });
   pendingWaveforms.set(path, task);
   const cleanup = () => pendingWaveforms.delete(path);
   task.then(cleanup, cleanup);

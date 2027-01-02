@@ -89,13 +89,13 @@ class FileStreamsMixin:
     """文件与二进制响应路由；依赖 Handler 提供的 send_response/end_headers/wfile/_send_html 等。"""
 
     def _media_task_download(self, task_id, index):
-        from .api.media_tasks import media_result_path
+        from .api.media_tasks import media_result_entry
 
         task = self.app.storage.get_media_task(task_id)
-        path = media_result_path(task, index) if task else None
-        if path is None or not path.is_file():
+        entry = media_result_entry(task, index) if task else None
+        if entry is None or not entry[0].is_file():
             return self._send_json(404, {'error': '任务文件已过期或不存在'})
-        return self._attachment_download(path, path.name)
+        return self._attachment_download(entry[0], entry[1])
 
     def _inbox_asset_download(self, item_id, position):
         from .inbox import attachment_file
@@ -848,6 +848,95 @@ class FileStreamsMixin:
                 self.close_connection = True
                 return
             raise
+
+    def _files_thumb(self, query: dict):
+        """文件页图片缩略图（磁盘缓存 256MB，避免网格与检视栏加载全尺寸原图）。"""
+        from pathlib import Path
+        from .tools import media_scratch
+
+        raw = str((query.get("path") or [""])[0] or "").strip().strip('"')
+        if not raw:
+            return self._send_json(400, {"error": "缺少 path"})
+        full = os.path.abspath(os.path.expanduser(raw))
+        if not self.files_read_allowed(full, self._data_dir()):
+            return self._send_json(403, {"error": "路径未放行：请先在文件页浏览该文件所在目录"})
+        if not os.path.isfile(full):
+            return self._send_json(404, {"error": "文件不存在"})
+        ext = os.path.splitext(full)[1].lower()
+        if ext in (".svg", ".ico"):
+            return self._files_raw(query)
+        try:
+            size = int((query.get("size") or ["256"])[0])
+        except ValueError:
+            size = 256
+        thumb_root = Path(self._data_dir()) / "tmp" / "file-thumbs"
+        try:
+            path, ctype = media_scratch.file_thumb(thumb_root, full, size=size)
+            with path.open("rb") as stream:
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(os.fstat(stream.fileno()).st_size))
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self._user_content_headers(ctype, "thumb.webp")
+                self.end_headers()
+                shutil.copyfileobj(stream, self.wfile, 256 * 1024)
+        except Exception as exc:
+            if self._is_client_abort(exc):
+                self._client_abort = True
+                self.close_connection = True
+                return
+            log.debug("缩略图生成失败，回退原图流 %s: %s", full, exc)
+            return self._files_raw(query)
+
+    def _files_upload(self, query: dict):
+        """文件页外部拖放导入：裸字节流式写入目标目录（完整三层写闸 + 防覆盖）。"""
+        import uuid as _uuid
+        from .api.common import ApiError
+        from .tools import file_manager as fm
+
+        raw_dir = str((query.get("dir") or [""])[0] or "").strip().strip('"')
+        raw_name = str((query.get("name") or [""])[0] or "").strip()
+        try:
+            base = fm.resolve_dir(raw_dir)
+            safe_name = fm.validate_name(os.path.basename(raw_name.replace("\\", "/")))
+            self.app.api._reject_write(os.path.join(base, safe_name))
+        except (fm.FileManagerError, ApiError) as exc:
+            self.close_connection = True
+            return self._send_json(exc.status, {"error": exc.message})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length < 0:
+            self.close_connection = True
+            return self._send_json(411, {"error": "缺少有效的 Content-Length"})
+        if length > 2 * 1024 * 1024 * 1024:
+            self.close_connection = True
+            return self._send_json(413, {"error": "单个文件上传上限为 2 GB"})
+        part = os.path.join(base, f".vigil-up-{_uuid.uuid4().hex}.part")
+        received = 0
+        try:
+            with open(part, "wb") as out:
+                while received < length:
+                    block = self.rfile.read(min(1024 * 1024, length - received))
+                    if not block:
+                        raise ConnectionError("客户端中断了上传")
+                    out.write(block)
+                    received += len(block)
+            final = fm._unique_dest(os.path.join(base, safe_name))
+            os.replace(part, final)
+        except (ConnectionError, OSError) as exc:
+            self.close_connection = True
+            try:
+                os.remove(part)
+            except OSError:
+                log.debug("清理上传临时文件失败 %s", part, exc_info=True)
+            status = 400 if isinstance(exc, ConnectionError) else 500
+            return self._send_json(status, {"error": f"导入文件失败：{exc}"})
+        self.app.api._index_touch("拖放导入", added=[final])
+        return self._send_json(200, {
+            "ok": True, "path": final, "name": os.path.basename(final), "bytes": received,
+        })
 
     def _files_pdf_page(self, query: dict):
         """文件页 PDF 预览：渲染指定页为 PNG（PyMuPDF 可选依赖，缺包给安装提示）。

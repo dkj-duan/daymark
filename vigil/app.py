@@ -330,6 +330,10 @@ class Handler(FileStreamsMixin, BaseHTTPRequestHandler):
         # 文件管理：任意文件流式预览（Range）+ PDF/电子书页渲染 + 视频抽帧缩略图
         if path == "/api/files/raw" and method == "GET":
             return self._files_raw(query)
+        if path == "/api/files/thumb" and method == "GET":
+            return self._files_thumb(query)
+        if path == "/api/files/upload" and method == "POST":
+            return self._files_upload(query)
         if path == "/api/files/pdf-page" and method == "GET":
             return self._files_pdf_page(query)
         if path == "/api/files/media-sheet" and method == "GET":

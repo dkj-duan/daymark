@@ -1097,6 +1097,239 @@ def touch_file(base_dir, name: str, content: str = "") -> dict:
     return {"path": dest, "name": os.path.basename(dest)}
 
 
+WRITE_TEXT_MAX_BYTES = 2 * 1024 * 1024
+
+
+def write_text_file(path, content: str, *, expected_mtime: int | None = None) -> dict:
+    """快速保存轻文本文件（原子写回，保留 UTF-8 BOM，可选乐观锁防覆盖外部修改）。"""
+    import uuid as _uuid
+
+    full = resolve_file(path)
+    if not isinstance(content, str):
+        raise FileManagerError(400, "文件内容必须是文本")
+    raw_out = content.encode("utf-8")
+    if len(raw_out) > WRITE_TEXT_MAX_BYTES:
+        raise FileManagerError(413, "文本超过 2 MB 快速编辑上限，请使用外部编辑器")
+    try:
+        st = os.stat(full)
+    except OSError as e:
+        raise FileManagerError(404, f"文件不存在：{e}") from e
+    if st.st_size > WRITE_TEXT_MAX_BYTES:
+        raise FileManagerError(413, "原文件超过 2 MB，不支持内联快速编辑")
+    cur_mtime = int(st.st_mtime * 1000)
+    if expected_mtime is not None:
+        try:
+            exp = int(expected_mtime)
+        except (TypeError, ValueError):
+            exp = None
+        if exp is not None and abs(cur_mtime - exp) > 1500:
+            raise FileManagerError(409, "文件已被外部程序修改，请刷新预览后再保存")
+    has_bom = False
+    try:
+        with open(full, "rb") as rf:
+            head = rf.read(8192)
+        if head.startswith(b"\xef\xbb\xbf"):
+            has_bom = True
+        elif head[:2] not in (b"\xff\xfe", b"\xfe\xff") and b"\0" in head:
+            raise FileManagerError(400, "该文件是二进制文件，不支持文本编辑")
+    except FileManagerError:
+        raise
+    except OSError as e:
+        raise FileManagerError(400, f"读取原文件失败：{e}") from e
+
+    part = os.path.join(os.path.dirname(full), f".vigil-edit-{_uuid.uuid4().hex}.part")
+    try:
+        with open(part, "wb") as wf:
+            if has_bom:
+                wf.write(b"\xef\xbb\xbf")
+            wf.write(raw_out)
+        os.replace(part, full)
+    except OSError as e:
+        try:
+            os.remove(part)
+        except OSError:
+            log.debug("清理文本编辑临时文件失败 %s", part, exc_info=True)
+        raise FileManagerError(400, f"保存文件失败：{e}") from e
+    st2 = os.stat(full)
+    return {
+        "ok": True,
+        "path": full,
+        "name": os.path.basename(full),
+        "size": int(st2.st_size),
+        "mtime": int(st2.st_mtime * 1000),
+    }
+
+
+def dir_size_direct(directory, max_entries: int = 80_000) -> dict:
+    """未建索引目录的实时大小统计兜底（有条目上限，避免扫描整盘卡死）。"""
+    root = resolve_dir(directory)
+    total = 0
+    files = 0
+    dirs = 0
+    seen = 0
+    truncated = False
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    seen += 1
+                    if seen > max_entries:
+                        truncated = True
+                        break
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            dirs += 1
+                            stack.append(entry.path)
+                        else:
+                            total += int(entry.stat(follow_symlinks=False).st_size)
+                            files += 1
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+        if truncated:
+            break
+    return {
+        "bytes": total,
+        "total": total,
+        "files": files,
+        "dirs": dirs,
+        "truncated": truncated,
+        "direct": True,
+    }
+
+
+def compress_items(paths, dst_dir, name: str | None = None, *,
+                   on_progress=None, should_stop=None) -> dict:
+    """将选中的文件/文件夹打包为 ZIP（原子写入，支持进度与中途取消）。"""
+    import uuid as _uuid
+
+    dst = resolve_dir(dst_dir)
+    sources = []
+    for raw in paths or ():
+        src = clean_path(raw)
+        if _is_drive_root(src):
+            raise FileManagerError(400, "不支持直接压缩整个盘符")
+        if not os.path.lexists(src):
+            raise FileManagerError(404, f"路径不存在：{src}")
+        sources.append(src)
+    if not sources:
+        raise FileManagerError(400, "没有要压缩的文件")
+
+    if name:
+        raw_name = validate_name(name)
+        zip_name = raw_name if raw_name.lower().endswith(".zip") else f"{raw_name}.zip"
+    elif len(sources) == 1:
+        stem = os.path.splitext(os.path.basename(sources[0]))[0] or "archive"
+        zip_name = f"{validate_name(stem)}.zip"
+    else:
+        base_label = os.path.basename(dst.rstrip("\\/")) or "archive"
+        zip_name = f"{validate_name(base_label)}.zip"
+
+    dest = _unique_dest(os.path.join(dst, zip_name))
+    dest_norm = os.path.normcase(os.path.abspath(dest))
+
+    # 预先展开所有待归档成员（跳过符号链接和目标 zip 自身）
+    entries: list[tuple[str, str, int]] = []
+    for src in sources:
+        if should_stop and should_stop():
+            return {"ok": False, "cancelled": True, "count": 0}
+        base_name = os.path.basename(src.rstrip("\\/"))
+        if os.path.isdir(src) and not os.path.islink(src):
+            for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+                if should_stop and should_stop():
+                    return {"ok": False, "cancelled": True, "count": 0}
+                dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+                rel_dir = os.path.relpath(dirpath, os.path.dirname(src))
+                if not filenames and not dirnames:
+                    entries.append((dirpath, rel_dir.replace("\\", "/") + "/", 0))
+                for fn in filenames:
+                    full = os.path.join(dirpath, fn)
+                    if os.path.islink(full) or os.path.normcase(os.path.abspath(full)) == dest_norm:
+                        continue
+                    try:
+                        sz = int(os.path.getsize(full))
+                    except OSError:
+                        continue
+                    arc = os.path.join(rel_dir, fn).replace("\\", "/")
+                    entries.append((full, arc, sz))
+        else:
+            if os.path.normcase(os.path.abspath(src)) == dest_norm:
+                continue
+            try:
+                sz = int(os.path.getsize(src))
+            except OSError as e:
+                raise FileManagerError(400, f"无法读取 {base_name}：{e}") from e
+            entries.append((src, base_name, sz))
+
+    total_bytes = max(1, sum(sz for _, _, sz in entries))
+    done_bytes = 0
+    done_files = 0
+    part = os.path.join(dst, f".vigil-zip-{_uuid.uuid4().hex}.part")
+    try:
+        with zipfile.ZipFile(part, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for full, arc, sz in entries:
+                if should_stop and should_stop():
+                    raise _CancelledOp()
+                if arc.endswith("/"):
+                    zf.writestr(arc, b"")
+                    done_files += 1
+                    continue
+                if on_progress:
+                    on_progress(
+                        percent=min(99, int(done_bytes * 99 / total_bytes)),
+                        done=done_files,
+                        total=len(entries),
+                        current=os.path.basename(full),
+                    )
+                with open(full, "rb") as rf, zf.open(arc, "w", force_zip64=True) as wf:
+                    while True:
+                        if should_stop and should_stop():
+                            raise _CancelledOp()
+                        block = rf.read(1024 * 1024)
+                        if not block:
+                            break
+                        wf.write(block)
+                        done_bytes += len(block)
+                        if on_progress:
+                            on_progress(
+                                percent=min(99, int(done_bytes * 99 / total_bytes)),
+                                done=done_files,
+                                total=len(entries),
+                                current=os.path.basename(full),
+                            )
+                done_files += 1
+        os.replace(part, dest)
+    except _CancelledOp:
+        try:
+            os.remove(part)
+        except OSError:
+            log.debug("清理取消的压缩临时文件失败 %s", part, exc_info=True)
+        return {"ok": False, "cancelled": True, "count": done_files}
+    except OSError as e:
+        try:
+            os.remove(part)
+        except OSError:
+            log.debug("清理失败的压缩临时文件失败 %s", part, exc_info=True)
+        raise FileManagerError(400, f"压缩打包失败：{e}") from e
+
+    return {
+        "ok": True,
+        "path": dest,
+        "name": os.path.basename(dest),
+        "count": done_files,
+        "size": int(os.path.getsize(dest)),
+    }
+
+
+class _CancelledOp(Exception):
+    pass
+
+
 def _safe_extract_member(base_dir: str, rel_name: str) -> str:
     """校验解压成员目标路径，严格阻断 zip-slip 路径穿越与盘符绝对路径。"""
     norm = str(rel_name or "").replace("\\", "/").lstrip("/")
@@ -1121,7 +1354,7 @@ def _archive_stem(path: str) -> str:
 
 
 def extract_archive(path, mode: str = "subfolder", dst_dir: str | None = None,
-                    check_dest=None) -> dict:
+                    check_dest=None, *, on_progress=None, should_stop=None) -> dict:
     """安全解压 zip / tar 系 / 7z（可选 py7zr）。mode=subfolder 解压到同名新文件夹；here 解压到当前目录。
     check_dest(abs_path) 为可选写闸回调，用于在盘符根等场景逐项拦截系统/凭据目录。"""
     src = resolve_file(path)
@@ -1141,6 +1374,7 @@ def extract_archive(path, mode: str = "subfolder", dst_dir: str | None = None,
     low = src.lower()
     extracted_paths: list[str] = []
     max_files = 10000
+    cancelled = False
     try:
         if zipfile.is_zipfile(src):
             from .preview_extra import decode_zip_name
@@ -1148,7 +1382,11 @@ def extract_archive(path, mode: str = "subfolder", dst_dir: str | None = None,
                 infos = zf.infolist()
                 if len(infos) > max_files:
                     raise FileManagerError(400, f"压缩包文件过多（超过 {max_files} 项）")
-                for info in infos:
+                total_infos = max(1, len(infos))
+                for idx, info in enumerate(infos):
+                    if should_stop and should_stop():
+                        cancelled = True
+                        break
                     out_p = _safe_extract_member(target, decode_zip_name(info))
                     _guard(out_p)
                     if info.is_dir():
@@ -1156,15 +1394,35 @@ def extract_archive(path, mode: str = "subfolder", dst_dir: str | None = None,
                         continue
                     os.makedirs(os.path.dirname(out_p), exist_ok=True)
                     final_p = _unique_dest(out_p) if mode == "here" else out_p
+                    if on_progress:
+                        on_progress(percent=min(99, int(idx * 99 / total_infos)),
+                                    done=idx, total=total_infos, current=os.path.basename(final_p))
                     with zf.open(info, "r") as rf, open(final_p, "wb") as wf:
-                        shutil.copyfileobj(rf, wf, length=1024 * 1024)
+                        while True:
+                            if should_stop and should_stop():
+                                cancelled = True
+                                break
+                            block = rf.read(1024 * 1024)
+                            if not block:
+                                break
+                            wf.write(block)
+                    if cancelled:
+                        try:
+                            os.remove(final_p)
+                        except OSError:
+                            log.debug("清理取消解压的半成品失败 %s", final_p, exc_info=True)
+                        break
                     extracted_paths.append(final_p)
         elif low.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")):
             with tarfile.open(src, "r:*") as tf:
                 members = tf.getmembers()
                 if len(members) > max_files:
                     raise FileManagerError(400, f"压缩包文件过多（超过 {max_files} 项）")
-                for m in members:
+                total_m = max(1, len(members))
+                for idx, m in enumerate(members):
+                    if should_stop and should_stop():
+                        cancelled = True
+                        break
                     if m.issym() or m.islnk() or m.isdev():
                         continue  # 跳过符号链接/设备节点，防逃逸
                     out_p = _safe_extract_member(target, m.name)
@@ -1174,10 +1432,26 @@ def extract_archive(path, mode: str = "subfolder", dst_dir: str | None = None,
                     elif m.isfile():
                         os.makedirs(os.path.dirname(out_p), exist_ok=True)
                         final_p = _unique_dest(out_p) if mode == "here" else out_p
+                        if on_progress:
+                            on_progress(percent=min(99, int(idx * 99 / total_m)),
+                                        done=idx, total=total_m, current=os.path.basename(final_p))
                         rf = tf.extractfile(m)
                         if rf is not None:
                             with rf, open(final_p, "wb") as wf:
-                                shutil.copyfileobj(rf, wf, length=1024 * 1024)
+                                while True:
+                                    if should_stop and should_stop():
+                                        cancelled = True
+                                        break
+                                    block = rf.read(1024 * 1024)
+                                    if not block:
+                                        break
+                                    wf.write(block)
+                            if cancelled:
+                                try:
+                                    os.remove(final_p)
+                                except OSError:
+                                    log.debug("清理取消解压的半成品失败 %s", final_p, exc_info=True)
+                                break
                             extracted_paths.append(final_p)
         elif low.endswith(".7z"):
             try:
@@ -1204,7 +1478,8 @@ def extract_archive(path, mode: str = "subfolder", dst_dir: str | None = None,
         raise FileManagerError(400, f"解压失败：{e}") from e
 
     return {
-        "ok": True,
+        "ok": not cancelled,
+        "cancelled": cancelled,
         "dest": target,
         "count": len(extracted_paths),
         "paths": extracted_paths[:200],
@@ -1253,17 +1528,60 @@ from .fm_rename import (  # noqa: E402, F401
     _int_or,
     _render_template,
     plan_renames,
+    rename_batch,
 )
 
 def _is_drive_root(full: str) -> bool:
     return not os.path.splitdrive(full)[1].strip("\\/")
 
 
-def _run_items(paths, dst_dir, op_name, action):
+def _copy_file_chunked(src: str, dest: str, should_stop=None):
+    with open(src, "rb") as rf, open(dest, "wb") as wf:
+        while True:
+            if should_stop and should_stop():
+                raise _CancelledOp()
+            block = rf.read(1024 * 1024)
+            if not block:
+                break
+            wf.write(block)
+    try:
+        shutil.copystat(src, dest)
+    except OSError:
+        log.debug("复制文件元信息失败 %s", dest, exc_info=True)
+
+
+def _copy_tree_chunked(src: str, dest: str, should_stop=None):
+    os.makedirs(dest, exist_ok=True)
+    for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+        if should_stop and should_stop():
+            raise _CancelledOp()
+        rel = os.path.relpath(dirpath, src)
+        target_dir = dest if rel == "." else os.path.join(dest, rel)
+        os.makedirs(target_dir, exist_ok=True)
+        for fn in filenames:
+            if should_stop and should_stop():
+                raise _CancelledOp()
+            s_file = os.path.join(dirpath, fn)
+            d_file = os.path.join(target_dir, fn)
+            if os.path.islink(s_file):
+                continue
+            _copy_file_chunked(s_file, d_file, should_stop=should_stop)
+
+
+def _run_items(paths, dst_dir, op_name, action, *, conflict: str = "rename",
+               on_progress=None, should_stop=None):
     dst = resolve_dir(dst_dir)
     results = []
-    for raw in paths:
+    total = max(1, len(paths))
+    cancelled = False
+    for idx, raw in enumerate(paths):
+        if should_stop and should_stop():
+            cancelled = True
+            break
         src = clean_path(raw)
+        name = os.path.basename(src.rstrip("\\/"))
+        if on_progress:
+            on_progress(percent=min(99, int(idx * 99 / total)), done=idx, total=total, current=name)
         if _is_drive_root(src):
             results.append({"src": src, "ok": False, "error": "不支持整盘复制/移动"})
             continue
@@ -1271,30 +1589,63 @@ def _run_items(paths, dst_dir, op_name, action):
             results.append({"src": src, "ok": False, "error": "路径不存在"})
             continue
         try:
+            if os.path.isdir(src) and _is_under(dst, src):
+                raise FileManagerError(400, "不能把文件夹放进它自己的内部")
+            plain = os.path.join(dst, os.path.basename(src))
+            if conflict == "skip" and os.path.lexists(plain):
+                results.append({"src": src, "dest": plain, "ok": True, "skipped": True})
+                continue
             dest = _prepare_dest(src, dst)
-            action(src, dest)
+            action(src, dest, should_stop)
             results.append({"src": src, "dest": dest, "ok": True})
+        except _CancelledOp:
+            cancelled = True
+            if "dest" in locals() and dest and os.path.lexists(dest) and os.path.normcase(dest) != os.path.normcase(src):
+                try:
+                    if os.path.isdir(dest) and not os.path.islink(dest):
+                        shutil.rmtree(dest, ignore_errors=True)
+                    else:
+                        os.remove(dest)
+                except OSError:
+                    log.debug("清理取消传输的残留失败 %s", dest, exc_info=True)
+            break
         except FileManagerError as e:
             results.append({"src": src, "ok": False, "error": e.message})
         except (OSError, shutil.Error) as e:
             log.warning("%s失败：%s → %s（%s）", op_name, src, dst, e)
             results.append({"src": src, "ok": False, "error": str(e)})
-    return {"results": results}
+    return {"results": results, "cancelled": cancelled}
 
 
-def _copy_one(src: str, dest: str):
+def _copy_one(src: str, dest: str, should_stop=None):
     if os.path.isdir(src) and not os.path.islink(src):
-        shutil.copytree(src, dest)
+        if should_stop is None:
+            shutil.copytree(src, dest)
+        else:
+            _copy_tree_chunked(src, dest, should_stop=should_stop)
     else:
-        shutil.copy2(src, dest)
+        if should_stop is None:
+            shutil.copy2(src, dest)
+        else:
+            _copy_file_chunked(src, dest, should_stop=should_stop)
 
 
-def copy_items(paths, dst_dir) -> dict:
-    return _run_items(paths, dst_dir, "复制", _copy_one)
+def _move_one(src: str, dest: str, should_stop=None):
+    try:
+        os.rename(src, dest)
+    except OSError:
+        _copy_one(src, dest, should_stop=should_stop)
+        _delete_permanent(src)
 
 
-def move_items(paths, dst_dir) -> dict:
-    return _run_items(paths, dst_dir, "移动", shutil.move)
+def copy_items(paths, dst_dir, *, conflict: str = "rename", on_progress=None, should_stop=None) -> dict:
+    return _run_items(paths, dst_dir, "复制", _copy_one,
+                      conflict=conflict, on_progress=on_progress, should_stop=should_stop)
+
+
+def move_items(paths, dst_dir, *, conflict: str = "rename", on_progress=None, should_stop=None) -> dict:
+    return _run_items(paths, dst_dir, "移动", _move_one,
+                      conflict=conflict, on_progress=on_progress, should_stop=should_stop)
 
 
 def _delete_permanent(full: str):

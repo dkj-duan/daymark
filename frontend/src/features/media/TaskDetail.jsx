@@ -44,7 +44,7 @@ function nextStepsForFile(file) {
 
 export const MEDIA_TASKS_ENDPOINT = '/api/media-tasks';
 const KINDS = {
-  image: { label: '图片', tone: 'blue', icon: <FileOutlined /> },
+  image: { label: '图片', tone: 'green', icon: <PictureOutlined /> },
   audio: { label: '音频', tone: 'purple', icon: <AudioOutlined /> },
   video: { label: '视频', tone: 'blue', icon: <VideoCameraOutlined /> },
   pdf: { label: 'PDF', tone: 'red', icon: <FilePdfOutlined /> },
@@ -73,9 +73,10 @@ export function TaskStatus({ status }) {
 function TaskFileRow({ task, file, onOpen, go }) {
   const { message } = AntApp.useApp();
   const desktop = window.pywebview?.api;
-  const canOpen = Boolean(file.directory ? desktop?.open_path : desktop?.open_file);
+  const openable = file.openable !== false;
+  const canOpen = openable && Boolean(file.directory ? desktop?.open_path : desktop?.open_file);
   const href = `${MEDIA_TASKS_ENDPOINT}/${task.id}/files/${file.index}`;
-  const nextSteps = nextStepsForFile(file);
+  const nextSteps = openable ? nextStepsForFile(file) : [];
   const onNext = async ({ key }) => {
     const hit = nextSteps.find((s) => s.key === key);
     if (!hit) return;
@@ -118,10 +119,12 @@ function TaskFileRow({ task, file, onOpen, go }) {
   </div>;
 }
 
-function TaskResults({ detail, onOpen, onSave, go }) {
-  const { files, task, text, failed, items } = detail;
+function TaskResults({ detail, onOpen, onOpenDir, onSave, go }) {
+  const { files, task, text, failed, items, output_dir: outputDir, can_save_all: canSaveAll } = detail;
+  const canOpenDir = Boolean(outputDir && window.pywebview?.api?.open_path && onOpenDir);
   const canSave = files.length > 0 && files.every((file) => file.available && !file.directory)
-    && Boolean(window.pywebview?.api?.pick_folder) && ['audio', 'pdf'].includes(task.kind);
+    && Boolean(window.pywebview?.api?.pick_folder)
+    && (canSaveAll !== undefined ? canSaveAll : ['audio', 'pdf'].includes(task.kind));
   return <>
     {!items?.length && task.kind === 'pdf' && failed.length > 0 && <Alert type="warning" showIcon message={`${failed.length} 个文件处理失败`}
       description={failed.slice(0, 5).map((entry) => `${entry.name}：${entry.error}`).join('；')} />}
@@ -129,7 +132,10 @@ function TaskResults({ detail, onOpen, onSave, go }) {
     {files.length > 0 && <section className="mt-results">
       <div className="mt-section-head">
         <h3>输出文件 <span>{files.length}</span></h3>
-        {canSave && <Button size="small" icon={<FolderOpenOutlined />} onClick={onSave}>另存全部文件</Button>}
+        <Space wrap size={6}>
+          {canOpenDir && <Button size="small" icon={<FolderOpenOutlined />} onClick={() => onOpenDir(outputDir)}>打开输出目录</Button>}
+          {canSave && <Button size="small" icon={<FolderOpenOutlined />} onClick={onSave}>另存全部文件</Button>}
+        </Space>
       </div>
       <div className="mt-files">
         {files.map((file) => <TaskFileRow key={file.index} task={task} file={file} onOpen={onOpen} go={go} />)}
@@ -155,7 +161,7 @@ function TaskTimes({ task }) {
   </dl>;
 }
 
-export default function TaskDetail({ detail, busy, onAction, onOpen, onSave, go }) {
+export default function TaskDetail({ detail, busy, onAction, onOpen, onOpenDir, onSave, go }) {
   const { task } = detail;
   const kind = taskKind(task);
   const canDelete = task.status === 'done' || isRetryable(task);
@@ -171,7 +177,7 @@ export default function TaskDetail({ detail, busy, onAction, onOpen, onSave, go 
       </div>}
       <TaskTimes task={task} />
       {task.error && <Alert type="warning" message={task.error} showIcon />}
-      {!isActiveTask(task) && <TaskResults detail={detail} onOpen={onOpen} onSave={onSave} go={go} />}
+      {!isActiveTask(task) && <TaskResults detail={detail} onOpen={onOpen} onOpenDir={onOpenDir} onSave={onSave} go={go} />}
     </div>
     {canAct && <footer className="rw-action-bar">
       {task.cancellable && (

@@ -11,6 +11,7 @@ import {
   ScissorOutlined, SlidersOutlined, SwapOutlined, UndoOutlined, VideoCameraOutlined,
 } from '@ant-design/icons';
 import { createMediaDraft } from '../features/media/createMediaDraft.js';
+import { useMediaOutputDir } from '../features/media/useMediaOutputDir.js';
 import { api } from '../lib/api.js';
 import { revealSavedPath } from '../lib/downloads.js';
 import PageHead from '../components/PageHead.jsx';
@@ -155,9 +156,7 @@ export default function AudioPage({ initialIns }) {
   useEffect(() => () => { trackAudioRef.current?.pause(); }, []);
 
   // 输出目录（与视频/图片处理统一）：localStorage 记忆 + 设置域持久化 + 默认数据目录
-  const [targetDir, setTargetDir] = useState('');
-  const [preferencesReady, setPreferencesReady] = useState(false);
-  const [dataDir, setDataDir] = useState('');
+  const { targetDir, setTargetDir, dataDir, preferencesReady } = useMediaOutputDir('audio');
   usePagePending(!preferencesReady || (tab === 'separate' && !modelChecked));
 
   const ffmpegReady = !!ffmpeg?.available;
@@ -172,38 +171,6 @@ export default function AudioPage({ initialIns }) {
   });
   // .ncm 浏览器解不了：波形要等后端解密出可播放地址再挂
   const activeWavePath = convInfo[active]?.playPath || (isNcm(active) ? '' : active);
-
-  useEffect(() => {
-    const remembered = (() => {
-      try { return localStorage.getItem('vigil_audio_outdir') || ''; } catch { return ''; }
-    })();
-    if (remembered) setTargetDir(remembered);
-    api('GET', '/api/settings')
-      .then((d) => {
-        const saved = d?.audio?.output_dir;
-        if (saved && !remembered) setTargetDir(saved);
-        return api('GET', '/api/data-dir');
-      })
-      .then((dd) => {
-        const base = dd?.data_dir || '';
-        if (base) {
-          setDataDir(base);
-          setTargetDir((prev) => prev || `${base}/audio`);
-        }
-      })
-      .catch(() => { /* 稍后手动填 */ })
-      .finally(() => setPreferencesReady(true));
-  }, []);
-
-  useEffect(() => {
-    const dir = (targetDir || '').trim();
-    if (!dir) return undefined;
-    try { localStorage.setItem('vigil_audio_outdir', dir); } catch { /* ignore */ }
-    const t = setTimeout(() => {
-      api('POST', '/api/settings', { audio: { output_dir: dir } }).catch(() => { /* ignore */ });
-    }, 400);
-    return () => clearTimeout(t);
-  }, [targetDir]);
 
   const pickOutDir = async () => {
     const apiObj = window.pywebview?.api;
@@ -242,6 +209,7 @@ export default function AudioPage({ initialIns }) {
   }, [srcs, ffmpegReady]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   /* Only request waveforms for the merge timeline when that tab is open. */
+  const mergeWaveKey = srcs.map((p) => `${p}|${convInfo[p]?.playPath || ''}`).join('\n');
   useEffect(() => {
     if (tab !== 'merge' || !ffmpegReady) return undefined;
     let alive = true;
@@ -261,7 +229,7 @@ export default function AudioPage({ initialIns }) {
       if (alive) setTracks(rows);
     })();
     return () => { alive = false; };
-  }, [srcs, convInfo, tab, ffmpegReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mergeWaveKey, tab, ffmpegReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const setStart = (path, v) => {
     setStarts((prev) => ({ ...prev, [path]: v }));

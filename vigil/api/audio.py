@@ -59,6 +59,7 @@ class AudioApiMixin:
             raise ApiError(e.status, e.message) from e
         probe_path = paths[0]
         play_path = ""
+        self._touch_audio_scratch(probe_path)
         if ncm_tools.is_ncm(probe_path):
             try:
                 info = ncm_tools.decode(probe_path, self._audio_ncm_dir())
@@ -66,11 +67,23 @@ class AudioApiMixin:
                 raise ApiError(e.status, e.message) from e
             probe_path = info["path"]
             play_path = info["path"]
+            self._touch_audio_scratch(play_path)
         try:
             meta = video_tools.ffprobe_meta(probe_path)
         except Exception as e:
             raise ApiError(422, f"无法读取音频信息：{e}") from e
         return 200, {"src": paths[0], "play_path": play_path, **meta}
+
+    def _touch_audio_scratch(self, path: str) -> None:
+        from pathlib import Path
+        from ..tools import media_scratch
+
+        try:
+            tmp_dir = Path(self._audio_tmp_root()).parent
+            media_scratch.touch_source(tmp_dir / "audio-results", path)
+            media_scratch.touch_source(tmp_dir / "vigil-import", path)
+        except OSError:
+            log.debug("刷新音频临时文件访问时间失败 %s", path, exc_info=True)
 
     def audio_waveform(self, match, query, body):
         from ..web_streams import FileStreamsMixin
@@ -82,6 +95,7 @@ class AudioApiMixin:
             raise ApiError(403, "请先授权读取所选音频")
         try:
             paths = audio_tools.validate_srcs([path])
+            self._touch_audio_scratch(paths[0])
             cache_root = Path(self._audio_tmp_root()).parent / "audio-waves"
             return 200, audio_waveform.waveform(paths[0], cache_root)
         except video_tools.VideoToolsError as exc:

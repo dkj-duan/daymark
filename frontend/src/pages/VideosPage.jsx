@@ -11,6 +11,7 @@ import {
 } from '@ant-design/icons';
 import MediaJobActions from '../features/media/MediaJobActions.jsx';
 import { createMediaDraft } from '../features/media/createMediaDraft.js';
+import { useMediaOutputDir } from '../features/media/useMediaOutputDir.js';
 import { api } from '../lib/api.js';
 import { revealSavedPath } from '../lib/downloads.js';
 import { allowUserPath } from '../lib/util.js';
@@ -47,9 +48,7 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
   const [progress, setProgress] = useDraft('progress', 0);
   const [jobId, setJobId] = useDraft('jobId', '');
   const [canCancel, setCanCancel] = useDraft('canCancel', false);
-  const [targetDir, setTargetDir] = useState('');
-  const [preferencesReady, setPreferencesReady] = useState(false);
-  const [dataDir, setDataDir] = useState('');
+  const { targetDir, setTargetDir, dataDir, preferencesReady } = useMediaOutputDir('videos');
   usePagePending(!preferencesReady);
   const [results, setResults] = useDraft('results', []);
   const [opHistory, setOpHistory] = useDraft('opHistory', []);
@@ -77,39 +76,6 @@ export default function VideosPage({ initialTool = null, initialIns = null }) {
     return undefined;
   }, [initialIns]);  // eslint-disable-line react-hooks/exhaustive-deps
 
-
-  // 记忆保存目录（localStorage + 服务端 settings）——与图片处理一致
-  useEffect(() => {
-    const remembered = (() => {
-      try { return localStorage.getItem('vigil_videos_outdir') || ''; } catch { return ''; }
-    })();
-    if (remembered) setTargetDir(remembered);
-    api('GET', '/api/settings')
-      .then((d) => {
-        const saved = d?.videos?.output_dir;
-        if (saved && !remembered) setTargetDir(saved);
-        return api('GET', '/api/data-dir');
-      })
-      .then((dd) => {
-        const base = dd?.data_dir || '';
-        if (base) {
-          setDataDir(base);
-          setTargetDir((prev) => prev || `${base}/videos`);
-        }
-      })
-      .catch(() => { /* 稍后手动填 */ })
-      .finally(() => setPreferencesReady(true));
-  }, []);
-
-  useEffect(() => {
-    const dir = (targetDir || '').trim();
-    if (!dir) return undefined;
-    try { localStorage.setItem('vigil_videos_outdir', dir); } catch { /* ignore */ }
-    const t = setTimeout(() => {
-      api('POST', '/api/settings', { videos: { output_dir: dir } }).catch(() => { /* ignore */ });
-    }, 400);
-    return () => clearTimeout(t);
-  }, [targetDir]);
 
   // video meta
   const [duration, setDuration] = useState(0);

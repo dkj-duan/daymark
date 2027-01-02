@@ -5,6 +5,7 @@ import {
   PictureOutlined, PlusOutlined, RedoOutlined, UndoOutlined,
 } from '@ant-design/icons';
 import { createMediaDraft } from '../features/media/createMediaDraft.js';
+import { useMediaOutputDir } from '../features/media/useMediaOutputDir.js';
 import { controlMediaTask, submitMediaTask, waitForMediaTask } from '../hooks/useMediaTaskPoll.js';
 import { api } from '../lib/api.js';
 import { stripInParam } from '../features/files/fmShared.jsx';
@@ -15,10 +16,7 @@ import '../styles/images.css';
 import {
   AI_LABELS, AI_TOOLS, ACCEPT, MAX_FILES, PRESETS, TOOLS, TOOL_GROUPS,
 } from './images/constants.jsx';
-import {
-  applyCorner, applyMove, applyPresetToCrop, constrainByRatio, getRatioValue,
-} from './images/utils/cropUtils.js';
-import { replayStrokes } from './images/utils/brushUtils.js';
+import { applyPresetToCrop, getRatioValue } from './images/utils/cropUtils.js';
 import {
   DEFAULT_ADJUST,
   buildAdjustCssFilter,
@@ -31,6 +29,8 @@ import {
 } from './images/utils/processUtils.js';
 import useImageHistory from './images/hooks/useImageHistory.js';
 import useImageExport from './images/hooks/useImageExport.js';
+import useImageInteractions from './images/hooks/useImageInteractions.js';
+import useImageShortcuts from './images/hooks/useImageShortcuts.js';
 import BusyOverlay from './images/components/BusyOverlay.jsx';
 import ImageExportStatus from './images/components/ImageExportStatus.jsx';
 import ImageStage from './images/components/ImageStage.jsx';
@@ -81,8 +81,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
   const [busyLabel, setBusyLabel] = useDraft('busyLabel', '处理中');
   const [importStatus, setImportStatus] = useDraft('importStatus', '');
   const [dragOver, setDragOver] = useState(false);
-  const [targetDir, setTargetDir] = useState('');
-  const [dataDir, setDataDir] = useState('');
+  const { targetDir, setTargetDir, dataDir, preferencesReady } = useMediaOutputDir('images');
   const [lastResult, setLastResult] = useDraft('lastResult', null);
   const [sample, setSample] = useState(null);
 
@@ -109,8 +108,6 @@ export default function ImagesPage({ initialIn, initialIns }) {
   const [nowmAlgo, setNowmAlgo] = useDraft('nowmAlgo', 'lama');
   const [nowmRadius, setNowmRadius] = useDraft('nowmRadius', 4);
   const [nowmDrag, setNowmDrag] = useState(null);
-  const nowmDragRef = useRef(null);
-  const [preferencesReady, setPreferencesReady] = useState(false);
   const [cvReady, setCvReady] = useState(null);
   usePagePending(!preferencesReady || (AI_TOOLS.includes(tool) && cvReady === null));
   const [cvShiftmap, setCvShiftmap] = useState(false);
@@ -137,7 +134,6 @@ export default function ImagesPage({ initialIn, initialIns }) {
   const [eraseStrokes, setEraseStrokes] = useDraft('eraseStrokes', []);
   const [eraseSize, setEraseSize] = useDraft('eraseSize', 40);
   const [eraseErase, setEraseErase] = useDraft('eraseErase', false);
-  const eraseDrawRef = useRef(null);
   const eraseCanvasRef = useRef(null);
   const brushCircleRef = useRef(null);
   const [installingCv, setInstallingCv] = useState(false);
@@ -205,8 +201,11 @@ export default function ImagesPage({ initialIn, initialIns }) {
   const sampleKey = JSON.stringify([active?.ref, tool, format, quality, stripExif]);
   const displayedActive = sample?.key === sampleKey ? { ...active, url: sample.url } : active;
   const toggleSelected = (key) => {
-    setSelectedKeys((prev) => prev.includes(key) ? prev.filter((id) => id !== key) : [...prev, key]);
-    setApplyScope('selected');
+    const next = selectedKeys.includes(key)
+      ? selectedKeys.filter((id) => id !== key)
+      : [...selectedKeys, key];
+    setSelectedKeys(next);
+    setApplyScope(next.length ? 'selected' : 'current');
   };
   const sendDraft = (action, data = {}) => api('POST', `${draftUrl}/${action}`, { session, ...data });
   const waitDraft = async (start, label) => {
@@ -286,39 +285,6 @@ export default function ImagesPage({ initialIn, initialIns }) {
     if (tool === 'pixelate' || tool === 'perler' || AI_TOOLS.includes(tool)) return runEffect(tool);
     return isMerge ? exportImages() : applyImages();
   };
-
-  /* ---------- 输出目录记忆 ---------- */
-  useEffect(() => {
-    const remembered = (() => {
-      try { return localStorage.getItem('vigil_images_outdir') || ''; } catch { return ''; }
-    })();
-    if (remembered) setTargetDir(remembered);
-    api('GET', '/api/settings')
-      .then((d) => {
-        const saved = d?.images?.output_dir;
-        if (saved && !remembered) setTargetDir(saved);
-        return api('GET', '/api/data-dir');
-      })
-      .then((dd) => {
-        const base = dd?.data_dir || '';
-        if (base) {
-          setDataDir(base);
-          setTargetDir((prev) => prev || `${base}/images`);
-        }
-      })
-      .catch(() => { /* 稍后手动填 */ })
-      .finally(() => setPreferencesReady(true));
-  }, []);
-
-  useEffect(() => {
-    const dir = (targetDir || '').trim();
-    if (!dir) return undefined;
-    try { localStorage.setItem('vigil_images_outdir', dir); } catch { /* ignore */ }
-    const t = setTimeout(() => {
-      api('POST', '/api/settings', { images: { output_dir: dir } }).catch(() => { /* ignore */ });
-    }, 400);
-    return () => clearTimeout(t);
-  }, [targetDir]);
 
   const restoreOriginals = () => {
     if (!items.length) return;
@@ -533,73 +499,9 @@ export default function ImagesPage({ initialIn, initialIns }) {
     }
   };
 
-  /* ---------- AI 消除 / 抠图画笔 ---------- */
-  const redrawEraseDisplay = (strokes) => {
-    const cv = eraseCanvasRef.current;
-    if (!cv) return;
-    const ctx = cv.getContext('2d');
-    const base = tool === 'cutout' ? cutoutAlphaImgRef.current : null;
-    const sx = cv.width / imgNat.w;
-    const sy = cv.height / imgNat.h;
-    replayStrokes(ctx, strokes.map((stroke) => ({
-      ...stroke,
-      size: stroke.size * sx,
-      points: stroke.points.map(([x, y]) => [x * sx, y * sy]),
-    })), 'display', tool, base);
-  };
-
-  const erasePos = (e) => {
-    const cv = eraseCanvasRef.current;
-    if (!cv) return null;
-    const r = cv.getBoundingClientRect();
-    if (!r.width || !r.height) return null;
-    return [Math.round((e.clientX - r.left) * imgNat.w / r.width),
-      Math.round((e.clientY - r.top) * imgNat.h / r.height)];
-  };
-
-  const beginErasePaint = (e) => {
-    if (!isBrushTool || busy || !imgNat.w) return;
-    e.preventDefault();
-    const p = erasePos(e);
-    if (!p) return;
-    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    eraseDrawRef.current = { points: [p], erase: eraseErase, size: eraseSize };
-    redrawEraseDisplay([...eraseStrokes, eraseDrawRef.current]);
-  };
-
-  const moveBrushCircle = (e) => {
-    const cv = eraseCanvasRef.current;
-    const circle = brushCircleRef.current;
-    if (!cv || !circle) return;
-    const r = cv.getBoundingClientRect();
-    if (!r.width) return;
-    circle.style.left = `${e.clientX - r.left}px`;
-    circle.style.top = `${e.clientY - r.top}px`;
-    circle.style.display = busy ? 'none' : 'block';
-  };
-
-  const moveErasePaint = (e) => {
-    moveBrushCircle(e);
-    const s = eraseDrawRef.current;
-    if (!s) return;
-    const p = erasePos(e);
-    if (!p) return;
-    s.points.push(p);
-    redrawEraseDisplay([...eraseStrokes, s]);
-  };
-
-  const endErasePaint = () => {
-    const s = eraseDrawRef.current;
-    if (!s) return;
-    eraseDrawRef.current = null;
-    setEraseStrokes((prev) => [...prev, s]);
-    if (brushCircleRef.current) brushCircleRef.current.style.display = 'none';
-  };
-
   /* ---------- 尺寸探测与布局计算 ---------- */
   useEffect(() => {
     if (!isMerge) return undefined;
-    let cancelled = false;
     setMergeNats(Object.fromEntries(items.map((item) => [item.key, { w: item.width, h: item.height }])));
     return undefined;
   }, [items, isMerge]);
@@ -640,10 +542,15 @@ export default function ImagesPage({ initialIn, initialIns }) {
     [stageBox, imgNat, rotate, tool],
   );
 
-  useEffect(() => {
-    if (!isBrushTool) return;
-    redrawEraseDisplay([...eraseStrokes, ...(eraseDrawRef.current ? [eraseDrawRef.current] : [])]);
-  }, [isBrushTool, eraseStrokes, cutoutAlpha, singleFit.w, singleFit.h, imgNat.w]);
+  const {
+    beginErasePaint, moveErasePaint, endErasePaint,
+    beginWmDrag, beginNowmDrag, beginDrag, resetCrop, setRatio,
+  } = useImageInteractions({
+    tool, isBrushTool, busy, imgNat, singleFit, layerRef, eraseCanvasRef, brushCircleRef,
+    cutoutAlpha, cutoutAlphaImgRef, eraseStrokes, setEraseStrokes, eraseSize, eraseErase,
+    wmX, wmY, wmScale, wmFontSize, wmImage, setWmX, setWmY, setWmScale, setWmFontSize,
+    rotate, flip, crop, setCrop, cropRatio, setCropRatio, setNowmAreas, setNowmDrag,
+  });
 
   useEffect(() => {
     const el = imgRef.current;
@@ -707,11 +614,11 @@ export default function ImagesPage({ initialIn, initialIns }) {
     return () => { alive = false; clearInterval(timer); };
   }, [session, items.length > 0, message, resetDraft]);
 
-  const importOne = async (file) => {
+  const importOne = useCallback(async (file, { needsAllow = false } = {}) => {
     const path = typeof file === 'string' ? file : file.path;
     if (path) {
-      if (typeof file !== 'string') await api('POST', '/api/paths/allow', { path });
-      return sendDraft('import', { path });
+      if (needsAllow || typeof file !== 'string') await api('POST', '/api/paths/allow', { path });
+      return api('POST', `${draftUrl}/import`, { session, path });
     }
     const query = new URLSearchParams({ session, name: file.name });
     const response = await fetch(`/api/images/draft-upload?${query}`, {
@@ -720,28 +627,46 @@ export default function ImagesPage({ initialIn, initialIns }) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || '图片导入失败');
     return data;
-  };
+  }, [session]);
 
-  const addFiles = async (files) => {
+  const addFiles = useCallback(async (files, { needsAllow = false } = {}) => {
     if (busy) return;
     const all = Array.from(files || []);
     if (!all.length) return;
     setBusy(true);
     try {
-      const batch = all.slice(0, Math.max(0, MAX_FILES - items.length));
+      const existing = stateRef.current.items || [];
+      const hadActive = !!stateRef.current.activeKey;
+      const batch = all.slice(0, Math.max(0, MAX_FILES - existing.length));
       if (batch.length < all.length) message.warning(`最多保留 ${MAX_FILES} 张`);
-      const next = [];
-      for (const [index, file] of batch.entries()) {
-        setImportStatus(`正在导入 ${index + 1}/${batch.length}`);
-        try {
-          const item = originalItem(await importOne(file));
-          next.push(item);
-          setItems((prev) => [...prev, item]);
-          setActiveKey((prev) => prev || item.key);
-        } catch (error) { message.error(error.message); }
-      }
+      if (!batch.length) return;
+      const slots = new Array(batch.length).fill(null);
+      let cursor = 0;
+      let done = 0;
+      setImportStatus(`正在导入 0/${batch.length}`);
+      const workers = Math.min(4, batch.length);
+      const runWorker = async () => {
+        while (cursor < batch.length) {
+          const index = cursor;
+          cursor += 1;
+          try {
+            const item = originalItem(await importOne(batch[index], { needsAllow }));
+            slots[index] = item;
+            const ordered = slots.filter(Boolean);
+            setItems(() => [...existing, ...ordered]);
+            if (!hadActive && ordered[0]) setActiveKey(ordered[0].key);
+          } catch (error) {
+            message.error(error.message);
+          } finally {
+            done += 1;
+            setImportStatus(`正在导入 ${done}/${batch.length}`);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: workers }, () => runWorker()));
+      const next = slots.filter(Boolean);
       if (next.length) {
-        const merged = [...items, ...next];
+        const merged = [...existing, ...next];
         const key = stateRef.current.activeKey || merged[0].key;
         commitHistory({ ...stateRef.current, items: merged, activeKey: key, label: `导入 ${next.length} 张` });
       }
@@ -749,7 +674,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
       setBusy(false);
       setImportStatus('');
     }
-  };
+  }, [busy, commitHistory, importOne, message, setActiveKey, setBusy, setImportStatus, setItems]);
 
   const pickFiles = async () => {
     const picker = window.pywebview?.api?.pick_note_files;
@@ -757,8 +682,7 @@ export default function ImagesPage({ initialIn, initialIns }) {
     try {
       const paths = await picker();
       const files = Array.isArray(paths) ? paths : paths ? [paths] : [];
-      for (const path of files) await api('POST', '/api/paths/allow', { path });
-      await addFiles(files);
+      await addFiles(files, { needsAllow: true });
     } catch (error) {
       message.error(error.message);
     }
@@ -776,7 +700,9 @@ export default function ImagesPage({ initialIn, initialIns }) {
 
   const removeItem = (key) => {
     if (busy) return;
-    setSelectedKeys((prev) => prev.filter((id) => id !== key));
+    const nextSelected = selectedKeys.filter((id) => id !== key);
+    setSelectedKeys(nextSelected);
+    if (!nextSelected.length && applyScope === 'selected') setApplyScope('current');
     const rest = stateRef.current.items.filter((x) => x.key !== key);
     const nextKey = activeKey === key ? (rest[0]?.key || null) : activeKey;
     setItems(rest);
@@ -890,161 +816,9 @@ export default function ImagesPage({ initialIn, initialIns }) {
     }
   };
 
-  const wmDrag = useRef(null);
-  const beginWmDrag = (mode) => (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const layer = layerRef.current;
-    if (!layer || !imgNat.w || !imgNat.h) return;
-    const rect = layer.getBoundingClientRect();
-    wmDrag.current = {
-      mode,
-      startX: e.clientX,
-      startY: e.clientY,
-      originX: wmX,
-      originY: wmY,
-      originScale: wmScale,
-      originFont: wmFontSize,
-      rectW: rect.width || 1,
-      rectH: rect.height || 1,
-    };
-    const onMove = (ev) => {
-      const d = wmDrag.current;
-      if (!d) return;
-      const dx = ((ev.clientX - d.startX) / d.rectW) * 100;
-      const dy = ((ev.clientY - d.startY) / d.rectH) * 100;
-      if (d.mode === 'move') {
-        setWmX(Math.max(0, Math.min(96, d.originX + dx)));
-        setWmY(Math.max(0, Math.min(96, d.originY + dy)));
-      } else {
-        const delta = (dx + dy) / 2;
-        if (wmImage) {
-          setWmScale(Math.max(10, Math.min(300, Math.round(d.originScale + delta))));
-        } else {
-          const pxPerPct = imgNat.w / 100;
-          setWmFontSize(Math.max(8, Math.min(400, Math.round(d.originFont + delta * pxPerPct))));
-        }
-      }
-    };
-    const onUp = () => {
-      wmDrag.current = null;
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  };
-
   const nudgeRotate = (delta) => {
     setRotate((r) => (((Number(r) + delta) % 360) + 360) % 360);
     if (tool !== 'transform') setTool('transform');
-  };
-
-  const cropDrag = useRef(null);
-  const stagePoint = (e) => {
-    const layer = layerRef.current;
-    if (!layer || !imgNat.w) return null;
-    const rad = (Number(rotate) * Math.PI) / 180;
-    const sx = flip === 'horizontal' || flip === 'both' ? -1 : 1;
-    const sy = flip === 'vertical' || flip === 'both' ? -1 : 1;
-    const cos = Math.cos(rad);
-    const sin = Math.sin(rad);
-    const ma = sx * cos;
-    const mb = sy * sin;
-    const mc = -sx * sin;
-    const md = sy * cos;
-    const det = ma * md - mb * mc;
-    if (!det) return null;
-    const rect = layer.getBoundingClientRect();
-    const vx = e.clientX - (rect.left + rect.width / 2);
-    const vy = e.clientY - (rect.top + rect.height / 2);
-    const ix = (md * vx - mc * vy) / det;
-    const iy = (-mb * vx + ma * vy) / det;
-    const lw = layer.offsetWidth || 1;
-    const lh = layer.offsetHeight || 1;
-    return {
-      x: Math.max(0, Math.min(imgNat.w, ((ix + lw / 2) / lw) * imgNat.w)),
-      y: Math.max(0, Math.min(imgNat.h, ((iy + lh / 2) / lh) * imgNat.h)),
-    };
-  };
-
-  const beginNowmDrag = (e) => {
-    if (tool !== 'nowm' || !imgNat.w) return;
-    e.stopPropagation();
-    e.preventDefault();
-    const p = stagePoint(e);
-    if (!p) return;
-    nowmDragRef.current = { startX: p.x, startY: p.y };
-    setNowmDrag({ x: p.x, y: p.y, w: 1, h: 1 });
-    const onMove = (ev) => {
-      const q = stagePoint(ev);
-      if (!q || !nowmDragRef.current) return;
-      const { startX, startY } = nowmDragRef.current;
-      setNowmDrag({
-        x: Math.min(startX, q.x),
-        y: Math.min(startY, q.y),
-        w: Math.abs(q.x - startX),
-        h: Math.abs(q.y - startY),
-      });
-    };
-    const onUp = () => {
-      nowmDragRef.current = null;
-      setNowmDrag((cur) => {
-        if (cur && cur.w >= 4 && cur.h >= 4) setNowmAreas((prev) => [...prev, cur]);
-        return null;
-      });
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  };
-
-  const beginDrag = (mode) => (e) => {
-    e.stopPropagation();
-    e.preventDefault();
-    if (tool !== 'transform' || !imgNat.w) return;
-    const p = stagePoint(e);
-    if (!p) return;
-    cropDrag.current = { mode, startX: p.x, startY: p.y, origin: { ...crop } };
-    if (mode === 'new') setCrop({ x: p.x, y: p.y, w: 1, h: 1 });
-    const onMove = (ev) => {
-      const q = stagePoint(ev);
-      if (!q || !cropDrag.current) return;
-      const d = cropDrag.current;
-      const ratio = getRatioValue(cropRatio);
-      if (d.mode === 'new') {
-        setCrop(constrainByRatio(d.startX, d.startY, q.x, q.y, imgNat, ratio));
-      } else if (d.mode === 'move') {
-        setCrop(applyMove(d.origin, q, d.startX, d.startY, imgNat));
-      } else {
-        setCrop(applyCorner(d.mode, d.origin, q, d.startX, d.startY, imgNat, ratio));
-      }
-    };
-    const onUp = () => {
-      cropDrag.current = null;
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  };
-
-  const resetCrop = useCallback(() => {
-    const ratio = getRatioValue(cropRatio);
-    setCrop(ratio
-      ? applyPresetToCrop(ratio, imgNat, null)
-      : { x: 0, y: 0, w: imgNat.w, h: imgNat.h });
-  }, [cropRatio, imgNat]);
-
-  const setRatio = (key) => {
-    setCropRatio(key);
-    const ratio = getRatioValue(key);
-    if (imgNat.w) {
-      setCrop(ratio
-        ? applyPresetToCrop(ratio, imgNat, null)
-        : { x: 0, y: 0, w: imgNat.w, h: imgNat.h });
-    }
   };
 
   /* ---------- 快捷键与剪贴板粘贴 ---------- */
@@ -1062,86 +836,21 @@ export default function ImagesPage({ initialIn, initialIns }) {
       return;
     }
     if (tool === 'transform') resetCrop();
-  }, [isBrushTool, eraseStrokes, tool, nowmAreas, histRef, undoHistory, resetCrop]);
+  }, [isBrushTool, eraseStrokes, tool, nowmAreas, histRef, undoHistory, resetCrop, setEraseStrokes, setNowmAreas]);
 
-  useEffect(() => {
-    const onKey = (e) => {
-      const tag = (e.target && e.target.tagName) || '';
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
-      if (busy) return;
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && (e.key === 'z' || e.key === 'Z')) {
-        e.preventDefault();
-        if (e.shiftKey) redoHistory();
-        else undoLast();
-        return;
-      }
-      if (mod && (e.key === 'y' || e.key === 'Y')) {
-        e.preventDefault();
-        redoHistory();
-        return;
-      }
-      if (mod && (e.key === 's' || e.key === 'S')) {
-        e.preventDefault();
-        if (items.length) shortcutActions.current.save();
-        return;
-      }
-      if (e.key === 'Escape' && tool === 'transform') {
-        resetCrop();
-        return;
-      }
-      if (e.key === 'Enter' && items.length && !e.target?.closest?.('button, [role=button]')) {
-        e.preventDefault();
-        shortcutActions.current.apply();
-        return;
-      }
-      if (tool !== 'transform' || !imgNat.w) return;
-      const step = e.shiftKey ? 16 : 4;
-      const moves = {
-        ArrowLeft: [-step, 0],
-        ArrowRight: [step, 0],
-        ArrowUp: [0, -step],
-        ArrowDown: [0, step],
-      };
-      if (moves[e.key]) {
-        e.preventDefault();
-        const [dx, dy] = moves[e.key];
-        setCrop((c) => {
-          if (c.w < 1) return c;
-          return {
-            ...c,
-            x: Math.max(0, Math.min(imgNat.w - c.w, c.x + dx)),
-            y: Math.max(0, Math.min(imgNat.h - c.h, c.y + dy)),
-          };
-        });
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [tool, crop, imgNat, busy, items.length]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    const onPaste = (e) => {
-      const tag = (e.target && e.target.tagName) || '';
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return;
-      const list = Array.from(e.clipboardData?.items || []);
-      const imgs = list.filter((it) => it.kind === 'file' && it.type.startsWith('image/'));
-      if (!imgs.length) return;
-      const files = imgs.map((it, idx) => {
-        const blob = it.getAsFile();
-        if (!blob) return null;
-        const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
-        return new File([blob], `clipboard-${Date.now()}-${idx + 1}.${ext}`, { type: blob.type });
-      }).filter(Boolean);
-      if (files.length) {
-        e.preventDefault();
-        addFiles(files);
-        message.success(`已粘贴 ${files.length} 张图片`);
-      }
-    };
-    window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
-  }, [addFiles, message]);
+  useImageShortcuts({
+    busy,
+    tool,
+    itemsCount: items.length,
+    imgNat,
+    setCrop,
+    resetCrop,
+    undoLast,
+    redoHistory,
+    shortcutActions,
+    addFiles,
+    message,
+  });
 
   /* ---------- 派生视图数据 ---------- */
   const adjustCssFilter = useMemo(() => buildAdjustCssFilter(tool, adjust), [tool, adjust]);

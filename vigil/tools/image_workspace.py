@@ -20,6 +20,7 @@ from ..settings_contract import DEFAULTS
 from . import image_tools as im
 
 TTL = 24 * 3600
+ORPHAN_PART_TTL = 60
 
 CAPACITY = DEFAULTS["images"]["draft_limit_gib"] * 1024**3
 UPLOAD_LIMIT = 128 * 1024**2
@@ -85,9 +86,13 @@ def _collect(root, needed=0, *, include_workspaces=True):
                 continue
         total = 0
         for path in folder.iterdir():
-            if not path.is_file() or path.suffix == ".part":
+            if not path.is_file():
                 continue
             stat = path.stat()
+            if path.suffix == ".part":
+                if not active and now - stat.st_mtime >= ORPHAN_PART_TTL:
+                    _remove(path)
+                continue
             total += stat.st_size
             if path.name.startswith(("preview-", "thumb-")) and not active:
                 proxies.append((stat.st_mtime, path, stat.st_size))
@@ -320,19 +325,39 @@ def _resize_box(size, cfg):
     return im.resize_size(size, cfg)
 
 
+def _rotated_size(size, angle):
+    w, h = size
+    radians = math.radians(float(angle) % 360)
+    sine, cosine = round(math.sin(radians), 15), round(math.cos(radians), 15)
+    # Pillow expands about the center and rounds both bounds separately.
+    rw, rh = abs(w * cosine) + abs(h * sine), abs(w * sine) + abs(h * cosine)
+    if cosine == 0:
+        return h, w
+    if sine != 0:
+        return (math.ceil((w + rw) / 2) - math.floor((w - rw) / 2),
+                math.ceil((h + rh) / 2) - math.floor((h - rh) / 2))
+    return w, h
+
+
 def _preview_options(options, size, proxy, folder, edge):
     """Map pixel-based parameters from the logical input to proxy coordinates."""
     options = _options(folder, options)
     sx, sy = proxy.width / size[0], proxy.height / size[1]
+    logical_size = size
     if crop := options.get("crop"):
+        logical_size = (crop["w"], crop["h"])
         x = min(proxy.width - 1, round(crop["x"] * sx))
         y = min(proxy.height - 1, round(crop["y"] * sy))
         crop.update(x=x, y=y, w=max(1, round((crop["x"] + crop["w"]) * sx) - x),
                     h=max(1, round((crop["y"] + crop["h"]) * sy) - y))
+    if angle := options.get("rotate"):
+        logical_size = _rotated_size(logical_size, angle)
     if cfg := options.get("resize"):
-        width, height = _resize_box(size, cfg)
-        options["resize"] = {"mode": "longest", "value": min(edge, max(1, round(max(width, height) * min(sx, sy)))),
-                             "no_upscale": False}
+        width, height = _resize_box(logical_size, cfg)
+        target_longest = min(edge, max(1, max(width, height)))
+        options["resize"] = {"mode": "longest", "value": target_longest, "no_upscale": False}
+        if max(width, height) > 0:
+            sx = sy = target_longest / max(width, height)
     if pad := options.get("pad"):
         margins = pad["margins"]
         virtual_w = proxy.width + (margins["left"] + margins["right"]) * sx
@@ -445,15 +470,7 @@ def _logical_size(size, options):
             raise im.ImageToolsError(400, "裁剪区域超出图片范围")
         w, h = cw, ch
     if angle := options.get("rotate"):
-        angle = math.radians(float(angle) % 360)
-        sine, cosine = round(math.sin(angle), 15), round(math.cos(angle), 15)
-        # Pillow expands about the center and rounds both bounds separately.
-        rw, rh = abs(w * cosine) + abs(h * sine), abs(w * sine) + abs(h * cosine)
-        if cosine == 0:
-            w, h = h, w
-        elif sine != 0:
-            w, h = (math.ceil((w + rw) / 2) - math.floor((w - rw) / 2),
-                    math.ceil((h + rh) / 2) - math.floor((h - rh) / 2))
+        w, h = _rotated_size((w, h), angle)
     w, h = _resize_box((w, h), options.get("resize") or {})
     _size_guard((w, h))
     if cfg := options.get("pad"):
