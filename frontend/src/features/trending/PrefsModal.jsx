@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Input, Modal, Space, Switch, Tag, message } from 'antd';
+import { Button, Input, Modal, Select, Space, Switch, Tag, message } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
 
@@ -62,6 +62,7 @@ export default function PrefsModal({ open, prefs, onClose, onSaved }) {
   const [subKeywords, setSubKeywords] = useState([]);
   const [subNotify, setSubNotify] = useState(true);
   const [watchOwnRepos, setWatchOwnRepos] = useState(false);
+  const [staleMonths, setStaleMonths] = useState(12);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -72,6 +73,7 @@ export default function PrefsModal({ open, prefs, onClose, onSaved }) {
     setSubKeywords(prefs.sub_keywords || []);
     setSubNotify(prefs.sub_notify !== false);
     setWatchOwnRepos(Boolean(prefs.watch_own_repos));
+    setStaleMonths(Number.isFinite(Number(prefs.stale_months)) ? Number(prefs.stale_months) : 12);
   }, [open, prefs]);
 
   const handleSave = async () => {
@@ -84,6 +86,7 @@ export default function PrefsModal({ open, prefs, onClose, onSaved }) {
         sub_keywords: subKeywords,
         sub_notify: subNotify,
         watch_own_repos: watchOwnRepos,
+        stale_months: staleMonths,
       });
       onSaved?.(res.prefs);
       message.success('屏蔽与订阅规则已保存');
@@ -106,6 +109,29 @@ export default function PrefsModal({ open, prefs, onClose, onSaved }) {
       okText="保存规则"
     >
       <div className="tr-pref-stack">
+        <div className="tr-pref-card">
+          <div className="tr-pref-row">
+            <div>
+              <div className="tr-pref-title">过时项目自动折叠隐藏</div>
+              <div className="tr-pref-desc">在热门榜单、AI 找项目与我的收藏中，超过设定时长未更新代码的项目自动折叠，减少筛选干扰（随时可一键展开）</div>
+            </div>
+            <Select
+              size="small"
+              value={staleMonths}
+              onChange={setStaleMonths}
+              style={{ width: 128 }}
+              options={[
+                { value: 0, label: '关闭（不隐藏）' },
+                { value: 3, label: '超过 3 个月' },
+                { value: 6, label: '超过 6 个月' },
+                { value: 12, label: '超过 1 年' },
+                { value: 18, label: '超过 18 个月' },
+                { value: 24, label: '超过 2 年' },
+                { value: 36, label: '超过 3 年' },
+              ]}
+            />
+          </div>
+        </div>
         <div className="tr-pref-card">
           <div className="tr-pref-row">
             <div>

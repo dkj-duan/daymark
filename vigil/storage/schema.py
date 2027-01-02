@@ -658,6 +658,7 @@ CREATE TABLE IF NOT EXISTS gh_favs (
     status         TEXT NOT NULL DEFAULT '',
     latest_release TEXT NOT NULL DEFAULT '',
     release_at     TEXT NOT NULL DEFAULT '',
+    pushed_at      TEXT NOT NULL DEFAULT '',
     created_at     INTEGER NOT NULL,
     device_id      TEXT NOT NULL DEFAULT '',
     rev            INTEGER NOT NULL DEFAULT 1,

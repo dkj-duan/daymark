@@ -508,6 +508,7 @@ def get_prefs(storage) -> dict:
         "sub_keywords": gv["sub_keywords"],
         "sub_notify": gv["sub_notify"],
         "watch_own_repos": gv["watch_own_repos"],
+        "stale_months": gv["stale_months"],
         "has_token": gv["has_token"],
     }
 
@@ -522,6 +523,11 @@ def save_prefs(storage, patch: dict) -> dict:
         raw["sub_notify"] = bool(patch["sub_notify"])
     if "watch_own_repos" in patch:
         raw["watch_own_repos"] = bool(patch["watch_own_repos"])
+    if "stale_months" in patch:
+        try:
+            raw["stale_months"] = max(0, min(60, int(patch["stale_months"])))
+        except (TypeError, ValueError):
+            pass
     storage.set_setting("github", raw)
     return get_prefs(storage)
 
@@ -578,17 +584,27 @@ def sync_github_stars(storage, import_to_favs: bool = False, max_pages: int = 3)
             if not fn or "/" not in fn:
                 continue
             repos.append(fn)
-            if import_to_favs and storage.gh_fav_get(fn) is None:
-                storage.gh_fav_add({
-                    "repo": fn,
-                    "name": fn,
-                    "desc": str(raw.get("description") or "")[:300],
-                    "url": str(raw.get("html_url") or f"https://github.com/{fn}"),
-                    "stars": int(raw.get("stargazers_count") or 0),
-                    "lang": str(raw.get("language") or ""),
-                    "topics": [str(t) for t in (raw.get("topics") or [])][:6],
-                })
-                imported += 1
+            pushed_day = str(raw.get("pushed_at") or raw.get("updated_at") or "")[:10]
+            if import_to_favs:
+                existing = storage.gh_fav_get(fn)
+                if existing is None:
+                    storage.gh_fav_add({
+                        "repo": fn,
+                        "name": fn,
+                        "desc": str(raw.get("description") or "")[:300],
+                        "url": str(raw.get("html_url") or f"https://github.com/{fn}"),
+                        "stars": int(raw.get("stargazers_count") or 0),
+                        "lang": str(raw.get("language") or ""),
+                        "topics": [str(t) for t in (raw.get("topics") or [])][:6],
+                        "pushed_at": pushed_day,
+                    })
+                    imported += 1
+                elif pushed_day and not existing.get("pushed_at"):
+                    storage.gh_fav_update_meta(
+                        fn,
+                        pushed_at=pushed_day,
+                        stars=int(raw.get("stargazers_count") or existing.get("stars") or 0),
+                    )
         if len(data) < 100:
             break
     count = storage.gh_starred_replace(repos)

@@ -249,6 +249,7 @@ DEFAULTS: dict[str, Any] = {
         "sub_keywords": [],
         "sub_notify": True,
         "watch_own_repos": False,
+        "stale_months": 12,
     },
     # 文件管理 / 本地搜索索引。roots = 要扫描建立索引的根目录（绝对路径，最多
     # 20 个；「一键全盘」= 全部本地磁盘的盘符根）；auto_interval_min = 定时增量
@@ -1143,6 +1144,7 @@ def github_view(stored: dict | None) -> dict:
         "sub_keywords": _clean_str_list(raw.get("sub_keywords")),
         "sub_notify": bool(raw.get("sub_notify", DEFAULTS["github"]["sub_notify"])),
         "watch_own_repos": bool(raw.get("watch_own_repos", DEFAULTS["github"]["watch_own_repos"])),
+        "stale_months": _clamp_int(raw.get("stale_months", DEFAULTS["github"]["stale_months"]), 0, 60, DEFAULTS["github"]["stale_months"]),
     }
 
 

@@ -83,6 +83,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
   const [hideSuspect, setHideSuspect] = useState(false);
   const [hideFav, setHideFav] = useState(false);
   const [showBlocked, setShowBlocked] = useState(false);
+  const [showStaleBoard, setShowStaleBoard] = useState(false);
 
   // 用户状态：收藏 / 已读 / 账号 Star / 屏蔽与订阅偏好
   const [favItems, setFavItems] = useState([]);
@@ -93,9 +94,12 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
   const [starredSet, setStarredSet] = useState(() => new Set());
   const [prefs, setPrefs] = useState(null);
 
-  // 收藏夹筛选与备注编辑弹窗
+  // 收藏夹筛选、排序与备注编辑弹窗
   const [favStatusFilter, setFavStatusFilter] = useState('all');
   const [favTagFilter, setFavTagFilter] = useState('');
+  const [favLangFilter, setFavLangFilter] = useState('');
+  const [favSortBy, setFavSortBy] = useState('created'); // created | pushed | stars | name
+  const [hideStaleFavs, setHideStaleFavs] = useState(true);
   const [favSearch, setFavSearch] = useState('');
   const [checkingReleases, setCheckingReleases] = useState(false);
   const [syncingStars, setSyncingStars] = useState(false);
@@ -111,6 +115,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
   const [aiExclArchived, setAiExclArchived] = useState(true);
   const [aiExclAwesome, setAiExclAwesome] = useState(true);
   const [aiExclStarred, setAiExclStarred] = useState(false);
+  const [aiExclStale, setAiExclStale] = useState(true);
   const [aiLimit, setAiLimit] = useState(20);
   const [aiRes, setAiRes] = useState(null);
   const [aiSearching, setAiSearching] = useState(false);
@@ -264,10 +269,22 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
   };
 
   // ---------- 筛选与排序 ----------
+  const staleMonths = Number.isFinite(Number(prefs?.stale_months)) ? Number(prefs.stale_months) : 12;
+  const staleCutoff = useMemo(
+    () => (staleMonths > 0 ? dayjs().subtract(staleMonths, 'month').format('YYYY-MM-DD') : ''),
+    [staleMonths],
+  );
+  const isItemStale = useCallback((it) => {
+    if (!staleCutoff) return false;
+    const actDate = String(it.pushed_at || it.release_at || it.updated_at || '').slice(0, 10);
+    return Boolean(actDate && actDate.length === 10 && actDate < staleCutoff);
+  }, [staleCutoff]);
+
   const rawBoardItems = data?.items || [];
-  const { visibleItems, blockedCount } = useMemo(() => {
+  const { visibleItems, blockedCount, staleBoardCount } = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     let blocked = 0;
+    let staleCnt = 0;
     const list = [];
     rawBoardItems.forEach((it, idx) => {
       const repo = it.full_name || '';
@@ -275,6 +292,11 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
       if (bReason) {
         blocked += 1;
         if (!showBlocked) return;
+      }
+      const stale = isItemStale(it);
+      if (stale) {
+        staleCnt += 1;
+        if (!showStaleBoard) return;
       }
       if (onlyNew && !it.new_entry) return;
       if (onlyUnread && readSet.has(repo)) return;
@@ -284,38 +306,64 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
         const hay = `${repo} ${it.desc || ''} ${transMap[repo] || ''} ${it.lang || ''} ${(it.topics || []).join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return;
       }
-      list.push({ ...it, _origRank: idx + 1, _blockedReason: bReason });
+      list.push({ ...it, _origRank: idx + 1, _blockedReason: bReason, _isStale: stale });
     });
 
     if (sortBy === 'gained') {
       list.sort((a, b) => (Number(b.gained || b.delta_stars || 0) - Number(a.gained || a.delta_stars || 0)));
     } else if (sortBy === 'stars') {
       list.sort((a, b) => Number(b.stars || 0) - Number(a.stars || 0));
+    } else if (sortBy === 'pushed') {
+      list.sort((a, b) => String(b.pushed_at || b.updated_at || b.created_at || '').localeCompare(String(a.pushed_at || a.updated_at || a.created_at || '')));
     } else if (sortBy === 'created') {
       list.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
     }
-    return { visibleItems: list, blockedCount: blocked };
-  }, [rawBoardItems, prefs, showBlocked, onlyNew, onlyUnread, hideSuspect, hideFav, filterText, transMap, sortBy, readSet, favs]);
+    return { visibleItems: list, blockedCount: blocked, staleBoardCount: staleCnt };
+  }, [rawBoardItems, prefs, showBlocked, showStaleBoard, isItemStale, onlyNew, onlyUnread, hideSuspect, hideFav, filterText, transMap, sortBy, readSet, favs]);
 
-  // 收藏夹全部标签与筛选结果
+  // 收藏夹全部标签、语言、排序与过时折叠
   const allFavTags = useMemo(() => {
     const s = new Set();
     favItems.forEach((f) => (f.tags || []).forEach((t) => s.add(t)));
     return Array.from(s).sort();
   }, [favItems]);
 
-  const visibleFavs = useMemo(() => {
+  const allFavLangs = useMemo(() => {
+    const s = new Set();
+    favItems.forEach((f) => { if (f.lang) s.add(f.lang); });
+    return Array.from(s).sort();
+  }, [favItems]);
+
+  const { visibleFavs, staleFavCount } = useMemo(() => {
     const q = favSearch.trim().toLowerCase();
-    return favItems.filter((f) => {
-      if (favStatusFilter !== 'all' && (f.status || '') !== favStatusFilter) return false;
-      if (favTagFilter && !(f.tags || []).includes(favTagFilter)) return false;
+    let staleCnt = 0;
+    const out = [];
+    for (const f of favItems) {
+      if (favStatusFilter !== 'all' && (f.status || '') !== favStatusFilter) continue;
+      if (favTagFilter && !(f.tags || []).includes(favTagFilter)) continue;
+      if (favLangFilter && (f.lang || '') !== favLangFilter) continue;
       if (q) {
         const hay = `${f.repo} ${f.desc || ''} ${f.note || ''} ${(f.tags || []).join(' ')} ${f.lang || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (!hay.includes(q)) continue;
       }
-      return true;
-    });
-  }, [favItems, favStatusFilter, favTagFilter, favSearch]);
+      const stale = isItemStale(f);
+      if (stale) {
+        staleCnt += 1;
+        if (hideStaleFavs) continue;
+      }
+      out.push({ ...f, _isStale: stale });
+    }
+    if (favSortBy === 'pushed') {
+      out.sort((a, b) => String(b.pushed_at || b.release_at || '').localeCompare(String(a.pushed_at || a.release_at || '')));
+    } else if (favSortBy === 'stars') {
+      out.sort((a, b) => Number(b.stars || 0) - Number(a.stars || 0));
+    } else if (favSortBy === 'name') {
+      out.sort((a, b) => String(a.repo || '').localeCompare(String(b.repo || '')));
+    } else {
+      out.sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0));
+    }
+    return { visibleFavs: out, staleFavCount: staleCnt };
+  }, [favItems, favStatusFilter, favTagFilter, favLangFilter, favSearch, favSortBy, hideStaleFavs, isItemStale]);
 
   const digestBoardItems = useMemo(
     () => visibleItems.map((it) => ({ ...it, desc_zh: transMap[it.full_name] || '' })),
@@ -362,6 +410,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
           lang: it.lang || '',
           topics: it.topics || [],
           ai: it.ai || '',
+          pushed_at: it.pushed_at || it.updated_at || '',
         });
         message.success('已加入收藏');
       }
@@ -549,6 +598,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
     const nextArchived = opts.excludeArchived ?? aiExclArchived;
     const nextAwesome = opts.excludeAwesome ?? aiExclAwesome;
     const nextStarred = opts.excludeStarred ?? aiExclStarred;
+    const nextStale = opts.excludeStale ?? aiExclStale;
     const nextLimit = opts.limit ?? aiLimit;
 
     if (q && q !== aiQuery) setAiQuery(q);
@@ -566,6 +616,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
         exclude_archived: nextArchived,
         exclude_awesome: nextAwesome,
         exclude_starred: nextStarred,
+        max_stale_months: nextStale ? staleMonths : 0,
       };
       if (overrides) payload.overrides = overrides;
       const d = await api('POST', '/api/trending/ai-search', payload);
@@ -1023,11 +1074,12 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
               size="small"
               value={sortBy}
               onChange={setSortBy}
-              style={{ width: 118 }}
+              style={{ width: 122 }}
               options={[
                 { value: 'default', label: '默认排名' },
                 { value: 'gained', label: '新增星标 ↓' },
                 { value: 'stars', label: '总星标 ↓' },
+                { value: 'pushed', label: '最近活跃 ↓' },
                 { value: 'created', label: '最新创建' },
               ]}
             />
@@ -1037,6 +1089,12 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
               <button type="button" className={`trend-fchip${hideSuspect ? ' active' : ''}`} onClick={() => setHideSuspect((v) => !v)}>隐藏存疑</button>
               <button type="button" className={`trend-fchip${hideFav ? ' active' : ''}`} onClick={() => setHideFav((v) => !v)}>隐藏已收藏</button>
             </div>
+            {staleBoardCount > 0 && (
+              <button type="button" className="trend-blocked-toggle" onClick={() => setShowStaleBoard((v) => !v)}>
+                <EyeInvisibleOutlined />
+                <span>{showStaleBoard ? `折叠过时 (${staleBoardCount})` : `已折叠超 ${staleMonths} 月未更 ${staleBoardCount} 条`}</span>
+              </button>
+            )}
             {blockedCount > 0 && (
               <button type="button" className="trend-blocked-toggle" onClick={() => setShowBlocked((v) => !v)}>
                 <EyeInvisibleOutlined />
@@ -1081,6 +1139,13 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
             setAiExclStarred(next);
             if (aiQuery.trim() && aiRes) runAiSearch(aiQuery, { excludeStarred: next });
           }}
+          excludeStale={aiExclStale}
+          onToggleStale={() => {
+            const next = !aiExclStale;
+            setAiExclStale(next);
+            if (aiQuery.trim() && aiRes) runAiSearch(aiQuery, { excludeStale: next });
+          }}
+          staleMonths={staleMonths}
           starredCount={starredSet.size}
           limit={aiLimit}
           onLimitChange={(nextLim) => {
@@ -1125,8 +1190,31 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
                 placeholder="搜收藏仓库 / 备注 / 标签"
                 value={favSearch}
                 onChange={(e) => setFavSearch(e.target.value)}
-                style={{ width: 230 }}
+                style={{ width: 210 }}
               />
+              <Select
+                size="small"
+                value={favSortBy}
+                onChange={setFavSortBy}
+                style={{ width: 118 }}
+                options={[
+                  { value: 'created', label: '最近收藏' },
+                  { value: 'pushed', label: '最近活跃 ↓' },
+                  { value: 'stars', label: '总星标 ↓' },
+                  { value: 'name', label: '名称 A-Z' },
+                ]}
+              />
+              {allFavLangs.length > 0 && (
+                <Select
+                  size="small"
+                  allowClear
+                  placeholder="全部语言"
+                  value={favLangFilter || undefined}
+                  onChange={(v) => setFavLangFilter(v || '')}
+                  style={{ width: 112 }}
+                  options={allFavLangs.map((l) => ({ value: l, label: l }))}
+                />
+              )}
               <Space size={8} style={{ marginLeft: 'auto' }}>
                 <Button size="small" icon={<TagOutlined />} loading={checkingReleases} onClick={checkReleases}>
                   检测 Release 更新
@@ -1136,15 +1224,32 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
                 </Button>
               </Space>
             </div>
-            {allFavTags.length > 0 && (
+            {(allFavTags.length > 0 || staleMonths > 0) && (
               <div className="trend-toolbar-row sub">
-                <div className="trend-filter-chips">
-                  <button type="button" className={`trend-fchip${!favTagFilter ? ' active' : ''}`} onClick={() => setFavTagFilter('')}>全部标签</button>
-                  {allFavTags.map((t) => (
-                    <button key={t} type="button" className={`trend-fchip${favTagFilter === t ? ' active' : ''}`}
-                      onClick={() => setFavTagFilter(favTagFilter === t ? '' : t)}>{t}</button>
-                  ))}
-                </div>
+                {allFavTags.length > 0 && (
+                  <div className="trend-filter-chips">
+                    <button type="button" className={`trend-fchip${!favTagFilter ? ' active' : ''}`} onClick={() => setFavTagFilter('')}>全部标签</button>
+                    {allFavTags.map((t) => (
+                      <button key={t} type="button" className={`trend-fchip${favTagFilter === t ? ' active' : ''}`}
+                        onClick={() => setFavTagFilter(favTagFilter === t ? '' : t)}>{t}</button>
+                    ))}
+                  </div>
+                )}
+                {staleMonths > 0 && (
+                  <button
+                    type="button"
+                    className="trend-blocked-toggle"
+                    style={{ marginLeft: 'auto' }}
+                    onClick={() => setHideStaleFavs((v) => !v)}
+                  >
+                    <EyeInvisibleOutlined />
+                    <span>
+                      {hideStaleFavs
+                        ? (staleFavCount > 0 ? `已隐藏超 ${staleMonths} 月未更 ${staleFavCount} 条（点击展开）` : `自动隐藏超 ${staleMonths} 月未更`)
+                        : `已展开全部过时项目 (${staleFavCount})`}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
           </div>

@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Button, Input, InputNumber, Segmented, Select, Space, Tag, Tooltip,
 } from 'antd';
+import dayjs from 'dayjs';
 import {
-  AppstoreOutlined, CloudServerOutlined, ControlOutlined, FireOutlined,
-  HistoryOutlined, ReloadOutlined, RobotOutlined, SearchOutlined,
+  AppstoreOutlined, CloudServerOutlined, ControlOutlined, EyeInvisibleOutlined,
+  FireOutlined, HistoryOutlined, ReloadOutlined, RobotOutlined, SearchOutlined,
   SwapOutlined, ThunderboltOutlined, ToolOutlined,
 } from '@ant-design/icons';
 
@@ -297,6 +298,9 @@ export default function AiSearchPanel({
   onToggleAwesome,
   excludeStarred,
   onToggleStarred,
+  excludeStale,
+  onToggleStale,
+  staleMonths = 12,
   starredCount,
   limit,
   onLimitChange,
@@ -312,6 +316,47 @@ export default function AiSearchPanel({
   skeleton,
   renderCard,
 }) {
+  const [resultSort, setResultSort] = useState('default');
+  const [resultLang, setResultLang] = useState('');
+  const [showStaleResults, setShowStaleResults] = useState(false);
+
+  useEffect(() => {
+    setResultSort('default');
+    setResultLang('');
+    setShowStaleResults(false);
+  }, [res]);
+
+  const rawItems = res?.items || [];
+  const availableLangs = useMemo(() => {
+    const s = new Set();
+    rawItems.forEach((it) => { if (it.lang) s.add(it.lang); });
+    return Array.from(s).sort();
+  }, [rawItems]);
+
+  const { filteredItems, staleFoldedCount } = useMemo(() => {
+    const cutoff = staleMonths > 0 ? dayjs().subtract(staleMonths, 'month').format('YYYY-MM-DD') : '';
+    let staleCount = 0;
+    const out = [];
+    for (const it of rawItems) {
+      if (resultLang && (it.lang || '') !== resultLang) continue;
+      const actDate = String(it.pushed_at || it.updated_at || it.created_at || '').slice(0, 10);
+      const isStale = Boolean(cutoff && actDate && actDate < cutoff);
+      if (isStale) {
+        staleCount += 1;
+        if (excludeStale && !showStaleResults) continue;
+      }
+      out.push(it);
+    }
+    if (resultSort === 'pushed') {
+      out.sort((a, b) => String(b.pushed_at || b.updated_at || '').localeCompare(String(a.pushed_at || a.updated_at || '')));
+    } else if (resultSort === 'stars') {
+      out.sort((a, b) => Number(b.stars || 0) - Number(a.stars || 0));
+    } else if (resultSort === 'created') {
+      out.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+    }
+    return { filteredItems: out, staleFoldedCount: staleCount };
+  }, [rawItems, resultLang, resultSort, staleMonths, excludeStale, showStaleResults]);
+
   return (
     <>
       <div className="trend-ai-shell card">
@@ -386,6 +431,17 @@ export default function AiSearchPanel({
                 隐藏已 Star{starredCount > 0 ? ` (${starredCount})` : ''}
               </button>
             </Tooltip>
+            {staleMonths > 0 && (
+              <Tooltip title={`自动过滤超过 ${staleMonths} 个月未更新代码的过时仓库（可在右上角「订阅/屏蔽」调整时长）`}>
+                <button
+                  type="button"
+                  className={`trend-fchip${excludeStale ? ' active' : ''}`}
+                  onClick={onToggleStale}
+                >
+                  排除超 {staleMonths} 月未更
+                </button>
+              </Tooltip>
+            )}
           </div>
           <Select
             size="small"
@@ -410,10 +466,59 @@ export default function AiSearchPanel({
               onApplyOverrides={onApplyOverrides}
             />
           )}
-          {(res?.items || []).length ? (
+          {rawItems.length > 0 && (
+            <div className="trend-toolbar card" style={{ marginBottom: 10 }}>
+              <div className="trend-toolbar-row sub">
+                <Select
+                  size="small"
+                  value={resultSort}
+                  onChange={setResultSort}
+                  style={{ width: 128 }}
+                  options={[
+                    { value: 'default', label: 'AI 推荐排序' },
+                    { value: 'pushed', label: '最近活跃 ↓' },
+                    { value: 'stars', label: '总星标 ↓' },
+                    { value: 'created', label: '最新创建 ↓' },
+                  ]}
+                />
+                {availableLangs.length > 1 && (
+                  <Select
+                    size="small"
+                    allowClear
+                    placeholder="全部语言"
+                    value={resultLang || undefined}
+                    onChange={(v) => setResultLang(v || '')}
+                    style={{ width: 120 }}
+                    options={availableLangs.map((l) => ({ value: l, label: l }))}
+                  />
+                )}
+                <span style={{ fontSize: 12, color: 'var(--text3)' }}>
+                  展示 {filteredItems.length} / {rawItems.length} 项
+                  {Number(res?.stale_hidden_count || 0) > 0 && ` · 检索阶段已过滤 ${res.stale_hidden_count} 个过时项目`}
+                </span>
+                {staleFoldedCount > 0 && excludeStale && (
+                  <button
+                    type="button"
+                    className="trend-blocked-toggle"
+                    style={{ marginLeft: 'auto' }}
+                    onClick={() => setShowStaleResults((v) => !v)}
+                  >
+                    <EyeInvisibleOutlined />
+                    <span>{showStaleResults ? `折叠过时 (${staleFoldedCount})` : `已折叠过时 ${staleFoldedCount} 条`}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {filteredItems.length ? (
             <section className={`trend-list${viewMode === 'compact' ? ' is-compact card' : ''}`}>
-              {res.items.map((it) => renderCard(it, { showRank: false, isAiView: true }))}
+              {filteredItems.map((it) => renderCard(it, { showRank: false, isAiView: true }))}
             </section>
+          ) : rawItems.length ? (
+            <div className="trend-empty-wrap">
+              <p style={{ color: 'var(--text3)', marginBottom: 8 }}>当前筛选条件下无匹配结果</p>
+              <Button size="small" onClick={() => { setResultLang(''); setShowStaleResults(true); }}>显示全部结果</Button>
+            </div>
           ) : (
             <AiSearchEmpty
               onPick={(q, pickedMode) => onSearch(q, pickedMode ? { mode: pickedMode } : undefined)}

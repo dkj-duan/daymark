@@ -203,6 +203,10 @@ class TrendingApiMixin:
         except (TypeError, ValueError):
             limit = 20
         overrides = b.get("overrides") if isinstance(b.get("overrides"), dict) else None
+        try:
+            max_stale_months = max(0, min(60, int(b.get("max_stale_months") or 0)))
+        except (TypeError, ValueError):
+            max_stale_months = 0
         return 200, trending_search.ai_search(
             self.storage,
             str(b.get("q") or ""),
@@ -212,6 +216,7 @@ class TrendingApiMixin:
             exclude_archived=bool(b.get("exclude_archived", True)),
             exclude_awesome=bool(b.get("exclude_awesome", True)),
             exclude_starred=bool(b.get("exclude_starred", False)),
+            max_stale_months=max_stale_months,
             overrides=overrides,
         )
 

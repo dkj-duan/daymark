@@ -499,8 +499,10 @@ def _merge_score(item: dict, *, sort: str = "stars", today: datetime.date | None
                 recency = 0.8
             elif days <= 365:
                 recency = 0.2
+            elif days <= 730:
+                recency = -1.2
             else:
-                recency = -0.8
+                recency = -2.2
         except ValueError:
             pass
     if sort == "updated":
@@ -657,6 +659,7 @@ def ai_search(storage: object, query: str, limit: int = 20, *,
               exclude_archived: bool = True,
               exclude_awesome: bool = True,
               exclude_starred: bool = False,
+              max_stale_months: int = 0,
               overrides: dict | None = None) -> dict:
     """自然语言找 GitHub 项目。永远返回 ok 字段（错误放 error，由页面内展示），
     与榜单接口「永远 200」的口径一致。
@@ -689,6 +692,14 @@ def ai_search(storage: object, query: str, limit: int = 20, *,
         plan, llm_state = _plan_with_llm(storage, q, mode=mode)
         if plan is None:
             plan = _plan_fallback(q, mode=mode)
+
+    stale_months = max(0, min(60, int(max_stale_months or 0)))
+    stale_cutoff = ""
+    if stale_months > 0:
+        stale_cutoff = (datetime.date.today() - datetime.timedelta(days=stale_months * 30)).isoformat()
+        explicit_pushed = isinstance(overrides, dict) and bool(overrides.get("pushed_after"))
+        if not explicit_pushed and (not plan.get("pushed_after") or plan["pushed_after"] < stale_cutoff):
+            plan["pushed_after"] = stale_cutoff
 
     routes = plan.get("queries") or [{"q": plan["q"], "label": "主检索"}]
     token = _gh_token(storage)
@@ -894,6 +905,17 @@ def ai_search(storage: object, query: str, limit: int = 20, *,
             ).strip("（）")
 
     # 融合粗排（多路或有富信息时启用智能分；单路无 Key 保持 GitHub 原始排序）
+    stale_hidden = 0
+    if stale_cutoff:
+        fresh_items = []
+        for it in filtered:
+            pushed = str(it.get("pushed_at") or it.get("updated_at") or "")[:10]
+            if _DATE_RE.match(pushed) and pushed < stale_cutoff:
+                stale_hidden += 1
+                continue
+            fresh_items.append(it)
+        if fresh_items:
+            filtered = fresh_items
     if len(routes) > 1 or relaxed or "graphql" in engines_used:
         filtered.sort(key=lambda it: _merge_score(it, sort=plan["sort"]), reverse=True)
 
@@ -928,8 +950,12 @@ def ai_search(storage: object, query: str, limit: int = 20, *,
         "reranked": reranked,
         "engine": engine_label,
         "relaxed": relaxed,
+        "stale_hidden_count": stale_hidden,
         "error": None,
     }
+
+
+search_repos = ai_search
 
 
 # ---------- 搜索结果的 AI 解读 ----------

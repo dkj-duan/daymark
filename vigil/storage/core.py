@@ -200,7 +200,8 @@ class Storage(
                          ("note", "TEXT NOT NULL DEFAULT ''"),
                          ("status", "TEXT NOT NULL DEFAULT ''"),
                          ("latest_release", "TEXT NOT NULL DEFAULT ''"),
-                         ("release_at", "TEXT NOT NULL DEFAULT ''")):
+                         ("release_at", "TEXT NOT NULL DEFAULT ''"),
+                         ("pushed_at", "TEXT NOT NULL DEFAULT ''")):
             self._add_column("gh_favs", col, ddl)
         # 自动化任务从「AI 现场编排」改成「节点图」：老库补 graph 列，
         # 存量任务 graph 为空——界面会提示「还没有流程，用一句话生成一个」。

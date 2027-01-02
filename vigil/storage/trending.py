@@ -96,6 +96,7 @@ class TrendingStorageMixin:
             "status": (r["status"] if "status" in keys else "") or "",
             "latest_release": (r["latest_release"] if "latest_release" in keys else "") or "",
             "release_at": (r["release_at"] if "release_at" in keys else "") or "",
+            "pushed_at": (r["pushed_at"] if "pushed_at" in keys else "") or "",
             "created_at": r["created_at"],
         }
 
@@ -113,15 +114,17 @@ class TrendingStorageMixin:
             topics = []
         device = self.sync_device_id()
         t = now_ms()
+        pushed_at = str(meta.get("pushed_at") or meta.get("updated_at") or "")[:10]
         with self._lock:
             rev_at = self._hlc_next()
             self._db.execute(
                 "INSERT INTO gh_favs (repo, name, desc, url, stars, lang, topics, ai, "
-                "created_at, device_id, rev, rev_at, updated_at, deleted_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL) "
+                "pushed_at, created_at, device_id, rev, rev_at, updated_at, deleted_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL) "
                 "ON CONFLICT(repo) DO UPDATE SET name = excluded.name, "
                 "desc = excluded.desc, url = excluded.url, stars = excluded.stars, "
                 "lang = excluded.lang, topics = excluded.topics, "
+                "pushed_at = CASE WHEN excluded.pushed_at != '' THEN excluded.pushed_at ELSE gh_favs.pushed_at END, "
                 "ai = CASE WHEN excluded.ai != '' THEN excluded.ai ELSE gh_favs.ai END, "
                 "device_id = excluded.device_id, rev = gh_favs.rev + 1, "
                 "rev_at = excluded.rev_at, updated_at = excluded.updated_at, "
@@ -130,7 +133,7 @@ class TrendingStorageMixin:
                  str(meta.get("url") or ""), to_int(meta.get("stars")),
                  str(meta.get("lang") or ""),
                  json.dumps([str(x) for x in topics], ensure_ascii=False),
-                 str(meta.get("ai") or ""), t, device, rev_at, t))
+                 str(meta.get("ai") or ""), pushed_at, t, device, rev_at, t))
             self._commit()
 
     def gh_fav_remove(self, repo: str) -> bool:
@@ -173,7 +176,7 @@ class TrendingStorageMixin:
 
     def gh_fav_update_meta(self, repo: str, *, tags=None, note=None,
                            status=None, latest_release=None,
-                           release_at=None, stars=None, ai=None) -> dict | None:
+                           release_at=None, pushed_at=None, stars=None, ai=None) -> dict | None:
         """更新已收藏项目的进阶元数据（标签/备注/状态/最新 Release/星标/解读）。"""
         repo = str(repo or "").strip()
         if not repo:
@@ -199,6 +202,9 @@ class TrendingStorageMixin:
         if release_at is not None:
             sets.append("release_at = ?")
             params.append(str(release_at)[:32])
+        if pushed_at is not None:
+            sets.append("pushed_at = ?")
+            params.append(str(pushed_at)[:10])
         if stars is not None:
             sets.append("stars = ?")
             params.append(to_int(stars))
