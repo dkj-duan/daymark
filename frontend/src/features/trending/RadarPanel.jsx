@@ -153,7 +153,7 @@ function RadarTaskCard({ task, busy, onEdit, onEnable, onRun, onDelete }) {
   );
 }
 
-function RadarHit({ hit, taskName, fav, onOpen, onFav, onTodo, onIgnore, onRead }) {
+function RadarHit({ hit, taskName, fav, onOpen, onFav, onTodo, onEval, onIgnore, onRead }) {
   return (
     <article className="trend-radar-hit">
       <div className="trend-radar-hit-main">
@@ -176,6 +176,7 @@ function RadarHit({ hit, taskName, fav, onOpen, onFav, onTodo, onIgnore, onRead 
           {fav ? '取消收藏' : '收藏'}
         </Button>
         <Button size="small" type="text" onClick={onTodo}>加入试用待办</Button>
+        {onEval && <Button size="small" type="text" onClick={onEval}>Agent 评测</Button>}
         {!hit.seen && <Button size="small" type="text" onClick={onRead}>标为已读</Button>}
         <Button size="small" type="text" onClick={onIgnore}>忽略</Button>
       </Space>
@@ -183,7 +184,7 @@ function RadarHit({ hit, taskName, fav, onOpen, onFav, onTodo, onIgnore, onRead 
   );
 }
 
-export default function RadarPanel({ favs, onToggleFav, onOpenDetail, onCreateTodo, onRefreshFavs }) {
+export default function RadarPanel({ favs, onToggleFav, onOpenDetail, onCreateTodo, onEval, onRefreshFavs }) {
   const { message } = App.useApp();
   const [tasks, setTasks] = useState([]);
   const [hits, setHits] = useState([]);
@@ -340,6 +341,7 @@ export default function RadarPanel({ favs, onToggleFav, onOpenDetail, onCreateTo
                 key={hit.id} hit={hit} taskName={taskNames.get(hit.task_id)} fav={favs?.has(hit.repo)}
                 onOpen={() => { onOpenDetail(hit.repo, item); if (!hit.seen) markHit(hit, { seen: true }); }}
                 onFav={() => onToggleFav(item)} onTodo={() => onCreateTodo(item)}
+                onEval={onEval ? () => onEval(item) : undefined}
                 onRead={() => markHit(hit, { seen: true })}
                 onIgnore={() => markHit(hit, { dismissed: true })}
               />

@@ -8,7 +8,7 @@ import {
 import dayjs from 'dayjs';
 import {
   BarsOutlined, BellOutlined, CheckSquareOutlined, CompassOutlined,
-  CopyOutlined, DiffOutlined, DownloadOutlined,
+  CopyOutlined, DiffOutlined, DownloadOutlined, ExperimentOutlined,
   EyeInvisibleOutlined, FileTextOutlined, GithubOutlined, KeyOutlined,
   LinkOutlined, LoadingOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, SearchOutlined,
   StarFilled, StarOutlined, StopOutlined, SyncOutlined, TagOutlined,
@@ -30,6 +30,7 @@ import MyReposPanel from '../features/trending/MyReposPanel.jsx';
 import AiSearchPanel from '../features/trending/AiSearchPanel.jsx';
 import RadarPanel from '../features/trending/RadarPanel.jsx';
 import CommunityBoardsPanel from '../features/trending/CommunityBoardsPanel.jsx';
+import RepoEvalModal from '../features/trending/RepoEvalModal.jsx';
 import {
   cloneCmd, FAV_STATUS_OPTIONS, favStatusMeta, fmtDelta, fmtStars,
   langColor, matchBlockedReason, matchSubKeywords,
@@ -140,6 +141,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
   // 抽屉与弹窗
   const [drawerRepo, setDrawerRepo] = useState('');
   const [drawerExtraItem, setDrawerExtraItem] = useState(null);
+  const [evalTarget, setEvalTarget] = useState(null);
   const [compareRepos, setCompareRepos] = useState([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
@@ -412,6 +414,12 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
     if (!repo) return;
     setDrawerExtraItem(item);
     setDrawerRepo(repo);
+  }, []);
+
+  const openEvalModal = useCallback((it) => {
+    const repo = typeof it === 'string' ? it : (it?.full_name || it?.repo || '');
+    if (!repo) return;
+    setEvalTarget({ repo, meta: typeof it === 'object' ? it : null });
   }, []);
 
   // ---------- 操作动作 ----------
@@ -877,6 +885,9 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
                 <Tooltip title="找类似 / 开源替代">
                   <Button size="small" type="text" icon={<CompassOutlined />} onClick={() => findSimilarRepo(it)} />
                 </Tooltip>
+                <Tooltip title="Agent 自动化评测">
+                  <Button size="small" type="text" icon={<ExperimentOutlined />} onClick={() => openEvalModal(it)} />
+                </Tooltip>
                 <Tooltip title="加入待办试用">
                   <Button size="small" type="text" icon={<CheckSquareOutlined />} onClick={() => sendToTodo(it)} />
                 </Tooltip>
@@ -1056,6 +1067,7 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
             onToggleFav={toggleFav}
             onOpenDetail={openRepoDetail}
             onCreateTodo={sendToTodo}
+            onEval={openEvalModal}
             onRefreshFavs={loadFavs}
           />
         </div>
@@ -1394,6 +1406,37 @@ export default function TrendingPage({ initialTab = null, initialRepo = null, in
         onAiSaved={handleAiSaved}
         onToNote={sendToNote}
         onToTodo={sendToTodo}
+        onEval={openEvalModal}
+      />
+
+      {/* Agent 自动化项目评测与沙盒试用 */}
+      <RepoEvalModal
+        open={Boolean(evalTarget?.repo)}
+        repo={evalTarget?.repo || ''}
+        repoMeta={evalTarget?.meta || null}
+        onClose={() => setEvalTarget(null)}
+        onSavedNote={(uid) => {
+          if (uid && go) {
+            message.info({
+              content: (
+                <span>
+                  评测报告已保存，
+                  <button
+                    type="button"
+                    style={{
+                      border: 0, background: 'none', padding: 0,
+                      color: 'var(--primary)', cursor: 'pointer', textDecoration: 'underline',
+                    }}
+                    onClick={() => go(`#/notes/${uid}`)}
+                  >
+                    点击查看笔记
+                  </button>
+                </span>
+              ),
+              duration: 5,
+            });
+          }
+        }}
       />
 
       {/* 多项目星标趋势对比 */}

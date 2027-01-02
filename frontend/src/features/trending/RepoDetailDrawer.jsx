@@ -4,7 +4,7 @@ import {
 } from 'antd';
 import {
   ArrowDownOutlined, BranchesOutlined, CheckOutlined, CheckSquareOutlined, CopyOutlined, DiffOutlined,
-  DownOutlined, EyeOutlined, FileTextOutlined, GithubOutlined, InboxOutlined, IssuesCloseOutlined,
+  DownOutlined, ExperimentOutlined, EyeOutlined, FileTextOutlined, GithubOutlined, InboxOutlined, IssuesCloseOutlined,
   LeftOutlined, LineChartOutlined, LoadingOutlined, ReadOutlined, ReloadOutlined, RightOutlined,
   RobotOutlined, SafetyCertificateOutlined, SendOutlined, StarFilled, StarOutlined,
   StopOutlined, TagOutlined,
@@ -63,6 +63,7 @@ export default function RepoDetailDrawer({
   onAiSaved,
   onToNote,
   onToTodo,
+  onEval,
 }) {
   const [tab, setTab] = useState('readme');
   const [loading, setLoading] = useState(false);
@@ -610,6 +611,18 @@ export default function RepoDetailDrawer({
         <span className="trd-act-sep" />
 
         <div className="trd-act-group">
+          {onEval && (
+            <Tooltip title="配置关注点并用 Agent 自动评测（静态深查 / Docker / SSH 沙盒）">
+              <button
+                type="button"
+                className="trd-btn is-primary-soft"
+                onClick={() => onEval({ ...meta, full_name: repoName })}
+              >
+                <ExperimentOutlined />
+                <span>Agent 评测</span>
+              </button>
+            </Tooltip>
+          )}
           <button type="button" className="trd-btn is-ghost" onClick={() => onToTodo?.({ ...meta, full_name: repoName })}>
             <CheckSquareOutlined />
             <span>待办</span>
