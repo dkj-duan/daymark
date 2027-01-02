@@ -55,6 +55,13 @@ DEFAULTS: dict[str, Any] = {
         "hotkey_enabled": True,
         "hotkey": "ctrl+alt+t",
     },
+    "repo_eval": {
+        "default_mode": "static",
+        "default_focus": ["deploy", "compat", "arch", "security", "activity"],
+        "custom_concerns": "",
+        "default_ssh_host_id": "",
+        "docker_timeout_sec": 120,
+    },
     "ssh": {
         "quick_hotkey_enabled": True,
         "quick_hotkey": "ctrl+alt+s",

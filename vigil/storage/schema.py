@@ -711,6 +711,29 @@ CREATE INDEX IF NOT EXISTS idx_gh_radar_hits_feed ON gh_radar_hits (dismissed, i
 CREATE INDEX IF NOT EXISTS idx_gh_radar_hits_unread ON gh_radar_hits (task_id)
     WHERE seen = 0 AND dismissed = 0;
 
+-- GitHub 项目评测历史与报告。
+CREATE TABLE IF NOT EXISTS repo_eval_runs (
+    id              TEXT PRIMARY KEY,
+    repo            TEXT NOT NULL,
+    mode            TEXT NOT NULL DEFAULT 'static',
+    focus_json      TEXT NOT NULL DEFAULT '[]',
+    custom_concerns TEXT NOT NULL DEFAULT '',
+    ssh_host_id     TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'queued',
+    stage           TEXT NOT NULL DEFAULT '',
+    progress        INTEGER NOT NULL DEFAULT 0,
+    logs            TEXT NOT NULL DEFAULT '',
+    report_md       TEXT NOT NULL DEFAULT '',
+    verdict         TEXT NOT NULL DEFAULT '',
+    score           INTEGER NOT NULL DEFAULT 0,
+    note_uid        TEXT NOT NULL DEFAULT '',
+    error           TEXT NOT NULL DEFAULT '',
+    created_at      INTEGER NOT NULL,
+    finished_at     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_repo_eval_repo_created
+    ON repo_eval_runs (repo COLLATE NOCASE, created_at DESC);
+
 -- GitHub 热榜描述译文缓存（跨重启 0ms 瞬开、不重复耗翻译额度）
 CREATE TABLE IF NOT EXISTS gh_desc_i18n (
     key        TEXT PRIMARY KEY,

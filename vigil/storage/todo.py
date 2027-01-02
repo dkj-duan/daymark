@@ -144,7 +144,7 @@ class TodoStorageMixin:
     def update_todo(self, tid: int, **fields):
         """白名单部分更新；改动截止/提醒时间后重置已提醒标记（重新可提醒）。"""
         allowed = ("title", "notes", "subtasks", "priority", "tags",
-                   "due_at", "remind_at", "repeat", "pinned")
+                   "due_at", "remind_at", "repeat", "pinned", "source_note_uid")
         sets, args = [], []
         for k in allowed:
             if k not in fields:

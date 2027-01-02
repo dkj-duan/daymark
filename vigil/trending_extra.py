@@ -791,7 +791,7 @@ def create_research_note(storage, repo: str, *, desc: str = "", url: str = "",
 
 
 def create_trial_todo(storage, repo: str, *, desc: str = "", url: str = "",
-                      lang: str = "") -> int:
+                      lang: str = "", source_note_uid: str = "") -> int:
     repo = str(repo or "").strip()
     url = str(url or f"https://github.com/{repo}")
     note_lines = [url]
@@ -804,4 +804,5 @@ def create_trial_todo(storage, repo: str, *, desc: str = "", url: str = "",
         priority=1,
         tags=tags,
         source="github_trending",
+        source_note_uid=source_note_uid,
     )

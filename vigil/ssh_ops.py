@@ -163,7 +163,7 @@ def validate_readonly_command(command: str) -> str:
 
 def _exec_client(client, command: str, timeout: float = DEFAULT_INSPECT_TIMEOUT,
                  max_chars: int = MAX_INSPECT_OUTPUT_CHARS,
-                 *, redact: bool = True) -> dict[str, Any]:
+                 *, redact: bool = True, cancel_event=None) -> dict[str, Any]:
     """在 paramiko SSHClient 上执行单条非交互命令，带硬超时、退出码与截断保护。"""
     t0 = time.perf_counter()
     chan = None
@@ -174,34 +174,27 @@ def _exec_client(client, command: str, timeout: float = DEFAULT_INSPECT_TIMEOUT,
         except Exception as exc:
             log.debug("关闭 exec stdin 忽略：%s", exc)
         chan = stdout.channel
-        deadline = time.time() + max(1.0, float(timeout))
+        deadline = time.monotonic() + max(1.0, float(timeout))
         out_chunks: list[bytes] = []
         err_chunks: list[bytes] = []
         byte_limit = max_chars * 4
         total_bytes = 0
         timed_out = False
-        while True:
+        while total_bytes < byte_limit and not (cancel_event and cancel_event.is_set()):
             got = False
-            while chan.recv_ready():
-                chunk = chan.recv(8192)
-                if not chunk:
-                    break
-                out_chunks.append(chunk)
+            for ready, recv, chunks in ((chan.recv_ready, chan.recv, out_chunks),
+                                        (chan.recv_stderr_ready, chan.recv_stderr, err_chunks)):
+                remaining = byte_limit - total_bytes
+                if remaining <= 0 or not ready():
+                    continue
+                chunk = recv(min(8192, remaining))
+                chunks.append(chunk)
                 total_bytes += len(chunk)
-                got = True
-            while chan.recv_stderr_ready():
-                chunk = chan.recv_stderr(8192)
-                if not chunk:
-                    break
-                err_chunks.append(chunk)
-                total_bytes += len(chunk)
-                got = True
+                got |= bool(chunk)
             if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
                 break
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 timed_out = True
-                break
-            if total_bytes > byte_limit:
                 break
             if not got:
                 time.sleep(0.05)
@@ -216,7 +209,7 @@ def _exec_client(client, command: str, timeout: float = DEFAULT_INSPECT_TIMEOUT,
         if redact:
             cleaned = ssh_ai_agent.redact_secrets(cleaned)
         cleaned = cleaned.strip()
-        truncated = False
+        truncated = total_bytes >= byte_limit
         if len(cleaned) > max_chars:
             cleaned = cleaned[:max_chars] + f"\n…（输出过长，已截断至 {max_chars} 字符）"
             truncated = True
