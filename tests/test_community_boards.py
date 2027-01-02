@@ -11,6 +11,7 @@ from vigil.storage import Storage
 
 
 HN = "https://hacker-news.firebaseio.com/v0"
+ALGOLIA = "https://hn.algolia.com/api/v1/items"
 HF = "https://huggingface.co"
 ISSUES = "https://api.github.com/repos/alice/widget/issues"
 ISSUE_LIST = f"{ISSUES}?state=all&sort=comments&direction=desc&per_page=10"
@@ -18,6 +19,13 @@ SUMMARY = "## 社区真实口碑\n运行流畅。\n## 常见槽点与避坑\n需
 ITEM_FIELDS = {
     "id", "source", "title", "url", "discuss_url", "author", "score",
     "comments_count", "tags", "summary", "created_at", "github_repo",
+}
+DISCUSSION_FIELDS = {
+    "ok", "source", "item_id", "repo", "title", "author", "score", "created_at", "comments_count",
+    "url", "discuss_url", "context", "comments", "cached", "warning",
+}
+COMMENT_FIELDS = {
+    "id", "source", "parent_id", "depth", "author", "score", "replies", "created_at", "title", "text", "url",
 }
 
 
@@ -27,6 +35,21 @@ def fixture(rows):
 
 def offline(*args, **kwargs):
     raise URLError("offline fixture")
+
+
+def algolia_comment(item_id, text="Comment", *, children=(), **fields):
+    return {
+        "id": item_id, "author": "bob", "created_at": "2026-05-10T01:01:13Z",
+        "text": text, "children": list(children), **fields,
+    }
+
+
+def algolia_story(*children, title="A <i>story</i>"):
+    return {
+        "id": 1, "title": title, "author": "alice", "points": 20, "created_at_i": 1778371200,
+        "url": "https://github.com/alice/widget", "text": "<p>First line</p><p>Second line</p>",
+        "children": list(children),
+    }
 
 
 class CommunityBoardsTest(unittest.TestCase):
@@ -234,6 +257,173 @@ class CommunityBoardsTest(unittest.TestCase):
         self.assertTrue(community.summarize_community_discussion(
             self.storage, source="hf_spaces", item_id="alice/demo", fetcher=offline, llm_fn=llm,
         )["cached"])
+
+    def test_discussion_algolia_tree_order_depth_metadata_and_safe_text(self):
+        deep = algolia_comment(6, "Below the depth limit")
+        chain = algolia_comment(3, "Level one", children=[
+            algolia_comment(4, "Level two", children=[algolia_comment(5, "Level three", children=[deep])]),
+        ])
+        fetcher = fixture({f"{ALGOLIA}/1": algolia_story(
+            algolia_comment(2, "<p>First &amp; second</p><script>hidden()</script><p>Third</p>",
+                            points=12, author="alice", children=[chain]),
+            algolia_comment(7, "Deleted content", deleted=True, children=[algolia_comment(8, "Kept reply")]),
+            algolia_comment(9, "<p></p>"),
+            algolia_comment(10, "Last"),
+        )})
+        with (
+            patch.object(community, "llm_config", side_effect=AssertionError("no AI configuration needed")),
+            patch.object(community.reports, "llm_call", side_effect=AssertionError("reader called the LLM")),
+        ):
+            result = community.get_community_discussion(self.storage, source="hn_top", item_id="1", fetcher=fetcher)
+        fetcher.assert_called_once_with(f"{ALGOLIA}/1")
+        self.assertEqual(set(result), DISCUSSION_FIELDS)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["cached"])
+        self.assertEqual((result["title"], result["author"], result["score"]), ("A story", "alice", 20))
+        self.assertEqual(result["repo"], "alice/widget")
+        self.assertEqual(result["created_at"], "2026-05-10T00:00:00+00:00")
+        self.assertEqual(result["context"], "First line\nSecond line")
+        self.assertEqual(result["discuss_url"], "https://news.ycombinator.com/item?id=1")
+        self.assertEqual(result["comments_count"], 7)
+        self.assertEqual(
+            [(row["id"], row["parent_id"], row["depth"]) for row in result["comments"]],
+            [("2", "1", 0), ("3", "2", 1), ("4", "3", 2), ("5", "4", 3), ("8", "1", 0), ("10", "1", 0)],
+        )
+        first = result["comments"][0]
+        self.assertEqual(set(first), COMMENT_FIELDS)
+        self.assertEqual((first["text"], first["score"], first["replies"]), ("First & second\nThird", 12, 1))
+        self.assertEqual(first["created_at"], "2026-05-10T01:01:13Z")
+
+    def test_discussion_algolia_result_cap_preserves_total(self):
+        data = algolia_story(*(algolia_comment(i) for i in range(2, 66)))
+        result = community.get_community_discussion(
+            self.storage, source="hn_show", item_id="1", fetcher=fixture({f"{ALGOLIA}/1": data}),
+        )
+        self.assertEqual(result["comments_count"], 64)
+        self.assertEqual([row["id"] for row in result["comments"]], [str(i) for i in range(2, 52)])
+
+    def test_discussion_falls_back_to_firebase(self):
+        firebase = {
+            f"{HN}/item/1.json": {**self.story, "kids": [2]},
+            f"{HN}/item/2.json": {"by": "bob", "time": 1778371200, "text": "<i>Useful</i>", "kids": [3]},
+            f"{HN}/item/3.json": {"by": "carol", "text": "Confirmed."},
+        }
+        for invalid in (KeyError("fixture"), URLError("offline"), {"id": 1, "title": "No children"}):
+            def get(url):
+                if url == f"{ALGOLIA}/1":
+                    if isinstance(invalid, Exception):
+                        raise invalid
+                    return invalid
+                return firebase[url]
+
+            with self.subTest(invalid=invalid), self.assertLogs(community.log, level="WARNING") as logs:
+                result = community.get_community_discussion(
+                    self.storage, source="hn_show", item_id="1", fetcher=get, refresh=True,
+                )
+            self.assertIn("Firebase", logs.output[0])
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["author"], "alice")
+            self.assertEqual(result["comments_count"], 14)
+            self.assertEqual([row["text"] for row in result["comments"]], ["Useful", "Confirmed."])
+            self.assertEqual(result["comments"][1]["depth"], 1)
+            self.assertIn("Firebase", result["warning"])
+
+    def test_discussion_both_hn_providers_fail_with_retryable_payload(self):
+        with self.assertLogs(community.log, level="WARNING"):
+            result = community.get_community_discussion(
+                self.storage, source="hn_top", item_id="1", title="Offline story", fetcher=offline,
+            )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["title"], "Offline story")
+        self.assertEqual(result["discuss_url"], "https://news.ycombinator.com/item?id=1")
+        self.assertEqual(result["comments"], [])
+        self.assertIsNone(self.storage.gh_trending_get("comm_disc|hn_top|1"))
+
+    def test_discussion_cache_hit_expiry_and_forced_refresh(self):
+        key = "comm_disc|hn_top|1"
+        first = fixture({f"{ALGOLIA}/1": algolia_story()})
+        result = community.get_community_discussion(self.storage, source="hn_top", item_id="1", fetcher=first)
+        stamp = self.storage.gh_trending_get(key)["fetched_at"]
+        with patch.object(community.time, "time_ns", return_value=(stamp + 599_999) * 1_000_000):
+            hit = community.get_community_discussion(self.storage, source="hn_top", item_id="1", fetcher=offline)
+        self.assertTrue(hit["cached"])
+        self.assertEqual(set(hit), DISCUSSION_FIELDS)
+        self.assertEqual(hit["title"], result["title"])
+        second = fixture({f"{ALGOLIA}/1": algolia_story(title="Expired")})
+        with patch.object(community.time, "time_ns", return_value=(stamp + 600_000) * 1_000_000):
+            expired = community.get_community_discussion(self.storage, source="hn_top", item_id="1", fetcher=second)
+        self.assertFalse(expired["cached"])
+        self.assertEqual(expired["title"], "Expired")
+        forced = community.get_community_discussion(
+            self.storage, source="hn_top", item_id="1", refresh=True, fetcher=first,
+        )
+        self.assertFalse(forced["cached"])
+        self.assertEqual(forced["title"], result["title"])
+        self.assertEqual(self.storage.gh_trending_recent(), [])
+        self.assertEqual(self.storage.gh_trending_history_rows(), [])
+
+    def test_discussion_hf_context_and_github_replies(self):
+        fetcher = fixture({
+            f"{HF}/api/papers/2605.01234": {
+                "id": "2605.01234", "title": "Research paper", "summary": "Paper abstract",
+                "upvotes": 42, "githubRepo": "https://github.com/alice/widget",
+            },
+            f"{HF}/api/spaces/alice/demo": {
+                "id": "alice/demo", "cardData": {"short_description": "App demo"},
+            },
+            ISSUE_LIST: [{"number": 4, "title": "Setup fails", "body": "On Linux.", "comments": 18,
+                          "created_at": "2026-05-09T12:00:00Z", "user": {"login": "alice"}}],
+            f"{ISSUES}/4/comments?per_page=30": [
+                {"id": 5, "body": "Use Python 3.11.", "reactions": {"total_count": 12}, "user": {"login": "bob"},
+                 "created_at": "2026-05-10T15:10:00Z"},
+            ],
+        })
+        paper = community.get_community_discussion(
+            self.storage, source="hf_papers", item_id="2605.01234", fetcher=fetcher,
+        )
+        self.assertTrue(paper["ok"])
+        self.assertEqual((paper["context"], paper["score"], paper["repo"]), ("Paper abstract", 42, "alice/widget"))
+        self.assertEqual(paper["discuss_url"], f"{HF}/papers/2605.01234#community")
+        self.assertIn("Hugging Face", paper["warning"])
+        issue, reply = paper["comments"]
+        self.assertEqual(set(issue), COMMENT_FIELDS)
+        self.assertEqual(set(reply), COMMENT_FIELDS)
+        self.assertEqual((issue["title"], issue["replies"], issue["created_at"]), ("Setup fails", 18, "2026-05-09T12:00:00Z"))
+        self.assertEqual((reply["parent_id"], reply["depth"], reply["score"]), (issue["id"], 1, 12))
+        space = community.get_community_discussion(
+            self.storage, source="hf_spaces", item_id="alice/demo", fetcher=fetcher,
+        )
+        self.assertTrue(space["ok"])
+        self.assertEqual(space["context"], "App demo")
+        self.assertEqual(space["comments"], [])
+        self.assertIn("浏览器", space["warning"])
+        github = community.get_community_discussion(
+            self.storage, source="github", repo="alice/widget", fetcher=fetcher,
+        )
+        self.assertEqual(github["comments"], paper["comments"])
+        self.assertEqual(github["discuss_url"], "https://github.com/alice/widget/issues")
+        self.assertIsNotNone(self.storage.gh_trending_get("comm_disc|github|alice/widget"))
+
+    def test_rest_discussion_validation_response_and_refresh(self):
+        api = Api(self.storage, None, None)
+        self.addCleanup(api._media_tasks.shutdown)
+        path = "/api/community/discussion"
+        query = {"source": ["hn_top"], "item_id": ["1"], "title": ["Fallback"], "refresh": ["0"]}
+        with patch.object(community, "_fetch_json", return_value=algolia_story(algolia_comment(2))) as fetch:
+            status, result = api.handle("GET", path, query, {})
+            self.assertEqual(status, 200)
+            self.assertEqual(set(result), DISCUSSION_FIELDS)
+            self.assertEqual(set(result["comments"][0]), COMMENT_FIELDS)
+            self.assertTrue(api.handle("GET", path, query, {})[1]["cached"])
+            fetch.assert_called_once_with(f"{ALGOLIA}/1", None)
+            status, refreshed = api.handle("GET", path, {**query, "refresh": ["1"]}, {})
+            self.assertEqual(status, 200)
+            self.assertFalse(refreshed["cached"])
+            self.assertEqual(fetch.call_count, 2)
+        for params in ({}, {"source": ["unknown"], "item_id": ["1"]}, {**query, "item_id": ["../1"]}):
+            with self.subTest(params=params), self.assertRaises(ApiError) as error:
+                api.handle("GET", path, params, {})
+            self.assertEqual(error.exception.status, 400)
 
     def test_rest_boards_discuss_summary_and_to_inbox(self):
         api = Api(self.storage, None, None)

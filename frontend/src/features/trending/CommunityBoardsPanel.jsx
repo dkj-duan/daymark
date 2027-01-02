@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, App, Button, Empty, Input, Modal, Segmented, Select, Spin, Tag } from 'antd';
 import {
   CommentOutlined, GithubOutlined, InboxOutlined, LinkOutlined,
@@ -6,6 +6,7 @@ import {
 } from '@ant-design/icons';
 import { api } from '../../lib/api.js';
 import { Markdown } from '../../lib/markdown.jsx';
+import { fmtAgo } from '../../lib/util.js';
 import { TrendSkeleton } from './TrendSkeleton.jsx';
 import '../../styles/trending.css';
 import './CommunityBoardsPanel.css';
@@ -22,7 +23,7 @@ const SORTS = [
   { value: 'recent', label: '最新' },
 ];
 
-function CommunityCard({ item, rank, onOpenRepoDetail, onDigest, onNotify }) {
+function CommunityCard({ item, rank, onOpenRepoDetail, onOpenDiscussion, onNotify }) {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const save = async () => {
@@ -75,81 +76,167 @@ function CommunityCard({ item, rank, onOpenRepoDetail, onDigest, onNotify }) {
           </span>
         </div>
         <div className="community-actions">
-          <Button size="small" icon={<RobotOutlined />} onClick={() => onDigest(item)}>AI 口碑提炼</Button>
+          <Button size="small" icon={<CommentOutlined />} onClick={() => onOpenDiscussion(item)}>查看讨论</Button>
+          <Button size="small" type="text" icon={<RobotOutlined />} onClick={() => onOpenDiscussion(item, true)}>
+            AI 口碑提炼
+          </Button>
           <Button size="small" type="text" icon={<InboxOutlined />} loading={saving} disabled={saved} onClick={save}>
             {saved ? '已存入' : '存收件箱'}
           </Button>
-          {item.discuss_url && (
-            <Button size="small" type="text" icon={<LinkOutlined />} href={item.discuss_url} target="_blank" rel="noreferrer">
-              原帖讨论
-            </Button>
-          )}
         </div>
       </div>
     </article>
   );
 }
 
-function DiscussionModal({ digest, onClose, onRetry }) {
-  const { item, loading, result, error } = digest || {};
-  const discussion = result?.discuss_url || item?.discuss_url;
-  const comments = result?.raw_comments || [];
+function DiscussionTime({ value }) {
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return null;
+  return <time dateTime={value} title={new Date(timestamp).toLocaleString('zh-CN')}>{fmtAgo(timestamp)}</time>;
+}
+
+function DiscussionComments({ comments, storyAuthor, numbered = false }) {
+  return (
+    <ol className="community-comments">
+      {comments.map((entry, index) => {
+        const depth = Math.min(3, Math.max(0, entry.depth || 0));
+        const isAuthor = Boolean(storyAuthor && entry.author === storyAuthor);
+        return (
+          <li key={`${entry.source}-${entry.id}`} className={depth ? 'is-reply' : undefined}
+            style={{ '--community-depth': depth }}>
+            <div className="community-comment-meta">
+              {numbered && <span>#{index + 1}</span>}
+              {entry.url ? (
+                <a className="community-comment-author" href={entry.url} target="_blank" rel="noreferrer">
+                  {entry.author || '匿名'}
+                </a>
+              ) : <strong className="community-comment-author">{entry.author || '匿名'}</strong>}
+              {isAuthor && <span className="community-op">楼主</span>}
+              <DiscussionTime value={entry.created_at} />
+              {entry.source === 'github' && <span>GitHub {depth ? '回复' : 'Issue'}</span>}
+              {Number.isInteger(entry.score) && <span title="热度"><LikeOutlined /> {entry.score}</span>}
+              {entry.replies > 0 && <span title="回复数"><CommentOutlined /> {entry.replies}</span>}
+            </div>
+            {entry.title && <strong className="community-comment-title">{entry.title}</strong>}
+            {entry.text && <p>{entry.text}</p>}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+function DiscussionModal({ item, startWithAi, onClose }) {
+  const [thread, setThread] = useState({ pending: true });
+  const [digest, setDigest] = useState({ pending: startWithAi });
+  const requests = useRef({});
+  const load = useCallback(async (kind, refresh = false) => {
+    const isDigest = kind === 'digest';
+    const setState = isDigest ? setDigest : setThread;
+    requests.current[kind]?.abort();
+    const controller = new AbortController();
+    requests.current[kind] = controller;
+    setState((previous) => ({ ...previous, pending: true, error: '' }));
+    const fields = {
+      source: item.source, item_id: item.id, repo: item.github_repo || '',
+      title: item.title, url: item.url || '', discuss_url: item.discuss_url || '',
+    };
+    const fallback = isDigest ? '口碑提炼失败' : '讨论加载失败';
+    try {
+      const result = isDigest
+        ? await api('POST', '/api/community/discuss-summary', { ...fields, refresh }, { signal: controller.signal })
+        : await api('GET', `/api/community/discussion?${new URLSearchParams({ ...fields, refresh: refresh ? '1' : '0' })}`,
+          undefined, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (result.ok) setState({ result });
+      else setState((previous) => ({ result: previous.result || result, error: result.warning || result.error || fallback }));
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setState((previous) => ({ ...previous, pending: false, error: error.message || fallback }));
+      }
+    }
+  }, [item]);
+
+  useEffect(() => {
+    load('thread');
+    if (startWithAi) load('digest');
+    return () => Object.values(requests.current).forEach((controller) => controller.abort());
+  }, [load, startWithAi]);
+
+  const story = thread.result || {};
+  const insight = digest.result;
+  const title = story.title || item.title;
+  const author = story.author || item.author;
+  const score = story.score ?? item.score;
+  const total = story.comments_count ?? item.comments_count;
+  const discussion = story.discuss_url || item.discuss_url;
+  const comments = story.comments || [];
+  const context = story.context || item.summary;
+  const retryThread = () => load('thread', true);
+  const retryDigest = () => load('digest', true);
   return (
     <Modal
-      open={Boolean(item)}
+      open
       onCancel={onClose}
       footer={null}
-      title="AI 口碑提炼"
-      width={700}
+      title={<span className="community-reader-title">{title}</span>}
+      width={760}
     >
-      {item && (
-        <div className="community-digest">
-          <div className="community-digest-heading">
-            <strong>{item.title}</strong>
-            {discussion && <a href={discussion} target="_blank" rel="noreferrer">原帖讨论 <LinkOutlined /></a>}
-          </div>
-          {loading && <div className="community-digest-loading" role="status"><Spin size="small" /> 正在读取讨论并提炼口碑…</div>}
-          {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={onRetry}>重试</Button>} />}
-          {result?.warning && (
-            <Alert type="warning" showIcon message={result.warning}
-              action={!result.no_ai_key && (!result.summary || result.partial)
-                ? <Button size="small" onClick={onRetry}>重试</Button> : undefined} />
-          )}
-          {result?.summary && (
-            <>
-              <div className="trend-created">参考 {result.comments_used} 条讨论{result.cached && ' · 已缓存'}</div>
-              <Markdown text={result.summary} />
-            </>
-          )}
-          {!result?.summary && result?.context && (
-            <details className="community-preview">
-              <summary>条目资料</summary>
-              <p>{result.context}</p>
-            </details>
-          )}
-          {comments.length > 0 && (
-            <details className="community-preview">
-              <summary>原始讨论（{comments.length} 条）</summary>
-              <ol className="community-comments">
-                {comments.map((entry, index) => (
-                  <li key={`${entry.source}-${entry.id}`} className={entry.depth ? 'is-reply' : undefined}>
-                    <div className="community-comment-meta">
-                      {entry.url ? (
-                        <a href={entry.url} target="_blank" rel="noreferrer">#{index + 1} {entry.author}</a>
-                      ) : <span>#{index + 1} {entry.author}</span>}
-                      {entry.source === 'github' && <span>GitHub {entry.depth ? '回复' : 'Issue'}</span>}
-                      {Number.isInteger(entry.score) && <span><LikeOutlined /> {entry.score}</span>}
-                      {Number.isInteger(entry.replies) && <span><CommentOutlined /> {entry.replies}</span>}
-                    </div>
-                    {entry.title && <strong>{entry.title}</strong>}
-                    {entry.text && <p>{entry.text}</p>}
-                  </li>
-                ))}
-              </ol>
-            </details>
-          )}
-        </div>
-      )}
+      <div className="community-reader-meta">
+        {author && <strong>{author}</strong>}
+        {Number.isInteger(score) && <span title="热度"><LikeOutlined /> {score.toLocaleString()}</span>}
+        {Number.isInteger(total) && <span><CommentOutlined /> {total.toLocaleString()} 条讨论</span>}
+        <DiscussionTime value={story.created_at || item.created_at} />
+      </div>
+      <div className="community-reader-actions">
+        {!insight?.summary && (
+          <Button size="small" icon={<RobotOutlined />} loading={digest.pending} onClick={() => load('digest')}>
+            AI 口碑提炼
+          </Button>
+        )}
+        <Button size="small" icon={<ReloadOutlined />} loading={thread.pending} onClick={retryThread}>刷新讨论</Button>
+        {discussion && <Button size="small" type="link" href={discussion} icon={<LinkOutlined />}
+          target="_blank" rel="noreferrer">浏览器打开原帖</Button>}
+      </div>
+      <div className="community-reader-body">
+        {thread.pending && <div className="community-reader-loading" role="status"><Spin size="small" /> 正在读取讨论…</div>}
+        {thread.error && <Alert type="error" showIcon message={thread.error}
+          action={<Button size="small" loading={thread.pending} onClick={retryThread}>重试读取</Button>} />}
+        {story.ok && story.warning && <Alert type="info" showIcon message={story.warning} />}
+        {context && <details className="community-preview"><summary>条目资料</summary><p>{context}</p></details>}
+        {(digest.pending || digest.error || insight) && (
+          <section className="community-insight" aria-label="AI 口碑提炼">
+            <div className="community-insight-heading">
+              <strong><RobotOutlined /> AI 口碑提炼</strong>
+              {insight?.summary && <span>参考 {insight.comments_used} 条讨论{insight.cached && ' · 已缓存'}</span>}
+            </div>
+            {digest.pending && <div className="community-reader-loading" role="status"><Spin size="small" /> 正在提炼口碑…</div>}
+            {digest.error && <Alert type="error" showIcon message={digest.error}
+              action={<Button size="small" onClick={retryDigest}>重试提炼</Button>} />}
+            {insight?.warning && <Alert type="warning" showIcon message={insight.warning}
+              action={!insight.no_ai_key && (!insight.summary || insight.partial)
+                ? <Button size="small" loading={digest.pending} onClick={retryDigest}>重试提炼</Button> : undefined} />}
+            {insight?.summary && <Markdown text={insight.summary} />}
+            {insight?.raw_comments?.length > 0 && (
+              <details className="community-preview">
+                <summary>提炼依据（{insight.raw_comments.length} 条讨论）</summary>
+                <DiscussionComments comments={insight.raw_comments} storyAuthor={author} numbered />
+              </details>
+            )}
+          </section>
+        )}
+        {comments.length > 0 && (
+          <section aria-label="原帖讨论">
+            <div className="community-comments-heading">已载入 {comments.length} 条讨论</div>
+            <DiscussionComments comments={comments} storyAuthor={author} />
+          </section>
+        )}
+        {!thread.pending && !thread.error && comments.length === 0 && (
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可在应用内查看的讨论">
+            {discussion && <a href={discussion} target="_blank" rel="noreferrer">浏览器打开原帖</a>}
+          </Empty>
+        )}
+      </div>
     </Modal>
   );
 }
@@ -162,8 +249,7 @@ export default function CommunityBoardsPanel({ onOpenRepoDetail, onNotify }) {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('');
   const [sort, setSort] = useState('rank');
-  const [digest, setDigest] = useState(null);
-  const digestRequest = useRef(null);
+  const [reader, setReader] = useState(null);
   const { source, refresh } = request;
   const current = board?.source === source ? board : null;
 
@@ -187,28 +273,7 @@ export default function CommunityBoardsPanel({ onOpenRepoDetail, onNotify }) {
     return () => controller.abort();
   }, [request, source, refresh]);
 
-  useEffect(() => () => digestRequest.current?.abort(), []);
-
-  const closeDigest = () => {
-    digestRequest.current?.abort();
-    setDigest(null);
-  };
-  const openDigest = async (item, refreshDigest = false) => {
-    digestRequest.current?.abort();
-    const controller = new AbortController();
-    digestRequest.current = controller;
-    setDigest({ item, loading: true });
-    try {
-      const result = await api('POST', '/api/community/discuss-summary', {
-        source: item.source, item_id: item.id, repo: item.github_repo,
-        title: item.title, url: item.url, discuss_url: item.discuss_url, refresh: refreshDigest,
-      }, { signal: controller.signal });
-      if (!result.ok) throw new Error(result.error || '讨论提炼失败');
-      if (!controller.signal.aborted) setDigest({ item, result });
-    } catch (error) {
-      if (!controller.signal.aborted) setDigest({ item, error: error.message });
-    }
-  };
+  const openDiscussion = (item, startWithAi = false) => setReader({ item, startWithAi });
   const notify = (type, text) => {
     if (onNotify) onNotify(type, text);
     else message[type](text);
@@ -245,14 +310,14 @@ export default function CommunityBoardsPanel({ onOpenRepoDetail, onNotify }) {
           <section className="trend-list" aria-label="社区热榜条目">
             {items.map(({ item, rank }) => (
               <CommunityCard key={`${item.source}|${item.id}`} item={item} rank={rank}
-                onOpenRepoDetail={onOpenRepoDetail} onDigest={openDigest} onNotify={notify} />
+                onOpenRepoDetail={onOpenRepoDetail} onOpenDiscussion={openDiscussion} onNotify={notify} />
             ))}
             {!items.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={search ? '没有匹配的条目' : '暂无上榜条目'} />}
           </section>
         )}
       </div>
-      <DiscussionModal digest={digest} onClose={closeDigest} onRetry={() => openDigest(digest.item, true)} />
+      {reader && <DiscussionModal item={reader.item} startWithAi={reader.startWithAi} onClose={() => setReader(null)} />}
     </div>
   );
 }

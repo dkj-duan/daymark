@@ -20,6 +20,7 @@ from .trending import _gh_token, _github_request
 log = logging.getLogger(__name__)
 
 _HN_API = "https://hacker-news.firebaseio.com/v0"
+_HN_ALGOLIA = "https://hn.algolia.com/api/v1/items"
 _HF_HOME = "https://huggingface.co"
 COMMUNITY_SOURCES = {
     "hn_top": {"label": "Hacker News 热门榜", "url": f"{_HN_API}/topstories.json"},
@@ -30,7 +31,11 @@ COMMUNITY_SOURCES = {
 }
 _BOARD_LIMIT = 25
 _HN_COMMENT_LIMIT = 15
+_DISC_COMMENT_LIMIT = 50
+_DISC_MAX_DEPTH = 3
+_DISC_TTL_MS = 10 * 60 * 1000
 _DIGEST_TTL_MS = 24 * 60 * 60 * 1000
+_DISC_LOCKS = tuple(Lock() for _ in range(32))
 _DIGEST_LOCKS = tuple(Lock() for _ in range(32))
 _FETCH_ERRORS = (OSError, http.client.HTTPException, ValueError)
 _REPO = re.compile(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_.-]+")
@@ -288,6 +293,7 @@ def _hn_discussion(item_id: str, fetcher) -> tuple[dict, list[dict]]:
         return {
             "id": str(row["id"]), "source": "hn", "parent_id": str(parent_id), "depth": depth,
             "author": _string(row.get("by")), "score": row.get("score"),
+            "replies": len(_list(row.get("kids"))), "created_at": _timestamp(row.get("time")),
             "text": _plain_html(row.get("text"))[:1200], "url": _hn_link(row["id"]),
         }
 
@@ -298,6 +304,55 @@ def _hn_discussion(item_id: str, fetcher) -> tuple[dict, list[dict]]:
         comments.extend(comment(reply, parent_id, 1) for reply in replies
                         if parent_by_reply[reply["id"]] == parent_id)
     return story, [entry for entry in comments if entry["text"]]
+
+
+def _algolia_discussion(source, item_id, fetcher) -> tuple[dict, list[dict]]:
+    story = _dict(_fetch_json(f"{_HN_ALGOLIA}/{item_id}", fetcher))
+    if (_number(story.get("id")) != int(item_id) or not _string(story.get("title"))
+            or not isinstance(story.get("children"), list) or story.get("deleted") or story.get("dead")):
+        raise ValueError("Algolia 返回了无法识别的 HN 原帖")
+
+    def visible(node):
+        return _number(node.get("id")) > 0 and not (node.get("deleted") or node.get("dead"))
+
+    comments = []
+
+    def visit(nodes, level, depth, parent_id):
+        for child in nodes:
+            if len(comments) >= _DISC_COMMENT_LIMIT:
+                return
+            node = _dict(child)
+            children = _list(node.get("children"))
+            text = _plain_html(node.get("text")) if visible(node) else ""
+            next_depth, next_parent = depth, parent_id
+            if text:
+                comment_id = str(node["id"])
+                comments.append({
+                    "id": comment_id, "source": "hn", "parent_id": parent_id, "depth": depth,
+                    "author": _string(node.get("author")), "score": node.get("points"),
+                    "replies": len(children), "created_at": _timestamp(node.get("created_at") or node.get("created_at_i")),
+                    "text": text[:8000], "url": _hn_link(comment_id),
+                })
+                next_depth, next_parent = depth + 1, comment_id
+            if children and level < _DISC_MAX_DEPTH and len(comments) < _DISC_COMMENT_LIMIT:
+                visit(children, level + 1, next_depth, next_parent)
+
+    visit(story["children"], 0, 0, item_id)
+    # Algolia 的 item 响应通常没有评论总数，计入展示上限以外的可见评论。
+    pending = list(story["children"])
+    total = 0
+    while pending:
+        node = _dict(pending.pop())
+        if visible(node) and _plain_html(node.get("text")):
+            total += 1
+        pending.extend(_list(node.get("children")))
+
+    context = _hn_item({
+        "id": story["id"], "title": story["title"], "by": story.get("author"), "url": story.get("url"),
+        "score": story.get("points"), "time": story.get("created_at") or story.get("created_at_i"),
+        "text": story.get("text"), "descendants": max(_number(story.get("num_comments")), total),
+    }, source)
+    return context, comments
 
 
 def _github_issues(storage, repo, fetcher) -> tuple[list[dict], bool]:
@@ -318,6 +373,7 @@ def _github_issues(storage, repo, fetcher) -> tuple[list[dict], bool]:
             "id": f"{repo}#{row['number']}", "source": "github", "depth": 0,
             "author": _string(_dict(row.get("user")).get("login")), "score": None,
             "replies": _number(row.get("comments")), "state": _string(row.get("state")),
+            "created_at": _timestamp(row.get("created_at")),
             "title": title, "text": body, "url": public_url(row.get("html_url")),
         })
     # 控制评论请求数，优先阅读讨论最多的三个 Issue 的高反应回复。
@@ -338,6 +394,7 @@ def _github_issues(storage, repo, fetcher) -> tuple[list[dict], bool]:
             "parent_id": issue["id"], "depth": 1,
             "author": _string(_dict(row.get("user")).get("login")),
             "score": _dict(row.get("reactions")).get("total_count"),
+            "created_at": _timestamp(row.get("created_at")),
             "text": _string(row.get("body"))[:1200], "url": public_url(row.get("html_url")),
         } for row in replies[:2]]
     comments = []
@@ -380,6 +437,96 @@ def _digest_identity(source, item_id, repo, url) -> tuple[str, str]:
     if source == "hf_spaces" and _valid_repo(item_id):
         return item_id, slug
     raise ValueError("缺少有效的社区条目或 GitHub 仓库")
+
+
+def _discussion_comment(comment) -> dict:
+    score = comment.get("score")
+    return {
+        "id": comment["id"], "source": comment["source"], "parent_id": comment.get("parent_id", ""),
+        "depth": comment["depth"], "author": comment["author"],
+        "score": score if isinstance(score, int) and not isinstance(score, bool) else None,
+        "replies": _number(comment.get("replies")), "created_at": comment.get("created_at", ""),
+        "title": comment.get("title", ""), "text": comment["text"], "url": comment["url"],
+    }
+
+
+def get_community_discussion(storage, *, source, item_id="", repo="", title="", url="",
+                             discuss_url="", fetcher=None, refresh=False) -> dict:
+    """读取社区讨论，成功的快照缓存十分钟。"""
+    item_id, repo = _digest_identity(source, item_id, repo, url)
+    key = f"comm_disc|{source}|{item_id or repo}"
+    with _DISC_LOCKS[hash(key) % len(_DISC_LOCKS)]:
+        cached = storage.gh_trending_get(key)
+        if not refresh and cached and time.time_ns() // 1_000_000 - cached["fetched_at"] < _DISC_TTL_MS:
+            result = {**cached, "cached": True}
+            del result["fetched_at"]
+            return result
+        result = _read_community_discussion(storage, source, item_id, repo, title, url, discuss_url, fetcher)
+        if result["ok"]:
+            storage.gh_trending_set(key, result)
+        return result
+
+
+def _read_community_discussion(storage, source, item_id, repo, title, url, discuss_url, fetcher):
+    context = {}
+    comments = []
+    warnings = []
+    ok = True
+    discussion = public_url(discuss_url)
+    if source.startswith("hn_"):
+        discussion = _hn_link(item_id)
+        try:
+            # 字典型测试取数器也可能用 KeyError 表示未提供 Algolia 条目。
+            context, comments = _algolia_discussion(source, item_id, fetcher)
+        except _FETCH_ERRORS + (KeyError, RecursionError) as exc:
+            log.warning("Algolia HN 讨论读取失败，改用 Firebase（%s）：%s", item_id, exc)
+            try:
+                story, comments = _hn_discussion(item_id, fetcher)
+                if not story:
+                    raise ValueError("Firebase 没有返回该原帖")
+                context = _hn_item(story, source)
+                warnings.append("已通过 Firebase 加载部分讨论。")
+            except _FETCH_ERRORS as fallback_error:
+                log.warning("Firebase HN 讨论读取失败（%s）：%s", item_id, fallback_error)
+                warnings.append("暂时无法读取 Hacker News 讨论，请重试或在浏览器打开原帖。")
+                ok = False
+    else:
+        if source.startswith("hf_"):
+            resource = "papers" if source == "hf_papers" else "spaces"
+            suffix = "#community" if source == "hf_papers" else "/discussions"
+            discussion = f"{_HF_HOME}/{resource}/{item_id}{suffix}"
+            try:
+                context = _hf_context(storage, source, item_id, fetcher)
+                if not context:
+                    raise ValueError("Hugging Face 没有返回该条目")
+            except _FETCH_ERRORS as exc:
+                log.warning("Hugging Face 条目读取失败（%s/%s）：%s", source, item_id, exc)
+                warnings.append("Hugging Face 条目资料暂时无法读取。")
+                ok = False
+            warnings.append("Hugging Face 原站评论可在浏览器中查看。")
+        repo = repo or context.get("github_repo", "")
+        if repo:
+            discussion = discussion or f"https://github.com/{repo}/issues"
+            try:
+                comments, replies_failed = _github_issues(storage, repo, fetcher)
+                ok = True
+                if replies_failed:
+                    warnings.append("部分 GitHub Issue 回复暂时无法读取。")
+            except _FETCH_ERRORS as exc:
+                log.warning("社区讨论读取 GitHub Issues 失败（%s）：%s", repo, exc)
+                warnings.append("GitHub Issues 暂时无法读取。")
+                ok = bool(context)
+
+    return {
+        "ok": ok, "source": source, "item_id": item_id, "repo": repo or context.get("github_repo", ""),
+        "title": context.get("title") or _string(title)[:300] or repo, "author": context.get("author", ""),
+        "score": context.get("score"), "created_at": context.get("created_at", ""),
+        "comments_count": context.get("comments_count", len(comments)),
+        "url": context.get("url") or public_url(url) or (f"https://github.com/{repo}" if repo else discussion),
+        "discuss_url": context.get("discuss_url") or discussion, "context": context.get("summary", ""),
+        "comments": [_discussion_comment(comment) for comment in comments], "cached": False,
+        "warning": " ".join(warnings),
+    }
 
 
 def summarize_community_discussion(storage, *, source, item_id="", repo="", title="", url="",

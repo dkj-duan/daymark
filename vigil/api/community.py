@@ -18,6 +18,16 @@ class CommunityApiMixin:
             raise ApiError(400, str(exc)) from exc
         return 200, result
 
+    def community_discussion_get(self, match, query, body):
+        fields = {name: str((query.get(name) or [""])[0]).strip()
+                  for name in ("source", "item_id", "repo", "title", "url", "discuss_url")}
+        refresh = _enabled((query.get("refresh") or ["0"])[0])
+        try:
+            result = community_boards.get_community_discussion(self.storage, **fields, refresh=refresh)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return 200, result
+
     def community_discuss_summary(self, match, query, body):
         fields = {name: str(body.get(name) or "").strip()
                   for name in ("source", "item_id", "repo", "title", "url", "discuss_url")}

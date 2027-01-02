@@ -320,6 +320,7 @@ class Api(
             ("GET", re.compile(r"^/api/calendar/day$"), self.calendar_day),
             ("GET", re.compile(r"^/api/trending$"), self.trending_get),
             ("GET", re.compile(r"^/api/community/boards$"), self.community_boards_get),
+            ("GET", re.compile(r"^/api/community/discussion$"), self.community_discussion_get),
             ("POST", re.compile(r"^/api/community/discuss-summary$"), self.community_discuss_summary),
             ("POST", re.compile(r"^/api/community/to-inbox$"), self.community_to_inbox),
             ("GET", re.compile(r"^/api/trending/eval/config$"), self.repo_eval_config_get),

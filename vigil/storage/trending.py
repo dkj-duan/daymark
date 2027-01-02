@@ -67,7 +67,7 @@ class TrendingStorageMixin:
         「同一 repo 留最近一天」的语义。"""
         cur = self._execute(
             "SELECT key, payload FROM gh_trending "
-            "WHERE key NOT GLOB 'comm|*' AND key NOT GLOB 'comm_ai|*' "
+            "WHERE key NOT GLOB 'comm|*' AND key NOT GLOB 'comm_*|*' "
             "ORDER BY fetched_at DESC, key DESC LIMIT ?", (max(1, int(limit)),))
         out = []
         for r in cur.fetchall():
@@ -240,7 +240,7 @@ class TrendingStorageMixin:
         """按日期升序取全部缓存行 [{key, payload}]，供 sparkline 与多项目历史对比使用。"""
         rows = self._fetch_all(
             "SELECT key, payload FROM gh_trending "
-            "WHERE key NOT GLOB 'comm|*' AND key NOT GLOB 'comm_ai|*' "
+            "WHERE key NOT GLOB 'comm|*' AND key NOT GLOB 'comm_*|*' "
             "ORDER BY key DESC LIMIT ?",
             (max(1, int(limit_rows)),))
         out = []
