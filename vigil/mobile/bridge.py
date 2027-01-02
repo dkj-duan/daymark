@@ -1011,11 +1011,16 @@ class MobileBridge:
                 try:
                     from .. import clipboard as clip_mod
 
-                    if hasattr(clip_mod, "write_image_file") and first_path.lower().endswith(
-                        (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-                    ):
-                        clip_mod.write_image_file(first_path)
-                    else:
+                    copied = False
+                    if first_path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp")):
+                        try:
+                            from PIL import Image
+
+                            with Image.open(first_path) as image:
+                                copied = clip_mod.write_image(image)
+                        except (ImportError, OSError, ValueError) as exc:
+                            log.debug("手机图片无法写入剪贴板，改用文件路径：%s", exc)
+                    if not copied:
                         clip_mod.write_text(first_path)
                 except Exception as exc:
                     log.debug("同步手机文件写入剪贴板跳过：%s", exc)

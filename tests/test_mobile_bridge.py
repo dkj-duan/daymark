@@ -1134,6 +1134,26 @@ class TestMobileBridgeEndToEnd(unittest.TestCase):
         self.assertEqual(len(captured_urls), 1)
         self.assertEqual(captured_urls[0].count("in="), 3)
 
+    def test_screenshot_upload_writes_image_to_clipboard_with_path_fallback(self):
+        from PIL import Image
+
+        tmp = tempfile.mkdtemp(prefix="vigil-shot-clip-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        shot = os.path.join(tmp, "shot.png")
+        Image.new("RGB", (4, 4), (10, 20, 30)).save(shot, "PNG")
+        saved = [{"name": "shot.png", "path": shot}]
+
+        with mock.patch("vigil.clipboard.write_image", return_value=True) as m_img, \
+                mock.patch("vigil.clipboard.write_text", return_value=True) as m_txt:
+            self.bridge.notify_uploaded(saved, next_action="screenshot")
+            m_img.assert_called_once()
+            m_txt.assert_not_called()
+
+        with mock.patch("vigil.clipboard.write_image", return_value=False), \
+                mock.patch("vigil.clipboard.write_text", return_value=True) as m_txt:
+            self.bridge.notify_uploaded(saved, next_action="clipboard")
+            m_txt.assert_called_once_with(shot)
+
     def test_shutdown_now_and_browse_thumb_and_text_preview(self):
         import uuid as _uuid
 

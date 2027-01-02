@@ -7,6 +7,7 @@ written over page-owned settings.
 """
 import os
 import pathlib
+import re
 import sys
 import unittest
 
@@ -30,13 +31,20 @@ class SettingsPayloadContractTest(unittest.TestCase):
                 self.assertIn(field, panel)
         self.assertNotIn('title="全局调用参数"', panel)
 
-    def test_connection_catalog_is_saved_without_scene_settings(self):
+    def test_settings_save_keeps_page_owned_ai_fields_out_of_payload(self):
         src = SETTINGS.read_text(encoding="utf-8")
-        self.assertIn("models: c.models || []", src)
-        self.assertIn("default_id: llmReg.default_id || ''", src)
-        self.assertNotIn("ai: {", src)
-        self.assertNotIn("llm_by_kind: report.llm_by_kind", src)
-        self.assertNotIn("llm: devlog.llm", src)
+        save = src.split("const doSave = async () => {", 1)[1].split("const clearPassword", 1)[0]
+        self.assertIn("models: c.models || []", save)
+        self.assertIn("default_id: llmReg.default_id || ''", save)
+        global_ai = re.search(r"(?ms)^([ \t]+)ai:\s*\{(.*?)^\1\},", save)
+        self.assertIsNotNone(global_ai, "全局 AI 调用限制应随设置表单保存")
+        self.assertNotIn("...", global_ai[2], "仅保存全局 AI 设置拥有的字段")
+        self.assertNotRegex(
+            global_ai[2],
+            r"\b(?:connection_id|model|reasoning_effort|thinking|temperature|max_tokens|system_extra)\s*:",
+        )
+        self.assertNotIn("llm_by_kind: report.llm_by_kind", save)
+        self.assertNotIn("llm: devlog.llm", save)
 
     def test_page_model_control_covers_each_ai_scene(self):
         component = (FRONTEND / "components" / "AiModelControl.jsx").read_text(encoding="utf-8")

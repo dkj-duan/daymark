@@ -712,7 +712,7 @@ class FileStreamsMixin:
             p = os.path.abspath(os.path.expanduser(str(path or "").strip().strip('"')))
             if not p or not os.path.isdir(p):
                 return
-            key = os.path.normcase(p.rstrip("\\/"))
+            key = cls._path_key(p).rstrip("\\/")
             now = time.time() * 1000
             with cls._fm_dirs_lock:
                 cls._fm_dirs[key] = now
@@ -728,7 +728,7 @@ class FileStreamsMixin:
 
     @classmethod
     def fm_dir_allowed(cls, full: str) -> bool:
-        fk = os.path.normcase(os.path.abspath(full).rstrip("\\/"))
+        fk = cls._path_key(full).rstrip("\\/")
         now = time.time() * 1000
         with cls._fm_dirs_lock:
             dirs = [d for d, t in cls._fm_dirs.items() if now - t <= cls._FM_DIR_TTL_MS]

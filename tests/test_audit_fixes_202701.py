@@ -1009,7 +1009,8 @@ class DeadReferenceTest(unittest.TestCase):
                 if not f.endswith(".py"):
                     continue
                 p = os.path.join(dp, f)
-                tree = ast.parse(open(p, encoding="utf-8").read())
+                with open(p, encoding="utf-8") as source:
+                    tree = ast.parse(source.read())
                 trees[p] = tree
                 m = modname(p)
                 names = set()

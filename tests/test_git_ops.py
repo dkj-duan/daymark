@@ -18,7 +18,7 @@ def _git(cwd: str, *args: str):
     env.setdefault("GIT_COMMITTER_EMAIL", "alice@example.com")
     proc = subprocess.run(
         ["git", "-C", cwd, *args],
-        capture_output=True, text=True, env=env, timeout=15,
+        capture_output=True, encoding="utf-8", errors="replace", env=env, timeout=15,
         creationflags=0x08000000 if os.name == "nt" else 0,
     )
     if proc.returncode != 0:

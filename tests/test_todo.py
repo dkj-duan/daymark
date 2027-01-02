@@ -305,7 +305,7 @@ class TodoApiTest(unittest.TestCase):
 
     def test_todo_reminder_dispatches_channels(self):
         sent = []
-        self.notifier.dispatch = lambda mon, event, message, duration_ms=None: (
+        self.notifier.dispatch = lambda mon, event, message, duration_ms=None, *, local_only=False: (
             sent.append((event, mon.get("name"), message)) or [("toast", "ok")]
         )
         self._create(title="开会", remind_at=_ms(minutes=-1), due_at=_ms(hours=2))
@@ -335,7 +335,7 @@ class TodoApiTest(unittest.TestCase):
         """全渠道失败 → 不标记、下一轮还会再发（与倒数日同一口径，失败留给下一轮）。"""
         calls = []
 
-        def fail(mon, event, message, duration_ms=None):
+        def fail(mon, event, message, duration_ms=None, *, local_only=False):
             calls.append(event)
             return [("toast", "失败：x"), ("email", "失败：y")]
 
